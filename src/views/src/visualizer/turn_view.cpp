@@ -1924,8 +1924,8 @@ bool TurnView::onPointer(const PointerEvent& e) {
           if (n->gains) (void)edited_.lines->edit(zero, "Reset Band Gain");
         } else {
           (void)moves_.last();
-          dragged_ = b.id, resting_ = true, dragPress_ = e.pos, dragFrom_ = n->at;
-          dragQ_ = b.q.positionAt(now_);
+          dragged_ = b.id, resting_ = true, dragPress_ = e.pos, dragFrom_ = dragAt_ = n->at;
+          dragWay_.press(e.pos), dragQ_.press(e.pos, b.q.positionAt(now_));
         }
         pointed_.clear();
         changed();
@@ -2647,10 +2647,12 @@ void TurnView::dragNode(const PointerEvent& e) {
   const float s = tree()->scale(), unit = kEqSize * s;
   if (resting_ && std::max(std::fabs(e.pos.x - dragPress_.x), std::fabs(e.pos.y - dragPress_.y)) < kSlop * s) return;
   resting_ = false;  // (and all of the way counts, as with an EQ line)
+  if (dragWay_.turned(e.pos, e.mods)) dragFrom_ = dragAt_;
   const Vec2 from{dragFrom_.x / unit, dragFrom_.y / unit};
-  const Vec2 to = panel::draggedTo(from, dragPress_, e.pos, e.mods, unit);
+  const Vec2 to = panel::draggedTo(from, dragWay_.from(), e.pos, e.mods, unit);
+  const float T = static_cast<float>(2.0 * (now_ - window_.t0) / (window_.t1 - window_.t0) - 1.0);
   float F = 0.0f, H = 0.0f;
-  if (!turn::onPlane(view_, {to.x * unit, to.y * unit}, static_cast<float>(2.0 * (now_ - window_.t0) / (window_.t1 - window_.t0) - 1.0), F, H)) return;
+  if (!turn::onPlane(view_, {to.x * unit, to.y * unit}, T, F, H)) return;
   if (const std::optional<EqLines::End> end = EqLines::endOf(*b); end && b->still() && atEnd(*end, F) <= kEndBack * s) {  // a filter goes where it came from: the rest is a pull
     edited_.lines->end(false);
     if (const doc::DeviceId id = std::exchange(dragged_, {}); !edited_.lines->pull(*end, id)) return;
@@ -2663,10 +2665,11 @@ void TurnView::dragNode(const PointerEvent& e) {
   m.hz = std::clamp(hzOfRow(across_.rowOf(std::clamp(F, -1.0f, 1.0f))), static_cast<double>(dsp::SourceColumn::kFMin), panel::kTopHz);
   if (doc::bandTypeHasGain(b->type)) {
     m.gainDb = std::clamp(static_cast<double>((H - stand_.at) / stand_.perDb), -kEqDb, kEqDb);
+    H = stand_.at + static_cast<float>(*m.gainDb) * stand_.perDb;
   } else {
-    const double fine = (e.mods & mod::kShift) != 0 ? 0.1 : 1.0;
-    m.q = dsp::evalCurveUnits(b->q.curve, std::clamp(dragQ_ - static_cast<double>(e.pos.y - dragPress_.y) * fine / (200.0 * static_cast<double>(std::max(s, 0.5f))), 0.0, 1.0));
+    m.q = dsp::evalCurveUnits(b->q.curve, dragQ_.move(e.pos, e.mods, 0.0, -1.0 / (200.0 * static_cast<double>(std::max(s, 0.5f))), 0.0, 1.0));
   }
+  dragAt_ = view_(std::clamp(F, -1.0f, 1.0f), H, T);
   if (edited_.lines->begin("Move Band") && edited_.lines->edit(m, "Move Band")) wake(), changed();
 }
 

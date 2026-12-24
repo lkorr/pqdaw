@@ -45,6 +45,7 @@
 #include "pq/tuning/tuning.h"
 #include "pq/ui/color.h"
 #include "pq/ui/controls.h"
+#include "pq/ui/fine_drag.h"
 #include "pq/ui/widget.h"
 #include "pq/views/mos_wheel/mos_wheel.h"
 #include "pq/views/note_preview.h"
@@ -141,11 +142,19 @@ struct CurveTarget {
   friend bool operator==(const CurveTarget&, const CurveTarget&) noexcept = default;
 };
 
+// AU.6: a point of the note area as a place in the content: it stays there when the view scrolls or zooms.
+struct HeldPoint {
+  double tick = 0.0;    // played
+  double y = 0.0;       // content px, of `height`
+  int32_t height = 0;
+};
+
 struct DragState {
   DragKind kind = DragKind::None;
   bool moved = false;       // the pointer left the press point (a click otherwise)
   ui::Vec2 press{};         // device px
   ui::Vec2 last{};
+  HeldPoint pressAt, lastAt;  // `press` and `last` in the content (NoteAreaWidget)
   doc::NoteId pressed;      // the note under the press (Move / Copy / Resize / Velocity)
   bool pressedWasSelected = false;
   Ticks pressTick = 0;      // content tick under the press
@@ -154,6 +163,7 @@ struct DragState {
   Ticks dt = 0;             // snapped time delta
   int32_t steps = 0;        // pitch steps (degrees) for Move / Copy
   float dValue = 0.0f;      // Velocity: velocity (1–127) or chance (0–1) delta
+  ui::FineValue value;      // … before it is rounded
   BraceEdge brace = BraceEdge::Both;
   bool additive = false;    // Rubber with Shift / Ctrl: add to the selection
   ui::IRect rubber{};       // device px (Rubber)
@@ -217,6 +227,9 @@ struct DragState {
   float bx = 0.0f;  // CurvePoint: the handle's x offset from the pointer (it keeps it through the drag)
   float grabY = 0.0f;  // Move: the pressed note's line minus the pointer's y at the press (T7.14: harmonic snapping)
   double vibDepth = 0.0, vibRate = 0.0;
+  ui::FineDrag vibWay;  // … the grip's way, and where that begins: the depth and rate, what sideways had moved them by
+  double vibDepth0 = 0.0, vibRate0 = 0.0;
+  float vibGone0 = 0.0f;
   // bug-bend-shape. PenDraw: how long the note may grow (note ticks: up to the next note on its pitch; set at the
   // press) and the length the release gives it (0: as it is; > its length: the stroke went past its end).
   Ticks penLimit = 0, penLength = 0;
@@ -435,6 +448,11 @@ public:
   void revealSelectedRows(bool up);
   void scrollToTick(double t);
   void scrollByPx(float dx, float dy);
+  HeldPoint heldPoint(ui::Vec2 p) const noexcept;
+  ui::Vec2 screenPoint(const HeldPoint& h) const noexcept;
+  void viewMoved() const noexcept;  // a drag in the note area follows (ui::UiTree::contentMoved)
+  double firstTick() const noexcept;  // as far left as the view goes (played)
+  int32_t maxScrollY() const noexcept { return std::max(0, rows_.contentHeight() - area().h); }
   void setRowHeight(int32_t logicalPx);   // rebuilds the rows, keeps the centre pitch
   // bug-roll-vzoom: the same, but pitch `anchorCents` lands at device y `anchorScreenY` (the zoom strip's press).
   void setRowHeight(int32_t logicalPx, double anchorCents, float anchorScreenY);
@@ -1284,8 +1302,9 @@ private:
   GroovePeriod grooveDraftPeriod_ = GroovePeriod::Bar;  // the span an off bar layer shows (Bar, 2 Bars or 4 Bars)
   int64_t grooveDraftDivisions_ = 0;  // 0: follow the roll's grid
   std::optional<groove::LayerGesture> grooveGesture_;
-  // The edit storing `g` in the lane's section (grooveSection(), else a new one over the clip's extent): ops::setGrooveLayer.
-  doc::ops::EditResult grooveEdit(const doc::Groove& g, std::string label) const;
+  // The edit of `p` storing `g` in the lane's section there (else a new one over the clip's extent): ops::setGrooveLayerHeard.
+  // `p`: the document, or the one a running gesture began on.
+  doc::ops::EditResult grooveEdit(const doc::Project& p, const doc::Groove& g, std::string label) const;
   bool rebuildRegionWarp(const doc::Project& p);  // GR.8 / GM.2: true when the region warp, the shift or the track grid changed
   std::vector<GridSection> gridSections_;  // GM.2: the clip track's sections as grid sections (content ticks; grid())
   std::vector<GridSection> gridScratch_;

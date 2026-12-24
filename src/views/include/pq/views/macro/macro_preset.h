@@ -40,7 +40,7 @@ struct MacroKey {
   std::string name;                                  // as written in the preset ("1", "Tab", "Numpad8")
   std::string label;                                 // short, for labels ("1", "Tab", "N8")
   bool matches(const ui::KeyEvent& e) const noexcept {
-    return scancode != ui::Scancode::Unknown ? e.scancode == scancode : (key != ui::key::kUnknown && e.key == key);
+    return scancode != ui::Scancode::Unknown ? e.scancode == scancode : (key != ui::key::kUnknown && e.key == key && !ui::isKeypad(e));
   }
 };
 

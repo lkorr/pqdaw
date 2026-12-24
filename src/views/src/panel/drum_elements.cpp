@@ -110,9 +110,13 @@ public:
       const float cx = (r.x0 + r.x1) * 0.5f, w = r.x1 - r.x0 - 6.0f;
       p.text({cx, r.y0 + (r.y1 - r.y0) * 0.36f}, fitted(p, pad->name, kNamePx, w), kNamePx,
              loaded ? (lit ? ink : th.face.handle) : ui::mulAlpha(ink, 0.55f));
+      // The foot: the key at the right, the role in what is left of the line.
+      const std::string key = keyName(pad->key);
       if (pad->role != doc::DrumRole::None)
-        p.textAligned({r.x0 + 3.0f, r.y1 - 5.5f}, doc::drumRoleName(pad->role), kTagPx, lit ? ink : th.face.value, 0.0f);
-      p.textAligned({r.x1 - 3.0f, r.y1 - 5.5f}, keyName(pad->key), kTagPx, ui::mulAlpha(ink, 0.6f), 1.0f);
+        p.textAligned({r.x0 + 3.0f, r.y1 - 5.5f}, fitted(p, std::string(doc::drumRoleName(pad->role)), kTagPx, w - p.textWidth(key, kTagPx) - 2.0f),
+                      kTagPx, lit ? ink : th.face.value, 0.0f);
+      // (on a loaded pad's lighter ground a dimmed ink is gone)
+      p.textAligned({r.x1 - 3.0f, r.y1 - 5.5f}, key, kTagPx, lit ? ink : loaded ? th.face.textDim : ui::mulAlpha(ink, 0.6f), 1.0f);
     }
   }
   // (The grid shows no modulated value.)

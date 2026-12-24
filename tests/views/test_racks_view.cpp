@@ -19,6 +19,7 @@
 #include "pq/document/edit_panels.h"
 #include "pq/document/edit_tracks.h"
 #include "pq/document/main_path.h"
+#include "pq/document/plugin_devices.h"
 #include "pq/document/lower.h"
 #include "pq/core/alloc_trap.h"
 #include "pq/document/racks.h"
@@ -252,6 +253,158 @@ TEST_CASE("rack view: dragging devices into a chain row, onto the empty chain li
   CHECK(u.rackOf(u.rack).chains.size() == 1);
 }
 
+TEST_CASE("rack view (AU.8, real dispatch): two selected devices go into a new chain, into another chain and out again together") {
+  Ui u;
+  const doc::DeviceId second = test_blocks::addModule(u.ctx.store(), u.keys, "utility");
+  using Ids = std::vector<doc::DeviceId>;
+  const Ids start = u.path();
+  REQUIRE(start == Ids{u.inst, u.util, u.rack, second});
+  const auto chain = [&](size_t i) {
+    Ids out;
+    for (const doc::Device* d : u.rackOf(u.rack).chains.at(i).devices) out.push_back(d->id);
+    return out;
+  };
+  const auto both = [&] {
+    u.d.click(u.title(u.util));
+    u.d.click(u.title(second), mod::kCtrl);
+    REQUIRE(u.view().selection().size() == 2);
+  };
+  Widget* list = u.in(u.rack, "chains");
+  REQUIRE(list != nullptr);
+  size_t h = u.history();
+  both();
+  const Vec2 empty{static_cast<float>(list->rect().x + 40), static_cast<float>(list->rect().y + 90)};
+  u.d.drag(u.title(second), empty, 10);
+  CHECK(u.history() == h + 1);
+  REQUIRE(u.rackOf(u.rack).chains.size() == 2);
+  CHECK(chain(1) == Ids{u.util, second});
+  CHECK(u.path() == Ids{u.inst, u.rack});
+  REQUIRE(u.ctx.undo());
+  CHECK(u.rackOf(u.rack).chains.size() == 1);
+  CHECK(u.path() == start);
+  REQUIRE(u.ctx.redo());
+  CHECK(chain(1) == Ids{u.util, second});
+  // Both out of that chain, right before the rack.
+  u.view().showChain(u.rack, u.rackOf(u.rack).chains[1].id);
+  both();
+  const IRect rf = u.frame(u.rack);
+  h = u.history();
+  u.d.drag(u.title(u.util), {static_cast<float>(rf.x + 3), static_cast<float>(rf.y + 40)}, 10);
+  CHECK(u.history() == h + 1);
+  CHECK(chain(1).empty());
+  CHECK(u.path() == Ids{u.inst, u.util, second, u.rack});
+  REQUIRE(u.ctx.undo());
+  CHECK(chain(1) == Ids{u.util, second});
+  REQUIRE(u.ctx.redo());
+  // And into the first chain's row, behind the saturator.
+  both();
+  Widget* row = u.in(u.rack, "chains/chain[" + std::to_string(u.rackOf(u.rack).chains[0].id.value) + "]");
+  REQUIRE(row != nullptr);
+  h = u.history();
+  u.d.drag(u.title(second), mid(row->rect()), 10);
+  CHECK(u.history() == h + 1);
+  CHECK(chain(0) == Ids{u.sat, u.util, second});
+  REQUIRE(u.ctx.undo());
+  CHECK(chain(0) == Ids{u.sat});
+}
+
+TEST_CASE("rack view (AU.8, real dispatch): two instruments are not dropped into one chain; one goes, with an effect behind it") {
+  Ui u;
+  u.d.resize(4200, 900);
+  doc::DocumentStore& st = u.ctx.store();
+  // An Instrument Rack in the instrument's place, an effect behind it, and at the path's end two instruments of their own
+  // (plugins).
+  u.run(doc::ops::dissolveDevices(*st.current(), st.ids(), &library(), std::vector<doc::DeviceId>{u.util, u.rack}));
+  const doc::DeviceId rack = u.run(doc::ops::addRack(*st.current(), st.ids(), u.keys, true, 0)).devices.at(0);
+  const doc::DeviceId fx = test_blocks::addModule(st, u.keys, "utility");
+  const auto plugin = [&](const char* name) {
+    doc::PluginRef ref;
+    ref.format = "vst3";
+    ref.uid = std::string(32, name[0]);
+    ref.name = name;
+    ref.mainIn = ref.mainOut = 2;
+    ref.noteIn = 1;
+    doc::Device d = doc::makePluginDevice(std::move(ref), true);
+    d.id = st.ids().device();
+    const doc::DeviceId id = d.id;
+    REQUIRE(st.dispatch(doc::AddDevice{u.keys, std::make_shared<const doc::Device>(std::move(d)), doc::kAppend}).ok());
+    u.run(doc::ops::insertOnPath(*st.current(), st.ids(), id, doc::kAppend));
+    return id;
+  };
+  const doc::DeviceId a = plugin("Ada"), b = plugin("Bob");
+  using Ids = std::vector<doc::DeviceId>;
+  const Ids start = u.path();
+  REQUIRE(start == Ids{rack, fx, a, b});
+  REQUIRE(u.rackOf(rack).instrument);
+  const doc::ChainId chain = u.rackOf(rack).chains.at(0).id;
+  const auto in = [&] {
+    Ids out;
+    for (const doc::Device* d : u.rackOf(rack).chains.at(0).devices) out.push_back(d->id);
+    return out;
+  };
+  const auto row = [&] {
+    Widget* w = u.in(rack, "chains/chain[" + std::to_string(chain.value) + "]");
+    REQUIRE(w != nullptr);
+    return mid(w->rect());
+  };
+  const size_t h = u.history();
+  u.d.click(u.title(a));
+  u.d.click(u.title(b), mod::kCtrl);
+  REQUIRE(u.view().selection().size() == 2);
+  u.d.drag(u.title(b), row(), 10);
+  CHECK(u.path() == start);
+  CHECK(in().empty());
+  CHECK(u.history() == h);
+  CHECK(u.ctx.status() == "A chain holds one instrument");
+  // One of them and the effect before it: the instrument heads the chain.
+  u.d.click(u.title(fx));
+  u.d.click(u.title(b), mod::kCtrl);
+  REQUIRE(u.view().selection().size() == 2);
+  u.d.drag(u.title(b), row(), 10);
+  CHECK(u.history() == h + 1);
+  CHECK(in() == Ids{b, fx});
+  CHECK(u.path() == Ids{rack, a});
+  REQUIRE(u.ctx.undo());
+  CHECK(u.path() == start);
+  CHECK(in().empty());
+  REQUIRE(u.ctx.redo());
+  CHECK(in() == Ids{b, fx});
+}
+
+TEST_CASE("rack view (AU.8, real dispatch): an effect and a rack whose chains were reordered go into a chain in their order") {
+  Ui u;
+  u.d.resize(4200, 900);
+  doc::DocumentStore& st = u.ctx.store();
+  // The cables name the rack's first chain made, its list begins with the second.
+  const doc::DeviceId first = u.run(doc::ops::addRack(*st.current(), st.ids(), u.keys, false, 2)).devices.at(0);
+  const doc::DeviceId second = u.run(doc::ops::addChain(*st.current(), st.ids(), first)).devices.at(0);
+  u.run(doc::ops::moveChain(*st.current(), first, 1));
+  REQUIRE(u.rackOf(first).chains.at(0).id == second);
+  using Ids = std::vector<doc::DeviceId>;
+  const Ids start = u.path();
+  REQUIRE(start == Ids{u.inst, u.util, first, u.rack});
+  const auto in = [&] {
+    Ids out;
+    for (const doc::Device* d : u.rackOf(u.rack).chains.at(0).devices) out.push_back(d->id);
+    return out;
+  };
+  Widget* row = u.in(u.rack, "chains/chain[" + std::to_string(u.rackOf(u.rack).chains.at(0).id.value) + "]");
+  REQUIRE(row != nullptr);
+  const size_t h = u.history();
+  u.d.click(u.title(u.util));
+  u.d.click(u.title(first), mod::kCtrl);
+  REQUIRE(u.view().selection().size() == 2);
+  u.d.drag(u.title(first), mid(row->rect()), 10);
+  CHECK(u.history() == h + 1);
+  CHECK(in() == Ids{u.sat, u.util, second});
+  CHECK(u.path() == Ids{u.inst, u.rack});
+  REQUIRE(u.ctx.undo());
+  CHECK(u.path() == start);
+  CHECK(in() == Ids{u.sat});
+  REQUIRE(u.ctx.redo());
+  CHECK(in() == Ids{u.sat, u.util, second});
+}
+
 TEST_CASE("rack view: Ctrl+G groups the selection; the circuit shows the rack's chains as parallel group capsules") {
   Ui u;
   const size_t h0 = u.history();
@@ -285,6 +438,46 @@ TEST_CASE("rack view: Ctrl+G groups the selection; the circuit shows the rack's 
   CHECK(!caps[1]->offPath);
   CHECK(std::fabs(caps[0]->x - caps[1]->x) < 1.0f);  // parallel: one above the other
   CHECK(caps[0]->y != caps[1]->y);
+}
+
+TEST_CASE("rack view (AU.8b, real dispatch): Ctrl+G on the instrument and Insert Instrument Rack keep the effects on the path") {
+  Ui u;
+  using Ids = std::vector<doc::DeviceId>;
+  const Ids start = u.path();
+  REQUIRE(start == Ids{u.inst, u.util, u.rack});
+  const size_t h = u.history();
+  SUBCASE("Ctrl+G on the instrument alone") {
+    u.d.click(u.title(u.inst));
+    REQUIRE(u.view().selection().size() == 1);
+    CHECK(u.d.press("Ctrl+G") == KeyResult::Action);
+    CHECK(u.history() == h + 1);
+    const Ids now = u.path();
+    REQUIRE(now.size() == 3);
+    CHECK(now[1] == u.util);
+    CHECK(now[2] == u.rack);
+    const doc::RackInfo r = u.rackOf(now[0]);
+    CHECK(r.instrument);
+    REQUIRE(r.chains.at(0).devices.size() == 1);
+    CHECK(r.chains.at(0).devices.at(0)->id == u.inst);
+    REQUIRE(u.ctx.undo());
+    CHECK(u.path() == start);
+    REQUIRE(u.ctx.redo());
+    CHECK(u.path() == now);
+  }
+  SUBCASE("Insert Instrument Rack") {
+    REQUIRE(u.ctx.actions().invoke(u.ctx.actions().find("device.addInstrumentRack")));
+    CHECK(u.history() == h + 1);
+    const Ids now = u.path();
+    REQUIRE(now.size() == 3);
+    CHECK(now[1] == u.util);
+    CHECK(now[2] == u.rack);
+    CHECK(u.rackOf(now[0]).instrument);
+    CHECK(u.rackOf(now[0]).chains.at(0).devices.empty());
+    REQUIRE(u.ctx.undo());
+    CHECK(u.path() == start);
+    REQUIRE(u.ctx.redo());
+    CHECK(u.path() == now);
+  }
 }
 
 TEST_CASE("rack view: map mode — a macro, then a knob maps it (one step); again unmaps; Esc ends map mode") {

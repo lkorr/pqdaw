@@ -351,20 +351,11 @@ bool variesIn(const doc::AutomationLane& l, TickRange r) {
   return false;
 }
 
-// The over-time curve of one parameter of `g` in `r`: (tick, value) pairs; empty when none is drawn there.
-std::vector<std::pair<Ticks, float>> curveIn(const doc::Project& p, doc::GrooveId g, doc::ParamKind k, doc::GrooveLayer layer, TickRange r) {
-  std::vector<std::pair<Ticks, float>> out;
-  for (const doc::AutomationLane* l : doc::grooveLanes(p, g))
-    if (l->param == doc::ParamRef::groove(k, g, layer) && variesIn(*l, r))
-      for (const doc::Breakpoint& b : l->points)
-        if (b.tick >= r.start && b.tick < r.end) out.emplace_back(b.tick, b.value);
-  return out;
-}
-
-bool sameCurves(const doc::Project& p, doc::GrooveId a, doc::GrooveId b, TickRange r) {
+// Two grooves that both play `s` in `r`: whether their curves are the same there too.
+bool sameCurves(const doc::Project& p, doc::GrooveId a, doc::GrooveId b, const doc::GrooveSection& s, TickRange r) {
   for (const doc::ParamKind k : kCurveKinds)
     for (const doc::GrooveLayer l : kCurveLayers)
-      if (curveIn(p, a, k, l, r) != curveIn(p, b, k, l, r)) return false;
+      if (doc::ops::grooveCurve(p, a, k, l, s, r) != doc::ops::grooveCurve(p, b, k, l, s, r)) return false;
   return true;
 }
 
@@ -424,7 +415,7 @@ void GrooveStrip::regroup(const doc::Project& p, std::span<const doc::GrooveId> 
       auto it = std::find_if(groups_.begin(), groups_.end(), [&](const GrooveGroup& g) {
         if (!(g.layers == layers) || g.warpsAutomation != warps || g.varies != varies) return false;
         // (two curves are the same groove only over the same bars)
-        return !varies || (g.pieces.front().range == x.range && sameCurves(p, g.pieces.front().targets.front(), id, x.range));
+        return !varies || (g.pieces.front().range == x.range && sameCurves(p, g.pieces.front().targets.front(), id, *x.section, x.range));
       });
       if (it == groups_.end()) {
         GrooveGroup g;
@@ -752,7 +743,7 @@ doc::ops::EditResult GrooveStrip::groupEdit(const doc::Project& p, size_t i, doc
       if (step == 0) return doc::ops::clearGrooveRange(r, part ? std::span<const doc::GrooveId>(piece.targets) : std::span<const doc::GrooveId>{}, piece.range, label);
       return doc::ops::setGrooveLayer(r, piece.targets, sec, l, g, label);
     });
-    if (e) doc::ops::holdGrooveAutomation(q, view_.context().store().ids(), piece.targets, l, piece.range, g, *e);
+    if (e) doc::ops::holdGrooveAutomation(q, view_.context().store().ids(), piece.targets, l, doc::ops::grooveSectionWithLayer(sec, l, g).range, g, *e);
     return e;
   });
 }
@@ -796,10 +787,36 @@ bool GrooveStrip::makeSame() {
   doc::GrooveSection sec = *region();
   sec.range = span_;
   const std::vector<doc::GrooveId> all = allTargets();
+  const GrooveGroup::Piece from = groups_[focus_].pieces.front();
+  constexpr size_t kCurves = std::size(kCurveKinds) * std::size(kCurveLayers);
+  constexpr const char* kWhat = "Make All the Same";
+  bool curved = false;
   const doc::ops::EditResult e = withSplit([&](const doc::Project& p) {
-    return plain ? doc::ops::clearGrooveRange(p, all, span_, "Make All the Same") : doc::ops::setGrooveSections(p, all, std::nullopt, sec, "Make All the Same");
+    if (plain) return doc::ops::clearGrooveRange(p, all, span_, kWhat);
+    return doc::ops::chainEdits(p, 1 + kCurves, [&](size_t c, const doc::Project& u) -> doc::ops::EditResult {
+      if (c == 0) return doc::ops::setGrooveSections(u, all, std::nullopt, sec, kWhat);
+      // Its over-time curves everywhere too, at their bars (level before and after them); where it has none, the others' go.
+      const doc::ParamKind kind = kCurveKinds[(c - 1) / 2];
+      const doc::GrooveLayer l = kCurveLayers[(c - 1) % 2];
+      if (doc::grooveLayer(sec.groove, l).period < 2) return doc::ops::clearGrooveRange(u, {}, span_, kWhat);  // (nothing)
+      TickRange over = span_;
+      for (const doc::GrooveSection& s : doc::findGroove(u, all.front())->sections)
+        if (s.range.start == span_.start) over = s.range;  // (as stored: whole periods)
+      // (a long pattern's piece can end after the stored section: the curve is cut there)
+      std::vector<doc::Breakpoint> pts =
+          doc::ops::grooveCurve(p, from.targets.front(), kind, l, sec, {from.range.start, std::min(from.range.end, over.end)});
+      if (!pts.empty()) {
+        curved = true;
+        if (pts.front().tick > over.start) pts.insert(pts.begin(), doc::Breakpoint{over.start, pts.front().value, 0.0f, {}});
+        if (pts.back().tick < over.end - 1) pts.push_back(doc::Breakpoint{over.end - 1, pts.back().value, 0.0f, {}});
+      }
+      return doc::ops::setGrooveAutomation(u, view_.context().store().ids(), all, kind, l, over, pts, kWhat);
+    });
   });
-  return commit(e, "Make All the Same");
+  if (!commit(e, kWhat)) return false;
+  if (curved) status(from.range == span_ ? "Make All the Same: with the picked groove's curve"
+                                         : "Make All the Same: with the picked groove's curve, level before and after its own bars");
+  return true;
 }
 
 const doc::AutomationLane* GrooveStrip::automation(doc::ParamKind k) const {
@@ -956,7 +973,6 @@ void GrooveStrip::beginGesture(std::string label) {
   g.base = doc::normalizeGroove(shown());
   g.label = std::move(label);
   g.draft = draft_;
-  g.base_doc = view_.context().doc();
   gesture_ = std::move(g);
 }
 
@@ -1353,13 +1369,8 @@ bool GrooveStrip::copy() {
       it.section.range = {q.range.start - r.start, q.range.end - r.start};
       for (const doc::ParamKind k : kCurveKinds)
         for (const doc::GrooveLayer l : kCurveLayers) {
-          Clipboard::Curve cv{k, l, {}};
-          for (const auto& [tick, value] : curveIn(*p, g->id, k, l, q.range)) {
-            doc::Breakpoint b;
-            b.tick = tick - q.range.start;
-            b.value = value;
-            cv.points.push_back(b);
-          }
+          Clipboard::Curve cv{k, l, doc::ops::grooveCurve(*p, g->id, k, l, *q.section, q.range)};
+          for (doc::Breakpoint& b : cv.points) b.tick -= q.range.start;
           if (!cv.points.empty()) it.curves.push_back(std::move(cv));
         }
       row.push_back(std::move(it));
@@ -1428,6 +1439,7 @@ bool GrooveStrip::paste() {
   const Ticks at = std::max<Ticks>(0, lastPaste_ && sel.range && *sel.time == *lastPaste_ ? sel.time->end : sel.insert && !sel.range ? *sel.insert : sel.time->start);
   const TickRange range{at, at + clip.length};
   doc::IdSource& ids = view_.context().store().ids();
+  constexpr size_t kCurves = std::size(kCurveKinds) * std::size(kCurveLayers);
   const doc::ops::EditResult e = doc::ops::chainEdits(*p, onto.size(), [&](size_t i, const doc::Project& q) -> doc::ops::EditResult {
     const doc::TrackId self[1] = {onto[i]};
     const Result<doc::ops::GrooveSplit> split = doc::ops::splitGrooves(q, ids, self);
@@ -1437,20 +1449,21 @@ bool GrooveStrip::paste() {
       const std::vector<doc::GrooveId>& g = split->grooves;
       return doc::ops::chainEdits(r, 2 + row.size(), [&](size_t k, const doc::Project& s) -> doc::ops::EditResult {
         if (k == 0) return doc::ops::clearGrooveRange(s, g, range, "Paste Groove");
-        if (k == 1) return doc::ops::chainEdits(s, std::size(kCurveKinds) * 2, [&](size_t c, const doc::Project& u) {  // the curves that were there
-          const doc::ParamKind kind = kCurveKinds[c / 2];
-          const doc::GrooveLayer l = kCurveLayers[c % 2];
-          return curveIn(u, g.front(), kind, l, range).empty() ? doc::ops::clearGrooveRange(u, {}, range, "Paste Groove")
-                                                               : doc::ops::setGrooveAutomation(u, ids, g, kind, l, range, {});
+        if (k == 1) return doc::ops::chainEdits(s, kCurves, [&](size_t c, const doc::Project& u) {  // the curves that were there
+          return doc::ops::setGrooveAutomation(u, ids, g, kCurveKinds[c / 2], kCurveLayers[c % 2], range, {});
         });
         const Clipboard::Item& it = row[k - 2];
         doc::GrooveSection sec = it.section;
         sec.range = {sec.range.start + at, sec.range.end + at};
-        return doc::ops::chainEdits(s, 1 + it.curves.size(), [&](size_t c, const doc::Project& u) -> doc::ops::EditResult {
+        return doc::ops::chainEdits(s, 1 + kCurves, [&](size_t c, const doc::Project& u) -> doc::ops::EditResult {
           if (c == 0) return doc::ops::setGrooveSections(u, g, std::nullopt, sec, "Paste Groove");
-          std::vector<doc::Breakpoint> pts = it.curves[c - 1].points;
+          const doc::ParamKind kind = kCurveKinds[(c - 1) / 2];
+          const doc::GrooveLayer l = kCurveLayers[(c - 1) % 2];
+          std::vector<doc::Breakpoint> pts;  // (none: the section's own value, also where a lane of this groove would say another)
+          for (const Clipboard::Curve& cv : it.curves)
+            if (cv.kind == kind && cv.layer == l) pts = cv.points;
           for (doc::Breakpoint& b : pts) b.tick += sec.range.start;
-          return doc::ops::setGrooveAutomation(u, ids, g, it.curves[c - 1].kind, it.curves[c - 1].layer, sec.range, pts);
+          return doc::ops::setGrooveAutomation(u, ids, g, kind, l, sec.range, pts);
         });
       });
     });

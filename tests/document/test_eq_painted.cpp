@@ -3,13 +3,13 @@
 #include <doctest/doctest.h>
 
 #include <algorithm>
-#include <chrono>
 #include <cmath>
 #include <optional>
 #include <string>
 #include <utility>
 #include <vector>
 
+#include "../support/best_of.h"
 #include "../support/blocks.h"
 #include "pq/document/commands.h"
 #include "pq/document/edit_automation.h"
@@ -228,10 +228,12 @@ TEST_CASE("eq painted: a drag over a lane of thousands of points stays quick") {
       REQUIRE(s.store.dispatch(std::move(more)).ok());
       break;
     }
-  const auto t0 = std::chrono::steady_clock::now();
   constexpr int kSteps = 20;
-  for (int k = 0; k < kSteps; ++k) s.step(ops::turnStrokes(s.doc(), b.gain, 0.2 + 0.01 * k));
-  const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() / kSteps;
+  const double ms = pq::test_support::bestOf(30.0, 3, [&] {
+    return pq::test_support::msOf([&] {
+      for (int k = 0; k < kSteps; ++k) s.step(ops::turnStrokes(s.doc(), b.gain, 0.2 + 0.01 * k));
+    }) / kSteps;
+  });
   MESSAGE("8000 points: " << ms << " ms a step");
 #ifdef PQ_OPTIMIZED
   CHECK(ms < 30.0);  // (one by one through the whole lane it was several times that)
@@ -243,13 +245,16 @@ TEST_CASE("eq painted: where all controls of a chain full of painted bands stand
   for (int k = 0; k < 28; ++k) s.paint(8.0, 60.0 * std::pow(1.2, k), 60.0 * std::pow(1.2, k), -6.0, -40.0);
   const EqInfo e = *eqInfo(s.doc(), s.eq);
   size_t found = 0, controls = 0;
-  const auto t0 = std::chrono::steady_clock::now();
-  for (const BandInfo& b : e.bands[0])
-    for (const DeviceId knob : {b.frequency, b.q, b.gain, b.threshold}) {
-      ++controls;
-      if (knob.valid() && ops::strokesPosition(s.doc(), knob)) ++found;
-    }
-  const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+  const double ms = pq::test_support::bestOf(8.0, 3, [&] {
+    found = controls = 0;
+    return pq::test_support::msOf([&] {
+      for (const BandInfo& b : e.bands[0])
+        for (const DeviceId knob : {b.frequency, b.q, b.gain, b.threshold}) {
+          ++controls;
+          if (knob.valid() && ops::strokesPosition(s.doc(), knob)) ++found;
+        }
+    });
+  });
   MESSAGE(e.bands[0].size() << " bands, " << found << " of " << controls << " controls painted: " << ms << " ms");
   CHECK(found >= 28);  // (at least the Gain of each)
 #ifdef PQ_OPTIMIZED

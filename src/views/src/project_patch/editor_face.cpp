@@ -56,6 +56,7 @@
 #include "pq/views/depth_arcs.h"
 #include "pq/views/panel/element.h"
 #include "pq/ui/face_painter.h"
+#include "pq/ui/fine_drag.h"
 #include "pq/ui/theme.h"
 #include "pq/views/plugin_editors.h"
 #include "pq/views/project_patch/project_patch_view.h"
@@ -113,7 +114,7 @@ public:
     p.roundedRect({0.0f, 0.0f, block.x, block.y}, 4.0f, th.face.body);
     // The title strip: the device's name, keys, pop-out and close.
     p.roundedRect({0.0f, 0.0f, block.x, kTitle}, 4.0f, focused_ ? th.face.track : th.face.frame);
-    p.textAligned({6.0f, kTitle * 0.5f}, title_, 11.0f, th.face.ink, 0.0f);
+    paintPluginTitle(p, title_, th);
     button(p, configureRect(), kConfigure, th);
     button(p, keysRect(), kKeys, th);
     button(p, popOutRect(), kPopOut, th);
@@ -675,7 +676,6 @@ private:
     if (depth_.pointer(e, *target_)) return true;
     if (rowDrag_) {
       if (e.kind == K::Move || e.kind == K::Up) {
-        const float scale = (e.mods & ui::mod::kShift) != 0 ? 0.1f : 1.0f;
         (void)sync();
         // (by its param: the rows may have changed under the drag — Configure added one)
         size_t at = rows_.size();
@@ -685,7 +685,7 @@ private:
           drag_ = at;
           const Rect g = pluginStripGroove(at, stripTop(), blockNow().x);
           const float travel = std::max((g.x1 - g.x0) * e.pxPerUnit, kRowDragPx * 0.5f * e.uiScale);
-          const double pos = std::clamp(from_ + static_cast<double>((e.device.x - press_.x) / travel) * scale, 0.0, 1.0);
+          const double pos = value_.move(e.device, e.mods, 1.0 / travel, 0.0, 0.0, 1.0);
           target_->setPosition(rows_[at].binding, pos);
         }
         if (e.kind == K::Up) {
@@ -724,8 +724,7 @@ private:
     }
     drag_ = i;
     dragId_ = rows_[i].id;
-    from_ = std::clamp(target_->position(b), 0.0, 1.0);
-    press_ = e.device;
+    value_.press(e.device, std::clamp(target_->position(b), 0.0, 1.0));
     target_->begin(b, "Change Plugin Param");
     rowDrag_ = true;
     return true;
@@ -816,8 +815,7 @@ private:
   bool rowDrag_ = false;
   size_t drag_ = 0;
   uint32_t dragId_ = 0;  // the dragged row's param (the rows may change under the drag)
-  double from_ = 0.0;
-  Vec2 press_{0.0f, 0.0f};
+  ui::FineValue value_;
   DepthArcDrag depth_;
 };
 
@@ -825,6 +823,12 @@ private:
 
 std::unique_ptr<Face> makeEditorFace(ProjectPatchView& view, doc::DeviceId device, std::unique_ptr<panel::PanelTarget> target) {
   return std::make_unique<EditorFace>(view, device, std::move(target));
+}
+
+// In the brightest face ink: on the strip (face.frame) face.ink is 1.9 : 1 to 2.1 : 1 and face.text 4.2 : 1 to 4.6 : 1 over
+// the nine themes, this 6.0 : 1 to 6.5 : 1 (on a focused editor's face.track 11 : 1 and more).
+void paintPluginTitle(ui::FacePainter& p, std::string_view title, const ui::Theme& th) {
+  p.textAligned({6.0f, metrics::kEditorTitleH * 0.5f}, title, 11.0f, th.face.handle, 0.0f);
 }
 
 // PB.7: the Configure toggle's glyph — three sliders (lit while a param touched in the plugin joins the strip) — and its

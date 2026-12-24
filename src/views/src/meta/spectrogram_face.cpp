@@ -57,6 +57,7 @@
 #include "pq/core/fast_math.h"
 #include "pq/dsp/spectrogram.h"
 #include "pq/ui/colormap.h"
+#include "pq/ui/fine_drag.h"
 #include "pq/ui/renderer.h"
 #include "pq/ui/texture_pool.h"
 #include "pq/views/devices/analysis.h"
@@ -1168,8 +1169,7 @@ public:
         if (sheet::pickerMove(panel_, opts_, *this, e.local)) return true;
         if (drag_) {
           const Opt& op = kOpts[dragOpt_];
-          const double k = (shift ? 0.1 : 1.0) / 160.0;
-          setOption(dragOpt_, sheet::fromTravel(op, std::clamp(pressTravel_ + (pressY_ - e.device.y) * k, 0.0, 1.0)));
+          setOption(dragOpt_, sheet::fromTravel(op, travel_.move(e.device, e.mods, 0.0, -1.0 / 160.0, 0.0, 1.0)));
           return true;
         }
         const Vec2 h = inside(kPlot, e.local) && !coversPlot() && hitTest(e.local, e.pxPerUnit) == kPlotPart ? e.local : Vec2{-1.0f, -1.0f};
@@ -1439,8 +1439,7 @@ private:
     }
     drag_ = true;
     dragOpt_ = o;
-    pressY_ = e.device.y;
-    pressTravel_ = sheet::toTravel(op, opts_[o]);
+    travel_.press(e.device, sheet::toTravel(op, opts_[o]));
     if (bound_ && target().editable()) {
       target().begin(op.label);
       editing_ = true;
@@ -2115,8 +2114,7 @@ private:
   ToneGesture tone_;  // VZ.3
   bool drag_ = false, editing_ = false;
   uint32_t dragOpt_ = 0;
-  float pressY_ = 0.0f;
-  double pressTravel_ = 0.0;
+  ui::FineValue travel_;
 };
 
 }  // namespace

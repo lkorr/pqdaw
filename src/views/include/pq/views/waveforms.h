@@ -49,8 +49,9 @@
 //                   part is only ever looked up by the key it was rendered for. No frames until the render is whole
 //                   (a deep zoom on a part draws its finest overview level stretched meanwhile).
 //   memory          a rendered waveform is an ordinary overview (the same renderer, mips) plus its frames (deep zoom,
-//                   WF.1). Past kRenderCacheBytes the least recently drawn renders' FRAMES go first (their overviews
-//                   stay; a deep zoom on one renders it again), then whole renders.
+//                   WF.1). A clip's newest version keeps its frames; the older ones only their overviews (a deep zoom
+//                   after an undo renders that one again). Past kRenderCacheBytes the least recently drawn renders'
+//                   FRAMES go first (their overviews stay; a deep zoom on one renders it again), then whole renders.
 //   lifetime        setClipRenderer({}), clear() and the destructor cancel the running render and join the thread.
 //
 // UI thread only (except what the workers do internally).
@@ -114,7 +115,7 @@ using ClipWaveFn = std::function<Result<std::vector<std::vector<float>>>(const d
 // A rendered waveform: frame j is song sample ticksToSamples(clip start, rate) + j.
 struct RenderedWave {
   media::OverviewPtr overview;    // complete
-  media::SampleWindowPtr frames;  // every frame (frame0 0); null once dropped for the memory budget
+  media::SampleWindowPtr frames;  // every frame (frame0 0); null once dropped (an older version of its clip, the memory budget)
   double rate = 48000.0;
   uint64_t key = 0;
   // BR.AH: the timeline it was rendered under. Its frames follow that tempo map (frame j = song sample
@@ -189,7 +190,7 @@ public:
   // BR.V: `focus` (optional): what the asking view shows; a render queued by this call starts there.
   RenderedLookup rendered(const doc::Snapshot& doc, doc::ClipRef ref, const doc::AudioClip& c, uint64_t key,
                           const RenderFocus* focus = nullptr);
-  // Deep zoom: the frames of `w`, or null when they were dropped for the budget (a render with frames is queued).
+  // Deep zoom: the frames of `w`, or null when they were dropped (a render with frames is queued, unless one of the clip already is).
   // `doc`, `ref`, `c`: the clip as rendered() was asked (what a re-render renders). Without a poster `w` may be replaced.
   const media::SampleWindow* renderedFrames(const doc::Snapshot& doc, doc::ClipRef ref, const doc::AudioClip& c,
                                             const RenderedWave& w);

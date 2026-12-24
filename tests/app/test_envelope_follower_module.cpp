@@ -128,6 +128,26 @@ TEST_CASE("EF.1 attack and release: Env reaches 63 % of a DC step after the atta
   CHECK(hot[0][static_cast<size_t>(2 * kBeat) - 100] == 1.0f);
 }
 
+TEST_CASE("EF.1 Attack and Release at 0 ms: Env is the level itself, frame by frame; interpreter == JIT") {
+  Rig r(0.5, {}, true);
+  r.set("Attack", 0.0);
+  r.set("Release", 0.0);
+  const uint32_t frames = static_cast<uint32_t>(kBeat / 4);
+  const std::vector<float> e = render(r.store.current(), frames)[0], j = render(r.store.current(), frames, true)[0];
+  // |0.5 sin| of a 1 kHz tone: every half wave (24 frames) from its peak to near 0, and the same again.
+  float worst = 0.0f;
+  for (size_t i = frames - 480; i + 24 < frames; i += 24) {
+    const auto [lo, hi] = std::minmax_element(e.begin() + static_cast<std::ptrdiff_t>(i), e.begin() + static_cast<std::ptrdiff_t>(i + 24));
+    CHECK(*hi == doctest::Approx(0.5).epsilon(0.005));
+    CHECK(*lo < 0.04f);
+  }
+  for (size_t i = 0; i < e.size(); ++i) {
+    REQUIRE((e[i] >= 0.0f && e[i] <= 1.0f));
+    worst = std::max(worst, std::fabs(e[i] - j[i]));
+  }
+  CHECK(worst <= 1e-5f);
+}
+
 TEST_CASE("EF.1 detector: Peak reads a sine's peak, RMS its peak / sqrt 2; Scale dB maps -60 … 0 dB to 0 … 1") {
   Rig r(0.5, {}, true);
   r.set("Attack", 0.00001);

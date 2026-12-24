@@ -284,6 +284,9 @@ std::string BugReporter::firstShotContext(const BugWindowInfo& info) {
                     static_cast<unsigned long long>(cs.deadlineMisses), cs.maxIntervalUs / 1000.0,
                     static_cast<unsigned long long>(cs.outputUnderflows), cs.maxLatenessUs / 1000.0, cs.timingReliable ? "" : " (TSC not invariant: times unreliable)");
       s += c;
+      if (cs.numLate != 0)
+        s += "- late audio callbacks (longer than a period, or more than 2.5 periods after the one before; the last " + std::to_string(cs.numLate) +
+             " of " + std::to_string(cs.lateCallbacks) + "; seconds before the first shot):\n" + engine::describeLateCallbacks(cs);
     }
     if (!as.message.empty()) s += "- audio message: " + as.message + "\n";
     if (!audio_->lastError().empty()) s += "- audio last error: " + audio_->lastError() + "\n";
@@ -463,6 +466,7 @@ void BugReporter::addAnother() {
 }
 
 void BugReporter::discard() {
+  submitAfterDictation_ = false;  // (first: the cancel's own status would submit)
   if (dictation_) dictation_->cancel();
   close();
   draft_ = {};

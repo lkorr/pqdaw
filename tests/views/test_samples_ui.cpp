@@ -4,15 +4,18 @@
 #include <doctest/doctest.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
 
+#include "pq/document/commands.h"
 #include "pq/document/edit_clips.h"
 #include "pq/document/edit_tracks.h"
 #include "pq/document/samples.h"
@@ -163,6 +166,110 @@ TEST_CASE("samples ui: Collect All and Save copies on a worker; the UI thread is
   REQUIRE(back.ok());
   CHECK(*back->project == *ctx.doc());
   ctx.setUiPoster(nullptr);
+  std::error_code ec;
+  fs::remove_all(root, ec);
+}
+
+// Audit 12-24 app-2: the end of the copy wrote the project back over the song it had been saved away from, and went on there.
+TEST_CASE("app-2 samples ui: Save As, New or Open while Collect All and Save copies: the first folder's song is not written again") {
+  FakeTransport port;
+  ViewContext ctx(port);
+  const fs::path root = test::tempDir("samples_collect_moved");
+  const std::string a = u8(root / "A"), b = u8(root / "B");
+  const fs::path file = root / "ext" / "hit.wav";
+  writeBytes(file, 5000, 3);
+  REQUIRE(ctx.saveProjectAs(a).ok());
+  const doc::SampleId id = addSample(ctx, file);
+  REQUIRE(ctx.saveProject().ok());
+  const auto text = [](const std::string& dir) {
+    std::ifstream f(fs::path(std::u8string(dir.begin(), dir.end())) / std::string(doc::kProjectFileName), std::ios::binary);
+    return std::string(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
+  };
+  const std::string first = text(a);
+  REQUIRE_FALSE(first.empty());
+  // The copy ends on its worker; what it posts waits here, so the user is always first.
+  std::mutex m;
+  std::vector<std::function<void()>> queue;
+  ctx.setUiPoster([&](std::function<void()> fn) {
+    std::lock_guard lock(m);
+    queue.push_back(std::move(fn));
+  });
+  const auto finish = [&] {
+    for (int k = 0; ctx.collecting() && k < 10000; ++k) {
+      std::vector<std::function<void()>> work;
+      {
+        std::lock_guard lock(m);
+        work.swap(queue);
+      }
+      for (auto& fn : work) fn();
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    REQUIRE_FALSE(ctx.collecting());
+  };
+  REQUIRE(ctx.collectAllAndSave().ok());
+  REQUIRE(ctx.collecting());
+  std::string dir;
+  bool collected = false;
+  SUBCASE("saved as B, and changed") {
+    REQUIRE(ctx.saveProjectAs(b).ok());
+    REQUIRE(ctx.store().dispatch(doc::SetLoop{{0, 6 * kTicksPerWhole, true}}).ok());
+    dir = b;
+  }
+  SUBCASE("saved as B, then as C") {
+    REQUIRE(ctx.saveProjectAs(b).ok());
+    REQUIRE(ctx.saveProjectAs(u8(root / "C")).ok());
+    dir = u8(root / "C");
+  }
+  SUBCASE("a Save As that failed: it is still A's") {
+    writeBytes(root / "B" / std::string(doc::kProjectFileName) / "x", 1, 4);  // a folder where the file goes
+    REQUIRE_FALSE(ctx.saveProjectAs(b).ok());
+    dir = a;
+    collected = true;
+  }
+  SUBCASE("New") { ctx.newProject(); }
+  SUBCASE("A opened again") {
+    REQUIRE(ctx.openProject(a).ok());
+    dir = a;
+  }
+  const doc::Snapshot now = ctx.doc();
+  finish();
+  CHECK(ctx.projectDir() == dir);
+  if (collected) {
+    CHECK(doc::findSample(*ctx.doc(), id)->path == "samples/imported/hit.wav");
+    CHECK(text(a) != first);
+  } else {
+    CHECK(ctx.doc() == now);
+    CHECK(text(a) == first);
+    CHECK(ctx.status().find("Run it again") != std::string::npos);
+    if (!dir.empty()) CHECK(ctx.samplePath(id) == u8(file));
+  }
+  ctx.setUiPoster(nullptr);
+  std::error_code ec;
+  fs::remove_all(root, ec);
+}
+
+// Audit 12-24 app-3: the project's end waited for the whole copy.
+TEST_CASE("app-3 samples ui: a project that closes while Collect All and Save copies stops the copy; nothing half copied is left") {
+  FakeTransport port;
+  auto ctx = std::make_unique<ViewContext>(port);
+  const fs::path root = test::tempDir("samples_collect_closed");
+  const fs::path file = root / "ext" / "big.wav";
+  writeBytes(file, size_t{8} << 20, 5);
+  REQUIRE(ctx->saveProjectAs(u8(root / "Song")).ok());
+  (void)addSample(*ctx, file);
+  REQUIRE(ctx->saveProject().ok());
+  ctx->setUiPoster([](std::function<void()>) {});
+  std::atomic<bool> copying{false};
+  doc::CollectOptions o;
+  o.progress = [&](uint64_t, uint64_t) {  // on the worker: held at its first word, so the project always closes in the middle
+    if (!copying.exchange(true)) std::this_thread::sleep_for(std::chrono::milliseconds(500));
+  };
+  REQUIRE(ctx->collectAllAndSave(o).ok());
+  while (!copying.load()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  ctx.reset();
+  CHECK(fs::is_empty(root / "Song" / "samples" / "imported"));
+  CHECK(fs::file_size(file) == uint64_t{8} << 20);
+  CHECK(doc::loadProject(u8(root / "Song")).ok());
   std::error_code ec;
   fs::remove_all(root, ec);
 }

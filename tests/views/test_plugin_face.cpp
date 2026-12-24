@@ -5,12 +5,16 @@
 // dispatch (TestDriver pointer events into the shell) with a stand-in editor host that never projects an editor.
 #include <doctest/doctest.h>
 
+#include <algorithm>
+#include <cmath>
+#include <memory>
 #include <string>
 #include <utility>
 #include <vector>
 
 #include "lanes_face_fixture.h"
 #include "pq/document/plugin_devices.h"
+#include "pq/ui/theme.h"
 #include "pq/views/browser/demo_index.h"
 #include "pq/views/plugin_editors.h"
 #include "pq/document/edit_devices.h"
@@ -123,6 +127,54 @@ TEST_CASE("PB.4 plugin face: a plugin whose editor is not in its node is its fac
   const Vec2 body = r.u.at(r.echo, {4.0f, m::kEditorTitleH + m::kPluginFaceInfoH + m::kPluginFaceButtonH + 8.0f});
   CHECK(px(b) != px(body));  // the button's plate
   CHECK(px({k.x, k.y - 12.0f}) != px(body));  // the knob's arc
+}
+
+TEST_CASE("plugin face: the name and the vendor line are readable in every theme (at least 4.5 : 1, from the picture)") {
+  Rig r;
+  circuit::CircuitCanvas::View v;
+  v.zoom = 4.0;  // (strokes several px wide: their inside has the ink's own colour)
+  v.x = r.node().x - 10.0;
+  v.y = r.node().y - 40.0;  // (clear of the ruler over the canvas's top)
+  r.u.view().canvas().setView(v);
+  r.u.d.move({2.0f, 2.0f});
+  // WCAG relative luminance of a pixel.
+  auto lum = [](const uint8_t* q) {
+    double l = 0.0;
+    constexpr double kW[3] = {0.2126, 0.7152, 0.0722};
+    for (int c = 0; c < 3; ++c) {
+      const double s = q[c] / 255.0;
+      l += kW[c] * (s <= 0.04045 ? s / 12.92 : std::pow((s + 0.055) / 1.055, 2.4));
+    }
+    return l;
+  };
+  for (const ThemePreset& t : themePresets()) {
+    CAPTURE(t.id);
+    auto th = loadTheme(themePresetPath(t.id));
+    REQUIRE(th.ok());
+    REQUIRE(r.u.d.setTheme(std::make_shared<const Theme>(std::move(*th))).ok());
+    r.u.d.advance(0.5);  // (a zoom settled: the static layers at this scale)
+    auto img = r.u.d.render();
+    REQUIRE(img.ok());
+    // The best contrast in the text's rect (face units) with the ground left of it.
+    auto contrast = [&](float y0, float y1) {
+      const Vec2 a = r.u.at(r.echo, {7.0f, y0}), b = r.u.at(r.echo, {50.0f, y1}), g = r.u.at(r.echo, {3.5f, (y0 + y1) * 0.5f});
+      REQUIRE((a.x >= 0.0f && a.y >= 0.0f && b.x < static_cast<float>(img->width) && b.y < static_cast<float>(img->height)));
+      auto at = [&](float x, float y) { return lum(&img->rgba[(static_cast<size_t>(y) * img->width + static_cast<size_t>(x)) * 4]); };
+      const double ground = at(g.x, g.y);
+      double best = 1.0;
+      for (float y = a.y; y < b.y; y += 1.0f)
+        for (float x = a.x; x < b.x; x += 1.0f) {
+          const double l = at(x, y);
+          best = std::max(best, (std::max(l, ground) + 0.05) / (std::min(l, ground) + 0.05));
+        }
+      return best;
+    };
+    const double title = contrast(5.0f, m::kEditorTitleH - 5.0f);
+    const double vendor = contrast(m::kEditorTitleH + 4.0f, m::kEditorTitleH + m::kPluginFaceInfoH - 1.0f);
+    MESSAGE(t.id << ": name " << title << " : 1, vendor " << vendor << " : 1");
+    CHECK(title >= 4.5);
+    CHECK(vendor >= 4.5);
+  }
 }
 
 TEST_CASE("PB.4 plugin face: Open editor opens the editor (its window when the plugin refuses the node; raised when open); a double-click on the block too") {

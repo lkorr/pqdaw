@@ -662,6 +662,16 @@ TEST_CASE("drum seq panel (DR.6): the whole panel shows at the Device view's def
     }
     CHECK_MESSAGE(found, name);
   }
+  // each control of the top row's left part lies on its plate (Humanise's value stood below the plate's foot, on the frame)
+  for (const doc::PanelElement& e : p.elements) {
+    if (e.kind != "knob" && e.kind != "number" && e.kind != "menu" && e.kind != "toggle") continue;
+    const bool on = std::any_of(p.elements.begin(), p.elements.end(), [&](const doc::PanelElement& s) {
+      return s.kind == "shape" && e.x >= s.x && e.y >= s.y && e.x + e.w <= s.x + s.w && e.y + e.h <= s.y + s.h;
+    });
+    CHECK_MESSAGE(on, (e.binding() != nullptr ? e.binding()->name : e.kind));
+    for (const doc::PanelElement& o : p.elements)  // ... and on no other knob
+      if (o.kind == "knob" && o.id != e.id) CHECK((e.x + e.w <= o.x || o.x + o.w <= e.x || e.y + e.h <= o.y || o.y + o.h <= e.y));
+  }
   for (const doc::PanelElement& e : p.elements)
     if (e.kind == "drumpattern") {
       CHECK(e.y + e.h <= p.height);

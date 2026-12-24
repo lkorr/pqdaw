@@ -178,7 +178,7 @@ private:
   mutable uint64_t inUse_ = 0;                // == the pool's useEpoch_: the playing image reads it (never demoted)
   mutable uint64_t bytes_ = 0;                // what this entry counts toward the budget
   mutable uint32_t pins_ = 0;                 // SM.2: live SamplePins (never demoted while > 0)
-  mutable uint32_t promotedSource_ = 0;       // SM.2: the stream source a pin replaced (kept until the entry goes)
+  mutable uint32_t promotedSource_ = 0;       // SM.2: the stream source a pin or promote() replaced last (kept until the entry goes)
 };
 
 using SampleRef = std::shared_ptr<const PooledSample>;
@@ -232,24 +232,30 @@ public:
     EpochReclaimer::ReaderId id_{};
   };
   // TB.8: its project is parked behind another one: its samples give way first, the image's too. A demoted one streams
-  // when it comes back. Thread-safe.
+  // when it comes back, until promote() has it in memory again. Thread-safe.
   void setBehind(bool behind) noexcept { behind_.store(behind, std::memory_order_relaxed); }
   const PoolBudget& budget() const noexcept { return *budget_; }
   // Builds the decimated copies 1 … levels (clamped to dsp::kMaxMipLevels) of a fully resident sample, if it does not
   // have them yet. Not RT-safe: decimates the whole file (~200 multiply-adds per frame and channel for level 1, half
   // that per further level; tens of ms for a 32 MiB file). Thread-safe; serialised with demotions. False: the sample
   // is streamed, the budget has no room, or more levels were asked of a sample that has some already and the pool has
-  // no reclaimer to retire them (without one, a sample's mips are built once).
-  bool buildMips(const PooledSample& s, uint32_t levels);
+  // no reclaimer to retire them (without one, a sample's mips are built once). `evict` false: only into free room, no
+  // sample of a project behind gives way.
+  bool buildMips(const PooledSample& s, uint32_t levels, bool evict = true);
   // AQ.19: builds the copy of a fully resident sample at `rate` (frames per second), if it does not have it; a copy at
   // another rate is replaced. True at once when `rate` is the sample's own. Not RT-safe (~10 ns per frame of the copy).
   // Thread-safe; serialised with demotions. False as buildMips.
-  bool buildAtRate(const PooledSample& s, uint32_t rate);
+  bool buildAtRate(const PooledSample& s, uint32_t rate, bool evict = true);
   // SM.2: pins `s` fully resident (decoding a streamed one whole) and builds its mips 1 … mipLevels (skipped when the
   // budget has no room: the pin holds anyway). Not RT-safe (may decode the whole file). Thread-safe. Errors: longer
   // than kPinMaxSeconds ("… is longer than 10 minutes: a sampler plays at most 10 minutes"), a decode failure.
   Result<PinRef> pin(const SampleRef& s, uint32_t mipLevels = dsp::kMaxMipLevels);
   uint32_t pins(const PooledSample& s) const;  // tests
+  // A demotion undone: a streamed sample that is no larger than residentLimitBytes is decoded whole again, if it fits in the
+  // budget as it is (nothing gives way for it) and the pool is not behind. Its copies are asked for as after a load. Not
+  // RT-safe (decodes the file). Thread-safe. True: it is fully resident now.
+  bool promote(const PooledSample& s);
+  bool demoted(const PooledSample& s) const noexcept { return s.view().streamed() && s.info().decodedBytes() <= config_.residentLimitBytes; }
 
   StreamPool& streams() noexcept { return streams_; }
 
@@ -302,6 +308,8 @@ private:
   void removeEntry(PooledSample* s) noexcept;  // the last reference went
   void unpin(const PooledSample& s) noexcept;
   Status makeStreamed(PooledSample& s, Decoder* d, const Residency* from);
+  bool roomFor(const PooledSample& s, uint64_t bytes) const noexcept;  // budget_->mutex_ held: resident instead of its head
+  Status makeResident(PooledSample& s, bool always);  // pin (`always`: over the budget too), promote
   bool makeRoom(uint64_t incoming, bool own);  // budget_->mutex_ held
   bool fits(uint64_t incoming) const noexcept { return budget_->used() + incoming <= budget_->limit(); }
   uint64_t nextTick() noexcept { return budget_->tick_.fetch_add(1, std::memory_order_relaxed) + 1; }

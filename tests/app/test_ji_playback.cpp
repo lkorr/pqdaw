@@ -27,6 +27,7 @@
 #include <vector>
 
 #include "../golden/golden_audio.h"
+#include "../support/best_of.h"
 #include "playback_fixture.h"
 #include "pq/app/project_link.h"
 #include "pq/core/automation_curve.h"
@@ -607,19 +608,19 @@ TEST_CASE("ji playback: lowering 100 groups x 8 notes x 32 warps (CPU)") {
   const Status st = r.store.dispatch(all);
   REQUIRE_MESSAGE(st.ok(), (st.ok() ? std::string() : st.error().message));
   REQUIRE(jiGroupsOf(r.clip()).size() == 100);
-  double best = 1e9;
   size_t points = 0;
-  for (int round = 0; round < 5; ++round) {
+  const double best = test_support::bestOf(25.0, 10, [&] {  // (5 were too few on a busy machine: 25.5 and 27.7 ms, alone 14 to 19)
     auto link = makeLink(r.store.current());
-    best = std::min(best, link->stats().lowerMs);
+    const double ms = link->stats().lowerMs;
     (void)render(*link, 0.01);
     const engine::SequenceImage* img = link->engine().timeline().sequence();
     REQUIRE(img->notes().size() == 800);
     points = img->curves().size();
-  }
-  MESSAGE("lowering 100 groups x 8 notes x 32 warps: " << best << " ms (best of 5), " << points << " curve points");
+    return ms;
+  });
+  MESSAGE("lowering 100 groups x 8 notes x 32 warps: " << best << " ms, " << points << " curve points");
 #if PQ_OPTIMIZED
-  CHECK(best < 25.0);  // the bound survives a loaded machine
+  CHECK(best < 25.0);
 #endif
 }
 

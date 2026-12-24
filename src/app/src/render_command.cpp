@@ -1,6 +1,7 @@
 // --render (T3.17): `pqdaw --project <dir> --render out.wav [--seconds N]`, the project rendered offline through
 // exactly the playback path (ProjectLink → Engine → ProjectProgram + Timeline), deterministic. EX.1: on the export
 // core's private link (pq/app/export_render.h makeOfflineLink, settleOffline), so it equals a master export.
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
@@ -20,15 +21,26 @@ namespace pq::app {
 
 namespace {
 
-class WavSink final : public engine::AudioSink {
+class WavSink final : public engine::AudioSink {  // without the stream's first `skip` frames: the output's latency
 public:
-  explicit WavSink(std::filesystem::path path) : path_(std::move(path)) {}
-  Status begin(uint32_t ch, uint32_t sr, uint64_t) override { return w_.open(path_, ch, sr); }
-  Status write(const float* const* ch, uint32_t frames) override { return w_.write(ch, frames); }
+  WavSink(std::filesystem::path path, uint64_t skip) : path_(std::move(path)), skip_(skip) {}
+  Status begin(uint32_t ch, uint32_t sr, uint64_t) override {
+    at_.resize(ch);
+    return w_.open(path_, ch, sr);
+  }
+  Status write(const float* const* ch, uint32_t frames) override {
+    const auto n = static_cast<uint32_t>(std::min<uint64_t>(skip_, frames));
+    skip_ -= n;
+    if (n == frames) return Ok{};
+    for (size_t c = 0; c < at_.size(); ++c) at_[c] = ch[c] + n;
+    return w_.write(at_.data(), frames - n);
+  }
   Status end() override { return w_.close(); }
 
 private:
   std::filesystem::path path_;
+  uint64_t skip_;
+  std::vector<const float*> at_;
   engine::WavWriter w_;
 };
 
@@ -75,15 +87,16 @@ int runRender(const CliOptions& o) {
     return 1;
   }
   const auto frames = static_cast<uint64_t>(std::llround(seconds * cfg.sampleRate));
-  WavSink sink{pathFromUtf8(o.outPath)};
-  auto st = (*link)->renderOffline(0, frames, sink);
+  const uint64_t latency = (*link)->outputLatency();
+  WavSink sink{pathFromUtf8(o.outPath), latency};
+  auto st = (*link)->renderOffline(0, latency + frames, sink);
   if (!st) {
     std::fprintf(stderr, "pqdaw: %s\n", st.error().message.c_str());
     return 1;
   }
   const LinkStats& ls = (*link)->stats();
   std::printf("rendered: %s, %.3f s (%llu frames, %u ch, %.0f Hz) in %.3f s (%.1fx realtime); %llu units compiled\n",
-              o.outPath.c_str(), seconds, static_cast<unsigned long long>(st->frames), st->numChannels, cfg.sampleRate,
+              o.outPath.c_str(), seconds, static_cast<unsigned long long>(frames), st->numChannels, cfg.sampleRate,
               st->wallSeconds, st->realtimeFactor, static_cast<unsigned long long>(ls.unitCompiles));
   return 0;
 }

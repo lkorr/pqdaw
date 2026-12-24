@@ -12,6 +12,8 @@
 
 #include "doc_fixture.h"
 #include "edit_helpers.h"
+#include "pq/document/automation_curve.h"
+#include "pq/document/carry.h"
 #include "pq/document/edit_notes.h"
 #include "pq/document/edit_tracks.h"
 #include "pq/document/region_groove.h"
@@ -436,4 +438,203 @@ TEST_CASE("GU2.1 setGrooveAutomation: draws over one range only; the groove's ot
   // No points: the range plays its own value again and the lane goes.
   must(f.store, ops::setGrooveAutomation(f.doc(), f.store.ids(), self, ParamKind::GrooveSwing, GrooveLayer::Beat, {0, 4 * P}, {}));
   CHECK(grooveLanes(f.doc(), a).empty());
+}
+
+TEST_CASE("a copy of a groove has its over-time curves, as its own") {
+  Fixture f;
+  const GrooveId a = added(f);
+  must(f.store, ops::assignGroove(f.doc(), std::vector<TrackId>{f.lead}, GrooveAssignment::mainGroove(a)));
+  GrooveSection s;
+  s.range = {0, 8 * P};
+  s.groove = beatOf(swing8());
+  must(f.store, ops::addGrooveSection(f.doc(), a, s));
+  const std::vector<GrooveId> self{a};
+  must(f.store, ops::setGrooveAutomation(f.doc(), f.store.ids(), self, ParamKind::GrooveSwing, GrooveLayer::Beat, {0, 8 * P},
+                                         std::vector<Breakpoint>{{0, 0.0f, 0.5f, {}}, {7 * P, 0.3f, 0.0f, {}}}));
+  const std::vector<LanePtr> was = curvesOf(f.doc(), a);
+  REQUIRE(was.size() == 1);
+  const size_t h = f.store.history().cursor();
+  auto e = ops::newGroove(f.doc(), f.store.ids(), findGroove(f.doc(), a), std::vector<TrackId>{f.bass}, "Duplicate Groove");
+  must(f.store, e);
+  CHECK(f.store.history().cursor() == h + 1);
+  const GrooveId c = e->grooves.at(0);
+  CHECK(equalCurves(curvesOf(f.doc(), c), was));
+  // Independent: the copy's curve goes, the first one stays.
+  const std::vector<GrooveId> copy{c};
+  must(f.store, ops::setGrooveAutomation(f.doc(), f.store.ids(), copy, ParamKind::GrooveSwing, GrooveLayer::Beat, {0, 8 * P}, {}));
+  CHECK(curvesOf(f.doc(), c).empty());
+  CHECK(equalCurves(curvesOf(f.doc(), a), was));
+}
+
+TEST_CASE("grooveCurve: a range inside a bent ramp gives that part of the ramp; drawn elsewhere it plays the same") {
+  Fixture f;
+  const GrooveId a = added(f);
+  must(f.store, ops::assignGroove(f.doc(), std::vector<TrackId>{f.lead}, GrooveAssignment::mainGroove(a)));
+  GrooveSection s;
+  s.range = {0, 16 * P};
+  s.groove = beatOf(grooveSwing(grooveDivide(P, 2), 0.2));
+  must(f.store, ops::addGrooveSection(f.doc(), a, s));
+  s.range = {32 * P, 36 * P};
+  must(f.store, ops::addGrooveSection(f.doc(), a, s));
+  const std::vector<GrooveId> self{a};
+  must(f.store, ops::setGrooveAutomation(f.doc(), f.store.ids(), self, ParamKind::GrooveSwing, GrooveLayer::Beat, {0, 16 * P},
+                                         std::vector<Breakpoint>{{0, 0.0f, 0.5f, {}}, {15 * P, 0.6f, 0.0f, {}}}));
+  auto at = [&](Ticks t) { return automationValueAt(curvesOf(f.doc(), a).at(0)->points, t); };
+  const GrooveSection first = findGroove(f.doc(), a)->sections.at(0), last = findGroove(f.doc(), a)->sections.at(1);
+  std::vector<double> was;
+  for (Ticks t = 4 * P; t < 8 * P; t += P / 2) was.push_back(at(t));
+  REQUIRE(was.back() > was.front() + 0.01);
+  std::vector<Breakpoint> part = ops::grooveCurve(f.doc(), a, ParamKind::GrooveSwing, GrooveLayer::Beat, first, {4 * P, 8 * P});
+  REQUIRE(part.size() == 2);  // (no point of the lane lies in there)
+  CHECK(part[0].curve != 0.0f);
+  // Where the lane says what the section says, or there is none: nothing to take along.
+  CHECK(ops::grooveCurve(f.doc(), a, ParamKind::GrooveSwing, GrooveLayer::Beat, last, last.range).empty());
+  CHECK(ops::grooveCurve(f.doc(), a, ParamKind::GrooveHardness, GrooveLayer::Beat, first, {4 * P, 8 * P}).empty());
+  for (Breakpoint& b : part) b.tick += 28 * P;
+  must(f.store, ops::setGrooveAutomation(f.doc(), f.store.ids(), self, ParamKind::GrooveSwing, GrooveLayer::Beat, last.range, part));
+  for (size_t i = 0; i < was.size(); ++i) CHECK(at(32 * P + static_cast<Ticks>(i) * P / 2) == doctest::Approx(was[i]).epsilon(1e-4));
+}
+
+TEST_CASE("setGrooveAutomation: what a section plays beside the drawn range stays, also in the middle of a segment") {
+  Fixture f;
+  const GrooveId a = added(f);
+  must(f.store, ops::assignGroove(f.doc(), std::vector<TrackId>{f.lead}, GrooveAssignment::mainGroove(a)));
+  GrooveSection s;
+  s.range = {0, 16 * P};
+  s.groove = beatOf(grooveSwing(grooveDivide(P, 2), 0.2));
+  must(f.store, ops::addGrooveSection(f.doc(), a, s));
+  const std::vector<GrooveId> self{a};
+  must(f.store, ops::setGrooveAutomation(f.doc(), f.store.ids(), self, ParamKind::GrooveSwing, GrooveLayer::Beat, {0, 16 * P},
+                                         std::vector<Breakpoint>{{0, 0.0f, 0.5f, {}}, {15 * P, 0.6f, 0.0f, {}}}));
+  auto at = [&](Ticks t) { return automationValueAt(curvesOf(f.doc(), a).at(0)->points, t); };
+  std::vector<double> was;
+  for (Ticks t = 0; t < 16 * P; t += P / 2) was.push_back(at(t));
+  must(f.store, ops::setGrooveAutomation(f.doc(), f.store.ids(), self, ParamKind::GrooveSwing, GrooveLayer::Beat, {4 * P, 8 * P},
+                                         std::vector<Breakpoint>{{4 * P, 0.55f, 0.0f, {}}, {8 * P - 1, 0.05f, 0.0f, {}}}));
+  CHECK(at(4 * P) == doctest::Approx(0.55));
+  for (size_t i = 0; i < was.size(); ++i) {
+    const Ticks t = static_cast<Ticks>(i) * P / 2;
+    CAPTURE(i);
+    if (t < 4 * P || t >= 8 * P) CHECK(at(t) == doctest::Approx(was[i]).epsilon(1e-4));
+  }
+}
+
+TEST_CASE("setGrooveAutomation: emptying a range deletes nothing drawn elsewhere: a ramp to a point outside its section, points where no section is") {
+  Fixture f;
+  const GrooveId a = added(f);
+  must(f.store, ops::assignGroove(f.doc(), std::vector<TrackId>{f.lead}, GrooveAssignment::mainGroove(a)));
+  GrooveSection s;
+  s.range = {0, 8 * P};
+  s.groove = beatOf(grooveSwing(grooveDivide(P, 2), 0.2));
+  must(f.store, ops::addGrooveSection(f.doc(), a, s));
+  const std::vector<GrooveId> self{a};
+  const Snapshot start = f.store.current();
+  const auto draw = [&](std::vector<Breakpoint> pts) {
+    f.store.reset(start);
+    auto l = std::make_shared<AutomationLane>();
+    l->id = f.store.ids().lane();
+    l->param = ParamRef::groove(ParamKind::GrooveSwing, a, GrooveLayer::Beat);
+    for (Breakpoint& b : pts) b.id = f.store.ids().breakpoint();
+    l->points = std::move(pts);
+    REQUIRE(f.store.dispatch(AddAutomationLane{f.lead, l}).ok());
+  };
+  const auto clear = [&](TickRange r) {
+    auto e = ops::setGrooveAutomation(f.doc(), f.store.ids(), self, ParamKind::GrooveSwing, GrooveLayer::Beat, r, {});
+    REQUIRE(e.ok());
+    if (!e->empty()) REQUIRE(f.store.dispatch(e->command).ok());
+  };
+  const auto at = [&](Ticks t) { return automationValueAt(curvesOf(f.doc(), a).at(0)->points, t); };
+  // The ramp's last point is on the section's end, so outside it. Nothing in the range; then a point of the lane in it.
+  draw({{0, 0.2f, 0.0f, {}}, {8 * P, 0.5f, 0.0f, {}}});
+  clear({12 * P, 13 * P});
+  REQUIRE(curvesOf(f.doc(), a).size() == 1);
+  CHECK(at(4 * P) == doctest::Approx(0.35));
+  draw({{0, 0.2f, 0.0f, {}}, {8 * P, 0.5f, 0.0f, {}}, {12 * P, 0.1f, 0.0f, {}}});
+  clear({12 * P, 13 * P});
+  REQUIRE(curvesOf(f.doc(), a).size() == 1);
+  CHECK(at(4 * P) == doctest::Approx(0.35));
+  // The section's own curve goes; what was drawn after it, where no section is yet, stays.
+  draw({{0, 0.2f, 0.0f, {}}, {4 * P, 0.6f, 0.0f, {}}, {20 * P, 0.1f, 0.0f, {}}, {22 * P, 0.4f, 0.0f, {}}});
+  clear({0, 8 * P});
+  REQUIRE(curvesOf(f.doc(), a).size() == 1);
+  CHECK(at(4 * P) == doctest::Approx(0.2));
+  CHECK(at(21 * P) == doctest::Approx(0.25));
+  // Nothing but the section's own value: gone.
+  draw({{0, 0.2f, 0.0f, {}}, {4 * P, 0.6f, 0.0f, {}}});
+  clear({0, 8 * P});
+  CHECK(curvesOf(f.doc(), a).empty());
+}
+
+TEST_CASE("setGrooveLayerHeard: a curve that passes through the section moves along there; its neighbours, the other parameters and a layer switched off keep theirs") {
+  Fixture f;
+  const GrooveId a = added(f);
+  must(f.store, ops::assignGroove(f.doc(), std::vector<TrackId>{f.lead}, GrooveAssignment::mainGroove(a)));
+  GrooveSection s;
+  s.groove = beatOf(grooveSwing(grooveDivide(P, 2), 0.2));
+  for (const Ticks t : {Ticks{0}, 4 * P, 8 * P}) {
+    s.range = {t, t + 4 * P};
+    must(f.store, ops::addGrooveSection(f.doc(), a, s));
+  }
+  const auto draw = [&](ParamKind k, std::vector<Breakpoint> pts) {
+    auto l = std::make_shared<AutomationLane>();
+    l->id = f.store.ids().lane();
+    l->param = ParamRef::groove(k, a, GrooveLayer::Beat);
+    for (Breakpoint& b : pts) b.id = f.store.ids().breakpoint();
+    l->points = std::move(pts);
+    REQUIRE(f.store.dispatch(AddAutomationLane{f.lead, l}).ok());
+  };
+  // No point of either lies in a section but the first.
+  draw(ParamKind::GrooveSwing, {{0, 0.0f, 0.5f, {}}, {20 * P, 0.8f, 0.0f, {}}});
+  draw(ParamKind::GrooveHardness, {{0, 0.0f, 0.0f, {}}, {20 * P, 1.0f, 0.0f, {}}});
+  const auto points = [&](ParamKind k) {
+    for (const AutomationLane* l : grooveLanes(f.doc(), a))
+      if (l->param.kind == k) return l->points;
+    return std::vector<Breakpoint>{};
+  };
+  const auto swingAt = [&](Ticks t) { return automationValueAt(points(ParamKind::GrooveSwing), t); };
+  const std::vector<Breakpoint> hardness = points(ParamKind::GrooveHardness);
+  std::vector<double> was;
+  for (Ticks t = 0; t < 12 * P; t += P / 2) was.push_back(swingAt(t));
+  const std::vector<GrooveId> self{a};
+  const auto middle = [&](const Groove& g) {
+    must(f.store, ops::setGrooveLayerHeard(f.doc(), f.store.ids(), self, findGroove(f.doc(), a)->sections.at(1), GrooveLayer::Beat, g, "Swing"));
+  };
+  middle(grooveSwing(grooveDivide(P, 2), 0.3));
+  for (size_t i = 0; i < was.size(); ++i) {
+    const Ticks t = static_cast<Ticks>(i) * P / 2;
+    CAPTURE(i);
+    CHECK(swingAt(t) == doctest::Approx(was[i] + (t >= 4 * P && t < 8 * P ? 0.1 : 0.0)).epsilon(1e-3));
+  }
+  CHECK(points(ParamKind::GrooveHardness) == hardness);
+  // Again: no more points than before.
+  const size_t n = points(ParamKind::GrooveSwing).size();
+  middle(grooveSwing(grooveDivide(P, 2), 0.35));
+  CHECK(points(ParamKind::GrooveSwing).size() == n);
+  // The layer off (here the section goes with it): the curves stay for when it comes back.
+  const std::vector<Breakpoint> swing = points(ParamKind::GrooveSwing);
+  middle(Groove{});
+  CHECK(findGroove(f.doc(), a)->sections.size() == 2);
+  CHECK(points(ParamKind::GrooveSwing) == swing);
+  CHECK(points(ParamKind::GrooveHardness) == hardness);
+}
+
+TEST_CASE("setGrooveLayerHeard: a section that a new layer makes longer is heard as set to its end") {
+  Fixture f;
+  const GrooveId a = added(f);
+  must(f.store, ops::assignGroove(f.doc(), std::vector<TrackId>{f.lead}, GrooveAssignment::mainGroove(a)));
+  GrooveSection s;
+  s.range = {0, 3 * P};
+  s.groove = beatOf(swing8());
+  must(f.store, ops::addGrooveSection(f.doc(), a, s));
+  auto l = std::make_shared<AutomationLane>();
+  l->id = f.store.ids().lane();
+  l->param = ParamRef::groove(ParamKind::GrooveSwing, a, GrooveLayer::Bar);
+  l->points = {{40 * P, 0.5f, 0.0f, f.store.ids().breakpoint()}};
+  REQUIRE(f.store.dispatch(AddAutomationLane{f.lead, l}).ok());
+  const std::vector<GrooveId> self{a};
+  must(f.store, ops::setGrooveLayerHeard(f.doc(), f.store.ids(), self, s, GrooveLayer::Bar, grooveSwing(grooveDivide(4 * P, 4), 0.1), "Swing"));
+  const GrooveSection now = findGroove(f.doc(), a)->sections.at(0);
+  REQUIRE(now.range == TickRange{0, 4 * P});
+  for (Ticks t = 0; t < 4 * P; t += P / 2)
+    CHECK(static_cast<double>(grooveLayersAt(now.groove, grooveLanes(f.doc(), a), t).bar.swing) == doctest::Approx(0.1).epsilon(1e-4));
 }

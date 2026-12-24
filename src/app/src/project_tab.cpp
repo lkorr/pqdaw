@@ -68,6 +68,7 @@ Result<std::unique_ptr<ProjectTab>> ProjectTab::create(const AppServices& app, u
     lc.freeze = true;  // FZ.2: frozen tracks play their renders
     lc.sleepDir = flattenedDir();  // AF.3
     lc.sleepUsers = app.sleepUsers;
+    lc.recycle = app.recycle;
     lc.pool.budget = app.sampleMemory;
     // BR.S / PB.8: an added plugin's block is painted ("Loading …") before the plugin loads; a project's plugins load
     // after it opened, one per frame.
@@ -166,6 +167,7 @@ void ProjectTab::attachLink(bool projectLoaded, bool firstTab, double startMs) {
   }, this);
   // VP.9: the document follows a controller's last move after the engine applied it (a short one-shot timer).
   lk->setControlPollTimer([type = app_.userEvent, id = id_](double seconds) { startTimer(type, kMidiNotes, seconds, id); });
+  lk->setSleepPollTimer([type = app_.userEvent, id = id_](double seconds) { startTimer(type, kSleepPoll, seconds, id); });  // AF.5
   lk->setMidiNoteNotify([](void* self) {
     auto* t = static_cast<ProjectTab*>(self);
     pushUser(t->app_.userEvent, kMidiNotes, nullptr, tabTag(t->id_));
@@ -335,12 +337,18 @@ void ProjectTab::indexChanged() {
   else ctx_->library().indexChanged();
 }
 
-bool ProjectTab::working() const {
-  if (renderEdits_ && renderEdits_->busy()) return true;
-  return export_ && export_->status().state == views::ExportStatus::State::Running;
+const char* ProjectTab::working() const {
+  if ((renderEdits_ && renderEdits_->busy()) || (export_ && export_->status().state == views::ExportStatus::State::Running)) return "rendering audio";
+  return ctx_ && ctx_->collecting() ? "collecting its samples" : nullptr;
 }
 
 void ProjectTab::closeAutosave(bool clean) {
+  if (autosave_ && ctx_ && link_ && clean && ctx_->projectDir().empty()) {
+    (void)autosave_->saveNow(*ctx_);
+    autosave_.reset();
+    link_->recycleAutosave();
+    return;
+  }
   if (autosave_ && ctx_ && (clean || (ctx_->doc() == ctx_->savedSnapshot() && !ctx_->pluginStateDirty()))) autosave_->close();
   autosave_.reset();
 }
@@ -403,6 +411,9 @@ void ProjectTab::onEvent(int32_t code) {
       pumpPlugins();
       pluginPollArmed_ = true;
       startTimer(app_.userEvent, kPluginPoll, link_->pluginPollSeconds(), id_);
+      break;
+    case kSleepPoll:  // AF.5
+      if (link_) link_->pollSleep();
       break;
     case kAutosave:
       autosaveTimer_ = false;

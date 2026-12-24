@@ -17,6 +17,7 @@
 // Not RT code. Windows only.
 
 #include <cstdint>
+#include <filesystem>
 #include <functional>
 #include <memory>
 #include <string>
@@ -61,10 +62,13 @@ private:
   void* hwnd_ = nullptr;
 };
 
-// T5.10 (the browser's context menu): opens Explorer at the file's folder with the file selected; moves a file to the
-// Recycle Bin (undoable there; false when it failed).
+// T5.10 (the browser's context menu): opens Explorer at the file's folder with the file selected.
 void showInExplorer(const std::string& pathUtf8);
-bool moveToRecycleBin(const std::string& pathUtf8);
+
+// app-8: all of them into the Recycle Bin, or an error (off, too small for them, a drive without one). Never a delete in its
+// place, as SHFileOperation does. No UI. Within a drive it is a rename: the size does not matter. It
+// runs on a thread of its own; one that has not answered after 10 s is left alone and is an error.
+Status recycleFiles(const std::vector<std::filesystem::path>& items);
 
 // The files of an OLE data object (CF_HDROP), as absolute UTF-8 paths. `dataObject` is an IDataObject*. Empty when it
 // carries no files.

@@ -694,6 +694,56 @@ TEST_CASE("spread inverts (SL.4): a drag back through zero width and past it rev
   settle(u);
 }
 
+TEST_CASE("spread column (audit ux-5): Shift pressed or let go during a range drag moves no end; Ctrl on a range of no width keeps the end it chose — real dispatch") {
+  Rig r;
+  Ui& u = r.u;
+  r.zoom(1.0);
+  REQUIRE(u.ctx.store().dispatch(doc::ops::setDeviceParam(*u.ctx.doc(), r.value, std::string(doc::kValueParam), 0.5)->command).ok());
+  settle(u);
+  u.d.click(cellAt(u, r.vca, SB::Tool));
+  settle(u);
+  REQUIRE(toolOn(u, r.vca));
+  const size_t h0 = u.history();
+  u.d.move(r.knob());
+  SUBCASE("both ends") {
+    u.d.down(r.knob());
+    u.d.move(r.knobBy(-20.0f));
+    const doc::LaneSpread a = spreadOf(u, r.value);
+    REQUIRE(a.hi > 0.02);
+    u.d.move(r.knobBy(-20.0f), mod::kShift);  // the pointer rests
+    CHECK(spreadOf(u, r.value).hi == doctest::Approx(a.hi).epsilon(1e-6));  // it went back by nine tenths
+    CHECK(spreadOf(u, r.value).lo == doctest::Approx(a.lo).epsilon(1e-6));
+    u.d.move(r.knobBy(-40.0f), mod::kShift);  // as far again: a tenth
+    const doc::LaneSpread b = spreadOf(u, r.value);
+    CHECK(b.hi == doctest::Approx(1.1 * a.hi).epsilon(1e-3));
+    CHECK(b.lo == doctest::Approx(1.1 * a.lo).epsilon(1e-3));
+    u.d.move(r.knobBy(-40.0f));
+    CHECK(spreadOf(u, r.value).hi == doctest::Approx(b.hi).epsilon(1e-6));
+    CHECK(spreadOf(u, r.value).lo == doctest::Approx(b.lo).epsilon(1e-6));
+    u.d.up(r.knobBy(-40.0f));
+    settle(u);
+    CHECK(u.history() == h0 + 1);
+  }
+  SUBCASE("Ctrl, from no width") {
+    REQUIRE_FALSE(spreadOf(u, r.value).on);
+    u.d.down(r.knob(), PointerButton::Left, mod::kCtrl);
+    u.d.move(r.knobBy(-20.0f), mod::kCtrl);  // up: the high end
+    const double hi = spreadOf(u, r.value).hi;
+    REQUIRE(hi > 0.02);
+    CHECK(spreadOf(u, r.value).lo == 0.0);
+    u.d.move(r.knobBy(-20.0f), mod::kCtrl | mod::kShift);
+    CHECK(spreadOf(u, r.value).hi == doctest::Approx(hi).epsilon(1e-6));
+    u.d.move(r.knobBy(0.0f), mod::kCtrl | mod::kShift);  // back down: still the high end
+    CHECK(spreadOf(u, r.value).hi == doctest::Approx(0.9 * hi).epsilon(1e-3));
+    CHECK(spreadOf(u, r.value).lo == 0.0);
+    u.d.up(r.knobBy(0.0f), PointerButton::Left, mod::kCtrl | mod::kShift);
+    settle(u);
+    CHECK(u.history() == h0 + 1);
+  }
+  u.ctx.setLaneSpreadTool(std::nullopt);
+  settle(u);
+}
+
 TEST_CASE("spread knob: on a lane page the band is faint and that lane's tick is the shown one; an off lane is a hollow tick; a page edit is the lane's offset on top of the spread") {
   Rig r;
   Ui& u = r.u;

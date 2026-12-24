@@ -52,7 +52,11 @@ struct ProjectLink::AutoState {
 void ProjectLink::AutoStateDeleter::operator()(AutoState* s) const noexcept { delete s; }
 ProjectLink::AutoState* ProjectLink::newAutoState() { return new AutoState; }
 
-void ProjectLink::forgetAutoSleep() { *auto_ = AutoState{}; }
+void ProjectLink::forgetAutoSleep() {
+  *auto_ = AutoState{};
+  sleepDue_.clear();
+  sleepNever_.clear();
+}
 
 void ProjectLink::setAutoSleep(const AutoSleep& a) {
   if (freeze_ != nullptr && a.diskBytes != autoSleep_.diskBytes) {
@@ -67,6 +71,8 @@ void ProjectLink::setAutoSleep(const AutoSleep& a) {
     if (w.asked) asked.push_back(doc::TrackId{id});
   forgetAutoSleep();
   for (const doc::TrackId t : asked) requestWake(t, false);
+  forgetFailure(0);  // AF.5: off, no track says why it could not
+  tellRenders();
 }
 
 void ProjectLink::holdBackgroundRenders(bool on) {
@@ -121,6 +127,7 @@ void ProjectLink::pumpAutoSleep() {
 
   // ---- each track: how its request ended, what it costs, whether it was touched -----------------------------------------
   std::vector<SleepPolicy::Track> tracks;
+  sleepNever_.clear();
   std::vector<uint32_t> asleep;
   std::map<uint32_t, float> now_;  // what each costs at this moment
   bool rendering = false, waking = false;
@@ -157,7 +164,10 @@ void ProjectLink::pumpAutoSleep() {
         FreezeSource source;
         source.from = current_;
         std::optional<doc::Project> d = freezeDocument(*current_, a.track, *ix, &source);
-        if (w.sourced && !(d && w.document && sameRenderDocument(*w.document, *d))) st.policy.touch(a.track.value, now, true);
+        if (w.sourced && !(d && w.document && sameRenderDocument(*w.document, *d))) {
+          st.policy.touch(a.track.value, now, true);
+          forgetFailure(a.track.value);  // AF.5
+        }
         w.source = std::move(source);
         w.document = std::move(d);
         w.sourced = true;
@@ -170,6 +180,10 @@ void ProjectLink::pumpAutoSleep() {
                       .unheard = unheard,
                       .muted = unheard && t->mixer.mute,
                       .asked = w.asked});
+    // Dear enough by itself to go (as SleepPolicy), if it could.
+    const uint32_t never = (unheard ? a.why & kNeverReasons : a.why) & kLastingReasons;
+    if (never != 0 && !t->frozen && tracks.back().cost >= (unheard ? SleepPolicy::kMutedShare : 1.0f) * autoSleep_.trackPercent)
+      sleepNever_.emplace_back(a.track.value, never);
   }
   std::erase_if(st.tracks, [&](const auto& e) { return std::none_of(tracks.begin(), tracks.end(), [&](const auto& t) { return t.id == e.first; }); });
   st.seen = current_;
@@ -194,12 +208,18 @@ void ProjectLink::pumpAutoSleep() {
     t.saves = st.ratio * std::max(0.0f, sleeps ? t.cost - now_[t.id] : t.cost);
   }
   const std::optional<uint32_t> next = st.policy.next(now, st.load, tracks);
+  sleepDue_ = st.policy.due();  // AF.5
   if (!next || rendering || waking || backgroundHold_ || sleepClearing_ || recordingActive()) return;
   st.tracks[*next].asked = true;
-  if (!requestSleep(doc::TrackId{*next})) {
+  const bool asked = requestSleep(doc::TrackId{*next});
+  if (!asked) {
     st.tracks[*next].asked = false;
     st.policy.ended(*next, now, trackSleep(doc::TrackId{*next}).end);
   }
+  for (SleepPolicy::Track& t : tracks)
+    if (t.id == *next) t.asked = asked;
+  (void)st.policy.next(now, st.load, tracks);  // AF.5: whose turn comes after it
+  sleepDue_ = st.policy.due();
 }
 
 }  // namespace pq::app

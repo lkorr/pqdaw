@@ -39,6 +39,7 @@
 #include "option_sheet.h"
 #include "scope_mirror.h"
 #include "pq/dsp/scope.h"
+#include "pq/ui/fine_drag.h"
 #include "pq/ui/lines.h"
 #include "pq/views/devices/analysis.h"
 #include "pq/views/meta/paint_probe.h"
@@ -430,9 +431,7 @@ public:
         }
         if (drag_ == Drag::Row) {
           const Opt& op = kOpts[dragOpt_];
-          const double k = (shift ? 0.1 : 1.0) / 160.0;
-          const double t = std::clamp(pressTravel_ + (pressY_ - e.device.y) * k, 0.0, 1.0);
-          setOption(dragOpt_, sheet::fromTravel(op, t));
+          setOption(dragOpt_, sheet::fromTravel(op, travel_.move(e.device, e.mods, 0.0, -1.0 / 160.0, 0.0, 1.0)));
           return true;
         }
         const float x = inside(kPlot, e.local) && !coversPlot() && (e.mods & ui::mod::kCtrl) ? e.local.x : -1.0f;
@@ -649,8 +648,7 @@ private:
     }
     drag_ = Drag::Row;
     dragOpt_ = o;
-    pressY_ = e.device.y;
-    pressTravel_ = sheet::toTravel(op, opts_[o]);
+    travel_.press(e.device, sheet::toTravel(op, opts_[o]));
     if (hasTarget() && target().editable()) {
       target().begin(op.label);
       editing_ = true;
@@ -1340,8 +1338,8 @@ private:
   Drag drag_ = Drag::None;
   uint32_t dragOpt_ = 0;
   bool editing_ = false;
-  float pressX_ = 0.0f, pressY_ = 0.0f, pxPerUnit_ = 1.0f, hoverX_ = -1.0f;
-  double pressTravel_ = 0.0;
+  float pressX_ = 0.0f, pxPerUnit_ = 1.0f, hoverX_ = -1.0f;
+  ui::FineValue travel_;
 
   // Paint scratch.
   std::vector<Vec2> pts_, smooth_, kept_, up_, dn_;

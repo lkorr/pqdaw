@@ -10,6 +10,7 @@
 #include "edit_common.h"
 #include "pq/document/commands.h"
 #include "pq/document/edit_notes.h"
+#include "pq/document/pitch_resolve.h"
 #include "pq/meta/registry.h"
 #include "pq/meta/type.h"
 
@@ -41,6 +42,17 @@ std::string freeName(const std::string& name, const Taken& taken) {
   std::string n = name;
   for (int k = 2; taken(n); ++k) n = name + " (" + std::to_string(k) + ")";
   return n;
+}
+
+template <class Mine>
+std::vector<LanePtr> lanesWhere(const Project& p, const Mine& mine) {
+  std::vector<LanePtr> out;
+  forEachTrack(p, [&](const Track& t, const Track*) {
+    for (const LanePtr& l : t.lanes)
+      if (mine(l->param) && !l->points.empty()) out.push_back(l);
+  });
+  std::sort(out.begin(), out.end(), [](const LanePtr& a, const LanePtr& b) { return a->param < b->param; });
+  return out;
 }
 
 }  // namespace
@@ -145,10 +157,46 @@ BlockSet rehomeBlocks(const BlockSet& set, const SampleMap& samples, uint32_t* u
   return out;
 }
 
-AdoptedTuning adoptTuning(const Project& target, IdSource& ids, const TuningSlot& t) {
+std::vector<LanePtr> curvesOf(const Project& p, GrooveId g) {
+  return lanesWhere(p, [&](const ParamRef& r) { return isGrooveParamKind(r.kind) && r.owner == g.value; });
+}
+
+std::vector<LanePtr> curvesOf(const Project& p, TuningId t) {
+  const TuningSlot* s = findTuning(p, t);
+  if (s == nullptr || !hasTuningSignal(s->def)) return {};  // (AddAutomationLane refuses them too)
+  return lanesWhere(p, [&](const ParamRef& r) { return isTuningParamKind(r.kind) && r.owner == t.value; });
+}
+
+bool equalCurves(std::span<const LanePtr> a, std::span<const LanePtr> b) noexcept {
+  return std::equal(a.begin(), a.end(), b.begin(), b.end(), [](const LanePtr& x, const LanePtr& y) {
+    return x->param.kind == y->param.kind && x->param.target == y->param.target &&
+           std::equal(x->points.begin(), x->points.end(), y->points.begin(), y->points.end(), [](const Breakpoint& p, const Breakpoint& q) {
+             return p.tick == q.tick && p.value == q.value && p.curve == q.curve;
+           });
+  });
+}
+
+std::vector<Command> curvesAgain(IdSource& ids, std::span<const LanePtr> curves, uint32_t owner, TrackId on) {
+  std::vector<Command> out;
+  for (const LanePtr& l : curves) {
+    auto lane = std::make_shared<AutomationLane>(*l);
+    lane->id = ids.lane();
+    lane->param.owner = owner;
+    for (Breakpoint& b : lane->points) b.id = ids.breakpoint();  // (rising: points on one tick keep their order)
+    out.push_back(AddAutomationLane{on, std::move(lane)});
+  }
+  return out;
+}
+
+bool playsAs(const Project& p, TuningId id, const TuningSlot& t, std::span<const LanePtr> curves) {
+  const TuningSlot* s = findTuning(p, id);
+  return s != nullptr && s->def == t.def && equalCurves(curvesOf(p, id), curves);
+}
+
+AdoptedTuning adoptTuning(const Project& target, IdSource& ids, const TuningSlot& t, std::span<const LanePtr> curves) {
   const TuningSlot* same = nullptr;
   for (const TuningSlotPtr& s : *target.tunings)
-    if (s->def == t.def && (same == nullptr || (same->name != t.name && s->name == t.name))) same = s.get();
+    if ((same == nullptr || (same->name != t.name && s->name == t.name)) && playsAs(target, s->id, t, curves)) same = s.get();
   if (same != nullptr) return {same->id, std::nullopt};
   TuningSlot slot = t;
   slot.id = ids.tuning();
@@ -158,11 +206,12 @@ AdoptedTuning adoptTuning(const Project& target, IdSource& ids, const TuningSlot
   return {slot.id, std::move(slot)};
 }
 
-ops::EditResult ops::adoptGroove(const Project& target, IdSource& ids, const GrooveSlot& g, std::span<const TrackId> tracks, bool link,
-                                 std::string label) {
+ops::EditResult ops::adoptGroove(const Project& target, IdSource& ids, const GrooveSlot& g, std::span<const LanePtr> curves,
+                                 std::span<const TrackId> tracks, bool link, std::string label) {
   if (link)
     for (const GrooveSlotPtr& s : *target.grooves)
-      if (s->enabled == g.enabled && s->sections == g.sections) return assignGroove(target, tracks, GrooveAssignment::mainGroove(s->id), std::move(label));
+      if (s->enabled == g.enabled && s->sections == g.sections && equalCurves(curvesOf(target, s->id), curves))
+        return assignGroove(target, tracks, GrooveAssignment::mainGroove(s->id), std::move(label));
   GrooveSlot slot = g;
   slot.id = ids.groove();
   slot.name = g.id == kMasterGrooveId ? nextGrooveName(target) : freeName(g.name, [&](const std::string& n) {
@@ -177,6 +226,8 @@ ops::EditResult ops::adoptGroove(const Project& target, IdSource& ids, const Gro
     detail::batchOf(e).commands.push_back(SetTrackGroove{t, use});
     e.tracks.push_back(t);
   }
+  if (!tracks.empty())
+    for (Command& c : curvesAgain(ids, curves, use.main.value, tracks.front())) detail::batchOf(e).commands.push_back(std::move(c));
   return e;
 }
 

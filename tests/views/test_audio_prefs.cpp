@@ -23,6 +23,7 @@
 #include "pq/views/shell/shell.h"
 #include "pq/views/view_context.h"
 #include "pq/views/view_scenes.h"
+#include "views_test_util.h"
 
 using namespace pq;
 using namespace pq::ui;
@@ -169,6 +170,7 @@ TEST_CASE("prefs (AF.3): flatten heavy tracks: off by default, each control save
   p.port.flatBytes = 412ll << 20;
   PreferencesWindow& w = p.open();
   CHECK_FALSE(w.flattenToggle()->on());
+  CHECK(w.flattenToggle()->shownText() == "Off");
   CHECK(w.flattenTrack()->valueText() == "one track: 2 %");
   CHECK(w.flattenProject()->valueText() == "whole song: 40 %");
   CHECK(w.flattenDisk()->valueText() == "at most 2 GB");
@@ -177,6 +179,7 @@ TEST_CASE("prefs (AF.3): flatten heavy tracks: off by default, each control save
   click(*w.flattenToggle());
   p.d.step();
   CHECK(p.port.flat.on);
+  CHECK(w.flattenToggle()->shownText() == "On");
   CHECK(p.port.flatSaves == 1);
   // A drag changes the box many times and is saved once.
   const IRect r = w.flattenTrack()->rect();
@@ -193,6 +196,14 @@ TEST_CASE("prefs (AF.3): flatten heavy tracks: off by default, each control save
   p.d.step();
   CHECK(p.port.flatClears == 1);
   CHECK(w.flattenUsedText() == "0 MB used");
+}
+
+TEST_CASE("prefs: no switch that is off reads On, on any tab") {
+  Prefs p;
+  PreferencesWindow& w = p.open();
+  CHECK_FALSE(w.toneToggle()->on());
+  CHECK(w.toneToggle()->shownText() == "Off");
+  CHECK(views::test::checkOnOffTexts(w) >= 5);  // the test tone, flatten, auto-warp, autosave, the MTS-ESP master
 }
 
 TEST_CASE("cpu meter (AF.3): the info text says what the song would cost with every track live, only while one plays its render") {

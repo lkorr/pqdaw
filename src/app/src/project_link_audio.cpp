@@ -36,7 +36,11 @@ constexpr uint32_t kNone = 0xFFFFFFFFu;
 constexpr uint32_t kTransientJob = 0x80000000u;
 // AQ.19: ... with this bit makes the sample's copy at the engine's rate (the low bits: the rate).
 constexpr uint32_t kRateJob = 0x40000000u;
-constexpr uint32_t kJobKind = kTransientJob | kRateJob;
+// TB.8: ... with this bit brings a demoted sample back into memory.
+constexpr uint32_t kResidentJob = 0x20000000u;
+// ... with this bit makes a copy only where there is free room for it.
+constexpr uint32_t kNoEvictJob = 0x10000000u;
+constexpr uint32_t kJobKind = kTransientJob | kRateJob | kResidentJob | kNoEvictJob;
 
 // Every active audio track with its path (main tree; deactivated groups hide their members).
 template <class F>
@@ -304,8 +308,11 @@ void ProjectLink::loaderMain() {
     }
     if (mipSample != nullptr) {  // no republish: the player reads PooledSample::mips() / atRate() itself
       (void)loaderCall([&]() -> Status {
-        const bool built = (mipLevels & kRateJob) != 0 ? pool_->buildAtRate(*mipSample, mipLevels & ~kJobKind)
-                                                       : pool_->buildMips(*mipSample, mipLevels);
+        const uint32_t what = mipLevels & ~kJobKind;
+        const bool evict = (mipLevels & kNoEvictJob) == 0;
+        const bool built = (mipLevels & kResidentJob) != 0 ? pool_->promote(*mipSample)
+                           : (mipLevels & kRateJob) != 0   ? pool_->buildAtRate(*mipSample, what, evict)
+                                                           : pool_->buildMips(*mipSample, what, evict);
         if (!built) return Error{ErrorCode::Io, "mips", {}};
         return Ok{};
       });
@@ -782,6 +789,35 @@ bool ProjectLink::waitForSamples(double timeoutSeconds) {
   }
 }
 
+void ProjectLink::requestCopies(const engine::AudioSequenceImage& image, bool evict) {  // UI thread
+  const uint32_t how = evict ? 0 : kNoEvictJob;
+  // Q151 item 1: the mip levels each resident sample's fastest clip needs (rates above 2). AQ.19: a copy at the engine's
+  // rate of a sample at another one that some clip plays at its own speed.
+  std::vector<double> fastest(image.numSamples(), 0.0);
+  std::vector<uint8_t> natural(image.numSamples(), 0);
+  for (uint32_t slot = 0; slot < image.numSlots(); ++slot)
+    for (const engine::AudioSequenceImage::Clip& c : image.clips(slot))
+      if (c.sample != engine::AudioSequenceImage::kNoSample) {
+        fastest[c.sample] = std::max(fastest[c.sample], c.peakRate);
+        if (c.natural) natural[c.sample] = 1;
+      }
+  const auto rate = static_cast<uint32_t>(std::llround(cfg_.sampleRate));
+  for (uint32_t i = 0; i < image.numSamples(); ++i) {
+    const media::SampleRef& ref = image.sample(i).pooled;
+    if (ref == nullptr) continue;
+    if (ref->view().streamed()) {
+      if (!pool_->demoted(*ref)) continue;  // a long file: always from the disk
+      requestMips(ref, kResidentJob);  // (first in the queue: without room for it the copies below fail at once)
+    }
+    const uint32_t levels = dsp::mipLevelFor(fastest[i], dsp::kMaxMipLevels);
+    const media::SampleMips* have = ref->mips();
+    if (levels != 0 && (have == nullptr || have->levels < levels)) requestMips(ref, how | levels);
+    const media::SampleAtRate* at = ref->atRate();
+    if (natural[i] != 0 && ref->info().sampleRate != rate && (at == nullptr || at->view.sampleRate != rate))
+      requestMips(ref, how | kRateJob | rate);
+  }
+}
+
 void ProjectLink::publishAudio(const doc::Project& p, bool force) {
   const media::SamplePool::Reading reading(*pool_);  // TB.8 (the samples' formats and copies are looked at below)
   (void)refreshRegionWarps(p);  // GR.9: the tracks' groove warps
@@ -1027,27 +1063,7 @@ void ProjectLink::publishAudio(const doc::Project& p, bool force) {
     for (uint32_t i = 0; i < raw->numSamples(); ++i) used.push_back(raw->sample(i).pooled.get());
     pool_->markInUse(used);
   }
-  // Q151 item 1: the mip levels each resident sample's fastest clip needs (rates above 2). AQ.19: a copy at the engine's
-  // rate of a sample at another one that some clip plays at its own speed.
-  std::vector<double> fastest(raw->numSamples(), 0.0);
-  std::vector<uint8_t> natural(raw->numSamples(), 0);
-  for (uint32_t slot = 0; slot < raw->numSlots(); ++slot)
-    for (const engine::AudioSequenceImage::Clip& c : raw->clips(slot))
-      if (c.sample != engine::AudioSequenceImage::kNoSample) {
-        fastest[c.sample] = std::max(fastest[c.sample], c.peakRate);
-        if (c.natural) natural[c.sample] = 1;
-      }
-  const auto rate = static_cast<uint32_t>(std::llround(cfg_.sampleRate));
-  for (uint32_t i = 0; i < raw->numSamples(); ++i) {
-    const media::SampleRef& ref = raw->sample(i).pooled;
-    if (ref == nullptr || ref->view().streamed()) continue;
-    const uint32_t levels = dsp::mipLevelFor(fastest[i], dsp::kMaxMipLevels);
-    const media::SampleMips* have = ref->mips();
-    if (levels != 0 && (have == nullptr || have->levels < levels)) requestMips(ref, levels);
-    const media::SampleAtRate* at = ref->atRate();
-    if (natural[i] != 0 && ref->info().sampleRate != rate && (at == nullptr || at->view.sampleRate != rate))
-      requestMips(ref, kRateJob | rate);
-  }
+  requestCopies(*raw, true);
   const Status published = engine_->timeline().publishAudio(std::move(img.value()));
   handOverTempo();
   if (!published.ok()) {
@@ -1076,7 +1092,13 @@ std::string ProjectLink::freezeCacheDir() {
 bool ProjectLink::syncFreeze(bool reset) {
   if (freeze_ == nullptr || !current_) return false;
   const std::string pdir = ctx_ != nullptr ? ctx_->projectDir() : cfg_.projectDir;
-  return freeze_->sync(current_, freezeCacheDir(), pdir, reset);
+  const bool changed = freeze_->sync(current_, freezeCacheDir(), pdir, reset);
+  if (reset && ctx_ != nullptr && !pdir.empty()) {  // a project was opened: the old renders nothing uses
+    const std::filesystem::path dir = pathFromUtf8(pdir) / "cache" / "freeze";
+    std::error_code ec;
+    if (std::filesystem::is_directory(dir, ec) && !ctx_->usedByOpenProjects(utf8Of(dir))) freeze_->trimUnused(pdir);
+  }
+  return changed;
 }
 
 void ProjectLink::takeFreezeResults() {

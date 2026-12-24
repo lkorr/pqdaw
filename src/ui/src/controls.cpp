@@ -204,7 +204,7 @@ void Toggle::paint(PaintContext& ctx) {
     ink = v.disabled ? th->control.fillDisabled : th->text.onAccent;
   } else {
     fill = v.disabled ? th->control.fillDisabled : v.pressed ? th->control.fillPressed : v.hover ? th->control.fillHover : th->control.fill;
-    ink = v.disabled ? th->text.disabled : th->text.primary;
+    ink = v.disabled ? th->text.disabled : offText_.empty() ? th->text.primary : th->text.secondary;
   }
   const IRect r = rect();
   box(ctx.dl, r, ctx.scale.exact(th->radius.control), fill, v.focus ? th->accent.focus : th->control.border);
@@ -216,7 +216,7 @@ void Toggle::paint(PaintContext& ctx) {
     return;
   }
   if (const ThemeFonts* f = ctx.res.uiFonts)
-    drawText(ctx, text_.size() <= 2 ? f->bodyStrong : f->small, r, text_, ink, TextAlign::Center, ctx.scale.px(2), ctx.scale.px(2));
+    drawText(ctx, text_.size() <= 2 ? f->bodyStrong : f->small, r, shownText(), ink, TextAlign::Center, ctx.scale.px(2), ctx.scale.px(2));
 }
 
 bool Toggle::onPointer(const PointerEvent& e) {
@@ -293,28 +293,51 @@ std::string formatValue(double v, const ValueSpec& spec) {
   return text;
 }
 
-std::optional<double> parseValue(std::string_view s, const ValueSpec& spec) {
-  auto trim = [](std::string_view x) {
-    while (!x.empty() && (x.front() == ' ' || x.front() == '	')) x.remove_prefix(1);
-    while (!x.empty() && (x.back() == ' ' || x.back() == '	')) x.remove_suffix(1);
-    return x;
-  };
-  s = trim(s);
-  if (!spec.unit.empty() && s.size() >= spec.unit.size()) {
-    const std::string_view tail = s.substr(s.size() - spec.unit.size());
-    bool same = true;
-    for (size_t i = 0; i < tail.size(); ++i) {
-      const auto lower = [](char c) { return (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c; };
-      same = same && lower(tail[i]) == lower(spec.unit[i]);
+namespace {
+std::string_view trimmed(std::string_view x) noexcept {
+  while (!x.empty() && (x.front() == ' ' || x.front() == '\t')) x.remove_prefix(1);
+  while (!x.empty() && (x.back() == ' ' || x.back() == '\t')) x.remove_suffix(1);
+  return x;
+}
+}  // namespace
+
+std::optional<TypedNumber> readNumber(std::string_view s) noexcept {
+  s = trimmed(s);
+  if (!s.empty() && s.front() == '+') s.remove_prefix(1);
+  const auto digit = [&](size_t i) { return i < s.size() && s[i] >= '0' && s[i] <= '9'; };
+  size_t n = !s.empty() && s.front() == '-' ? 1 : 0;
+  if (!digit(n) && !(n < s.size() && (s[n] == '.' || s[n] == ',') && digit(n + 1))) return std::nullopt;  // ("inf", "nan")
+  while (digit(n)) ++n;
+  const size_t point = n < s.size() && (s[n] == '.' || s[n] == ',') ? n++ : std::string_view::npos;
+  while (digit(n)) ++n;
+  if (n < s.size() && (s[n] == 'e' || s[n] == 'E'))
+    if (const size_t x = n + (n + 1 < s.size() && (s[n + 1] == '-' || s[n + 1] == '+') ? 2 : 1); digit(x)) {
+      n = x;
+      while (digit(n)) ++n;
     }
-    if (same) s = trim(s.substr(0, s.size() - spec.unit.size()));
-  }
-  if (s.empty()) return std::nullopt;
-  if (s.front() == '+') s.remove_prefix(1);
-  double v = 0.0;
-  const auto r = std::from_chars(s.data(), s.data() + s.size(), v);
-  if (r.ec != std::errc{} || r.ptr != s.data() + s.size()) return std::nullopt;
-  return v;
+  char buf[64];
+  if (n > sizeof buf) return std::nullopt;
+  std::copy_n(s.data(), n, buf);
+  if (point != std::string_view::npos) buf[point] = '.';
+  TypedNumber out;
+  if (const auto r = std::from_chars(buf, buf + n, out.value); r.ec != std::errc{} || r.ptr != buf + n) return std::nullopt;
+  out.rest = trimmed(s.substr(n));
+  return out;
+}
+
+bool sameUnit(std::string_view a, std::string_view b) noexcept {
+  const auto lower = [](char c) { return (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c; };
+  return std::equal(a.begin(), a.end(), b.begin(), b.end(), [&](char x, char y) { return lower(x) == lower(y); });
+}
+
+std::optional<double> parseValue(std::string_view s, const ValueSpec& spec) {
+  if (const std::optional<TypedNumber> n = readNumber(s))
+    return n->rest.empty() || sameUnit(n->rest, spec.unit) ? std::optional<double>(n->value) : std::nullopt;
+  s = trimmed(s);  // the lowest ("-inf dB") or the highest there is
+  const bool down = !s.empty() && s.front() == '-';
+  if (down) s.remove_prefix(1);
+  if (!sameUnit(s.substr(0, 3), "inf") || !(s.size() == 3 || sameUnit(trimmed(s.substr(3)), spec.unit))) return std::nullopt;
+  return down ? -std::numeric_limits<double>::infinity() : std::numeric_limits<double>::infinity();
 }
 
 void ValueControl::refreshText() {
@@ -503,13 +526,26 @@ bool ValueControl::typeInKey(const KeyEvent& e) {
       ((e.key >= '0' && e.key <= '9') || e.key == '.' || e.key == '-')) {
     finishWheel();
     if (dragging_) return false;
-    typing_ = true;
-    typeIn_.setText(std::string(1, static_cast<char>(e.key)));
-    setAcceptsTextInput(true);
-    markDirty();
+    beginTypeIn(std::string(1, static_cast<char>(e.key)));
     return true;
   }
   return false;
+}
+
+bool ValueControl::typeInPress(const PointerEvent& e) {
+  if (typing_) return true;
+  if ((e.mods & mod::kCtrl) == 0 || dragging_ || !focusable()) return false;
+  finishWheel();
+  if (tree() && !focused()) tree()->setFocus(this);
+  beginTypeIn({});
+  return true;
+}
+
+void ValueControl::beginTypeIn(std::string text) {
+  typing_ = true;
+  typeIn_.setText(std::move(text));
+  setAcceptsTextInput(true);
+  markDirty();
 }
 
 bool ValueControl::typeInText(const TextEvent& e) {
@@ -530,7 +566,12 @@ void ValueControl::endTypeIn(bool commit) {
   setAcceptsTextInput(false);
   markDirty();
   if (!commit) return;
-  if (const std::optional<double> v = parse(typeIn_.text())) userSetExact(*v);  // an unparsable entry reverts (Live)
+  setTyped(typeIn_.text());
+}
+
+void ValueControl::setTyped(const std::string& text) {
+  if (const std::optional<double> v = parse(text)) userSetExact(*v);
+  else if (!text.empty() && tree() != nullptr) tree()->notice("'" + text + "' is not a value");  // it reverts (Live)
 }
 
 void ValueControl::paintTypeIn(PaintContext& ctx, IRect area) {
@@ -588,9 +629,8 @@ void DragBox::endEdit() {
 
 void DragBox::commitEdit() {
   if (!editing_) return;
-  const std::optional<double> v = parse(edit_.text());
   endEdit();
-  if (v) userSetExact(*v);  // an unparsable entry reverts (Live)
+  setTyped(edit_.text());
 }
 
 void DragBox::cancelEdit() {
@@ -784,6 +824,7 @@ bool Fader::onPointer(const PointerEvent& e) {
   switch (e.type) {
     case PointerType::Down: {
       if (e.button != PointerButton::Left) return false;
+      if (typeInPress(e)) return true;
       if (e.clickCount >= 2) {  // the default value (the first click's drag has ended)
         resetToDefault();
         return true;
@@ -862,6 +903,7 @@ bool Knob::onPointer(const PointerEvent& e) {
   switch (e.type) {
     case PointerType::Down:
       if (e.button != PointerButton::Left) return false;
+      if (typeInPress(e)) return true;
       if (e.clickCount >= 2) {  // the default value (the first click's drag has ended)
         resetToDefault();
         return true;

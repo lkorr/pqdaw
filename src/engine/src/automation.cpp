@@ -16,6 +16,8 @@ namespace {
 // expm1(k), so the law is evaluated per sample (straight lines below kAutomationLinearK are a separate fast path).
 constexpr double kGeometricMinK = 1e-3;
 
+constexpr double kInf = std::numeric_limits<double>::infinity();  // AutomationRenderer::rest_: -kInf = not known
+
 // Index of the last point with tick ≤ t, or −1.
 int64_t lastAtOrBefore(std::span<const AutomationPoint> pts, double t) noexcept {
   const auto it = std::upper_bound(pts.begin(), pts.end(), t, [](double v, const AutomationPoint& p) noexcept {
@@ -107,6 +109,7 @@ void AutomationRenderer::prepare(uint32_t maxLanes, uint32_t maxBlockFrames) {
   buf_ = AlignedBuffer<float>(std::max<size_t>(stride_ * maxLanes, 1));
   exact_ = AlignedBuffer<double>(maxBlock_);
   lanes_.assign(std::max(maxLanes, 1u), LaneState{-2, 0.0f, 0, 0, {}});
+  rest_.assign(lanes_.size(), -kInf);
   image_ = nullptr;
 }
 
@@ -119,6 +122,7 @@ void AutomationRenderer::attach(const AutomationImage* image) noexcept {  // RT-
     l.cursor = -2;  // re-seek
     l.constValid = 0;
     l.separate = i < n && image->lanes()[i].shift != 0 ? 1 : 0;  // T6.2b: shifted lanes render at their own samples
+    rest_[i] = -kInf;
   }
 }
 
@@ -126,6 +130,7 @@ void AutomationRenderer::setSeparate(uint32_t lane, bool separate) noexcept {  /
   LaneState& l = lanes_[lane];
   if ((l.separate != 0) == separate) return;
   l.separate = separate ? 1 : 0;
+  rest_[lane] = -kInf;
   allConst_ = false;  // render()'s all-constant shortcut covered (or skipped) this lane: re-check every lane
 }
 
@@ -158,6 +163,7 @@ void AutomationRenderer::renderHoldLane(uint32_t lane, double tick, uint32_t fra
 }
 
 void AutomationRenderer::holdOne(uint32_t l, double tick, uint32_t frame, uint32_t len, bool wholeBlock) noexcept {  // RT-safe
+  rest_[l] = -kInf;  // (the value at one tick: what plays next looks again)
   const auto pts = image_->points(l);
   float v = image_->lanes()[l].emptyValue;
   if (!pts.empty()) {
@@ -181,26 +187,38 @@ void AutomationRenderer::render(const TickSpan& ticks, uint32_t frame, uint32_t 
     lastTick_ = tLast;
     return;
   }
+  if (t0 < lastTick_) std::fill_n(rest_.begin(), n, -kInf);  // backwards (a locate, a loop wrap): look again
   bool allConst = wholeBlock;
-  double holdUntil = std::numeric_limits<double>::infinity();
+  double holdUntil = kInf;
   const double* exact = ticks.perSample;  // fetched on first need
   for (uint32_t l = 0; l < n; ++l) {
+    if (wholeBlock && tLast + margin < rest_[l]) {  // at rest: the buffer holds its value already
+      holdUntil = std::min(holdUntil, rest_[l]);
+      continue;
+    }
     if (lanes_[l].separate) continue;  // T6.2b / GR.5: renderLane, at its own samples / ticks
-    if (!renderOne(l, ticks, frame, len, wholeBlock, margin, exact, holdUntil)) allConst = false;
+    double hold = kInf;
+    const bool still = renderOne(l, ticks, frame, len, wholeBlock, margin, exact, hold);
+    // Whole blocks only: a run after a loop wrap or a count-in's end may hold no frame a block-rate lane is read at; it
+    // looks nothing up then, and says nothing about where the lane stands.
+    rest_[l] = wholeBlock && still && lanes_[l].constValid != 0 ? hold : -kInf;
+    if (still) holdUntil = std::min(holdUntil, hold);
+    else allConst = false;
   }
   allConst_ = allConst;
   holdUntil_ = holdUntil;
   lastTick_ = tLast;
 }
 
-void AutomationRenderer::renderLane(uint32_t lane, const TickSpan& ticks, uint32_t frame, uint32_t len,
-                                    bool wholeBlock) noexcept {  // RT-safe
-  if (len == 0 || lane >= numLanes()) return;
+double AutomationRenderer::renderLane(uint32_t lane, const TickSpan& ticks, uint32_t frame, uint32_t len,
+                                      bool wholeBlock) noexcept {  // RT-safe
+  if (len == 0 || lane >= numLanes()) return -kInf;
   const double tLast = ticks.at(len - 1);
   const double margin = ticks.perSample != nullptr ? 0.0 : 1e-6 + 1e-12 * std::abs(tLast);
   const double* exact = ticks.perSample;
-  double holdUntil = 0.0;
-  (void)renderOne(lane, ticks, frame, len, wholeBlock, margin, exact, holdUntil);
+  double hold = kInf;
+  const bool still = renderOne(lane, ticks, frame, len, wholeBlock, margin, exact, hold);
+  return still && wholeBlock && lanes_[lane].constValid != 0 ? hold : -kInf;
 }
 
 bool AutomationRenderer::renderOne(uint32_t l, const TickSpan& ticks, uint32_t frame, uint32_t len, bool wholeBlock,
@@ -210,6 +228,7 @@ bool AutomationRenderer::renderOne(uint32_t l, const TickSpan& ticks, uint32_t f
   const bool blockRate = !image_->lanes()[l].perSample;
   if (blockRate && frame != 0) return true;
   const uint32_t cnt = blockRate ? 1u : len;
+  ++lookups_;
   const auto pts = image_->points(l);
   if (pts.empty()) {
     fillConst(l, image_->lanes()[l].emptyValue, frame, len, wholeBlock);

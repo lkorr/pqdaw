@@ -1,5 +1,6 @@
 // The playback link (T3.17): pq/app/project_link.h describes it.
 #include "pq/app/project_link.h"
+#include "pq/core/file_io.h"
 
 #include "pq/app/source_watch.h"
 
@@ -40,6 +41,7 @@
 #include "pq/meta/registry.h"
 #include "pq/document/pitch_resolve.h"
 #include "pq/app/note_stage_render.h"
+#include "pq/core/file_io.h"
 #include "pq/engine/arp.h"
 #include "pq/engine/note_stage.h"
 #include "pq/engine/tuning_signal.h"
@@ -296,10 +298,10 @@ std::vector<const void*> ProjectLink::sequenceKey(const doc::Project& p, const d
 // ---- Tuning tables (UI thread builds, the compile path reads) ----------------------------------------------------
 
 const ProjectLink::EntryPtr* ProjectLink::tuningEntry(doc::TuningId id, const doc::TuningDef& def) const {
-  const std::optional<TableKey> key = tableKey(def);
-  if (!key) return nullptr;
+  if (!doc::hasTuningSignal(def)) return nullptr;
+  const dsp::TuningTableKind kind = def.edo() != nullptr ? dsp::TuningTableKind::Edo : dsp::TuningTableKind::Mos;
   for (const EntryPtr& e : held_)
-    if (e->id == id && e->key == *key) return &e;
+    if (e->id == id && e->key.kind == kind) return &e;
   return nullptr;
 }
 
@@ -307,16 +309,23 @@ uint32_t ProjectLink::tuningTable(doc::TuningId id, const doc::TuningDef& def) {
   std::lock_guard lock(mutex_);
   const EntryPtr* e = tuningEntry(id, def);
   if (e == nullptr) return kTuningTables;
-  compileHeld_[(*e)->slot] = *e;  // this compile's images will hold it (ProjectCompileOptions::keepAlive)
-  jobHeld_[(*e)->slot] = *e;
-  return (*e)->slot;
+  const uint32_t slot = (*e)->slot;
+  const SlotToken use = slots_[slot].use.lock();  // (held_: the document holds it)
+  compileHeld_[slot] = use;  // this compile's images will hold it (ProjectCompileOptions::keepAlive)
+  jobHeld_[slot] = use;
+  return slot;
 }
 
 uint32_t ProjectLink::tuningTablesBuilt() const {
   std::lock_guard lock(mutex_);
   uint32_t n = 0;
-  for (const auto& w : slots_) n += !w.expired();
+  for (const TuningSlotState& s : slots_) n += !s.use.expired();
   return n;
+}
+
+void ProjectLink::pruneTuningSlots() {
+  for (TuningSlotState& s : slots_)
+    if (s.entry && s.use.expired()) s.entry.reset();
 }
 
 uint32_t ProjectLink::tuningShapesAlive() const {
@@ -333,24 +342,33 @@ const dsp::TuningTableView* ProjectLink::tuningView(doc::TuningId id, const doc:
 }
 
 bool ProjectLink::updateTuningTables(const doc::Project& p, bool fresh) {
-  bool built = false;
   std::vector<EntryPtr> next;
+  std::vector<SlotToken> nextUse;
   uint32_t exhausted = 0;
+  {
+    std::lock_guard lock(mutex_);
+    pruneTuningSlots();
+    if (fresh)
+      for (TuningSlotState& s : slots_) s.id = {};  // ids restart per project
+  }
   for (const doc::TuningSlotPtr& slot : *p.tunings) {
     const std::optional<TableKey> key = tableKey(slot->def);
     if (!key) continue;
+    SlotToken use;  // its slot, if it has one
     {
       std::lock_guard lock(mutex_);
-      EntryPtr found;
-      if (!fresh)  // the held table, else one an image still holds (e.g. after an undo back to it)
-        for (const EntryPtr& e : held_)
-          if (e->id == slot->id && e->key == *key) found = e;
-      if (!found && !fresh)
-        for (const auto& w : slots_)
-          if (EntryPtr e = w.lock(); e && e->id == slot->id && e->key == *key && e->def == slot->def) found = e;
-      if (found) {
-        next.push_back(std::move(found));
-        continue;
+      const EntryPtr* held = fresh ? nullptr : tuningEntry(slot->id, slot->def);
+      if (held != nullptr) use = slots_[(*held)->slot].use.lock();
+      if (!use)  // else one an image still holds (an undo that brings the tuning, or its kind, back)
+        for (const TuningSlotState& s : slots_)
+          if (s.id == slot->id && s.entry && s.entry->key.kind == key->kind && !use) use = s.use.lock();
+      if (use) {  // the table stays while its key does (`held`: its definition may lag the document's params)
+        const EntryPtr& e = slots_[*use].entry;
+        if (e->key == *key && (held != nullptr || e->def == slot->def)) {
+          next.push_back(e);
+          nextUse.push_back(std::move(use));
+          continue;
+        }
       }
     }
     auto t = doc::buildTuning(slot->def);
@@ -359,12 +377,14 @@ bool ProjectLink::updateTuningTables(const doc::Project& p, bool fresh) {
     if (!form.ok()) continue;
     const uint64_t shapeKey = (static_cast<uint64_t>(form.value().kind) << 32) | static_cast<uint32_t>(form.value().n);
     std::unique_lock lock(mutex_);
-    uint32_t free = kTuningTables;
+    const bool moved = use != nullptr;
+    uint32_t index = moved ? *use : kTuningTables;
     // L18: not a slot whose live inputs the last published automation drives (an older image's taps are cleared by
-    // the timeline when it takes a newer one, before any unit of that block runs).
-    for (uint32_t i = 0; i < kTuningTables && free == kTuningTables; ++i)
-      if (slots_[i].expired() && tapped_[i] == 0) free = i;
-    if (free == kTuningTables) {  // every slot in use: this tuning plays static pitches
+    // the timeline when it takes a newer one, before any unit of that block runs); nor one a sequence image may still
+    // write its last table to.
+    for (uint32_t i = 0; i < kTuningTables && index == kTuningTables; ++i)
+      if (slots_[i].use.expired() && !slots_[i].entry && slots_[i].last.expired() && tapped_[i] == 0) index = i;
+    if (index == kTuningTables) {  // every slot in use: this tuning plays static pitches
       ++exhausted;
       continue;
     }
@@ -377,14 +397,14 @@ bool ProjectLink::updateTuningTables(const doc::Project& p, bool fresh) {
       if (!made.ok()) continue;
       shape = std::move(made.value());
     }
-    auto table = engine::makeTuningTable(t.value(), shape, &live_[free]);
+    auto table = engine::makeTuningTable(t.value(), shape, &live_[index]);
     if (!table.ok()) continue;
     auto e = std::make_shared<TuningTableEntry>();
     e->id = slot->id;
     e->key = *key;
     e->def = slot->def;
     e->built = std::move(t.value());
-    e->slot = free;
+    e->slot = index;
     e->table = std::move(table.value());
     lock.lock();
     bool stored = false;
@@ -397,14 +417,28 @@ bool ProjectLink::updateTuningTables(const doc::Project& p, bool fresh) {
       std::erase_if(shapes_, [](const auto& s) { return s.second.expired(); });
       shapes_.emplace_back(shapeKey, shape);
     }
-    tuningViews_[free] = &e->table.view();  // before any lowering can name this index
-    slots_[free] = e;
+    TuningSlotState& s = slots_[index];
+    if (moved) {
+      tablesMoved_ = true;
+      ++stats_.tableSwaps;
+    } else {
+      use = std::make_shared<const uint32_t>(index);
+      s.use = use;
+      std::atomic_thread_fence(std::memory_order_acquire);  // the last image that wrote here is freed (`last`)
+      slotViews_[index] = e->table.view();  // nothing names the slot yet: an image bound to it finds a table
+    }
+    s.id = slot->id;
+    s.entry = e;
+    s.last = e;
     next.push_back(std::move(e));
-    built = true;
+    nextUse.push_back(std::move(use));
   }
+  bool slotsChanged = false;
   {
     std::lock_guard lock(mutex_);
-    held_ = std::move(next);  // the tables no longer held die with their last image
+    slotsChanged = !std::ranges::equal(held_, next, [](const EntryPtr& a, const EntryPtr& b) { return a->id == b->id && a->slot == b->slot; });
+    held_ = std::move(next);
+    heldUse_ = std::move(nextUse);  // a slot no longer held is free with its last image
   }
   if (exhausted > 0) {
     stats_.tablesExhausted += exhausted;
@@ -413,7 +447,7 @@ bool ProjectLink::updateTuningTables(const doc::Project& p, bool fresh) {
     setError(m);
     if (ctx_ != nullptr) ctx_->setStatus(m);
   }
-  return built;
+  return slotsChanged;
 }
 
 // ---- Instruments ------------------------------------------------------------------------------------------------
@@ -508,6 +542,8 @@ Status ProjectLink::init(const doc::Snapshot& initial) {
     fo.jit = cfg_.jit;
     fo.chanceSeed = cfg_.chanceSeed;
     fo.sleepUsers = cfg_.sleepUsers;  // TB.5
+    fo.unused.unsavedRoot = pathFromUtf8(unsavedRoot());
+    fo.unused.otherInstance = cfg_.otherInstance;
     fo.notify = [this] {  // the render thread: the results go to the UI thread (or collectIdle / waitForFreeze)
       std::function<void(std::function<void()>)> post;
       {
@@ -585,7 +621,16 @@ Status ProjectLink::makeEngine() {
   co.voiceCones = cfg_.voiceCones;
   co.voice.maxVoices = std::max(cfg_.maxVoices, 1u);
   co.visualMode = true;
-  resources_.tunings = tuningViews_;  // fixed array: entries are filled in as tables are built
+  {
+    // The slots' addresses never change. No audio thread runs here: the slots get the tables that are current, since
+    // what they point at may belong to a sequence image of the engine that goes.
+    std::lock_guard lock(mutex_);
+    for (uint32_t i = 0; i < kTuningTables; ++i) {
+      if (slots_[i].entry) slotViews_[i] = slots_[i].entry->table.view();
+      tuningViews_[i] = &slotViews_[i];
+    }
+  }
+  resources_.tunings = tuningViews_;
   resources_.frameTables = frameTableViews_;  // TMM.2: likewise (meta-module slots)
   resources_.voiceTaps = voiceTapViews_;
   resources_.signalTaps = signalTapViews_;  // TX.spectrum
@@ -605,7 +650,7 @@ Status ProjectLink::makeEngine() {
   }
   resources_.plugins = plugins_->slots();
   co.resources = &resources_;
-  // T2.6-fix4: every image holds the tuning tables it reads (the ones its compile named: compileHeld_). TMM.2: and the
+  // T2.6-fix4: every image holds the tuning table slots it reads (the ones its compile named: compileHeld_). TMM.2: and the
   // meta-module slots it reads.
   co.keepAlive = [this](dsp::Resource kind, uint32_t index) -> std::shared_ptr<const void> {
     if (kind == dsp::Resource::FrameTable || kind == dsp::Resource::VoiceTap || kind == dsp::Resource::SignalTap ||
@@ -781,7 +826,10 @@ void ProjectLink::attach(views::ViewContext& ctx) {
   ctx_ = &ctx;
   // VP.4: a save writes the plugins' states first (pq/app/plugin_pool.h).
   ctx.setPluginStateSaver([this](const std::string& dir) { return savePluginStates(dir); });
-  ctx.setPluginStatePruner([](const std::string& dir, const doc::Project& saved) { prunePluginStates(dir, saved); });
+  ctx.setPluginStatePruner([this](const std::string& dir, const doc::Project& saved) {
+    if (plugins_) plugins_->setProjectDir(dir);  // only now that project.pqd is written: a save that failed leaves the pool with the folder it had
+    prunePluginStates(dir, saved);
+  });
   ctx.setPluginStateCapture([this] { return capturePluginStates(); });  // VP.4b: autosave (Q330)
   // VP.7: device presets — one instance's state now, and a preset's state handed to a (new or hot-swapped) device's
   // instance: the live one when the edit already made it (onDocumentChange syncs the pool), else the pool's cache.
@@ -824,7 +872,15 @@ void ProjectLink::attach(views::ViewContext& ctx) {
   ctx.setUnsavedRecordings({unsavedRoot(), unsavedDir_, [this] { return freshUnsavedDir(); },
                             [this](const std::string& dir) { (void)discardUnsavedRecordings(dir); },
                             [this] { return staleRecordings(); },  // M6 review L13
-                            [this](const std::string& dir) { return discardStaleRecordings(dir); }});
+                            [this](const std::string& dir) { return discardStaleRecordings(dir); },
+                            [this](const std::string& file) {
+                              const std::filesystem::path f = pathFromUtf8(file).lexically_normal();
+                              for (const PendingTake& t : pendingTakes_)
+                                for (const RecordingTrack& rt : t.result.tracks)
+                                  if (rt.audio && rt.path.lexically_normal() == f) return true;
+                              return false;
+                            },
+                            [this](const std::string& dir) { return recycleStaleRecordings(dir); }});
   sub_ = ctx.subscribe([this](const doc::StoreEvent& e) { onDocumentChange(e); });
   // FZ.3: the frozen tracks' render statuses for the views (polled by the generation: one atomic read when idle).
   ctx.setFreezeSource({[this] { return freezeGeneration(); },
@@ -837,9 +893,14 @@ void ProjectLink::attach(views::ViewContext& ctx) {
                                                                      : views::FreezeView::State::None;
                          v.progress = s.progress;
                          v.error = s.error;
+                         v.waiting = s.waiting;
                          return v;
                        },
                        [this](doc::TrackId t) { return frozenSlot(t); }});
+  ctx.renders()->setRefresh([this] {  // AF.5: how far a render is; what goes on does so without it (pollSleep)
+    if (!parked()) tellRenders();
+  });
+  tellRenders(true);
   // "Re-enable Automation" and hand-made overrides (T3.15) change which lanes play (T3.17-fix3, M3 review M4).
   observer_ = ctx.observe([this](uint32_t what) {
     if (const std::vector<doc::TrackId>* to = listening(); (what & views::view_change::kKeyboard) != 0 && (to != nullptr ? heard_ != *to : heard_.has_value())) {
@@ -885,6 +946,10 @@ void ProjectLink::detach() {
   sub_ = views::ViewContext::Subscription();
   if (ctx_ != nullptr) ctx_->setLoweringProvided(false);
   if (ctx_ != nullptr) ctx_->setFreezeSource({});  // FZ.3
+  if (ctx_ != nullptr) {  // AF.5
+    ctx_->renders()->setRefresh({});
+    ctx_->renders()->set({});
+  }
   if (ctx_ != nullptr) ctx_->setUnsavedRecordings({});  // T6.7b
   if (ctx_ != nullptr) ctx_->setPluginStateSaver({});    // VP.4
   if (ctx_ != nullptr) ctx_->setPluginStatePruner({});   // AU.2
@@ -961,10 +1026,8 @@ bool ProjectLink::pumpPlugins() {  // UI thread
 Result<std::vector<std::pair<doc::DeviceId, std::string>>> ProjectLink::savePluginStates(const std::string& dir) {
   if (!plugins_) return std::vector<std::pair<doc::DeviceId, std::string>>{};
   // PB.8: a pending device's state is the blob it will be created from, read from the folder the project had (a Save
-  // As: before the pool looks in the new one, where the write below puts it under the same content key).
-  const PluginStates states = plugins_->captureStates();
-  plugins_->setProjectDir(dir);
-  return writePluginStates(dir, states);
+  // As: the pool looks in the new one once the save is complete, attach's pruner).
+  return writePluginStates(dir, plugins_->captureStates());
 }
 
 // ---- Slots ------------------------------------------------------------------------------------------------------
@@ -1141,11 +1204,16 @@ void ProjectLink::applyParams(const doc::Project& p, bool forceAll) {
   if (forceAll && engine_->paramRingCapacity() < params.size() + 1024)
     engine_->growParamRing(static_cast<uint32_t>(params.size() + 1024));
   for (const doc::LoweredParam& lp : params) {
-    const uint32_t s = slotForParam(paramSlotKey(p, lp.key));  // L4: a tuning param per table
+    const uint32_t s = slotForParam(paramSlotKey(p, lp.key));  // L4: a tuning param per table slot
     if (s == kNone) continue;
     coverSlot(s);
     if (automated_[s]) continue;  // automation owns an automated param
     if (!forceAll && written_[s] == lp.value) continue;
+    if (tablesMoved_ && lp.key.starts_with("tuning:")) {  // with its new table (publishSequences)
+      written_[s] = lp.value;  // (once, however many tracks follow the tuning)
+      movedParams_.push_back({s, lp.value});
+      continue;
+    }
     if (engine_->setParam(s, lp.value)) {
       written_[s] = lp.value;
       ++stats_.paramWrites;
@@ -1318,7 +1386,7 @@ void ProjectLink::publishSequences(const doc::Project& p, bool onlyIfChanged) {
   const bool warpsChanged = regionGen_ != seqRegionGen_;  // GR.9: publishAudio may have refreshed them first
   seqRegionGen_ = regionGen_;
   changed |= warpsChanged;
-  if (onlyIfChanged && !changed) return;  // e.g. a tuning param that only the tuning nodes follow
+  if (onlyIfChanged && !changed && !tablesMoved_) return;  // e.g. a tuning param that only the tuning nodes follow
   engine::SequenceBuildOptions so;
   so.seed = cfg_.chanceSeed;
   for (size_t s = 0; s < slots; ++s) {
@@ -1335,11 +1403,27 @@ void ProjectLink::publishSequences(const doc::Project& p, bool onlyIfChanged) {
     for (const doc::RegionWarps::TrackWarps& w : regionWarps_.tracks())  // lanes of tracks the image does not play
       if (w.automation.count != 0) so.laneWarps.push_back({w.track, w.automation});
   }
+  {
+    // The table of every slot something may read: the document's, and those only an image that still runs reads.
+    std::lock_guard lock(mutex_);
+    pruneTuningSlots();
+    for (uint32_t i = 0; i < kTuningTables; ++i)
+      if (const EntryPtr& e = slots_[i].entry) so.tunings.push_back({&slotViews_[i], &e->table.view(), e});
+  }
   auto img = engine::SequenceImage::build(std::span<const engine::TrackSequenceDesc>(seqDescs_.data(), slots), so);
   if (!img.ok()) {
     setError(img.error().message);
+    for (const engine::Engine::ParamWrite& w : movedParams_) written_[w.index] = std::numeric_limits<float>::quiet_NaN();
+    movedParams_.clear();  // (tablesMoved_ stays: the next publish brings the tables, with what applyParams writes again)
     return;
   }
+  // The new tables' params right before the tables: one block drains the one and takes the other.
+  const bool sent = engine_->setParams(movedParams_);
+  for (const engine::Engine::ParamWrite& w : movedParams_)
+    written_[w.index] = sent ? w.value : std::numeric_limits<float>::quiet_NaN();  // ring full: retried at the next change
+  if (sent) stats_.paramWrites += movedParams_.size();
+  movedParams_.clear();
+  tablesMoved_ = false;
   if (engine_->timeline().publishSequence(std::move(img.value())).ok()) ++stats_.sequencePublishes;
   engine_->wake();
 }
@@ -1694,10 +1778,10 @@ void ProjectLink::onDocumentChange(const doc::StoreEvent& e) {
     frozenChanged = syncFreeze(reset) || reset;
   }
   // Tables before the sequences resolve in their definitions. A param change can need a new table too (a region
-  // hint moved with the generator: T2.6-fix2), which then is a compile like a structural change.
-  bool newTables = false;
+  // hint moved with the generator: T2.6-fix2). Only another slot is a compile.
+  bool newSlots = false;
   if (reset || structural || (c.has(doc::kChangeParam) && !c.tunings.empty()))
-    newTables = updateTuningTables(p, reset);  // a Reset (New / Open) never keeps an earlier project's tables
+    newSlots = updateTuningTables(p, reset);  // a Reset (New / Open) never keeps an earlier project's tables
   // A send level can change the graph (T3.17-fix3): a return's send to another return, or a send that closes a loop,
   // is lowered only while it is stored (lower.h).
   // T4.1: device params only (a device knob drag): write just those; nothing else depends on them. T4.7: a wire's
@@ -1766,12 +1850,12 @@ void ProjectLink::onDocumentChange(const doc::StoreEvent& e) {
       for (const doc::WireId w : c.wires) cutTouched_.push_back(w.value);
     }
   }
-  const bool compile = structural || newTables || sendsChanged;
+  const bool compile = structural || newSlots || sendsChanged;
   if (reset || structural || c.has(doc::kChangeParam)) applyParams(p, reset);
   // AP.2: the note chains after their params have slots and values; a tuning edit moves a chain's degree table.
   if (reset || structural || (c.has(doc::kChangeParam) && !c.tunings.empty()) || drumStagesTouched(p, c)) publishNoteStages(p, reset);
   if (reset || c.has(doc::kChangeTimeline)) publishTempo(p);
-  if (reset || compile || c.has(doc::kChangeSequence)) publishSequences(p);
+  if (reset || compile || tablesMoved_ || c.has(doc::kChangeSequence)) publishSequences(p);
   else if (c.has(doc::kChangeParam) && !c.tunings.empty()) publishSequences(p, true);  // static pitches only
   // T7.16b (review H5): a new tempo map / signatures lowers the clips whose lowering reads it (sequenceKey) again.
   else if (c.has(doc::kChangeTimeline) && p.timeline.get() != seqTimeline_) publishSequences(p, true);
@@ -2025,6 +2109,7 @@ void ProjectLink::park(std::function<void()> released) {
     }
   }
   pool_->setBehind(true);  // TB.8: its samples give way to the shown project's
+  if (freeze_) freeze_->setBehind(true);  // a held sleep render: nothing asks for the end of the hold while no playhead is read
   if (cfg_.compileThread) cv_.notify_all();
   else settleParked(std::move(released));
 }
@@ -2048,6 +2133,11 @@ void ProjectLink::unpark() {
   if (!parked()) return;
   stopSettle();
   pool_->setBehind(false);  // TB.8
+  if (lastAudio_ != nullptr) {  // what the shown project took from it comes back while there is room
+    const media::SamplePool::Reading reading(*pool_);
+    requestCopies(*lastAudio_, false);
+  }
+  if (freeze_) freeze_->setBehind(false);
   {
     std::lock_guard lock(mutex_);
     background_.store(false, std::memory_order_release);
@@ -2058,6 +2148,7 @@ void ProjectLink::unpark() {
     convParked_ = false;
   }
   convCv_.notify_all();
+  armSleepPoll();  // AF.5
 }
 
 bool ProjectLink::waitSettled(double timeoutSeconds) {
@@ -2964,7 +3055,7 @@ doc::LowerOptions ProjectLink::lowerOptions(std::unordered_map<uint32_t, uint32_
 Status ProjectLink::compileNow(const doc::Snapshot& s, uint64_t serial) {
   std::lock_guard compileLock(compileMutex_);  // vs the JIT worker's deliveries (compiler_, program publishes)
   {
-    // The tables this compile names (tuningTable) go to compileHeld_ (its images hold them through keepAlive) and to
+    // The table slots this compile names (tuningTable) go to compileHeld_ (its images hold them through keepAlive) and to
     // jobHeld_; when it ends, compileHeld_ keeps only this compile's, so a later bind() of a schedule that still runs
     // (an image compiled in the background) finds its tables, and older ones are released.
     std::lock_guard lock(mutex_);
@@ -3681,6 +3772,7 @@ views::PlayheadSnapshot ProjectLink::playhead() {
   followLiveClips();    // KB.2: the playhead crossed into another clip (two comparisons while it stays)
   pumpAutoSleep();      // AF.3 (one test while it is off)
   pumpSleep();          // AF.2 (one test while no track was asked to sleep)
+  tellRenders();        // AF.5 (the same)
   if (sourceWatch_ != nullptr) sourceWatch_->onTurn();  // VS.1
   views::PlayheadSnapshot s;
   if (report_.commands >= commandsPosted_) {

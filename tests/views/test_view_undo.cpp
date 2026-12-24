@@ -155,6 +155,27 @@ TEST_CASE("view undo: what one does to the view and to the document is taken bac
   CHECK_FALSE(t.redo());
 }
 
+TEST_CASE("undo and redo: held, the key goes on step by step, over the view's steps and the document's, and stops at the end") {
+  Toy t;
+  t.volume(-3.0f);
+  t.turn(20.0f);
+  t.volume(-6.0f);
+  const Chord undo{'z', mod::kCtrl}, redo{'y', mod::kCtrl};
+  REQUIRE(t.d.press(undo) == KeyResult::Action);
+  CHECK(t.volume() == -3.0f);
+  CHECK(t.d.press(undo, true) == KeyResult::Action);  // (auto-repeat)
+  CHECK(t.knob->is.turn == 0.0f);
+  CHECK(t.d.press(undo, true) == KeyResult::Action);
+  CHECK(t.volume() == 0.0f);
+  CHECK_FALSE(t.d.press(undo, true) == KeyResult::Action);
+  REQUIRE(t.d.press(redo) == KeyResult::Action);
+  CHECK(t.d.press(redo, true) == KeyResult::Action);
+  CHECK(t.d.press(redo, true) == KeyResult::Action);
+  CHECK(t.volume() == -6.0f);
+  CHECK(t.knob->is.turn == 20.0f);
+  CHECK_FALSE(t.d.press(redo, true) == KeyResult::Action);
+}
+
 TEST_CASE("view undo: with the focus elsewhere it is the document's, and nobody skips or repeats a step after it") {
   Toy t;
   t.turn(20.0f);

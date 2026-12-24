@@ -874,12 +874,14 @@ TEST_CASE("GL.5 groove block: its chip row names the groove and its users; its O
   const size_t n = doc::grooveUsers(*u.ctx.doc(), u.ctx.doc()->masterGroove).size();
   CHECK(users->text() == std::to_string(n) + " tracks");
   CHECK_FALSE(on->on());
+  CHECK(on->shownText() == "Off");
   const size_t h0 = u.history();
   u.d.click(u.centreOf("Keys", *on));
   u.d.step();
   CHECK(u.history() == h0 + 1);
   CHECK(doc::masterGrooveOf(*u.ctx.doc())->enabled);
   CHECK(on->on());
+  CHECK(on->shownText() == "On");
 }
 
 TEST_CASE("groove automation (GL.7): right-click Hardness on the circle's controls → Show Automation; a click on the lane creates it") {
@@ -926,4 +928,116 @@ TEST_CASE("groove automation (GL.7): right-click Hardness on the circle's contro
   CHECK(lane->points[0].value == doctest::Approx(1.0 / 3.0).epsilon(0.05));
   // The groove compile now samples it: the key carries the lane.
   CHECK(doc::RegionWarps::keyOf(*u.ctx.doc()).lanes.size() == 1);
+}
+
+TEST_CASE("groove block (real dispatch): the Mode, the Swing and a new groove are heard as set where a lane of the groove says another value; a curve moves along; one undo step") {
+  Ui u;
+  const doc::TrackId keys = u.track("Keys");
+  const auto automate = [&](doc::ParamKind k, doc::GrooveLayer l, std::vector<doc::Breakpoint> pts) {
+    auto lane = std::make_shared<doc::AutomationLane>();
+    lane->id = u.ctx.store().ids().lane();
+    lane->param = doc::ParamRef::groove(k, u.grooveOf("Keys"), l);
+    for (doc::Breakpoint& b : pts) b.id = u.ctx.store().ids().breakpoint();
+    lane->points = std::move(pts);
+    REQUIRE(u.ctx.store().dispatch(doc::AddAutomationLane{keys, lane}).ok());
+    u.d.step();
+  };
+  const auto heard = [&](Ticks at) { return doc::grooveLayersAt(u.section("Keys")->groove, doc::grooveLanes(*u.ctx.doc(), u.grooveOf("Keys")), at); };
+  constexpr Ticks W = kTicksPerWhole;
+
+  SUBCASE("a point left where no section is") {
+    u.addSection("Keys", doc::GrooveLayers{mos35(), doc::Groove{}});  // bars 1 to 8
+    automate(doc::ParamKind::GrooveMode, doc::GrooveLayer::Bar, {{20 * W, 5.0f, 0.0f, {}}});
+    u.open("Keys");
+    auto& ms = u.widget<groove::ModeSlider>("Keys", "mode");
+    REQUIRE(heard(2 * W).bar.mos.rotation == 5);
+    const size_t h0 = u.history();
+    u.d.click(u.notch("Keys", ms, 1));
+    u.d.step();
+    CHECK(u.history() == h0 + 1);
+    CHECK(u.section("Keys")->groove.bar.mos.rotation == 1);
+    for (const Ticks t : {Ticks{0}, 2 * W, 8 * W - 1}) CHECK(heard(t).bar.mos.rotation == 1);
+    // A drag: heard at every step, one undo step; back where it started: none.
+    u.d.down(u.notch("Keys", ms, 1));
+    for (int32_t m = 2; m <= 4; ++m) {
+      u.d.move(u.notch("Keys", ms, m));
+      u.d.step();
+      CHECK(heard(2 * W).bar.mos.rotation == m);
+    }
+    u.d.up(u.notch("Keys", ms, 4));
+    u.d.step();
+    CHECK(u.history() == h0 + 2);
+    CHECK(heard(2 * W).bar.mos.rotation == 4);
+    u.d.down(u.notch("Keys", ms, 4));
+    for (const int32_t m : {5, 6, 4}) {
+      u.d.move(u.notch("Keys", ms, m));
+      u.d.step();
+    }
+    u.d.up(u.notch("Keys", ms, 4));
+    u.d.step();
+    CHECK(u.history() == h0 + 2);
+    CHECK(u.section("Keys")->groove.bar.mos.rotation == 4);
+    CHECK(heard(2 * W).bar.mos.rotation == 4);
+    // Esc: the lane is as it was, too.
+    const auto points = [&] { return doc::grooveLanes(*u.ctx.doc(), u.grooveOf("Keys")).at(0)->points; };
+    const std::vector<doc::Breakpoint> before = points();
+    u.d.down(u.notch("Keys", ms, 4));
+    for (const int32_t m : {5, 6}) {
+      u.d.move(u.notch("Keys", ms, m));
+      u.d.step();
+    }
+    CHECK(heard(2 * W).bar.mos.rotation == 6);
+    (void)u.d.press("Escape");
+    u.d.step();
+    u.d.up(u.notch("Keys", ms, 6));
+    u.d.step();
+    CHECK(points() == before);
+    CHECK(heard(2 * W).bar.mos.rotation == 4);
+    CHECK(u.history() == h0 + 2);
+    REQUIRE(u.ctx.undo());
+    REQUIRE(u.ctx.undo());
+    CHECK(heard(2 * W).bar.mos.rotation == 5);
+  }
+  SUBCASE("a curve") {
+    u.addSection("Keys", doc::GrooveLayers{mos35(), doc::Groove{}});
+    automate(doc::ParamKind::GrooveSwing, doc::GrooveLayer::Bar, {{0, 0.1f, 0.0f, {}}, {4 * W, 0.2f, 0.0f, {}}});
+    automate(doc::ParamKind::GrooveHardness, doc::GrooveLayer::Bar, {{0, 0.2f, 0.0f, {}}, {20 * W, 0.6f, 0.0f, {}}});  // (not touched below)
+    const auto hardness = [&] {
+      for (const doc::AutomationLane* l : doc::grooveLanes(*u.ctx.doc(), u.grooveOf("Keys")))
+        if (l->param.kind == doc::ParamKind::GrooveHardness) return l->points;
+      return std::vector<doc::Breakpoint>{};
+    };
+    const std::vector<doc::Breakpoint> kept = hardness();
+    REQUIRE(kept.size() == 2);
+    u.open("Keys");
+    auto& swing = u.widget<Fader>("Keys", "swing");
+    const size_t h0 = u.history();
+    const Vec2 a = u.onBlock("Keys", midOf(swing.thumbRect()));
+    u.d.down(a);
+    for (int i = 1; i <= 4; ++i) {
+      u.d.move({a.x + 4.0f * static_cast<float>(i), a.y});
+      u.d.step();
+    }
+    u.d.up({a.x + 16.0f, a.y});
+    u.d.step();
+    const double by = static_cast<double>(u.section("Keys")->groove.bar.swing);
+    REQUIRE(by > 0.01);
+    REQUIRE(by < 0.75);
+    CHECK(u.history() == h0 + 1);
+    CHECK(static_cast<double>(heard(0).bar.swing) == doctest::Approx(0.1 + by));
+    CHECK(static_cast<double>(heard(4 * W).bar.swing) == doctest::Approx(0.2 + by));
+    CHECK(hardness() == kept);
+  }
+  SUBCASE("a groove created there") {
+    (void)groove_test::ownGroove(u.ctx.store(), keys);
+    REQUIRE(u.section("Keys") == nullptr);
+    automate(doc::ParamKind::GrooveSwing, doc::GrooveLayer::Beat, {{200 * W, 0.5f, 0.0f, {}}});
+    u.open("Keys");
+    const size_t h0 = u.history();
+    u.d.click(u.centreOf("Keys", u.widget<Button>("Keys", "create")));
+    u.d.step();
+    REQUIRE(u.section("Keys") != nullptr);
+    CHECK(u.history() == h0 + 1);
+    CHECK(static_cast<double>(heard(W).beat.swing) == doctest::Approx(0.0));
+  }
 }

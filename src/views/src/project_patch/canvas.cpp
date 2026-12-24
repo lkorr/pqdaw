@@ -3479,7 +3479,7 @@ bool ProjectCanvas::onKey(const ui::KeyEvent& e) {
   // GU.5: P sends the selected control (or the selected blocks' controls) to its group's panel.
   if (e.key == 'p' && mods == ui::mod::kNone && !view_.embedded()) return view_.sendSelectionToPanel() || swallow;
   if (e.key == 'g' && mods == (ui::mod::kCtrl | ui::mod::kShift)) return view_.ungroupSelection() || swallow;
-  if (mods == ui::mod::kNone && e.key == '0') {
+  if (mods == ui::mod::kNone && e.key == '0' && !ui::isKeypad(e)) {
     const std::vector<doc::DeviceId> d = view_.selectedDevices();
     return (!d.empty() && view_.toggleDevicesActive(d)) || swallow;
   }

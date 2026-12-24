@@ -467,3 +467,25 @@ TEST_CASE("roll vibrato (T7.16a, M7 review M15): a ~ drag over many selected not
 }
 
 TEST_CASE("render: pianoroll-vibrato (vibrato with fades: the wave, its envelope and the grips) matches the golden image") { checkGolden("pianoroll-vibrato"); }
+
+TEST_CASE("roll vibrato (audit ux-5): Shift in the middle of the grip's drag moves neither the depth nor the rate") {
+  Roll r;
+  r.focusNotes();
+  const doc::NoteId n = r.addNotes({Roll::plain(0, 8 * kQ, 4)})[0];
+  r.select({n});
+  REQUIRE(r.view->vibratoGrip(n).has_value());
+  const Vec2 g = *r.view->vibratoGrip(n);
+  const auto status = [&](Vec2 p, Mods m) {
+    r.d.move(p, m);
+    r.d.step();
+    return r.ctx.status();
+  };
+  REQUIRE(r.d.down(g));
+  const std::string coarse = status({g.x + 60.0f, g.y - 28.0f}, mod::kNone);  // 200 cents, slower
+  REQUIRE(coarse.find("Vibrato 200 ") == 0);
+  CHECK(status({g.x + 60.0f, g.y - 28.0f}, mod::kShift) == coarse);
+  const std::string fine = status({g.x + 60.0f, g.y - 42.0f}, mod::kShift);  // 100 cents of way: 10
+  CHECK(fine.find("Vibrato 210 ") == 0);
+  CHECK(status({g.x + 60.0f, g.y - 42.0f}, mod::kNone) == fine);
+  r.d.up({g.x + 60.0f, g.y - 42.0f});
+}

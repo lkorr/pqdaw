@@ -8,11 +8,13 @@
 #include <unordered_map>
 #include <unordered_set>
 
+#include "../common/drag.h"
 #include "../common/paint.h"
 #include "pq/document/devices.h"
 #include "pq/document/main_path.h"
 #include "pq/document/edit_devices.h"
 #include "pq/document/lower.h"
+#include "pq/ui/fine_drag.h"
 #include "pq/ui/lines.h"
 #include "pq/ui/overlay.h"
 #include "pq/ui/theme.h"
@@ -294,15 +296,15 @@ public:
         if (const doc::Wire* w = doc::findWire(*ctx_.doc(), wire_)) {
           dragging_ = true;
           moved_ = false;
-          startY_ = e.pos.y;
-          startAmount_ = w->amount;
+          press_ = e.pos;
+          amount_.press(e.pos, w->amount);
         }
         return true;
       case ui::PointerType::Move: {
         if (!dragging_) return false;
         const float s = tree() ? tree()->scale() : 1.0f;
-        const double fine = (e.mods & ui::mod::kShift) != 0 ? 0.1 : 1.0;
-        const double a = std::clamp(startAmount_ - fine * (e.pos.y - startY_) / (kAmountDragPx * s), -1.0, 1.0);
+        if (!moved_ && !drag::beyondSlop(e.pos, press_, s)) return true;  // a click
+        const double a = amount_.move(e.pos, e.mods, 0.0, -1.0 / static_cast<double>(kAmountDragPx * s), -1.0, 1.0);
         if (!moved_) {
           moved_ = true;
           if (!ctx_.store().inGesture()) {
@@ -333,6 +335,10 @@ public:
     dragging_ = false;
   }
   bool onKey(const ui::KeyEvent& e) override {
+    if (e.down && e.key == ui::key::kEscape && dragging_) {  // the depth it had; the rest of the drag does nothing
+      onInteractionCancelled();
+      return true;
+    }
     if (!e.down || (e.key != ui::key::kDelete && e.key != ui::key::kBackspace)) return false;
     layer_.select(wire_);
     return layer_.deleteSelected();
@@ -429,8 +435,8 @@ private:
   bool typeError_ = false;  // WI.2
   bool selected_ = false;
   bool dragging_ = false, moved_ = false, ownGesture_ = false;
-  float startY_ = 0.0f;
-  double startAmount_ = 0.0;
+  ui::FineValue amount_;
+  ui::Vec2 press_{};
   mutable std::string tip_;
 };
 

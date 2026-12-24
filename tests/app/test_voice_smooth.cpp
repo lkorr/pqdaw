@@ -339,7 +339,7 @@ TEST_CASE("AU.voices voice end: within a block of the Envelope's release reachin
 TEST_CASE("BR.C voice end: an Envelope set to 0 ms and back to 200 ms releases in 200 ms again (no latched time)") {
   // Bug 2026-11-19_19-56-21 ("envelope broke after I set it to 0 ms for a while, setting it back to 200 ms doesn't do
   // anything"). Through the real param path (SetDeviceParam → the link's param write, no compile): attack and release at
-  // their minimum (0 ms, 1 ms) for the first note, then release 200 ms for the second. Each voice ends where its
+  // their minimum (0 ms) for the first note, then release 200 ms for the second. Each voice ends where its
   // release says. (The report's project had an EQ after the Envelope: the 5 ms ramp that cut every release, whatever
   // its time — the instrument-groups BR.C case.)
   Song s({note(0, kPpq, 0), note(4 * kPpq, kPpq, 0)});
@@ -372,7 +372,7 @@ TEST_CASE("BR.C voice end: an Envelope set to 0 ms and back to 200 ms releases i
     step = 0;
     o.jit = jit;
     const Render r = render(s.store.current(), o);
-    // The first note (off at 0.5 s, release 1 ms): over within two blocks.
+    // The first note (off at 0.5 s, release 0 ms): over within two blocks.
     CHECK(r.live[at(0.45)] == 1);
     CHECK(r.live[at(0.5) + 2] == 0);
     // The second (on at 2 s, off at 2.5 s from the sustain 0.6): its 200 ms release to −80 dB, then over.
@@ -381,6 +381,42 @@ TEST_CASE("BR.C voice end: an Envelope set to 0 ms and back to 200 ms releases i
     CHECK(r.live[at(2.5 + rel) - 2] == 1);
     CHECK(r.live[at(2.5 + rel) + 2] == 0);
     CHECK(peak(r.y, samplesAt(2.5 + 0.5 * rel), samplesAt(2.5 + 0.5 * rel) + 2400) > 1e-3);
+  }
+}
+
+TEST_CASE("AU.voices: lanes that take the Envelope's Decay and Release through 0 s: finite, each voice ends, both backends") {
+  Song s({note(0, kPpq, 0), note(2 * kPpq, kPpq, 4), note(4 * kPpq, kPpq, 7)});
+  DeviceId env;
+  for (const DevicePtr& d : findTrackPtr(*s.store.current(), s.keys)->devices)
+    if (d->patch == "meta:envelope") env = d->id;
+  REQUIRE(env.valid());
+  for (const auto& [index, name] : {std::pair{meta::kEnvDecay, "decay"}, std::pair{meta::kEnvRelease, "release"}}) {
+    const dsp::Curve c = meta::paramCurve(meta::envelopeType().params[index]);
+    auto l = std::make_shared<AutomationLane>();
+    l->id = s.store.ids().lane();
+    l->param = ParamRef::device(env, name);
+    l->paramName = name;
+    // 0.2 s, 0 from beat 1/2 to beat 2, up to 0.2 s at beat 3 (the second note's release: 0.2 s), down through 0 again.
+    const std::vector<std::pair<Ticks, double>> points = {{0, 0.2}, {kPpq / 2, 0.0}, {2 * kPpq, 0.0}, {3 * kPpq, 0.2}, {4 * kPpq, 0.2}, {5 * kPpq, 0.0}};
+    for (const auto& [tick, seconds] : points)
+      l->points.push_back(Breakpoint{tick, static_cast<float>(dsp::curvePosition(c, seconds, 0.0)), 0.0f, s.store.ids().breakpoint()});
+    REQUIRE(s.store.dispatch(AddAutomationLane{s.keys, l}).ok());
+  }
+  Opts o;
+  o.blocks = 2400;  // 3.2 s: 6.4 beats
+  const auto live = [](const Render& r, double seconds) { return r.live[static_cast<size_t>(seconds * kRate / kBlock)]; };
+  for (bool jit : {false, true}) {
+    CAPTURE(jit);
+    o.jit = jit;
+    const Render r = render(s.store.current(), o);
+    for (const float v : r.y) REQUIRE((std::isfinite(v) && std::fabs(v) <= 1.0f));
+    CHECK(peak(r.y, 0, samplesAt(0.4)) > 0.01);
+    CHECK(live(r, 0.45) == 1);
+    CHECK(live(r, 0.51) == 0);  // (released at 0.5 s with 0 s)
+    CHECK(live(r, 1.55) == 1);  // (released at 1.5 s with 0.2 s)
+    CHECK(live(r, 1.9) == 0);
+    CHECK(live(r, 2.45) == 1);
+    CHECK(live(r, 2.52) == 0);
   }
 }
 

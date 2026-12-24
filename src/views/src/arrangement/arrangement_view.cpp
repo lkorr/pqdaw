@@ -1266,6 +1266,7 @@ void ArrangementView::markAxisDirty() {
   timeRuler_->markDirty();
   lanes_->markDirty();
   if (bottom_->childCount()) bottom_->child(0).markDirty();
+  if (UiTree* t = tree()) t->contentMoved();
 }
 
 void ArrangementView::zoomAt(float anchorX, double factor) {
@@ -1307,7 +1308,7 @@ void ArrangementView::panBy(Vec2 d) {
 
 int32_t ArrangementView::scrollY() const noexcept { return scroll_->scrollY(); }
 void ArrangementView::scrollToY(int32_t devicePx) { scroll_->scrollTo(0, devicePx); }
-bool ArrangementView::scrollTracksForDrag(Vec2 pos, double dt) { return scroll_->autoScrollDrag(pos, dt); }
+bool ArrangementView::scrollTracksForDrag(Vec2 pos, double dt) { return scroll_->autoScrollDrag(pos, dt, ui::kDragY); }
 
 void ArrangementView::revealTick(Ticks t) {
   const IRect lv = lanesViewport();

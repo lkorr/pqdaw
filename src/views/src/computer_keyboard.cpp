@@ -129,6 +129,7 @@ void ComputerKeyboard::notes() {
 }
 
 bool ComputerKeyboard::onTreeKey(const ui::KeyEvent& e) {
+  if (ui::isKeypadCharacter(e)) return false;  // (its 2 is not the 2 of the top row: no note, and no release of one)
   // A release of a key that holds a note: always ours (even after the keyboard was turned off: none is held then).
   if (!e.down) {
     const auto it = std::find_if(held_.begin(), held_.end(), [&](const Held& h) { return h.key == e.key; });

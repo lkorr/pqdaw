@@ -67,6 +67,7 @@
 #include "pq/document/modules_eq.h"
 #include "pq/document/lanes.h"
 #include "pq/dsp/band_dynamics.h"
+#include "pq/ui/fine_drag.h"
 #include "pq/ui/lines.h"
 #include "pq/ui/overlay.h"
 #include "pq/views/devices/spectrum_plot.h"
@@ -554,9 +555,9 @@ public:
           drag_ = {};
           drag_.on = true;
           drag_.band = n;
-          drag_.startDev = e.device;
-          drag_.startLocal = nodePos(b);
-          drag_.qPos = b.q.bound() ? t.position(b.q) : 0.0;
+          drag_.way.press(e.device);
+          drag_.start = drag_.at = nodePos(b);
+          drag_.q.press(e.device, b.q.bound() ? t.position(b.q) : 0.0);
           t.begin(b.freq, "Move Band");
           return true;
         }
@@ -767,8 +768,9 @@ private:
   struct Drag {
     bool on = false;
     int32_t band = -1;
-    Vec2 startDev{0.0f, 0.0f}, startLocal{0.0f, 0.0f};
-    double qPos = 0.0;
+    ui::FineDrag way;
+    Vec2 start{0.0f, 0.0f}, at{0.0f, 0.0f};  // the node's place where `way` begins, and now
+    ui::FineValue q;
   };
 
   // ---- view state and the areas ----
@@ -1539,15 +1541,15 @@ private:
   void dragTo(const FacePointer& e, PanelTarget& t) {
     if (drag_.band < 0 || static_cast<size_t>(drag_.band) >= shown_.bands[shown_.active].size()) return;
     const BandRef& b = band(drag_.band);
-    const float fine = (e.mods & ui::mod::kShift) != 0 ? 0.1f : 1.0f;
-    const Vec2 l = draggedTo(drag_.startLocal, drag_.startDev, e.device, e.mods, e.pxPerUnit);
+    if (drag_.way.turned(e.device, e.mods)) drag_.start = drag_.at;
+    const Vec2 l = draggedTo(drag_.start, drag_.way.from(), e.device, e.mods, e.pxPerUnit);
+    drag_.at = {std::clamp(l.x, 0.0f, desc_.w), std::clamp(l.y, yOf(zoom_), yOf(-zoom_))};
     const double hz = std::clamp(hzOfT(std::clamp(l.x / desc_.w, 0.0f, 1.0f)), 0.0, kTopHz);
     t.setPosition(b.freq, positionOf(t, b.freq, hz));
     if (b.hasGain()) {
       t.setPosition(b.gain, positionOf(t, b.gain, std::clamp(dbOf(l.y), -zoom_, zoom_)));
     } else if (b.q.bound()) {
-      const double per = 200.0 * std::max(e.uiScale, 0.5f);
-      t.setPosition(b.q, std::clamp(drag_.qPos - (e.device.y - drag_.startDev.y) * fine / per, 0.0, 1.0));
+      t.setPosition(b.q, drag_.q.move(e.device, e.mods, 0.0, -1.0 / (200.0 * std::max(e.uiScale, 0.5f)), 0.0, 1.0));
     }
   }
   bool wheel(const FacePointer& e, PanelTarget& t) {

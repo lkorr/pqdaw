@@ -20,6 +20,7 @@
 #include <map>
 #include <optional>
 #include <span>
+#include <vector>
 
 namespace pq::app {
 
@@ -90,20 +91,26 @@ public:
       if (t.asked) runs -= t.saves;
     const bool more = busy_ && runs > kBusyLeave * projectPercent;
     const Track* best = nullptr;
+    due_.clear();
     for (const Track& t : tracks) {
       State& s = state(t.id, now);
       if (!t.unheard) s.unheard = -1.0;
       else if (s.unheard < 0.0) s.unheard = now;
-      if (t.asked || !t.may || now < s.notBefore || (best != nullptr && t.cost <= best->cost)) continue;
+      if (t.asked || !t.may || now < s.notBefore) continue;
       const double idle = now - s.touched, quiet = std::min(idle, now - s.unheard);
-      if ((t.unheard && quiet >= (t.muted ? kMutedAfter : kSoloedAfter) && t.cost >= kMutedShare * trackPercent) || (idle >= kAfter && t.cost >= trackPercent) ||
-          (more && idle >= kBusyAfter && t.cost >= kBusyLeast))
-        best = &t;
+      const bool own = (t.unheard && quiet >= (t.muted ? kMutedAfter : kSoloedAfter) && t.cost >= kMutedShare * trackPercent) ||
+                       (idle >= kAfter && t.cost >= trackPercent);
+      if (own) due_.push_back(t.id);  // (AF.5: also one that is cheaper than the best)
+      if ((own || (more && idle >= kBusyAfter && t.cost >= kBusyLeast)) && (best == nullptr || t.cost > best->cost)) best = &t;
     }
+    if (best != nullptr && std::find(due_.begin(), due_.end(), best->id) == due_.end()) due_.push_back(best->id);
     return best != nullptr ? std::optional(best->id) : std::nullopt;
   }
+  // AF.5: the tracks whose turn has come, the one `next` named among them: what waits while another is rendered. Of a busy
+  // project only that one: whether the others have to go is known when it sleeps.
+  const std::vector<uint32_t>& due() const noexcept { return due_; }
   bool busy() const noexcept { return busy_; }
-  void clear() { states_.clear(), busy_ = false; }
+  void clear() { states_.clear(), due_.clear(), busy_ = false; }
 
 private:
   struct State {
@@ -114,6 +121,7 @@ private:
   };
   State& state(uint32_t id, double now) { return states_.try_emplace(id, State{.touched = now}).first->second; }
   std::map<uint32_t, State> states_;
+  std::vector<uint32_t> due_;
   bool busy_ = false;
 };
 

@@ -193,6 +193,19 @@ TEST_CASE("export: the rows change the remembered choices; Export starts the mat
   CHECK(j.projectDir == f.ctx.projectDir());
 }
 
+TEST_CASE("export: a switch that is off reads Off, before and after a click") {
+  Fx f;
+  ExportWindow& w = f.open();
+  CHECK(views::test::checkOnOffTexts(w) == 3);  // returns and master, loop, normalize
+  f.pick(w.tracksChooser(), "All Individual Tracks");  // (on the Master the returns switch is disabled)
+  for (Toggle* t : {w.returnsToggle(), w.loopToggle(), w.normalizeToggle()}) {
+    const bool was = t->on();
+    f.click(t);
+    CHECK(t->on() != was);
+    CHECK(t->shownText() == (was ? "Off" : "On"));
+  }
+}
+
 TEST_CASE("export: a solo that is but listened to (VS.19) is not in it") {
   Fx f;
   ExportWindow& w = f.open();

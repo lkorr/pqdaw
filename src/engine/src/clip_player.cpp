@@ -1544,17 +1544,24 @@ bool ClipPlayer::ensure(Voice& v, Reader& r, const media::SampleView& view, int6
   if (forward) {
     // AF.2: the head was read in place (source()), the reader still stands where it was claimed: its stream, which begins
     // at the head's end and has been filling since, goes on. (It was claimed anew here: a gap of a disk read, up to 60 ms,
-    // where the head of every streamed file ended.)
-    if (r.started && r.dir == media::Direction::Forward && first > r.hi && r.cursor.skipInHead(first)) {
+    // where the head of every streamed file ended.) The frames kept behind `first` come along from the head: the next grain's
+    // search and a slice's loop start below it.
+    const auto throughHead = [&]() noexcept {
+      if (r.hi > view.residentFrames) return false;
+      const int64_t to = first - keepN;
+      if (to <= r.hi) return true;  // near: read on from where it stands
+      if (!r.cursor.skipInHead(to)) return false;
       r.off = 0;
-      r.lo = r.hi = first;
-    }
-    if (!r.started || r.dir != media::Direction::Forward || first < r.lo || first > r.hi + gap) {
-      if (!adopt(media::Direction::Forward, first >= r.aheadFrame && (first - r.aheadFrame <= cap / 2 || first <= view.residentFrames))) {
+      r.lo = r.hi = to;
+      return true;
+    };
+    if (!r.started || r.dir != media::Direction::Forward || first < r.lo || (first > r.hi + gap && !throughHead())) {
+      const bool landed =
+          adopt(media::Direction::Forward, first >= r.aheadFrame && (first - r.aheadFrame <= cap / 2 || first <= view.residentFrames));
+      // (its first frames were read in the head; what is read on the way to `last` must fit in the history)
+      if (!landed || (!throughHead() && last - r.hi > static_cast<int64_t>(cap))) {
         if (r.started) ++st.streamRestarts;
         r.cursor.start(*cfg_.streams, sample, first, media::Direction::Forward);
-        r.lo = r.hi = first;
-      } else if (first > r.hi && r.cursor.skipInHead(first)) {  // (its first frames were read in the head)
         r.lo = r.hi = first;
       }
       r.dir = media::Direction::Forward;

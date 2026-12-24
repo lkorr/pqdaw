@@ -488,6 +488,29 @@ TEST_CASE("AF.2 sleep: a tempo change, a loop change and a locate out of it wake
   CHECK(r.a->violations == 0);
 }
 
+TEST_CASE("AF.2 sleep: another size of its tuning wakes a sleeping track, though its code stays what it was") {
+  Rig r("tuning_size");
+  r.both([](app::ProjectLink& l) { l.setLoop({0, 2 * kTicksPerWhole, true}); });
+  r.ready(r.f.lead);
+  r.both([](app::ProjectLink& l) { l.play(0); });
+  r.until(State::Asleep, 20.0);
+  const uint64_t compiled = r.b->link->stats().unitCompiles;
+  TuningDef def = findTuning(*r.f.snap(), r.f.t31)->def;
+  def.system = tuning::Edo::make(22).value();
+  r.edit(SetTuningDef{r.f.t31, def});
+  CHECK(r.b->link->stats().unitCompiles == compiled);  // (the link whose tracks never sleep)
+  CHECK(r.sleep().state != State::Asleep);
+  r.run(0.6);
+  CHECK(r.sleep().state == State::Live);
+  CHECK(r.sleep().why == "edited");
+  r.run(1.0);
+  const size_t from = r.a->bus.size();
+  r.run(5.0);
+  CHECK(r.nullDb(from) <= -60.0);
+  CHECK(r.a->violations == 0);
+  CHECK(r.b->violations == 0);
+}
+
 TEST_CASE("AF.2 sleep: arming wakes; a muted track that may not sleep does while muted, its meter moving; unmuting wakes it") {
   Rig r("muted", [](playback_fixture::Fixture& f) {
     const Track* lead = findTrackPtr(*f.snap(), f.lead);
@@ -729,6 +752,30 @@ TEST_CASE("AF.2 sleep: no folder to write into, a render that vanished, an edit 
   r.both([](app::ProjectLink& l) { l.play(0); });
   r.run(3.0);
   CHECK(r.nullDb(from) <= -100.0);
+}
+
+// Audit 12-24 app-4: nothing ends a hold while the project is behind another: the render, and the whole link it runs on, stayed.
+TEST_CASE("app-4 sleep: a project that goes behind another keeps no half made render; shown again, the track sleeps") {
+  Rig r("behind");
+  r.both([](app::ProjectLink& l) { l.setLoop({0, 2 * kTicksPerWhole, true}); });
+  r.run(0.1);
+  app::ProjectLink& link = *r.a->link;
+  REQUIRE(link.requestSleep(r.f.lead));
+  for (int k = 0; k < 20000 && link.freezeService()->stats().started == 0; ++k) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  link.holdBackgroundRenders(true);  // (a render that has ended by now keeps nothing either)
+  link.park([&] { link.engine().audioOffline(); });
+  bool still = false;
+  for (int k = 0; k < 20000 && !still; ++k) {
+    const auto s = link.freezeService()->stats();
+    still = s.cancelled + s.finished + s.failed == s.started;
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  CHECK(still);
+  link.unpark();
+  link.engine().audioOnline();
+  link.holdBackgroundRenders(false);
+  r.settle();
+  CHECK_MESSAGE(r.sleep().state == State::Ready, r.sleep().why);
 }
 
 TEST_CASE("AF.2 sleep: a view that shows its circuit wakes it calmly (no seam); an edit during that wait makes it urgent") {

@@ -382,13 +382,15 @@ void bandDynamicsKernel(const KernelArgs& a) noexcept {  // RT-safe
   };
   inputsAt(0);
   // The phases: the group's (a lane that was reset holds 0, and joins the others' step). A lane's first frames are heard
-  // through the filter for the inputs it starts with.
+  // through the filter for the inputs it starts with. The band's type is an edit's, not an input that moves: the state is kept
+  // over it, so `started` names the type the filter was designed for.
   uint32_t phase = 0;
   for (uint32_t v = 0; v < L; ++v) phase = std::max(phase, st.phase[v]);
+  const uint32_t type = 1u + static_cast<uint32_t>(band);
   bool begins = false;
   for (uint32_t v = 0; v < L; ++v) {
-    if (st.started[v] != 0) continue;
-    st.started[v] = 1;
+    if (st.started[v] == type) continue;
+    st.started[v] = type;
     st.cutoff[v] = at[kCutoff][v], st.q[v] = at[kQ][v];
     begins = true;
   }

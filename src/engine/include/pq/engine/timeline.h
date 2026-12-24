@@ -768,6 +768,13 @@ private:
   std::vector<WarpCursor> laneCursor_;
   std::vector<uint32_t> separate_;
   uint32_t numSeparate_ = 0;
+  // Per lane, for a shifted one: its buffer holds its value for whole blocks inside the song samples [from, to) (its own,
+  // the shift taken off): no tick conversion there. from = INT64_MAX: not known.
+  struct LaneRest {
+    SampleTime from = INT64_MAX, to = INT64_MIN;
+  };
+  std::vector<LaneRest> laneRest_;
+  void forgetLaneRests() noexcept;
   bool anyLaneWarp_ = false;
   Ticks laneWarpReach_ = 0;
   AlignedBuffer<double> warpTickBuf_;  // a warped lane's per-sample ticks while the tempo ramps

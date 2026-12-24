@@ -92,7 +92,8 @@ double toDisplay(const ParamInfo& p, double value) noexcept;
 double fromDisplay(const ParamInfo& p, double display) noexcept;
 // "1.00 kHz", "120 Hz", "-6.0 dB", "-inf dB" (a gain at a −70 dB or lower minimum), "50 %", "0.71", "On"/"Off".
 std::string formatValue(const ParamInfo& p, double value);
-// Typed input in display units, with an optional unit ("1k", "1.5 kHz", "-3", "-3 dB", "50", "50%", "-inf").
-std::optional<double> parseValue(const ParamInfo& p, std::string_view text);
+// Typed input in display units, with an optional unit ("1k", "1.5 kHz", "-3", "-3 dB", "50", "50%", "-inf"). `now`: the
+// value the control shows: a bare number has that one's unit (views::parseCurveUnits).
+std::optional<double> parseValue(const ParamInfo& p, std::string_view text, double now);
 
 }  // namespace pq::views::devices

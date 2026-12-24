@@ -25,8 +25,10 @@
 
 #include "playback_fixture.h"
 #include "../document/groove_util.h"
+#include "../support/fake_bin.h"
 #include "pq/app/project_link.h"
 #include "pq/core/denormal_guard.h"
+#include "pq/core/file_io.h"
 #include "pq/core/rt_scope.h"
 #include "pq/document/input_map.h"
 #include "pq/app/recording.h"
@@ -34,8 +36,10 @@
 #include "pq/views/view_context.h"
 #include "pq/document/edit_tracks.h"
 #include "pq/document/edit_clips.h"
+#include "pq/document/serialize.h"  // kProjectFileName
 
 #include <windows.h>  // GetCurrentProcessId (L13)
+#include <sddl.h>  // a folder nothing can be put into (app-1)
 
 using namespace pq;
 using namespace pq::doc;
@@ -65,7 +69,9 @@ struct Rig {
   Rig() {
     std::random_device rd;
     dir = fs::temp_directory_path() / ("pq_t67_" + std::to_string(rd()));
+    bin->dir = dir / "bin";
   }
+  test_support::FakeBin bin{fs::path()};
   ~Rig() {
     if (link) store.unsubscribe(sub);
     link.reset();
@@ -78,6 +84,7 @@ struct Rig {
     c.jit = false;
     c.sleepAfterMs = 0.0f;
     c.unsavedDir = (dir / "recorded").string();
+    c.recycle = bin;
     auto made = ProjectLink::create(c, store.current());
     REQUIRE_MESSAGE(made.ok(), (made.ok() ? std::string() : made.error().message));
     link = std::move(made.value());
@@ -824,6 +831,478 @@ TEST_CASE("T6.7b recording: a first save that could neither move nor copy a reco
   a.ctx.newProject();
   CHECK(a.ctx.confirmQuit([] {}));
   CHECK(fs::exists(wav));
+}
+
+namespace {
+
+// An untitled project with one recorded take.
+struct Untitled {
+  Rig r;
+  TrackId t;
+  std::unique_ptr<Attached> a;
+  std::string take;   // the take's file (absolute, in the untitled document's folder)
+  std::string bytes;  // ... and what is in it
+  Untitled() {
+    t = r.audioTrack(AudioInput{0, 1});
+    r.arm(t);
+    r.start();
+    a = std::make_unique<Attached>(r);
+    r.link->flush();
+    r.run(10);
+    r.link->record(0);
+    r.run(200);
+    r.link->stop();
+    r.run(4);
+    REQUIRE(r.link->recordCommits() == 1);
+    take = a->sampleOf(t).path;
+    REQUIRE(isAbsoluteSamplePath(take));
+    bytes = read(u8p(take));
+    REQUIRE_FALSE(bytes.empty());
+  }
+  views::ViewContext& ctx() { return a->ctx; }
+  static std::string read(const fs::path& p) {
+    std::ifstream f(p, std::ios::binary);
+    return {std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>()};
+  }
+  // The take as the document finds it now.
+  std::string found() { return ctx().samplePath(a->sampleOf(t).id); }
+  void edit(int bars) { REQUIRE(ctx().store().dispatch(SetLoop{{0, bars * kTicksPerWhole, true}}).ok()); }
+  // A save writes the plugins' states first; this one cannot.
+  void breakPluginStates(bool on) {
+    ctx().setPluginStateSaver([on](const std::string&) -> Result<std::vector<std::pair<DeviceId, std::string>>> {
+      if (on) return Error{ErrorCode::Io, "disk full", {}};
+      return std::vector<std::pair<DeviceId, std::string>>{};
+    });
+  }
+};
+
+// Nothing can be written over it: a folder with something in it where project.pqd goes.
+void blockProjectFile(const fs::path& song) {
+  fs::create_directories(song / std::string(kProjectFileName));
+  std::ofstream(song / std::string(kProjectFileName) / "x") << "x";
+}
+
+// While it lives no file can be put into `dir`; those in it can be read, renamed away and deleted.
+struct ShutFolder {
+  fs::path dir;
+  explicit ShutFolder(fs::path d) : dir(std::move(d)) { set(L"D:P(D;;0x2;;;WD)(A;OICI;FA;;;WD)"); }
+  ~ShutFolder() { set(L"D:P(A;OICI;FA;;;WD)"); }
+  void set(const wchar_t* sddl) const {
+    PSECURITY_DESCRIPTOR sd = nullptr;
+    CHECK(ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl, SDDL_REVISION_1, &sd, nullptr));  // (no REQUIRE: the destructor comes here)
+    const BOOL ok = SetFileSecurityW(dir.c_str(), DACL_SECURITY_INFORMATION, sd);
+    LocalFree(sd);
+    CHECK(ok);
+  }
+};
+
+}  // namespace
+
+// Audit 12-24 app-1: the first save moves the recordings into the project before it writes project.pqd. When that failed they
+// stayed there under project-relative paths, in a project without a folder: missing at the next edit, in the next Save As
+// (to another folder: for good) and in every autosave.
+TEST_CASE("app-1: a first Save As that fails leaves the untitled project and its takes as they were; the next one has them") {
+  Untitled u;
+  const fs::path one = u.r.dir / "One", two = u.r.dir / "Two";
+  SUBCASE("the plugins' states cannot be written") { u.breakPluginStates(true); }
+  SUBCASE("project.pqd cannot be written") { blockProjectFile(one); }
+  SUBCASE("the folder is a file") { std::ofstream(one) << "x"; }
+  const Snapshot before = u.ctx().doc();
+  REQUIRE_FALSE(u.ctx().saveProjectAs(one.string()).ok());
+  CHECK(u.ctx().status().find("Could not save") == 0);
+  CHECK(u.ctx().projectDir().empty());
+  CHECK(u.ctx().dirty());
+  CHECK(u.ctx().doc() == before);
+  CHECK(u.found() == u.take);
+  CHECK(Untitled::read(u8p(u.take)) == u.bytes);
+  CHECK(wavsIn(one / "samples" / "recorded") == 0);
+  // The takes are found again after an edit, an undo and a redo of the recording.
+  u.edit(3);
+  REQUIRE(u.ctx().undo());
+  REQUIRE(u.ctx().undo());
+  REQUIRE(u.ctx().redo());
+  CHECK(u.found() == u.take);
+  CHECK(u.ctx().missingSamples().empty());
+  // Twice is no worse than once.
+  REQUIRE_FALSE(u.ctx().saveProjectAs(one.string()).ok());
+  CHECK(Untitled::read(u8p(u.take)) == u.bytes);
+  u.breakPluginStates(false);
+  REQUIRE(u.ctx().saveProjectAs(two.string()).ok());
+  REQUIRE(u.ctx().openProject(two.string()).ok());
+  const std::string stored = u.a->sampleOf(u.t).path;
+  CHECK_FALSE(isAbsoluteSamplePath(stored));
+  CHECK(u.ctx().missingSamples().empty());
+  CHECK(Untitled::read(two / u8p(stored)) == u.bytes);
+}
+
+TEST_CASE("app-1: a take that cannot go back after a failed first save is played from where it is; no discard deletes it") {
+  Untitled u;
+  const fs::path one = u.r.dir / "One";
+  blockProjectFile(one);
+  const fs::path moved = one / "samples" / "recorded" / u8p(u.take).filename();
+  {
+    const ShutFolder shut(u8p(u.ctx().unsavedRecordingDir()));
+    REQUIRE_FALSE(u.ctx().saveProjectAs(one.string()).ok());
+  }
+  CHECK_FALSE(fs::exists(u8p(u.take)));
+  CHECK(Untitled::read(moved) == u.bytes);
+  CHECK(u.ctx().status().find("1 recording is in its samples/recorded folder now") != std::string::npos);
+  CHECK(isAbsoluteSamplePath(u.a->sampleOf(u.t).path));
+  CHECK(fs::equivalent(u8p(u.found()), moved));
+  u.edit(3);
+  REQUIRE(u.ctx().undo());
+  REQUIRE(u.ctx().undo());
+  REQUIRE(u.ctx().redo());  // (the redo step names it too)
+  REQUIRE(fs::equivalent(u8p(u.found()), moved));
+  SUBCASE("saved elsewhere: it plays from the first folder") {
+    const fs::path two = u.r.dir / "Two";
+    REQUIRE(u.ctx().saveProjectAs(two.string()).ok());
+    REQUIRE(u.ctx().openProject(two.string()).ok());
+    CHECK(u.ctx().missingSamples().empty());
+    CHECK(fs::equivalent(u8p(u.found()), moved));
+  }
+  SUBCASE("saved there after all: it is that project's own") {
+    fs::remove_all(one / std::string(kProjectFileName));
+    REQUIRE(u.ctx().saveProjectAs(one.string()).ok());
+    CHECK(u.a->sampleOf(u.t).path == genericUtf8Of(fs::path("samples") / "recorded" / moved.filename()));
+    CHECK(u.ctx().missingSamples().empty());
+  }
+  SUBCASE("discarded") { u.ctx().newProject(); }
+  CHECK(Untitled::read(moved) == u.bytes);
+}
+
+TEST_CASE("app-1: a take that is in use is copied; when that save fails the document keeps its own, and the next save has it") {
+  Untitled u;
+  const fs::path one = u.r.dir / "One", two = u.r.dir / "Two";
+  blockProjectFile(one);
+  const HANDLE h = CreateFileW(u8p(u.take).c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+  REQUIRE(h != INVALID_HANDLE_VALUE);
+  CHECK_FALSE(u.ctx().saveProjectAs(one.string()).ok());
+  CHECK(u.found() == u.take);
+  CHECK(Untitled::read(u8p(u.take)) == u.bytes);
+  CloseHandle(h);
+  REQUIRE(u.ctx().saveProjectAs(two.string()).ok());
+  CHECK(Untitled::read(two / u8p(u.a->sampleOf(u.t).path)) == u.bytes);
+}
+
+TEST_CASE("app-1: Save As of a titled project: a failed one changes nothing; a take that was undone is found when it is redone") {
+  Untitled u;
+  const fs::path one = u.r.dir / "One", bad = u.r.dir / "Bad", two = u.r.dir / "Two";
+  REQUIRE(u.ctx().saveProjectAs(one.string()).ok());
+  const std::string stored = u.a->sampleOf(u.t).path;
+  REQUIRE_FALSE(isAbsoluteSamplePath(stored));
+  blockProjectFile(bad);
+  REQUIRE_FALSE(u.ctx().saveProjectAs(bad.string()).ok());
+  CHECK(u.ctx().projectDir() == one.string());
+  CHECK(u.a->sampleOf(u.t).path == stored);
+  CHECK_FALSE(u.ctx().dirty());
+  REQUIRE(u.ctx().undo());  // the take
+  REQUIRE(u.ctx().saveProjectAs(two.string()).ok());
+  REQUIRE(u.ctx().redo());
+  CHECK(u.ctx().missingSamples().empty());
+  CHECK(Untitled::read(u8p(u.found())) == u.bytes);
+  REQUIRE(u.ctx().saveProject().ok());
+  REQUIRE(u.ctx().openProject(two.string()).ok());
+  CHECK(u.ctx().missingSamples().empty());
+}
+
+TEST_CASE("app-6: a first save to another volume copies the takes; the originals go only once project.pqd is written") {
+  Untitled u;
+  const fs::path one = u.r.dir / "One", two = u.r.dir / "Two";
+  const fs::path unsaved = u8p(u.ctx().unsavedRecordingDir());
+  int asked = 0;
+  u.ctx().setTakeRename([&](const std::string&, const std::string&) -> Status {
+    ++asked;
+    return Error{ErrorCode::Io, "not the same device", {}};
+  });
+  blockProjectFile(one);
+  REQUIRE_FALSE(u.ctx().saveProjectAs(one.string()).ok());
+  CHECK(asked == 1);
+  CHECK(wavsIn(one / "samples" / "recorded") == 1);  // the copy was made before the save failed
+  CHECK(Untitled::read(u8p(u.take)) == u.bytes);
+  CHECK(u.found() == u.take);
+  fs::remove_all(one);  // the drive is gone
+  CHECK(u.ctx().missingSamples().empty());
+  SUBCASE("the next save has them, and leaves nothing behind") {
+    REQUIRE(u.ctx().saveProjectAs(two.string()).ok());
+    CHECK(Untitled::read(two / u8p(u.a->sampleOf(u.t).path)) == u.bytes);
+    CHECK(wavsIn(unsaved) == 0);
+  }
+  SUBCASE("an original that cannot be removed stays") {
+    const HANDLE h = CreateFileW(u8p(u.take).c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+    REQUIRE(h != INVALID_HANDLE_VALUE);
+    const bool saved = u.ctx().saveProjectAs(two.string()).ok();
+    CloseHandle(h);
+    REQUIRE(saved);
+    CHECK(Untitled::read(u8p(u.take)) == u.bytes);
+    CHECK(Untitled::read(two / u8p(u.a->sampleOf(u.t).path)) == u.bytes);
+  }
+  SUBCASE("a copy that cannot be made leaves the project with the original") {
+    fs::create_directories(two);
+    std::ofstream(two / "samples") << "in the way";
+    REQUIRE(u.ctx().saveProjectAs(two.string()).ok());
+    CHECK(Untitled::read(u8p(u.take)) == u.bytes);
+    CHECK(fs::equivalent(u8p(u.found()), u8p(u.take)));
+    u.ctx().newProject();
+    CHECK(Untitled::read(u8p(u.take)) == u.bytes);
+  }
+}
+
+TEST_CASE("app-6: a take that ends after a first save to another volume is copied into the project") {
+  Untitled u;
+  const fs::path song = u.r.dir / "Song";
+  u.ctx().setTakeRename([](const std::string&, const std::string&) -> Status { return Error{ErrorCode::Io, "not the same device", {}}; });
+  const fs::path unsaved = u8p(u.ctx().unsavedRecordingDir());
+  u.r.link->record(0);
+  u.r.run(200);
+  REQUIRE(u.ctx().saveProjectAs(song.string()).ok());
+  CHECK(wavsIn(unsaved) == 1);  // the one being recorded
+  u.r.link->stop();
+  u.r.run(4);
+  REQUIRE(u.r.link->recordCommits() == 2);
+  CHECK(u.ctx().missingSamples().empty());
+  CHECK(wavsIn(song / "samples" / "recorded") == 2);
+  CHECK(wavsIn(unsaved) == 0);
+}
+
+TEST_CASE("app-6: renameFile and copyToNewFile never write over a file") {
+  Rig r;
+  fs::create_directories(r.dir);
+  const fs::path a = r.dir / "a", b = r.dir / "b", c = r.dir / "c";
+  std::ofstream(a) << "one";
+  std::ofstream(b) << "other";
+  CHECK_FALSE(renameFile(a, b).ok());
+  CHECK_FALSE(copyToNewFile(a, b).ok());
+  CHECK(Untitled::read(a) == "one");
+  CHECK(Untitled::read(b) == "other");
+  CHECK_FALSE(copyToNewFile(r.dir / "none", c).ok());
+  CHECK_FALSE(fs::exists(c));
+  REQUIRE(copyToNewFile(a, c).ok());
+  CHECK(Untitled::read(c) == "one");
+  fs::remove(c);
+  REQUIRE(renameFile(a, c).ok());
+  CHECK_FALSE(fs::exists(a));
+}
+
+TEST_CASE("app-8: discarding an untitled project puts its takes into the Recycle Bin; one that refuses leaves everything") {
+  Untitled u;
+  const fs::path take = u8p(u.take), folder = u8p(u.ctx().unsavedRecordingDir());
+  fs::create_directories(folder / "samples" / "bounced");
+  std::ofstream(folder / "samples" / "bounced" / "Bounce.wav") << "b";
+  fs::create_directories(folder / "cache" / "freeze");
+  std::ofstream(folder / "cache" / "freeze" / "render.wav") << "c";
+  CHECK(u.ctx().unsavedRecordings() == 2);  // (a cache is not one)
+  SUBCASE("taken") {
+    u.ctx().newProject();
+    CHECK(u.r.bin->items.size() == 2);
+    CHECK(u.r.bin.named(take.filename()) == 1);
+    CHECK(u.r.bin.named("Bounce.wav") == 1);
+    CHECK_FALSE(fs::exists(folder));
+    bool found = false;
+    for (const fs::path& p : u.r.bin->now) found = found || Untitled::read(p) == u.bytes;
+    CHECK(found);
+    CHECK(u.r.link->takeUnsavedKept().empty());
+  }
+  SUBCASE("refused") {
+    u.r.bin->refuse = true;
+    u.ctx().newProject();
+    CHECK(u.r.bin->calls == 1);
+    CHECK(Untitled::read(take) == u.bytes);
+    CHECK(fs::exists(folder / "samples" / "bounced" / "Bounce.wav"));
+    CHECK(fs::exists(folder / "cache" / "freeze" / "render.wav"));
+    CHECK(u.r.link->takeUnsavedKept() == "the Recycle Bin is turned off");
+    CHECK(u.r.link->takeUnsavedKept().empty());
+  }
+  SUBCASE("saved: nothing goes there, and nothing is asked any more") {
+    REQUIRE(u.ctx().saveProjectAs((u.r.dir / "Song").string()).ok());
+    CHECK(u.ctx().unsavedRecordings() == 0);
+    CHECK_FALSE(u.ctx().asksToLeave());
+    u.ctx().newProject();
+    CHECK(u.r.bin->calls == 0);
+  }
+}
+
+TEST_CASE("app-8: recycleUnsavedFolder keeps removeUnsavedFolder's guards; without a bin, or with a file left over, it deletes nothing") {
+  Rig r;
+  const fs::path root = r.dir / "Unsaved", session = root / "123-456";
+  auto put = [](const fs::path& p) {
+    fs::create_directories(p.parent_path());
+    std::ofstream(p) << "x";
+  };
+  put(session / "1" / "a.wav");
+  put(session / "autosave" / "project.pqd");
+  put(session / "1" / "cache" / "c.wav");
+  std::string why;
+  CHECK(app::recycleUnsavedFolder(root, root, r.bin, &why) == 0);
+  CHECK(app::recycleUnsavedFolder(r.dir, root, r.bin, &why) == 0);
+  CHECK(app::recycleUnsavedFolder(session / ".." / "..", root, r.bin, &why) == 0);
+  CHECK(app::recycleUnsavedFolder(fs::path("relative/x"), root, r.bin, &why) == 0);
+  CHECK(r.bin->calls == 0);
+  CHECK(app::recycleUnsavedFolder(session, root, {}, &why) == 0);
+  CHECK(why == "there is no Recycle Bin");
+  CHECK(app::recycleUnsavedFolder(session, root, [](const std::vector<fs::path>&) -> Status { return Ok{}; }, &why) == 0);  // it says yes and does nothing
+  CHECK(why.find("is still there") != std::string::npos);
+  CHECK(fs::exists(session / "1" / "a.wav"));
+  CHECK(fs::exists(session / "1" / "cache" / "c.wav"));
+  CHECK(app::recycleUnsavedFolder(session, root, r.bin, &why) == 4);  // the take, the autosave, two folders
+  CHECK(why.empty());
+  CHECK(r.bin.named("a.wav") == 1);
+  CHECK(r.bin.named("autosave") == 1);  // in one piece
+  CHECK(r.bin->items.size() == 2);
+  CHECK_FALSE(fs::exists(session));
+  CHECK(fs::exists(root));
+  CHECK(app::recycleUnsavedFolder(session, root, r.bin, &why) == 0);  // gone: nothing to do
+  CHECK(why.empty());
+}
+
+namespace {
+struct AskDialogs final : views::FileDialogs {
+  views::SaveChoice choice = views::SaveChoice::Cancel;
+  int changed = 0, untitled = 0;
+  size_t recordings = 0;
+  void chooseProjectToOpen(PathCallback done) override { done({}); }
+  void chooseProjectToSave(std::string_view, PathCallback done) override { done({}); }
+  views::SaveChoice askSaveChanges(std::string_view) override { return ++changed, choice; }
+  views::SaveChoice askSaveUntitled(std::string_view, size_t n) override { return ++untitled, recordings = n, choice; }
+};
+}  // namespace
+
+TEST_CASE("app-8: record, undo everything, close: the question comes, and after Cancel the take is still there") {
+  Untitled u;
+  AskDialogs ask;
+  u.ctx().setFileDialogs(&ask);
+  // A document that is as it was when it was made: saved, then a new one, in which a take is recorded and undone.
+  REQUIRE(u.ctx().saveProjectAs((u.r.dir / "Song").string()).ok());
+  u.ctx().newProject();
+  CHECK(u.ctx().untouched());
+  const auto apply = [&](const Result<ops::Edit>& e) {
+    REQUIRE(e.ok());
+    REQUIRE(u.ctx().store().dispatch(e->command).ok());
+  };
+  auto made = ops::createTrack(*u.ctx().doc(), u.ctx().store().ids(), TrackKind::Audio);
+  REQUIRE(made.ok());
+  REQUIRE(u.ctx().store().dispatch(made->command).ok());
+  const TrackId t = made->tracks.at(0);
+  REQUIRE(u.ctx().store().dispatch(SetTrackAudioInput{t, AudioInput{0, 1}}).ok());
+  apply(ops::armTrack(*u.ctx().doc(), t, true));
+  u.r.link->flush();
+  u.r.run(10);
+  u.r.link->record(0);
+  u.r.run(200);
+  u.r.link->stop();
+  u.r.run(4);
+  REQUIRE(u.r.link->recordCommits() == 2);
+  const fs::path folder = u8p(u.ctx().unsavedRecordingDir());
+  REQUIRE(wavsIn(folder) == 1);
+  while (u.ctx().store().undo()) {
+  }
+  REQUIRE_FALSE(u.ctx().dirty());
+  CHECK_FALSE(u.ctx().untouched());
+  CHECK(u.ctx().askToLeave([] {}) == views::ViewContext::Leave::Stay);
+  CHECK(ask.untitled == 1);
+  CHECK(ask.recordings == 1);
+  CHECK(ask.changed == 0);
+  bool went = false;
+  u.ctx().guardUnsaved([&] { went = true; });  // New, Open, recovery in place
+  CHECK_FALSE(went);
+  CHECK(ask.untitled == 2);
+  CHECK(wavsIn(folder) == 1);
+  CHECK(u.r.bin->calls == 0);
+  ask.choice = views::SaveChoice::Discard;
+  CHECK(u.ctx().confirmQuit([] {}));
+  CHECK(ask.untitled == 3);
+  CHECK(u.r.bin->items.size() == 1);
+  CHECK_FALSE(u.ctx().asksToLeave());  // gone: not asked again
+  u.ctx().setFileDialogs(nullptr);
+}
+
+// A take that ends while a gesture is open (a Transform preview, a held knob) waits for its end (BR22.M). A first save
+// meanwhile moved its file away: the take was then not found, and never reached the document.
+TEST_CASE("app-7: a take that waits for an open gesture during the first save reaches the project") {
+  Untitled u;
+  const fs::path song = u.r.dir / "Song";
+  u.r.link->record(0);
+  u.r.run(200);
+  REQUIRE(u.ctx().store().beginGesture("Hold").ok());
+  u.r.link->stop();
+  u.r.run(4);
+  REQUIRE(u.r.link->recordCommits() == 1);  // it waits
+  REQUIRE(u.ctx().saveProjectAs(song.string()).ok());
+  REQUIRE(u.ctx().store().inGesture());
+  SUBCASE("ended") { REQUIRE(u.ctx().store().commitGesture().ok()); }
+  SUBCASE("cancelled") { REQUIRE(u.ctx().store().cancelGesture().ok()); }
+  u.r.run(4);
+  CHECK(u.r.link->recordCommits() == 2);
+  CHECK(samplesOf(*u.ctx().doc()).size() == 2);
+  CHECK(u.ctx().missingSamples().empty());
+  CHECK(wavsIn(song / "samples" / "recorded") == 2);
+  CHECK(u.ctx().dirty());  // the saved file does not have it yet
+}
+
+TEST_CASE("app-7: closing ends the gesture and then the recording: a take that waited is in the document before anything is asked") {
+  Untitled u;
+  const fs::path song = u.r.dir / "Song";
+  bool titled = false;
+  SUBCASE("a saved project") { titled = true; }
+  SUBCASE("an untitled one") {}
+  if (titled) REQUIRE(u.ctx().saveProjectAs(song.string()).ok());
+  u.r.link->record(0);
+  u.r.run(200);
+  REQUIRE(u.ctx().store().beginGesture("Hold").ok());
+  u.r.link->stop();
+  u.r.run(4);
+  REQUIRE(u.r.link->takeWaits());
+  u.r.link->endRecording();  // the gesture is open: the take still waits
+  CHECK(u.r.link->takeWaits());
+  CHECK(u.r.link->recordCommits() == 1);
+  if (titled) CHECK_FALSE(u.ctx().dirty());
+  REQUIRE(u.ctx().store().cancelGesture().ok());
+  u.r.link->endRecording();  // (no block and no poll in between)
+  CHECK_FALSE(u.r.link->takeWaits());
+  CHECK(u.r.link->recordCommits() == 2);
+  CHECK(u.ctx().dirty());
+  CHECK(samplesOf(*u.ctx().doc()).size() == 2);
+  CHECK(u.ctx().missingSamples().empty());
+  u.r.link->endRecording();
+  CHECK(u.r.link->recordCommits() == 2);  // once
+}
+
+TEST_CASE("app-7: a take that waits does not go into the project that replaces its own") {
+  Untitled u;
+  REQUIRE(u.ctx().saveProjectAs((u.r.dir / "Song").string()).ok());
+  u.r.link->record(0);
+  u.r.run(200);
+  REQUIRE(u.ctx().store().beginGesture("Hold").ok());
+  u.r.link->stop();
+  u.r.run(4);
+  REQUIRE(u.r.link->takeWaits());
+  u.ctx().newProject();
+  u.r.link->endRecording();
+  CHECK_FALSE(u.r.link->takeWaits());
+  CHECK(u.r.link->recordCommits() == 1);
+  CHECK(samplesOf(*u.ctx().doc()).empty());
+  CHECK(wavsIn(u.r.dir / "Song" / "samples" / "recorded") == 2);  // its file stays
+}
+
+TEST_CASE("app-6: a copy that came out short or cannot be flushed is an error: it goes, the original stays") {
+  Rig r;
+  fs::create_directories(r.dir);
+  const fs::path from = r.dir / "take", to = r.dir / "copy";
+  std::ofstream(from, std::ios::binary) << "0123456789";
+  HANDLE held = INVALID_HANDLE_VALUE;
+  bool shortCopy = false;
+  SUBCASE("short") { shortCopy = true; }
+  SUBCASE("not flushed") {}
+  const Status s = copyToNewFile(from, to, [&](const fs::path&, const fs::path& at) {
+    std::ofstream(at, std::ios::binary) << (shortCopy ? "01234" : "0123456789");
+    // Held so that nobody else can open it for writing, as the flush must; it can be deleted.
+    if (!shortCopy) held = CreateFileW(at.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr);
+    return true;
+  });
+  if (held != INVALID_HANDLE_VALUE) CloseHandle(held);
+  CHECK_FALSE(s.ok());
+  CHECK_FALSE(fs::exists(to));
+  CHECK(Untitled::read(from) == "0123456789");
 }
 
 // M6 review C1 path A (probe_unsaved_delete A): the WAV's path was fixed in the untitled folder at Record; the project

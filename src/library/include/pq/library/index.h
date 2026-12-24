@@ -12,7 +12,7 @@
 // Only files of a kind the browser shows are indexed (indexedKind): audio files the media probe reads (Samples), the
 // user-library formats (.pqpreset, .pqdevice, .pqtuning, .pqclip), Scala tunings (.scl), MIDI clips (.mid), patches
 // (.pqp) and projects (.pqd). Directories are kept as their own table. Hidden and system files, names starting with
-// '.', and reparse points (junctions, symlinks: no cycles) are skipped.
+// '.', and reparse points (junctions, symlinks: no cycles) are skipped, and so is the `cache` folder beside a `project.pqd`.
 //
 // Not RT code (no audio-thread use at all). Paths are UTF-8; directory separators in stored relative paths are '\\'.
 

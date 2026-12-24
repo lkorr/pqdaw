@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "pq/library/index.h"
+#include "pq/library/indexer.h"
 
 namespace pq::library::test {
 
@@ -23,6 +24,22 @@ namespace fs = std::filesystem;
 inline std::string utf8(const fs::path& p) {
   const std::u8string s = p.u8string();
   return std::string(s.begin(), s.end());
+}
+
+// Until the indexer has not woken for 300 ms: NTFS may deliver the last notifications of a change a little after it was handled. Those
+// lead to a rebuild and are waited out; a wake-up without one is what the idle tests look for: false. Compared from one idle moment to
+// the next, so that nothing in between is left out and a notification still being handled is not taken for a needless wake-up.
+inline bool waitQuiet(const Indexer& ix) {
+  IndexerStats was = ix.stats();
+  for (int i = 0; i < 20; ++i) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    const IndexerStats now = ix.stats();
+    if (!now.idle) continue;
+    if (was.idle && now.wakeups == was.wakeups) return true;
+    if (was.idle && now.rebuilds == was.rebuilds) return false;
+    was = now;
+  }
+  return false;
 }
 
 // A fresh directory under %TEMP%, removed recursively by the destructor.

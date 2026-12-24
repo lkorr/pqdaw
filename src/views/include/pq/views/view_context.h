@@ -50,6 +50,7 @@
 #include "pq/views/clipboards.h"
 #include "pq/views/computer_keyboard.h"
 #include "pq/views/export/export_port.h"
+#include "pq/views/track_renders.h"
 #include "pq/views/transport_port.h"
 
 namespace pq {
@@ -154,6 +155,7 @@ struct FreezeView {
   State state = State::None;
   float progress = 0.0f;  // Rendering: 0 … 1
   std::string error;      // Failed
+  bool waiting = false;   // Rendering: it has not begun (others go first)
   bool operator==(const FreezeView&) const = default;
 };
 // FZ.3: where the views read it (the playback link, ProjectLink::attach). `generation` bumps whenever any status may
@@ -198,6 +200,10 @@ inline constexpr size_t kCircuitModes = 4;
 inline constexpr const char* kCircuitModeIds[kCircuitModes] = {"inPlace", "floating", "deviceStrip", "trackRow"};  // the settings file
 inline constexpr const char* kCircuitModeNames[kCircuitModes] = {"In place", "Floating", "In device", "In track"};
 
+// app-8: what Don't Save (or, `discard`, the recovery window's Discard) does with `n` takes and bounces, in words.
+std::string untitledTakesText(size_t n);
+std::string discardTakesText(size_t n);
+
 // Asked before discarding unsaved changes (new / open / quit).
 enum class SaveChoice : uint8_t { Save, Discard, Cancel };
 
@@ -213,6 +219,10 @@ public:
   virtual void chooseProjectToSave(std::string_view suggestedName, PathCallback done) = 0;
   // Unsaved changes in `projectName`: save them first, discard them, or cancel the operation. Synchronous.
   virtual SaveChoice askSaveChanges(std::string_view projectName) = 0;
+  // app-8: the same for an untitled project whose folder holds `recordings` takes and bounces (≥ 1), changed or not:
+  // untitledTakesText says what Don't Save does with them.
+  virtual SaveChoice askSaveUntitled(std::string_view projectName, size_t /*recordings*/) { return askSaveChanges(projectName); }
+  virtual void tell(std::string_view /*text*/) {}  // app-8: a message with OK alone. Synchronous
   // TB.5: a question with one way on, the button `yes` (true), or Cancel. Synchronous. The default goes on.
   virtual bool confirm(std::string_view /*question*/, std::string_view /*yes*/) { return true; }
   // AL.1: an Ableton Live Set (.als) to import as a new project. The default implementation cancels (no dialogs).
@@ -230,10 +240,10 @@ public:
   virtual void chooseFolder(PathCallback done) { done(std::string()); }
   // MF.3: where to save a MIDI export (a .mid file; `suggestedName` e.g. "Lead.mid"). The default cancels.
   virtual void chooseMidiFileToSave(std::string_view /*suggestedName*/, PathCallback done) { done(std::string()); }
-  // T5.10: the browser's context menu: show a file in Explorer (selected), move a file to the Recycle Bin (false: not
-  // done). The defaults do nothing (tests, scenes).
+  // T5.10: the browser's context menu: show a file in Explorer (selected), move a file to the Recycle Bin (an error,
+  // in words for the status line: it was not put there; it is never deleted instead). The defaults do nothing (tests, scenes).
   virtual void showInExplorer(const std::string& /*pathUtf8*/) {}
-  virtual bool recycle(const std::string& /*pathUtf8*/) { return false; }
+  virtual Status recycle(const std::string& /*pathUtf8*/) { return Error{ErrorCode::Io, "the Recycle Bin is not available", {}}; }
 };
 
 // What a file dialog returned → the project directory: "…/X/project.pqd" → "…/X"; "…/Song.pqd" → "…/Song" (a save
@@ -510,8 +520,16 @@ public:
     std::function<std::vector<StaleRecordings>()> findStale;  // L13: earlier runs' folders (reads only)
     std::function<bool(const std::string&)> discardStale;     // L13: deletes one of them (the user chose Discard), or
                                                               // AS.2: only its autosave folder (<session>/autosave)
+    std::function<bool(const std::string&)> takeWaits;        // this file's take is not in the document yet (an open
+                                                              // gesture): who puts it there moves it then
+    std::function<Status(const std::string&)> recycleStale;   // app-8: the user's Discard of an earlier run's folder: into
+                                                              // the Recycle Bin, or it stays (discardStale deletes)
   };
   void setUnsavedRecordings(UnsavedRecordings u);
+  // How a recording is moved: pq::renameFile, which refuses another volume. Tests set one that refuses, to stand for one.
+  using TakeRename = std::function<Status(const std::string& from, const std::string& to)>;
+  void setTakeRename(TakeRename f) { takeRename_ = std::move(f); }
+  Status renameTake(const std::string& from, const std::string& to) const;
   // VP.4: writes the plugin instances' states into `<dir>/plugins/` before a save and gives their keys by device (the
   // saved project names them: doc::withPluginStates). Unset: plugin devices keep the state their description names.
   using PluginStateSaver =
@@ -615,6 +633,8 @@ public:
   // what one of them needs is neither offered nor deleted by this one (unset: there are no others).
   bool usesSession(std::string_view dirUtf8) const;
   void setUsedElsewhere(std::function<bool(const std::string& dir)> f) { usedElsewhere_ = std::move(f); }
+  // Whether this project or another open one (its document, undo history or saved state) names a file in `dir`.
+  bool usedByOpenProjects(const std::string& dir) const { return usesSession(dir) || (usedElsewhere_ && usedElsewhere_(dir)); }
   const std::string& projectDir() const noexcept { return projectDir_; }
   std::string projectName() const { return projectNameOf(projectDir_); }
   // The document differs from the last saved/loaded one (pointer comparison: undoing back to it is clean again), or
@@ -845,6 +865,8 @@ public:
   const FreezeView& freezeStatus(doc::TrackId track) const noexcept;
   bool freezeBusy() const noexcept { return freezeBusy_; }
   uint64_t freezeSerial() const noexcept { return freezeSerial_; }
+  // AF.5: the tracks that play a render of themselves by themselves; its listeners also hear of every change of a freezeStatus.
+  const std::shared_ptr<TrackRenders>& renders() const noexcept { return renders_; }
   // The source's slot of a frozen track (graph::kNone: live, or no source). Null when nothing is frozen or no source.
   std::function<uint32_t(doc::TrackId)> frozenSlotOf() const;
   // Freeze / Unfreeze `tracks` (groups: their MIDI / audio members; doc::SetTrackFrozen) as one undo step ("Freeze
@@ -968,9 +990,14 @@ public:
   // project's recordings.
   enum class Leave : uint8_t { Stay, Saved, Unsaved };
   Leave askToLeave(std::function<void()> again);
+  // app-8: leaving asks: there are unsaved changes, or an untitled project's folder holds takes or bounces (all may be undone,
+  // or a take did not get into the document), which leaving takes away.
+  bool asksToLeave() const { return dirty() || unsavedRecordings() > 0; }
+  size_t unsavedRecordings() const;  // how many; reads the folder. 0 for a project with a folder of its own, and
+                                     // when another tab plays from this one's (then it stays)
   void leave();
   // TB.5: an untitled project nobody has touched (New / Open take its place instead of making another tab).
-  bool untouched() const noexcept { return projectDir_.empty() && !dirty() && !store_.history().canUndo() && !store_.history().canRedo(); }
+  bool untouched() const { return projectDir_.empty() && !asksToLeave() && !store_.history().canUndo() && !store_.history().canRedo(); }
   // TB.5: the window's project tabs (null: the one project; tests, scenes). With them New, Open and Import make a tab
   // (and ask about nothing), and Save As refuses a folder another tab has open.
   void setProjectTabs(ProjectTabs* tabs) noexcept { tabs_ = tabs; }
@@ -1490,7 +1517,19 @@ private:
   void finishCollect();   // T5.8: the UI-thread end of a collect (relocate, save, status)
   void registerGlobalActions();
   void declareViewActions(std::span<const std::string_view> ids);
-  void moveUnsavedRecordings(std::string_view dirUtf8);  // T6.7 / M6 review C1
+  // T6.7 / M6 review C1: an untitled project's recordings into the project it is first saved as. The document is not touched:
+  // it names them there once that save is on disk; when it fails they go back.
+  struct TakeMove {
+    std::string from, to;  // UTF-8; the file has one of two states:
+    bool copied = false;   // false: it is at `to` only; true: at both (the move was refused)
+  };
+  std::vector<TakeMove> moveUnsavedRecordings(std::string_view dirUtf8) const;
+  static std::vector<TakeMove> returnUnsavedRecordings(const std::vector<TakeMove>& moved);  // those that had to stay at `to`
+  Status saveFailed(std::string_view dirUtf8, Error e, const std::vector<TakeMove>& moved);
+  // After a complete save: the originals of the copied ones, which the project does not name any more.
+  void dropCopiedRecordings(const std::vector<TakeMove>& moved) const;
+  TakeRename takeRename_;
+  SaveChoice askSave();  // app-8: the question, with the takes when there are some
   void discardUnsaved(const std::string& dir, bool includeStore);  // T6.7b / C1: the checks, then unsaved_.discard
   // L13 / AS.2: moves `files` into `toDir` (renamed on a name clash; never copied); (old, new) UTF-8 per file moved.
   static std::vector<std::pair<std::string, std::string>> moveStaleTakes(const std::vector<std::string>& files,
@@ -1580,6 +1619,7 @@ private:
   bool freezeDirty_ = true;  // the document's frozen tracks may have changed: read again at the next poll
   bool freezeBusy_ = false;
   uint64_t freezeSerial_ = 0;
+  std::shared_ptr<TrackRenders> renders_ = std::make_shared<TrackRenders>();  // AF.5 (shared: a view may go after it)
   StatusAction statusAction_;
   std::unique_ptr<GroupResponses> responses_;         // EQ.4
   std::unique_ptr<LiveModulation> liveModulation_;     // bug-mod-ghost

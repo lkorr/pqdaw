@@ -1,7 +1,9 @@
 #pragma once
 
+#include <array>
 #include <atomic>
 #include <cstdint>
+#include <string>
 
 #include <intrin.h>
 
@@ -32,6 +34,17 @@ bool tscIsInvariant();
 // because there is a single writer; a snapshot may mix values from adjacent callbacks, never torn values.
 class CallbackStats {
 public:
+  // A callback that can be heard as a dropout, with its time: it took longer than a period, came more than kLateGapPeriods
+  // after the one before it, or the backend flagged an output underflow.
+  struct Late {
+    double secondsAgo = 0;   // its start, before the snapshot
+    double durationUs = 0;   // inside it
+    double gapUs = 0;        // from the start of the callback before it to its own (0: the stream's first)
+    bool underflow = false;  // the backend's flag
+  };
+  static constexpr uint32_t kLateKept = 16;
+  static constexpr double kLateGapPeriods = 2.5;  // (a driver that hands out two buffers at a time has gaps of 2)
+
   struct Snapshot {
     uint64_t callbacks = 0;
     uint64_t frames = 0;
@@ -59,6 +72,9 @@ public:
     // frames from a sound reaching the input to the output frame the callback sees it next to (−1: not measured).
     int64_t roundTripFrames = -1;
     uint64_t inputDrops = 0;        // T6.7b: input frames dropped (a capture FIFO over its bound) or replaced by silence
+    uint64_t lateCallbacks = 0;     // all of them since the stream opened; `late` holds the newest numLate, oldest first
+    uint32_t numLate = 0;
+    std::array<Late, kLateKept> late{};
     uint64_t xruns() const noexcept { return inputOverflows + outputUnderflows; }
   };
 
@@ -80,10 +96,12 @@ public:
     totalTicks_.store(totalTicks_.load(std::memory_order_relaxed) + dur, std::memory_order_relaxed);
     if (dur > maxTicks_.load(std::memory_order_relaxed)) maxTicks_.store(dur, std::memory_order_relaxed);
     if (dur > periodTicks_) bump(deadlineMisses_);
+    uint64_t gap = 0;
     if (prevStart != 0) {
-      const uint64_t gap = startTsc - prevStart;
+      gap = startTsc - prevStart;
       if (gap > maxGapTicks_.load(std::memory_order_relaxed)) maxGapTicks_.store(gap, std::memory_order_relaxed);
     }
+    if (dur > periodTicks_ || gap > lateGapTicks_ || outputUnderflow) [[unlikely]] recordLate(startTsc, dur, gap, outputUnderflow);
   }
 
   // One device wake-up (before its write): lateness from UnderrunTracker, queue = frames written minus the
@@ -113,16 +131,24 @@ public:
     return inputOverflows_.load(std::memory_order_relaxed) + outputUnderflows_.load(std::memory_order_relaxed);
   }
 
-  // Any thread. Converts ticks to microseconds.
+  // Any thread. Converts ticks to microseconds; the times of `late` count back from this call.
   Snapshot snapshot() const;
 
 private:
+  // The ring of late callbacks: twice what a snapshot takes, so its entries are not overwritten while it copies them (it checks).
+  static constexpr uint32_t kLateRing = 2 * kLateKept;
+  struct LateEntry {
+    std::atomic<uint64_t> start{0}, duration{0}, gap{0}, underflow{0};
+  };
+  void recordLate(uint64_t start, uint64_t duration, uint64_t gap, bool underflow) noexcept;  // RT-safe
+
   static void bump(std::atomic<uint64_t>& a) noexcept {
     a.store(a.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
   }
 
   // Writer-only state.
   uint64_t periodTicks_ = ~0ull;
+  uint64_t lateGapTicks_ = ~0ull;
   double periodUs_ = 0;
   double ticksPerUs_ = 1;
   double usPerFrame_ = 0;
@@ -148,6 +174,11 @@ private:
   std::atomic<uint64_t> queueCount_{0};
   std::atomic<int64_t> roundTrip_{-1};  // T6.7b
   std::atomic<uint64_t> inputDrops_{0};
+  std::atomic<uint64_t> lateCount_{0};
+  std::array<LateEntry, kLateRing> late_;
 };
+
+// The late callbacks of a snapshot as lines of a report ("  - -12.3 s: ..."), oldest first; empty without any.
+std::string describeLateCallbacks(const CallbackStats::Snapshot& s);
 
 }  // namespace pq::engine

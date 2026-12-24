@@ -2077,6 +2077,29 @@ double valueBlockValue(const LDev& d) {
   return pp ? static_cast<double>(static_cast<float>(paramValue(*d.device, kValueParam, d.callee->paramDecl(pp->node)))) : 0.0;
 }
 
+// The cables by the device at one end (`end`), each device's own in the list's order: planWires asks once per group, and a walk
+// of the whole list for each made a plan cost groups x cables. Sorted at the first question (no groups: none is asked).
+class CablesAt {
+public:
+  using Entry = std::pair<uint32_t, const Wire*>;  // the device's id, the cable
+  CablesAt(const WireList& wires, DeviceId Wire::*end) : wires_(wires), end_(end) {}
+  std::span<const Entry> of(DeviceId d) {
+    if (at_.empty() && !wires_.empty()) {
+      at_.reserve(wires_.size());
+      for (const Wire& w : wires_) at_.emplace_back((w.*end_).value, &w);
+      std::stable_sort(at_.begin(), at_.end(), [](const Entry& a, const Entry& b) { return a.first < b.first; });
+    }
+    const auto lo = std::lower_bound(at_.begin(), at_.end(), d.value, [](const Entry& e, uint32_t id) { return e.first < id; });
+    const auto hi = std::upper_bound(lo, at_.end(), d.value, [](uint32_t id, const Entry& e) { return id < e.first; });
+    return {lo, hi};
+  }
+
+private:
+  const WireList& wires_;
+  DeviceId Wire::*end_;
+  std::vector<Entry> at_;
+};
+
 // Decides how every wire is lowered (lower.h, "Modulation wires"): which are left out, which close a delay-free cycle
 // (delayed) and which a loop the engine cannot run yet (refused: VoiceLoop).
 WirePlan planWires(const Project& p, const Plan& pl, const std::vector<TrackDevs>& devs, PortDeps& deps,
@@ -2362,6 +2385,7 @@ WirePlan planWires(const Project& p, const Plan& pl, const std::vector<TrackDevs
   // BR20.A (tickets 2026-12-20_13-23-44, 13-29-22): a cable from a group's In to its OWN Out (a pass-through: Math's X,
   // `y = x`) means what the group's output reaches outside it (outReads: its out-wires, followed the same way — an atom
   // block's input, a meta input's `reads`, a nested group's main input, or its parent's Out in turn), at any depth.
+  CablesAt outOf(wires, &Wire::from), into(wires, &Wire::to);
   std::unordered_map<uint32_t, meta::Reads> readsMemo, outMemo;
   std::function<meta::Reads(DeviceId, uint32_t)> groupReads, outReads;
   // What the target of cable `w` (from a group's In, or from a pass-through group's output) makes of a note's signal.
@@ -2382,12 +2406,12 @@ WirePlan planWires(const Project& p, const Plan& pl, const std::vector<TrackDevs
         if (const int32_t i = mt->inputIndex(w.param); i >= 0) return mt->inputs[static_cast<size_t>(i)].reads;
     return meta::Reads::Signal;
   };
-  // The strongest meaning among the cables `pick` selects: a frequency wins, then a phase.
-  auto strongest = [&](auto&& pick, uint32_t depth) {
+  // The strongest meaning among the cables out of `g` whose port `pick` selects: a frequency wins, then a phase.
+  auto strongest = [&](DeviceId g, auto&& pick, uint32_t depth) {
     bool phase = false;
-    for (const Wire& w : wires) {
-      if (w.fromNoteSource() || !pick(w)) continue;
-      const meta::Reads r = reachedReads(w, depth);
+    for (const auto& [id, w] : outOf.of(g)) {
+      if (w->fromNoteSource() || !pick(w->port)) continue;
+      const meta::Reads r = reachedReads(*w, depth);
       if (r == meta::Reads::Frequency) return meta::Reads::Frequency;
       phase = phase || r == meta::Reads::Phase;
     }
@@ -2395,15 +2419,16 @@ WirePlan planWires(const Project& p, const Plan& pl, const std::vector<TrackDevs
   };
   groupReads = [&](DeviceId g, uint32_t depth) -> meta::Reads {
     if (const auto it = readsMemo.find(g.value); it != readsMemo.end()) return it->second;
-    const meta::Reads out = strongest([&](const Wire& w) { return w.from == g && w.port == kGroupInPort; }, depth);
+    const meta::Reads out = strongest(g, [](std::string_view port) { return port == kGroupInPort; }, depth);
     readsMemo.emplace(g.value, out);
     return out;
   };
   // BR22.H: nothing inside group `g` listens to its In (a Drum Sampler's pad → its Sampler, which plays its notes by
   // itself; through nested groups): a cable from the notes' In into it loses nothing, so it is not marked.
   std::function<bool(DeviceId, uint32_t)> deafIn = [&](DeviceId g, uint32_t depth) -> bool {
-    for (const Wire& w : wires) {
-      if (w.fromNoteSource() || w.from != g || w.port != kGroupInPort) continue;
+    for (const auto& [id, cable] : outOf.of(g)) {
+      const Wire& w = *cable;
+      if (w.fromNoteSource() || w.port != kGroupInPort) continue;
       const auto at = w.toMixer() || depth >= kMaxGroupDepth ? where.end() : where.find(w.to.value);
       if (at == where.end() || !isGroupDevice(*devs[at->second.first][at->second.second].device) ||
           (w.param != kMainPort && w.param != "x") || !deafIn(w.to, depth + 1))
@@ -2416,7 +2441,7 @@ WirePlan planWires(const Project& p, const Plan& pl, const std::vector<TrackDevs
     if (const auto it = outMemo.find(g.value); it != outMemo.end()) return it->second;
     outMemo.emplace(g.value, meta::Reads::Signal);  // (a loop of pass-throughs means nothing)
     const meta::Reads out =
-        strongest([&](const Wire& w) { return w.from == g && (w.port == kMainPort || w.port == "y"); }, depth);
+        strongest(g, [](std::string_view port) { return port == kMainPort || port == "y"; }, depth);
     outMemo[g.value] = out;
     return out;
   };
@@ -2432,8 +2457,9 @@ WirePlan planWires(const Project& p, const Plan& pl, const std::vector<TrackDevs
     meta::Reads out = meta::Reads::Signal;
     bool any = false, all = true;
     if (depth < kMaxGroupDepth)
-      for (const Wire& w : wires) {
-        if (w.toMixer() || w.to != g || (w.param != kMainPort && w.param != "x")) continue;
+      for (const auto& [id, cable] : into.of(g)) {
+        const Wire& w = *cable;
+        if (w.toMixer() || (w.param != kMainPort && w.param != "x")) continue;
         const auto at = w.fromNoteSource() || w.port != kGroupInPort ? where.end() : where.find(w.from.value);
         const LDev* src = at == where.end() ? nullptr : &devs[at->second.first][at->second.second];
         meta::Reads c = meta::Reads::Signal;
@@ -2471,10 +2497,11 @@ WirePlan planWires(const Project& p, const Plan& pl, const std::vector<TrackDevs
     const ChainStage* stage = gd != nullptr && lib != nullptr ? lib->stageOf(*gd->device) : nullptr;
     bool unfed = depth < 64 && gd != nullptr && gd->offPath && !gd->plays && !gd->remote && !gd->hosted &&
                  (stage == nullptr || stage->in == ChainSignal::None);
-    for (const Wire& w : wires) {
+    for (const auto& [id, cable] : into.of(g)) {
       if (!unfed) break;
+      const Wire& w = *cable;
       // (planned wires name a group's main input by its patch's `x`; a document wire may still say kMainPort)
-      if (w.toMixer() || w.to != g || (w.param != kMainPort && w.param != "x")) continue;
+      if (w.toMixer() || (w.param != kMainPort && w.param != "x")) continue;
       const auto at = w.fromNoteSource() ? where.end() : where.find(w.from.value);
       const LDev* src = at == where.end() ? nullptr : &devs[at->second.first][at->second.second];
       const bool fromUnfedIn = src != nullptr && isGroupDevice(*src->device) && w.port == kGroupInPort &&
@@ -2523,8 +2550,9 @@ WirePlan planWires(const Project& p, const Plan& pl, const std::vector<TrackDevs
       const bool toGroup = tw != where.end() && isGroupDevice(*devs[tw->second.first][tw->second.second].device);
       auto mainName = [](std::string_view q) { return q == kMainPort || q == "x"; };
       bool overridden = false;
-      for (const Wire& o : wires) {
-        if (o.normal || o.toMixer() || o.toRecordInput() || o.to != w.to) continue;
+      for (const auto& [id, cable] : into.of(w.to)) {
+        const Wire& o = *cable;
+        if (o.normal || o.toMixer() || o.toRecordInput()) continue;
         if (!(o.param == w.param || (toGroup && mainName(o.param) && mainName(w.param)))) continue;
         if (!o.fromNoteSource() && !o.fromMixerOut()) {
           const auto at = where.find(o.from.value);

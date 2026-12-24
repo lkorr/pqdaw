@@ -125,11 +125,19 @@ int bestLag(const std::vector<float>& x, const std::vector<float>& y, size_t n) 
   return best;
 }
 
+void delayMaster(playback_fixture::Fixture& f, double frames) {  // a `latency` block at the end of the master
+  const DeviceId late = test_blocks::appendAfter(f.store, f.snap()->master->id, "atom:latency");
+  const auto set = ops::setDeviceSetting(*f.snap(), late, "frames", frames);
+  REQUIRE(set.ok());
+  REQUIRE(f.store.dispatch(set->command).ok());
+}
+
 }  // namespace
 
 TEST_CASE("EX.1: a master export (32f) equals pqdaw --render of the same range bit for bit" *
           doctest::test_suite("slow")) {  // two JIT compiles (~5 s each in the check build)
   playback_fixture::Fixture f;
+  delayMaster(f, 256.0);  // (both leave out the output's latency)
   const fs::path dir = freshDir("render");
   const fs::path proj = dir / "proj";
   REQUIRE(saveProject(proj.string(), *f.snap()).ok());
@@ -324,6 +332,35 @@ TEST_CASE("EX.1: PDC: an oversampled group's latency is trimmed (the export line
   REQUIRE((*link)->renderOffline(0, 8192, raw).ok());
   CHECK(bestLag(plain[0], raw.channels[0], 8000) == 5);
   CHECK(bestLag(plain[0], latent[0], 8000) == 0);
+  fs::remove_all(dir);
+}
+
+TEST_CASE("EX.1: PDC: latency on the master alone is trimmed too, and the stems sum to the master") {
+  playback_fixture::Fixture plainDoc, latentDoc;
+  playback_fixture::Fixture& d = latentDoc;
+  delayMaster(d, 256.0);
+  auto link = app::makeOfflineLink(d.snap(), 48000.0, "", 0, false);
+  REQUIRE(link.ok());
+  CHECK((*link)->outputLatency() == 256);
+  const fs::path dir = freshDir("pdc_master");
+  const Channels plain = readBack(run(request(plainDoc.snap(), kTicksPerWhole, dir, "Plain")).files[0].path).channels;
+  const Channels latent = readBack(run(request(d.snap(), kTicksPerWhole, dir, "Latent")).files[0].path).channels;
+  // The same frames, not ones 256 later.
+  double xx = 0.0, xy = 0.0, yy = 0.0;
+  for (size_t i = 0; i < 24000; ++i) {
+    const double x = plain[0].at(i), y = latent[0].at(i);
+    xx += x * x, xy += x * y, yy += y * y;
+  }
+  REQUIRE(xx > 0.0);
+  CHECK(xy / std::sqrt(xx * yy) > 0.999);
+  app::ExportRequest r = request(d.snap(), kTicksPerWhole, dir, "Stems");
+  r.what = app::ExportWhat::Stems;
+  const app::ExportReport stems = run(r);
+  std::vector<Channels> top;
+  for (const TrackId t : {d.echo, d.lead, d.grp, d.muted}) top.push_back(readBack(fileOf(stems, t)).channels);
+  const float pk = peakOf(latent);
+  REQUIRE(pk > 0.01f);
+  CHECK(20.0 * std::log10(std::max(maxDiff(sum(top), latent), 1e-30) / pk) <= -120.0);
   fs::remove_all(dir);
 }
 

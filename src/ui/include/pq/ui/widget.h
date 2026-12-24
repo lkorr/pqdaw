@@ -228,6 +228,12 @@ private:
 };
 
 // --- widget ---------------------------------------------------------------------------------------------
+
+// AU.6: which ways a drag scrolls the views it rests at the edge of (Widget::dragScrolls, autoScrollDrag).
+inline constexpr uint8_t kDragLeft = 1, kDragRight = 2, kDragUp = 4, kDragDown = 8;
+inline constexpr uint8_t kDragX = kDragLeft | kDragRight, kDragY = kDragUp | kDragDown, kDragAll = kDragX | kDragY;
+inline constexpr uint8_t kDragFollows = 16;  // (dragScrolls only) none, but its content moves with the view
+
 class Widget {
 public:
   explicit Widget(std::string name = {});
@@ -363,6 +369,12 @@ public:
   // the frame is laid out and painted; whatever else comes first (the release, a key, a wheel, another modifier) finds it
   // delivered (UiTree::deliverHeldMove). Default false: a drag whose every point counts (a stroke, painted steps).
   virtual bool holdsMoves() const noexcept { return false; }
+  // AU.6: asked of the widget holding the pointer: the ways its drag scrolls the views around it, 0 while nothing is
+  // dragged. While the pointer rests near an edge (and came from further in) the tree calls autoScrollDrag on it and its
+  // ancestors every frame. Whenever the view moved under the drag — that way, by the wheel, a key, the follow —
+  // (UiTree::contentMoved) the tree hands it the newest move again before the next paint and before the release; the
+  // widget keeps what it grabbed under the pointer by anchoring its press in the content.
+  virtual uint8_t dragScrolls() const noexcept { return 0; }
   virtual bool onKey(const KeyEvent&) { return false; }
   virtual bool onText(const TextEvent&) { return false; }
   // BR22.A: a key that acts at the pointer, offered to the widget under it and its ancestors before the focused widget
@@ -417,9 +429,10 @@ public:
   virtual void dragLeave() {}
   // The payload was released here (after a dragOver that accepted it). Returns the effect it had (None: nothing done).
   virtual DropEffect drop(const DragPayload& /*payload*/, Vec2 /*pos*/, Mods /*mods*/) { return DropEffect::None; }
-  // A drag rests at `pos`: scroll your own axis if `pos` is near your edge, by `dt` seconds' worth (0: only report).
+  // A drag rests at `pos`: scroll your own axis if `pos` is near your edge, in one of the `ways` (kDragLeft …), by `dt`
+  // seconds' worth (0: only report).
   // Returns whether you scrolled (or, with dt = 0, would): the tree keeps frames coming while any widget says so.
-  virtual bool autoScrollDrag(Vec2 /*pos*/, double /*dt*/) { return false; }
+  virtual bool autoScrollDrag(Vec2 /*pos*/, double /*dt*/, uint8_t /*ways*/) { return false; }
 
 protected:
   enum Flag : uint32_t {
@@ -546,9 +559,12 @@ public:
   void arrange(LayoutPass& pass) override;
   bool onPointer(const PointerEvent& e) override;
   // T5.7: a drag near the viewport's edges scrolls (up to kDragScrollSpeed logical px/s at the edge).
-  bool autoScrollDrag(Vec2 pos, double dt) override;
+  bool autoScrollDrag(Vec2 pos, double dt, uint8_t ways) override;
   static constexpr float kDragScrollZone = 24.0f;    // logical px from the edge
   static constexpr float kDragScrollSpeed = 900.0f;  // logical px per second at the edge itself
+  // One axis of any view that scrolls under a drag: device px per second for a drag at `pos` of [lo, hi); 0 away from
+  // the edges and at an edge whose way (`back`: lo's, `on`: hi's) is not open.
+  static float dragScrollSpeed(float pos, int32_t lo, int32_t hi, float scale, bool back, bool on) noexcept;
 
 private:
   void notifyDependents() noexcept;
@@ -668,6 +684,9 @@ public:
 
   Widget* hovered() const noexcept { return hovered_; }
   Widget* captured() const noexcept { return captured_; }
+  // AU.6: a view scrolled or zoomed: a drag that scrolls (Widget::dragScrolls) gets its newest move again. (Any widget
+  // that moves its content without a layout says so; a ScrollView does.)
+  void contentMoved() noexcept;
   Widget* focus() const noexcept { return focus_; }
   // The cursor for the pointer now: the captured widget's (during a drag) or the hovered widget's, asking ancestors
   // while a widget says Inherit; Arrow when nothing asks or the pointer is outside the window. Cheap (a walk up
@@ -749,6 +768,11 @@ public:
   using MenuHelp = std::string_view (*)(std::string_view label) noexcept;
   void setMenuHelp(MenuHelp fn) noexcept { menuHelp_ = fn; }
   MenuHelp menuHelp() const noexcept { return menuHelp_; }
+  // A line to the user from a control (a typed value it cannot read); the views show it in the status line.
+  void setNotice(std::function<void(std::string)> fn) { notice_ = std::move(fn); }
+  void notice(std::string text) const {
+    if (notice_) notice_(std::move(text));
+  }
 
   // --- services for widgets ---
   // What the tree is painted with (the frame loop / TestDriver sets it; must outlive the tree or be reset).
@@ -832,6 +856,16 @@ private:
   Widget* captured_ = nullptr;
   const Widget* heldFor_ = nullptr;  // heldMove_ waits for this widget's drag (null: none; compared with captured_ only)
   PointerEvent heldMove_{};
+  // AU.6 (drag.cpp): the captured widget's drag at the edges.
+  bool scrollAtEdge(double dt);
+  void watchEdges();              // after each move it got
+  void followContent();           // its newest move again, if the content moved
+  void scrollCaptured(double now);  // update()
+  bool dragsCaptured() const noexcept { return captured_ != nullptr && !drag_ && !panning_ && (edgeScroll_ || contentMoved_); }
+  Vec2 dragLo_{0, 0}, dragHi_{0, 0};  // where the pointer was since the press
+  double edgeTick_ = -1.0;            // update() time of the last step
+  bool edgeScroll_ = false;           // near an edge that scrolls: frames keep coming
+  bool contentMoved_ = false;
   bool panning_ = false;  // BR.AJ: captured_ pans (Widget::panBegin)
   Vec2 panLast_{0, 0};
   Widget* focus_ = nullptr;
@@ -887,6 +921,7 @@ private:
   };
   const ActionRegistry* actions_ = nullptr;
   MenuHelp menuHelp_ = nullptr;  // SW.U3
+  std::function<void(std::string)> notice_;
   std::vector<Bound> bindings_;
   std::vector<ScopeRules> scopeRules_;
   static constexpr uint32_t kMaxModalScopes = 8;

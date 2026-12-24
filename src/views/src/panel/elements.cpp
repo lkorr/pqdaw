@@ -176,7 +176,7 @@ bool ValueElement::spreadBegin(const FacePointer& e, PanelTarget& t, size_t slot
   }
   if (!drag_) {
     drag_ = true;
-    startDev_ = e.device;
+    way_.press(e.device);
     for (size_t s = 0; s < kSlots; ++s) start_[s] = pos(t, s);
     spreadSlots_ = 0;
   }
@@ -211,9 +211,8 @@ bool ValueElement::spreadPress(const FacePointer& e, PanelTarget& t, const Track
 
 bool ValueElement::spreadMove(const FacePointer& e, PanelTarget& t, float axisPx, Vec2 dir, size_t slot) {
   if (!spread_ || !drag_ || e.kind != FacePointer::Kind::Move || slot >= kSlots || (spreadSlots_ >> slot & 1u) == 0) return false;
-  const double axis = std::max(4.0, static_cast<double>(axisPx));
-  double d = ((static_cast<double>(e.device.x) - startDev_.x) * dir.x + (static_cast<double>(e.device.y) - startDev_.y) * dir.y) / axis;
-  if ((e.mods & ui::mod::kShift) != 0) d *= 0.1;
+  turned(t, e);
+  const double d = (way_.x() * dir.x + way_.y() * dir.y) * way_.rate() / std::max(4.0, static_cast<double>(axisPx));
   int end = spreadEnd_[slot];
   if (end == 2) end = d >= 0.0 ? 1 : -1;  // (Ctrl on a zero-width range: the end the drag goes towards)
   const double lo0 = lo0_[slot], hi0 = hi0_[slot];
@@ -505,9 +504,21 @@ bool ValueElement::editable(const PanelTarget& t, size_t slot) const {
 }
 void ValueElement::startDrag(PanelTarget& t, const FacePointer& e, const char* label) {
   drag_ = true;
-  startDev_ = e.device;
+  way_.press(e.device);
   for (size_t s = 0; s < kSlots; ++s) start_[s] = pos(t, s);
   if (const doc::Binding* b = binding()) t.begin(*b, label);
+}
+void ValueElement::turned(const PanelTarget& t, const FacePointer& e) {
+  if (!way_.turned(e.device, e.mods)) return;
+  for (size_t s = 0; s < kSlots; ++s) {
+    start_[s] = pos(t, s);
+    if ((spreadSlots_ >> s & 1u) == 0) continue;
+    const std::optional<PanelTarget::SpreadBand> band = t.spreadBand(*binding(s));
+    const double lo = band ? band->lo - band->all : 0.0, hi = band ? band->hi - band->all : 0.0;
+    // (Ctrl on a zero-width range: by now the drag has chosen the end, if it moved at all)
+    if (spreadEnd_[s] == 2 && lo != hi) spreadEnd_[s] = std::abs(hi - hi0_[s]) > std::abs(lo - lo0_[s]) ? 1 : -1;
+    lo0_[s] = lo, hi0_[s] = hi;
+  }
 }
 void ValueElement::endDrag(PanelTarget& t) {
   if (!drag_) return;
@@ -534,9 +545,8 @@ double ValueElement::quantise(const PanelTarget& t, double p, size_t slot) const
 }
 
 // A relative drag: `axisPx` device px of pointer travel per whole range (Shift: a tenth).
-double ValueElement::dragged(const PanelTarget& t, const FacePointer& e, size_t slot, float dx, float dy, float axisPx) const {
-  const double d = (static_cast<double>(e.device.x) - startDev_.x) * dx - (static_cast<double>(e.device.y) - startDev_.y) * dy;
-  return std::clamp(travelled(t, e, slot, d, axisPx), 0.0, 1.0);
+double ValueElement::dragged(const PanelTarget& t, const FacePointer& e, size_t slot, float dx, float dy, double axisPx) {
+  return std::clamp(travelled(t, e, slot, dx, dy, axisPx), 0.0, 1.0);
 }
 
 // TX.detent: the sticky zone, ±kDetentPx device px at the knob's 200 px travel (3 % of the drag's length), scaled with
@@ -548,12 +558,12 @@ double ValueElement::detentZone(const FacePointer& e, double axisPx) noexcept {
   return px / std::max(4.0, axisPx);
 }
 
-double ValueElement::travelled(const PanelTarget& t, const FacePointer& e, size_t slot, double px, double axisPx) const {
-  const double axis = std::max(4.0, axisPx);
-  if ((e.mods & ui::mod::kShift) != 0) return start_[slot] + px * 0.1 / axis;  // fine: no detents
+double ValueElement::travelled(const PanelTarget& t, const FacePointer& e, size_t slot, float dx, float dy, double axisPx) {
+  turned(t, e);
+  const double d = (way_.x() * dx - way_.y() * dy) * way_.rate() / std::max(4.0, axisPx);
   const BoundInfo& i = bound(t, slot);
-  if (!i.valid) return start_[slot] + px / axis;
-  return dsp::detentDrag(i.curve, start_[slot], px / axis, detentZone(e, axisPx));
+  if (way_.fine() || !i.valid) return start_[slot] + d;  // (fine: no detents)
+  return dsp::detentDrag(i.curve, start_[slot], d, detentZone(e, axisPx));
 }
 
 double ValueElement::stepped(const PanelTarget& t, double from, double to, size_t slot) const {
@@ -857,6 +867,11 @@ public:
       if (depthPress(e, t)) return true;
       if ((e.mods & ui::mod::kAlt) != 0 && arcCount_[0] != 0) return false;  // (Alt off the arcs: the host's)
       if (const G g = geom(); spreadPress(e, t, Arc{g.c, g.r, track(), g.a0, g.sweep})) return true;  // FD.12
+      if ((e.mods & ui::mod::kCtrl) != 0) {  // Ctrl+click types a value, as on the number box (a double one too: no reset)
+        typing_ = true;
+        text_.start(std::string());
+        return true;
+      }
       if (e.clicks >= 2) {
         t.reset(*binding());
         return true;
@@ -1004,12 +1019,13 @@ private:
     if (!label) g.labelY = -100.0f;
     return g;
   }
-  std::string hint() const override { return " Drag up / down (Shift: fine), double-click: default."; }
+  std::string hint() const override { return " Drag up / down (Shift: fine), double-click: default, Ctrl+click: type a value."; }
   void commit(PanelTarget& t) {
     typing_ = false;
     const doc::Binding* b = binding();
     if (b == nullptr || text_.empty()) return;
     if (const std::optional<double> p = t.parse(*b, text_.text())) t.setOnce(*b, quantise(t, std::clamp(*p, 0.0, 1.0)), "Panel Value");
+    else t.notice("'" + text_.text() + "' is not a value");
   }
   // MD.1 / MD.2: the depth arcs just outside the track (arc i at radius r0 + 2.75 i); a drag on one follows the knob's
   // law (200 device px for the whole travel).
@@ -1519,7 +1535,11 @@ private:
     typing_ = false;
     const doc::Binding* b = binding();
     if (b == nullptr || text_.empty()) return;
-    if (const std::optional<double> p = t.parse(*b, text_.text())) t.setOnce(*b, *p, "Panel Value");
+    std::string_view typed = text_.text();  // (as the box shows it: its own words round the number are no unit)
+    const std::string_view prefix = txt("prefix", ""), suffix = txt("suffix", "");
+    if (!prefix.empty() && typed.starts_with(prefix)) typed.remove_prefix(prefix.size());
+    if (!suffix.empty() && typed.ends_with(suffix)) typed.remove_suffix(suffix.size());
+    if (const std::optional<double> p = t.parse(*b, typed)) t.setOnce(*b, *p, "Panel Value");
     else t.notice("'" + text_.text() + "' is not a value");
   }
   std::string hint() const override {

@@ -294,7 +294,8 @@ TEST_CASE("tuning live: the MOS wheel's chart drag on a main tuning retunes the 
 TEST_CASE("tuning live: the Steps box dragged 12 -> 15 swaps a table per whole step; the held note retunes each time (TU.1)") {
   LiveApp a(TuningDef{});  // 12-EDO
   (void)a.run(0.2);
-  const uint64_t compiles = a.link->stats().compiles;
+  const app::LinkStats before = a.link->stats();
+  uint64_t sizes = 0;  // sizes the drag went through
   ui::DragBox& steps = a.card().row(std::nullopt)->box();
   const ui::Vec2 c = centre(steps.rect());
   a.d.move(c);
@@ -306,13 +307,18 @@ TEST_CASE("tuning live: the Steps box dragged 12 -> 15 swaps a table per whole s
     const uint32_t now = a.ctx->doc()->tunings->front()->def.edo()->n();
     if (now == n) continue;
     n = now;
+    ++sizes;
     const std::vector<float> x = a.run(0.12);
     all.insert(all.end(), x.begin(), x.end());
     CHECK(std::fabs(cents(hzOfTail(x, 0.08), a.expectedHz())) < 0.05);  // 4\n of the new EDO, during the drag
   }
   a.d.up({c.x, c.y - 30.0f});
   CHECK(n >= 15u);
-  CHECK(a.link->stats().compiles > compiles);  // discrete: new tables
+  // Another size used to be another table slot, whose number is in the patch, so every step compiled. It is data behind the
+  // tuning's slot now: a table per step, no unit compiled, and the pitch is right during the drag (above) and after it.
+  CHECK(a.link->stats().compiles == before.compiles);
+  CHECK(a.link->stats().tableSwaps >= before.tableSwaps + sizes);
+  CHECK(std::fabs(cents(hzOfTail(a.run(0.12), 0.08), a.expectedHz())) < 0.05);
   // The note never stopped: no silent stretch of a millisecond in what was rendered across the swaps.
   size_t quiet = 0, worst = 0;
   for (float v : all) {
@@ -403,7 +409,7 @@ TEST_CASE("tuning live: a MOS size + generator change sounds the old or the new 
   (void)a.run(0.2);
   const double oldHz = a.expectedHz();
   CHECK(std::fabs(cents(hzOfTail(a.run(0.12), 0.08), oldHz)) < 0.05);
-  // 7@700 -> 5@710 in one command (the wheel's click on another region): a new table, so a compile.
+  // 7@700 -> 5@710 in one command (the wheel's click on another region): a new table behind the same slot.
   TuningDef next = a.ctx->doc()->tunings->front()->def;
   tuning::MosParams m = *next.mos();
   m.n = 5;
@@ -413,9 +419,9 @@ TEST_CASE("tuning live: a MOS size + generator change sounds the old or the new 
   REQUIRE(a.ctx->store().dispatch(SetTuningDef{a.tuning, next}).ok());
   const double newHz = a.expectedHz();
   REQUIRE(std::fabs(cents(newHz, oldHz)) > 5.0);
-  // The audio thread plays on while the worker compiles. The drawn note's sequence swap is published at once; with
-  // the playing image keeping its table AND its params it already sounds the new pitch (before: the old table at the
-  // new generator, 10 ¢ off the new pitch here, up to 540 ¢ for other shapes). Either pitch is fine, a third is not.
+  // The audio thread plays on. The drawn note's new sequence, its table and the table's params are taken in one block, so
+  // it sounds the new pitch at once (once: the old table at the new generator, 10 ¢ off the new pitch here, up to 540 ¢
+  // for other shapes). Either pitch is fine, a third is not.
   const double during = hzOfTail(a.run(0.15, false), 0.12);
   MESSAGE("while compiling: " << cents(during, oldHz) << " c from the old pitch, " << cents(during, newHz) << " c from the new");
   CHECK((std::fabs(cents(during, oldHz)) < 0.05 || std::fabs(cents(during, newHz)) < 0.05));

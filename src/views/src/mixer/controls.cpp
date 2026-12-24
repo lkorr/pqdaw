@@ -2,7 +2,6 @@
 // the output chooser and the tuning chip; plus the value mappings (volume taper, pan text).
 
 #include <algorithm>
-#include <charconv>
 #include <cmath>
 #include <cstdio>
 
@@ -59,13 +58,8 @@ bool iequalsTail(std::string_view s, std::string_view tail) {
 }
 
 std::optional<double> number(std::string_view s) {
-  s = trim(s);
-  if (!s.empty() && s.front() == '+') s.remove_prefix(1);
-  if (s.empty()) return std::nullopt;
-  double v = 0.0;
-  const auto r = std::from_chars(s.data(), s.data() + s.size(), v);
-  if (r.ec != std::errc{} || r.ptr != s.data() + s.size() || !std::isfinite(v)) return std::nullopt;
-  return v;
+  const std::optional<TypedNumber> n = readNumber(s);
+  return n && n->rest.empty() ? std::optional<double>(n->value) : std::nullopt;
 }
 
 }  // namespace
@@ -144,7 +138,7 @@ LiveToggle::LiveToggle(std::string name, Kind kind) : Toggle(std::move(name), {}
       label_ = "S";
       break;
     case Kind::Arm:
-      setInfo("Arm Recording", "Arms the track for recording (M5). Ctrl-click arms several tracks.");
+      setInfo("Arm Recording", "Arms the track for recording. Ctrl-click arms several tracks.");
       break;
     case Kind::Post:
       setInfo("Send Tap (Pre/Post)", "Whether the sends to this return tap the tracks before (Pre) or after (Post) their faders.");
@@ -258,13 +252,8 @@ LiveBox::LiveBox(std::string name, Kind kind, std::string letter)
         return std::string(buf);
       };
       parser = [](std::string_view t) -> std::optional<double> {
-        std::string clean;
-        for (char c : t)
-          if (c != ' ' && c != 'm' && c != 's') clean += c;
-        double v = 0.0;
-        const auto r = std::from_chars(clean.data(), clean.data() + clean.size(), v);
-        if (clean.empty() || r.ec != std::errc{} || r.ptr != clean.data() + clean.size()) return std::nullopt;
-        return v;
+        const std::optional<TypedNumber> n = readNumber(t);
+        return n && (n->rest.empty() || sameUnit(n->rest, "ms")) ? std::optional<double>(n->value) : std::nullopt;
       };
       break;
   }

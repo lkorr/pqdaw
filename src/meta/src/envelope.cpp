@@ -20,9 +20,9 @@ constexpr std::array<SettingSpec, kEnvSettings> kSettings = {{
 }};
 constexpr std::array<ParamSpec, kEnvParams> kParams = {{
     {"attack", "Attack", 0.005, 0.0, kEnvMaxSeconds, graph::Unit::s, dsp::CurvePreset::Exp0, kEnvCurveK, false, false},
-    {"decay", "Decay", 0.4, 0.001, kEnvMaxSeconds, graph::Unit::s, dsp::CurvePreset::Exp0, kEnvCurveK, false, false},
+    {"decay", "Decay", 0.4, 0.0, kEnvMaxSeconds, graph::Unit::s, dsp::CurvePreset::Exp0, kEnvCurveK, false, false},
     {"sustain", "Sustain", 0.6, 0.0, 1.0, graph::Unit::None, dsp::CurvePreset::Linear, 0.0, false, false},
-    {"release", "Release", 0.25, 0.001, kEnvMaxSeconds, graph::Unit::s, dsp::CurvePreset::Exp0, kEnvCurveK, false, false},
+    {"release", "Release", 0.25, 0.0, kEnvMaxSeconds, graph::Unit::s, dsp::CurvePreset::Exp0, kEnvCurveK, false, false},
     {"acurve", "Attack curve", 0.0, -1.0, 1.0, graph::Unit::None, dsp::CurvePreset::Linear, 0.0, false, false},
     {"dcurve", "Decay curve", 0.0, -1.0, 1.0, graph::Unit::None, dsp::CurvePreset::Linear, 0.0, false, false},
     {"rcurve", "Release curve", 0.0, -1.0, 1.0, graph::Unit::None, dsp::CurvePreset::Linear, 0.0, false, false},
@@ -135,7 +135,9 @@ Status body(Builder& bld) {
     const P arrived = b.op("le", {b.op("sub", {lvl, sus}), b.op("mul", {b.op("sub", {b.k(1.0), sus}), b.k(1e-4)})});
     // (off at each start, so a retrigger inside the decay times its own even when its attack takes one sample)
     const P decaying = b.op("and", {b.op("and", {zHeld, b.op("not", {zAtt})}), b.op("not", {start0})});
-    const P timeLeft = b.named(bld.atom("timer", {decaying, d}, kDecayTime), "decay_time");
+    // (a decay of 0 s is one sample, as its law has it: at 0 the release would start at the peak, not at the sustain)
+    const P decayTime = b.op("max", {d, b.op("div", {b.k(1.0), sr})});
+    const P timeLeft = b.named(bld.atom("timer", {decaying, decayTime}, kDecayTime), "decay_time");
     const P decayDone = b.op("and", {b.op("not", {zAtt}), b.op("or", {arrived, b.op("not", {timeLeft})})});
     held = b.named(b.op("or", {start0, b.op("and", {zHeld, b.op("not", {decayDone})})}), "held");
     bld.patch().connect(held, graph::PortRef{zHeld.node, 0});

@@ -285,7 +285,55 @@ std::vector<ui::MenuItem> DeviceChainView::Impl::deviceMenu(doc::TrackId trackId
 void DeviceChainView::Impl::startDrag(doc::DeviceId id, const ui::PointerEvent& e) {
   drag.begin(e);
   dragging = id;
+  dragged = dragList(id);
+  collapse = view.selection().size() > 1 && (e.mods & (ui::mod::kShift | ui::mod::kCtrl)) == 0;
   drop = DropTarget{};
+}
+
+std::vector<doc::DeviceId> DeviceChainView::Impl::dragList(doc::DeviceId id) const {
+  const std::span<const doc::DeviceId> sel = view.selection();
+  if (std::find(sel.begin(), sel.end(), id) == sel.end()) return {id};
+  std::vector<std::pair<int32_t, doc::DeviceId>> at;  // by its place in the list
+  const doc::ChainId chain = frameIndex(id) >= 0 ? doc::ChainId{} : chainPlaceOf(doc(), id).chain;
+  for (const doc::DeviceId d : sel) {
+    int32_t i = frameIndex(d);
+    if (chain.valid()) {
+      const ChainPlace c = i < 0 ? chainPlaceOf(doc(), d) : ChainPlace{};
+      i = c.chain == chain ? c.index : -1;
+    }
+    if (i >= 0) at.emplace_back(i, d);
+  }
+  std::sort(at.begin(), at.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+  std::vector<doc::DeviceId> out;
+  for (const auto& [i, d] : at) out.push_back(d);
+  if (std::find(out.begin(), out.end(), id) == out.end()) return {id};
+  return out;
+}
+
+namespace {
+constexpr const char* kOneInstrument = "A chain holds one instrument";
+}  // namespace
+
+// T4.16c: a drop the document would refuse.
+const char* DeviceChainView::Impl::refusal(const DropTarget& d, doc::DeviceId moved) const {
+  if (d.kind != DropTarget::Kind::Chain && d.kind != DropTarget::Kind::NewChain) return nullptr;
+  const doc::Project& p = doc();
+  const doc::DeviceLoc moving = doc::findDevice(p, moved);
+  // GU.9: the target rack (derived: a set of parallel groups); a rack being dragged is all of its chains.
+  const std::optional<doc::RackInfo> into = doc::rackOf(p, d.kind == DropTarget::Kind::NewChain ? d.rack : d.chain);
+  if (moving.device == nullptr || !into) return nullptr;
+  const std::optional<doc::RackInfo> self = moving.track != nullptr ? doc::rackOfChain(p, *moving.track, moved) : std::nullopt;
+  bool inside = false;
+  if (self)
+    for (const doc::RackChain& c : self->chains)
+      inside = inside || into->findChain(c.id) != nullptr || into->holds(p, c.id) ||
+               (moving.track != nullptr && groupContains(moving.track->devices, c.id, into->chains.front().id));
+  else
+    inside = moving.track != nullptr && groupContains(moving.track->devices, moved, into->chains.front().id);
+  if (inside) return "A rack cannot go inside itself";
+  if (moving.device->kind == doc::DeviceKind::Instrument && !doc::isMetaDevice(*moving.device) && !into->instrument)
+    return "An instrument goes into an Instrument Rack, not an Audio Effect Rack";
+  return nullptr;
 }
 
 void DeviceChainView::Impl::moveDrag(const ui::PointerEvent& e) {
@@ -311,32 +359,22 @@ void DeviceChainView::Impl::moveDrag(const ui::PointerEvent& e) {
   if (freeRack != nullptr) freeRack->setDropHighlight(overFree);
   if (!inRack) d = trackSlot(e.pos, dragging);
   // T4.16c: a drop the document would refuse shows NotAllowed instead of a marker.
-  if (d.kind == DropTarget::Kind::Chain || d.kind == DropTarget::Kind::NewChain) {
-    const doc::Project& p = doc();
-    const doc::DeviceLoc moving = doc::findDevice(p, dragging);
-    // GU.9: the target rack (derived: a set of parallel groups); a rack being dragged is all of its chains.
-    const std::optional<doc::RackInfo> into = doc::rackOf(p, d.kind == DropTarget::Kind::NewChain ? d.rack : d.chain);
-    if (moving.device != nullptr && into) {
-      const std::optional<doc::RackInfo> self = moving.track != nullptr ? doc::rackOfChain(p, *moving.track, dragging) : std::nullopt;
-      bool inside = false;
-      if (self)
-        for (const doc::RackChain& c : self->chains)
-          inside = inside || into->findChain(c.id) != nullptr || into->holds(p, c.id) ||
-                   (moving.track != nullptr && groupContains(moving.track->devices, c.id, into->chains.front().id));
-      else
-        inside = moving.track != nullptr && groupContains(moving.track->devices, dragging, into->chains.front().id);
-      if (inside) d.refused = "A rack cannot go inside itself";
-      else if (moving.device->kind == doc::DeviceKind::Instrument && !doc::isMetaDevice(*moving.device) && !into->instrument)
-        d.refused = "An instrument goes into an Instrument Rack, not an Audio Effect Rack";
-    }
-  }
+  for (const doc::DeviceId id : dragged)
+    if (d.refused == nullptr) d.refused = refusal(d, id);
+  // A chain's instrument is replaced by the next one put there (Live): the second of two would delete the first.
+  if (dragged.size() > 1 && (d.kind == DropTarget::Kind::Chain || d.kind == DropTarget::Kind::NewChain) && d.refused == nullptr &&
+      std::count_if(dragged.begin(), dragged.end(), [&](doc::DeviceId id) {
+        const doc::Device* x = doc::findDevice(doc(), id).device;
+        return x != nullptr && (x->kind == doc::DeviceKind::Instrument || view.ctx_.isInstrumentGroup(id));
+      }) > 1)
+    d.refused = kOneInstrument;
   if (d.kind != drop.kind || d.index != drop.index || d.chain != drop.chain || d.rack != drop.rack || d.refused != drop.refused) {
     drop = d;
     content->markDirty();
   }
 }
 
-DropTarget DeviceChainView::Impl::trackSlot(ui::Vec2 pos, doc::DeviceId dragged) const {
+DropTarget DeviceChainView::Impl::trackSlot(ui::Vec2 pos, doc::DeviceId /*moving*/) const {
   DropTarget d;
   const float s = view.tree() ? view.tree()->scale() : 1.0f;
   // The track's chain: the gap nearest the pointer (before the first frame whose centre is right of it).
@@ -351,7 +389,6 @@ DropTarget DeviceChainView::Impl::trackSlot(ui::Vec2 pos, doc::DeviceId dragged)
   }
   // TX.all-free: the list is the main path and has no order rule (an instrument may move from the head like any block:
   // the cables decide what the notes reach). A rack chain keeps its own (rack_frame.cpp).
-  (void)dragged;
   d.index = slot;
   int32_t x = 0;
   const auto n = static_cast<uint32_t>(frames.size());
@@ -366,9 +403,11 @@ DropTarget DeviceChainView::Impl::trackSlot(ui::Vec2 pos, doc::DeviceId dragged)
 }
 
 void DeviceChainView::Impl::endDrag(bool commit) {
-  const DropTarget d = drop;
+  DropTarget d = drop;
   const bool moved = drag.moved;
-  const doc::DeviceId id = dragging;
+  const doc::DeviceId pressed = dragging;
+  const std::vector<doc::DeviceId> ids = std::exchange(dragged, {});
+  const bool alone = std::exchange(collapse, false);
   drag.end();
   dragging = {};
   if (freeRack != nullptr) freeRack->setDropHighlight(false);
@@ -376,38 +415,90 @@ void DeviceChainView::Impl::endDrag(bool commit) {
     drop = DropTarget{};
     content->markDirty();
   }
+  if (commit && !moved && alone) view.select(std::span<const doc::DeviceId>(&pressed, 1));
   if (!commit || !moved || d.kind == DropTarget::Kind::None) return;
   if (d.refused != nullptr) {
     view.ctx_.setStatus(d.refused);
     return;
   }
-  const doc::DeviceLoc loc = doc::findDevice(doc(), id);
-  if (loc.device == nullptr) return;
+  const std::optional<doc::RackInfo> rk = d.kind == DropTarget::Kind::Chain ? doc::rackOf(doc(), d.chain) : std::nullopt;
+  // The last goes to the drop, then each one before it right in front of the one placed before: one undo step. (From the back:
+  // while one moves, what plays it is still ahead of it, so no effect stands for the instrument in between.) A drop in front of
+  // dragged ones is behind them: neighbours dropped where they are stay there.
+  const auto taken = [&](doc::DeviceId x) { return std::find(ids.begin(), ids.end(), x) != ids.end(); };
+  if (d.kind == DropTarget::Kind::Track)
+    while (d.index < frames.size() && taken(frames[d.index]->id())) ++d.index;
+  if (const doc::RackChain* c = rk ? rk->findChain(d.chain) : nullptr; c != nullptr)
+    while (d.index < c->devices.size() && taken(c->devices[d.index]->id)) ++d.index;
+  doc::DocumentStore& st = view.ctx_.store();
+  if (Status s = st.beginGesture(ids.size() > 1 && d.kind != DropTarget::Kind::Free ? "Move Devices" : ""); !s) {
+    view.ctx_.setStatus(s.error().message);
+    return;
+  }
+  bool any = false;
+  for (size_t i = ids.size(); i-- > 0;) {
+    const doc::ops::EditResult e = placeDragged(d, ids[i], i + 1 < ids.size() ? ids[i + 1] : doc::DeviceId{});
+    Status s = !e ? Status(e.error()) : e->empty() ? Status(Ok{}) : st.dispatch(e->command);
+    if (s && std::any_of(ids.begin(), ids.end(), [&](doc::DeviceId x) { return doc::findDevice(doc(), x).device == nullptr; }))
+      s = Error{ErrorCode::InvalidArgument, kOneInstrument, {}};  // (whatever it was: a drag loses nothing it carries)
+    if (!s) {
+      (void)st.cancelGesture();
+      view.ctx_.setStatus(s.error().message);
+      return;
+    }
+    any = any || !e->empty();
+  }
+  if (!any) {  // where they were
+    (void)st.cancelGesture();
+    return;
+  }
+  (void)st.commitGesture();
+  if (d.kind == DropTarget::Kind::Free) view.selection_.clear();
+  else view.select(ids);
+  if (rk)  // the rack's frame (its chain on the path) shows the chain they went into
+    for (const doc::RackChain& c : rk->chains) shownChain[c.id.value] = d.chain;
+}
+
+doc::ops::EditResult DeviceChainView::Impl::placeDragged(const DropTarget& d, doc::DeviceId id, doc::DeviceId before) const {
+  const doc::Project& p = doc();
+  doc::IdSource& ids = view.ctx_.store().ids();
+  const doc::DeviceLibrary* lib = view.ctx_.deviceLibrary();
   switch (d.kind) {
     case DropTarget::Kind::Track: {
       // TX.all-free: a reorder rewires — the device leaves the path where it was (dissolved there: the path stays
-      // connected) and is spliced in at the slot (counted with it in its old place, as the frames show it). One step.
-      const int32_t from = frameIndex(id);
-      if (from >= 0 && (d.index == static_cast<uint32_t>(from) || d.index == static_cast<uint32_t>(from) + 1)) return;
-      run(doc::ops::moveOnPath(doc(), view.ctx_.store().ids(), view.ctx_.deviceLibrary(), id, view.track_, d.index));
-      break;
-    }
-    case DropTarget::Kind::Chain: {
-      uint32_t to = d.index;
-      const ChainPlace at = chainPlaceOf(doc(), id);
-      if (at.chain == d.chain && at.index >= 0 && d.index > static_cast<uint32_t>(at.index)) --to;
-      const std::optional<doc::RackInfo> rk = doc::rackOf(doc(), d.chain);
-      run(doc::ops::moveIntoChain(doc(), view.ctx_.store().ids(), id, to, d.chain));  // TX.all-free: off the path first
-      if (rk)  // the rack's frame (its chain on the path) shows the chain it went into
-        for (const doc::RackChain& c : rk->chains) shownChain[c.id.value] = d.chain;
-      break;
+      // connected) and is spliced in at the slot (counted with it in its old place, as the frames show it).
+      uint32_t slot = d.index;
+      if (const doc::Track* t = track(); before.valid() && t != nullptr) {
+        const doc::MainPath path = doc::mainPath(p, *t);
+        int32_t at = path.indexOf(before);
+        if (const std::optional<doc::RackInfo> r = doc::rackOfChain(p, *t, before))  // (a rack: one of its chains is on the path)
+          for (const doc::RackChain& c : r->chains) at = std::max(at, path.indexOf(c.id));
+        slot = at < 0 ? doc::kAppend : static_cast<uint32_t>(at);
+      }
+      return doc::ops::moveOnPath(p, ids, lib, id, view.track_, slot);
     }
     case DropTarget::Kind::NewChain:
-      run(doc::ops::moveDeviceToNewChain(doc(), view.ctx_.store().ids(), id, d.rack));
-      break;
-    case DropTarget::Kind::Free: (void)view.takeIntoRack(id); break;  // TX.free-rack
+      if (!before.valid()) return doc::ops::moveDeviceToNewChain(p, ids, id, d.rack);
+      [[fallthrough]];
+    case DropTarget::Kind::Chain: {
+      const auto placeOf = [&](doc::DeviceId x) {  // (a nested rack stands in the chain's list by its first chain)
+        const doc::Track* t = track();
+        const std::optional<doc::RackInfo> r = t != nullptr ? doc::rackOfChain(p, *t, x) : std::nullopt;
+        return chainPlaceOf(p, r ? r->chains.front().id : x);
+      };
+      const ChainPlace at = placeOf(id), next = before.valid() ? placeOf(before) : ChainPlace{};
+      const doc::ChainId chain = before.valid() ? next.chain : d.chain;
+      uint32_t to = before.valid() ? static_cast<uint32_t>(next.index) : d.index;
+      if (at.chain == chain && at.index >= 0) {
+        if (to > static_cast<uint32_t>(at.index)) --to;
+        if (to == static_cast<uint32_t>(at.index)) break;  // where it is
+      }
+      return doc::ops::moveIntoChain(p, ids, id, to, chain);  // TX.all-free: off the path first
+    }
+    case DropTarget::Kind::Free: return doc::ops::takeOffPath(p, ids, lib, std::span<const doc::DeviceId>(&id, 1));  // TX.free-rack
     case DropTarget::Kind::None: break;
   }
+  return doc::ops::Edit{};
 }
 
 namespace {
@@ -1008,7 +1099,7 @@ bool FrameBase::onPointer(const ui::PointerEvent& e) {
     if ((e.mods & ui::mod::kCtrl) != 0) {
       if (it != sel.end()) sel.erase(it);
       else sel.push_back(id_);
-    } else if (it == sel.end()) {
+    } else if (it == sel.end() || !inTitle(e.pos)) {  // (AU.8: on a title of one of several: at the release, if nothing was dragged)
       sel.assign(1, id_);
     }
     view.select(sel);

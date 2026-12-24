@@ -182,6 +182,28 @@ TEST_CASE("follow: step response (63 % after one time constant, attack ≠ relea
   }
 }
 
+TEST_CASE("follow (guard: the kernel did this before the knobs reached 0): attack and release 0 give the input itself; times that move through 0 stay finite and inside the input") {
+  pq::DenormalGuard dg;
+  std::mt19937 rng(11);
+  std::uniform_real_distribution<float> u(0.0f, 1.0f);
+  constexpr uint32_t kN = 512;
+  for (const uint32_t lanes : {1u, 8u}) {
+    CAPTURE(lanes);
+    std::vector<float> x(static_cast<size_t>(kN) * lanes), t(x.size());
+    for (float& v : x) v = u(rng);
+    for (uint32_t f = 0; f < kN; ++f)  // from 100 frames through 0 (and what a lane could overshoot to) and back
+      for (uint32_t l = 0; l < lanes; ++l) t[static_cast<size_t>(f) * lanes + l] = std::max(std::fabs(static_cast<float>(f) - 256.0f) - 64.0f, -1.0f);
+    const std::vector<float> none(x.size(), 0.0f);
+    CHECK(sameBits(Rig(Atom::Follow, lanes, {}).run({x, pattern(0.0f), pattern(0.0f)}, kN), x));
+    CHECK(sameBits(Rig(Atom::Follow, lanes, {}).run({x, none, none}, kN), x));
+    const std::vector<float> y = Rig(Atom::Follow, lanes, {}).run({x, t, t}, kN);
+    for (size_t i = 0; i < y.size(); ++i) {
+      REQUIRE((y[i] >= 0.0f && y[i] <= 1.0f));  // (false for NaN)
+      if (t[i] <= 0.0f) REQUIRE(y[i] == x[i]);
+    }
+  }
+}
+
 TEST_CASE("window: max / min / mean = brute force for L 1, 7, 64, 1153; same bits for any block size and lane count") {
   pq::DenormalGuard dg;
   std::mt19937 rng(20261113);

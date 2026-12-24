@@ -72,6 +72,7 @@ struct AppServices {
   std::function<bool(uint32_t id, const std::string& dir)> sessionUsed;  // TB.7: a tab but `id` needs that Unsaved folder
   std::function<void(std::string_view, const ui::ThemeParts&)> applyTheme;  // TH.1
   std::function<void()> toggleFullscreen;                                   // FS.1
+  RecycleFn recycle;                                                        // app-8: LinkConfig::recycle
 };
 
 class ProjectTab {
@@ -117,9 +118,11 @@ public:
   void unpark();
   void engineRateChanged();    // the engine was rebuilt at another rate: what plays or measures beside it follows
   // The autosave ends: `clean` (the user let it go, or nothing differs from the saved file) deletes what was written;
-  // otherwise it stays for the recovery at the next start.
+  // otherwise it stays for the recovery at the next start. app-8: an untitled project's is written once more, as the
+  // project is now, and goes to the Recycle Bin beside its takes.
   void closeAutosave(bool clean);
-  bool working() const;  // TB.5: an export or a bounce runs: closing the project would cancel it
+  // TB.5: what closing the project would cancel, for "is still ...": an export or a bounce, a Collect All and Save. Null: nothing.
+  const char* working() const;
 
 private:
   ProjectTab(const AppServices& app, uint32_t id, std::unique_ptr<ui::UiTree> tree);

@@ -52,18 +52,22 @@
 // the key exists; slots of removed keys are reused only after a later compile (a removed unit may still be fading).
 //
 /// ---- Tuning tables (T2.6-fix1, T2.6-fix4) ---------------------------------------------------------------------------
-// Every main tuning with a signal (doc::hasTuningSignal) gets a tuning node table (engine::makeTuningTable) in
-// Resources::tunings, built on the UI thread when a snapshot first shows that tuning with that TableKey (EDO n; MOS
-// n, periods per equave, the mode as the root's chain position, the region hint: T2.6-fix2). A table is a shared
-// SHAPE (the interval table of a chain length: one per (kind, n) while any table uses it) plus its definition.
-// Ownership (T2.6-fix4, M3 review M8): the link holds the tables of the current document (`held_`; a Reset — File >
-// New / Open — drops them all, so a new project never plays an older project's table, whatever its tuning ids), the
-// running compile holds the ones its lowering named, and every unit image holds the ones it reads
-// (ProjectCompileOptions::keepAlive → UnitImage::keepAlive, freed with the image by the program's epoch reclaimer). A
-// table nobody holds is freed and its slot of the kTuningTables (256) Resources::tunings slots is reused. With every
+// Every main tuning with a signal (doc::hasTuningSignal) has one SLOT of the kTuningTables (256) of Resources::tunings for
+// as long as it stays an EDO or stays a MOS, and in it the tuning node table (engine::makeTuningTable) of its current
+// TableKey (EDO n; MOS n, periods per equave, the mode as the root's chain position, the region hint: T2.6-fix2). The slot
+// number is a constant of the patches that follow the tuning; everything about the table is data the node reads per block.
+// So another size, mode or region replaces the table behind the slot and compiles nothing (a drag over the regions of a
+// MOS used to compile every track of the tuning at each one). The new table goes with the next sequence image
+// (engine::TuningSwap): the audio thread puts it into the slot in the block that takes the notes' new static Hz, so every
+// unit reads the old one whole or the new one whole. A table is a shared SHAPE (the interval table of a chain length: one
+// per (kind, n) while any table uses it) plus its definition.
+// Ownership (T2.6-fix4, M3 review M8): the current document (`heldUse_`; a Reset — File > New / Open — gives every tuning
+// a new slot, so a new project never plays an older project's table, whatever its tuning ids), the running compile and
+// every unit image that reads it (ProjectCompileOptions::keepAlive → UnitImage::keepAlive, freed with the image by the
+// program's epoch reclaimer) hold a slot's token (TuningSlotState::use). While one does, the slot keeps its table and each
+// sequence image brings it; a slot nobody holds, that no published sequence image still writes to, is reused. With every
 // slot in use a tuning's node gets no table (static pitches) and the link reports it (LinkStats::tablesExhausted, the
-// status line). A Param change that needs a new table (a region hint moved with the generator) compiles like a
-// structural change. Automation lanes on a tuning's params drive the node per sample through the slot's
+// status line). An EDO that becomes a MOS (or back) is another patch: a new slot and a compile. Automation lanes on a tuning's params drive the node per sample through the slot's
 // TuningLiveInputs (AutomationLaneDesc::tap; T2.6-fix2, M3 review M6); every other lane is rendered one value per
 // block (AutomationLaneDesc::perSample false: its consumers read params). A
 // continuous change (a param) never rebuilds a table, so the table's definition values can lag the document's: the
@@ -370,6 +374,7 @@ struct LinkConfig {
   bool deferPluginCreate = false;
   // T6.7: where an untitled project records (empty: %LOCALAPPDATA%/pqdaw/Unsaved/<pid-time>/samples/recorded).
   std::string unsavedDir;
+  RecycleFn recycle;  // app-8: where discarded takes go (the app: recycleFiles). Empty: they stay
   media::PoolConfig pool;            // the sample pool (its reclaimer is the link's)
   double clipLookaheadSeconds = 0.5; // a streamed clip claims its stream this long before it starts
   // FZ.2 ("Frozen tracks" in the file comment): the link renders its frozen tracks (a FreezeService) and plays them from
@@ -379,6 +384,7 @@ struct LinkConfig {
   // projects. `policyClock`: the clock setAutoSleep's times are counted by (seconds; null: the steady clock; tests).
   std::string sleepDir;
   std::shared_ptr<SleepFolderUsers> sleepUsers;  // TB.5: the same for every link with this sleepDir (null: the only one)
+  std::function<bool()> otherInstance;  // FreezeCacheRules::otherInstance (null: the PC's processes; tests)
   double (*policyClock)() = nullptr;
   // FZ.2: the tracks whose own contribution is exported as bus "<id>:own" (doc::LowerOptions::captureOwn; the freeze
   // render's private link, makeOfflineLink). Empty: none.
@@ -415,6 +421,7 @@ struct LinkStats {
   uint64_t regionCompiles = 0;     // GR.6: groove sections compiled into per-track warps (once per section-list change)
   double sequenceMs = 0.0;         // T7.16b: time in publishSequences (keys, lowering, the image build and publish)
   double lowerMs = 0.0;            // T7.3: time spent in them (notes, curves, JI groups → engine descriptions)
+  uint64_t tableSwaps = 0;         // tuning node tables replaced behind their slot (no compile)
   uint64_t tablesExhausted = 0;    // tunings left without a node table (every Resources::tunings slot in use)
   uint64_t paramWrites = 0;
   uint64_t compileErrors = 0;
@@ -647,14 +654,14 @@ public:
   // document's current table (paramSlotKey).
   uint32_t paramSlot(const std::string& key) const;
   uint32_t eventSlot(doc::TrackId track) const;
-  // Tuning tables (see the file comment): the index into Resources::tunings of main tuning `id` in `def`'s shape
-  // (the compile path: the running compile then holds that table), or kTuningTables (a null entry: no table); the
-  // tables alive (held by the document, a compile or an image), and the shapes alive.
+  // Tuning tables (see the file comment): the index into Resources::tunings of main tuning `id` as an EDO / a MOS, whichever
+  // `def` is (the compile path: the running compile then holds that slot), or kTuningTables (no table); the slots in use
+  // (held by the document, a compile or an image), and the shapes alive.
   static constexpr uint32_t kTuningTables = 256;
   uint32_t tuningTable(doc::TuningId id, const doc::TuningDef& def);
   uint32_t tuningTablesBuilt() const;
   uint32_t tuningShapesAlive() const;
-  // The table main tuning `id` in `def`'s shape plays through, or null (tests, tools).
+  // The document's table of main tuning `id`, or null (none, or it is not of `def`'s kind) (tests, tools).
   const dsp::TuningTableView* tuningView(doc::TuningId id, const doc::TuningDef& def) const;
 
   // ---- Meta-module resources (TMM.2; docs/plans/MM.md "Table slots", "Voice taps") ----
@@ -965,6 +972,10 @@ public:
   // What the CPU meter would show with every track awake; < 0 while none sleeps.
   double awakeLoad() const;
   void holdBackgroundRenders(bool on);  // an export runs
+  // AF.5: what waits, is rendered or wakes goes on whether or not anything reads the playhead or shows it: `fn` is asked for
+  // one pollSleep() after that many seconds, again and again while there is such a track, else never. UI thread.
+  void setSleepPollTimer(std::function<void(double)> fn) { sleepTimer_ = std::move(fn), armSleepPoll(); }
+  void pollSleep();
   std::string sleepDir();
   std::optional<uint64_t> sleepDiskBytes() const { return freeze_ != nullptr ? freeze_->sleepBytes() : std::nullopt; }
   void countSleepRenders();             // for sleepDiskBytes, in the background
@@ -1083,6 +1094,15 @@ private:
     dsp::TuningTable table;                // its view points at live_[slot]
   };
   using EntryPtr = std::shared_ptr<const TuningTableEntry>;
+  // One index into Resources::tunings (mutex_). `use` expires once nothing holds the slot; `entry` is its table until then,
+  // `last` that table after it: an image that would still write it into the slot is not gone before `last` expires.
+  using SlotToken = std::shared_ptr<const uint32_t>;  // the slot's index
+  struct TuningSlotState {
+    std::weak_ptr<const uint32_t> use;
+    EntryPtr entry;
+    std::weak_ptr<const TuningTableEntry> last;
+    doc::TuningId id;  // invalid: another project's (a Reset)
+  };
   // T7.16b (review M17): what one played clip's description was lowered from.
   struct SeqClipKey {
     const doc::NoteClip* clip = nullptr;
@@ -1122,9 +1142,14 @@ private:
                                        std::vector<EntryPtr>* tables = nullptr,
                                        std::vector<SeqClipKey>* clipKeys = nullptr) const;
   // UI thread: the tables of the snapshot's signal tunings become the held set (`fresh`: a Reset, build new ones even
-  // for an unchanged key); true when one was built (its index is new: a compile).
+  // for an unchanged key, in new slots); true when a tuning has another slot than before, or none, or first has one (its
+  // number is in the patches: a compile). A table replaced behind its slot sets tablesMoved_ instead: the next
+  // publishSequences takes it to the audio thread.
   bool updateTuningTables(const doc::Project& p, bool fresh = false);
-  const EntryPtr* tuningEntry(doc::TuningId id, const doc::TuningDef& def) const;  // held; caller holds mutex_
+  // The document's table of tuning `id`, null when that is of another kind than `def`: a compile of an older snapshot
+  // finds the slot whatever the size is by now. Caller holds mutex_.
+  const EntryPtr* tuningEntry(doc::TuningId id, const doc::TuningDef& def) const;
+  void pruneTuningSlots();  // mutex_ held: slots nothing holds let go of their table
   // UI thread (T2.6-fix2). *slot: the table slot whose live inputs it drives (L18).
   const float** liveTap(const doc::Project& p, const doc::ParamRef& ref, uint32_t* slot = nullptr);
   void publishAutomation(const doc::Project& p);
@@ -1162,6 +1187,10 @@ private:
   // sample itself, at the stretched kernel's cost). AQ.19: also its copy at the engine's rate, for a clip that plays a
   // file of another rate at its own speed (the levels word names the job: project_link_audio.cpp).
   void requestMips(const media::SampleRef& s, uint32_t levels);
+  // What the published image's samples need of the loader: those copies, and a sample back in memory that another project's
+  // took it from (media::SamplePool::promote). At a publish and at unpark(): there without `evict`, only into free room, or
+  // two projects at the budget's edge would take their samples from each other at every switch.
+  void requestCopies(const engine::AudioSequenceImage& image, bool evict);
   void loaderMain();
   void takeLoadedSamples();       // UI thread: republish if loads finished
   // SM.2 (see "Meta-module resources"): publishes into every Sample slot what its instance's data names — the sample
@@ -1307,10 +1336,11 @@ private:
   uint32_t paramSlotIfAny(const std::string& key) const;  // MD.5: the key's slot, kNone: it has none (never allocates)
   std::unordered_map<uint32_t, bool> wirePolarity_;  // MD.5: a Depth cable's polarity as its scale / offset were last written (UI thread)
   // M6 review L4: the slot key of lowered param `key` in project `p`. A tuning param ("tuning:<id>:<name>") gets one
-  // slot per node table ("…#t<table>"): an edit that needs a new table (a MOS size with its generator) writes the new
-  // values into the new table's slots, which only the images compiled with that table read, so the playing image
-  // keeps its table AND its params until the new one is published: no third pitch in between (Q?-TU.1-a). An edit
-  // that keeps the table (a Generator drag) writes the slots the playing image reads, at once. Locks mutex_.
+  // slot per table slot ("…#t<slot>"): an EDO that becomes a MOS writes the new values into the new slot's params, which
+  // only the images compiled with that slot read, so the playing image keeps its table AND its params until the new
+  // one is published: no third pitch in between (Q?-TU.1-a). A new table behind the same slot (a MOS size with its
+  // generator) writes them together with the sequence image that brings it (movedParams_); an edit that keeps the
+  // table (a Generator drag) at once. Locks mutex_.
   std::string paramSlotKey(const doc::Project& p, const std::string& key) const;
   // UI thread (M4): written_ / automated_ cover slot s, and the engine's param ring the slots in use.
   void coverSlot(uint32_t s);
@@ -1353,6 +1383,14 @@ private:
   std::vector<SleepAnswer> sleepAnswers_;  // mutex_
   doc::Snapshot loweredFrom_;              // compileMutex_: what lowered_ was made of
   void pumpSleep();                                  // UI thread: playhead()
+  // AF.5: tells the views what each track's render does (ViewContext::renders), when that changed; `anew`: in any case.
+  void tellRenders(bool anew = false);
+  void armSleepPoll();
+  std::function<void(double)> sleepTimer_;
+  bool sleepPollArmed_ = false;
+  void forgetFailure(uint32_t track);                // what failed is another track now (0: every one's)
+  std::vector<std::pair<uint32_t, uint32_t>> sleepNever_;  // heavy ones that stay live, and why (kLastingReasons), likewise
+  std::vector<uint32_t> sleepDue_;                   // whose turn has come (SleepPolicy::due), as of the policy's last tick
   void sleepOnChange();                              // before a document change is applied
   void sleepOnTransport(const engine::TransportCommand& c);  // before it is posted
   void wakeSleeper(Sleeper& s, bool urgent, std::string why, SleepEnd end = SleepEnd::Failed);
@@ -1640,13 +1678,15 @@ private:
   uint32_t paramCapacity_ = 0;  // M4: the engine's param block (grows: reserveProjectParams)
   bool paramsExhausted_ = false;  // kMaxProjectParams reached (the status line says so once)
   bool paramsReported_ = false;   // UI thread
-  // Tuning tables (mutex_; see the file comment). tuningViews_[i] is written when slot i gets a table, before any
-  // lowering can name it, and resources_ (read by the compile path) spans the whole fixed array; live_[i] is the
-  // audio thread's (automation taps), stable for the link's life.
-  std::vector<EntryPtr> held_;                                        // the current document's
-  std::unordered_map<uint32_t, EntryPtr> compileHeld_;               // the last compile's (+ the running one's)
-  std::unordered_map<uint32_t, EntryPtr> jobHeld_;                   // the running compile's
-  std::array<std::weak_ptr<const TuningTableEntry>, kTuningTables> slots_;
+  // Tuning tables (mutex_; see the file comment). tuningViews_ (= resources_.tunings) are the addresses of slotViews_, the
+  // same for the link's life. slotViews_[i] is written by this link while nothing names slot i (no image, no published
+  // sequence), afterwards by the audio thread only (engine::TuningSwap); live_[i] is the audio thread's (automation taps).
+  std::vector<EntryPtr> held_;                                        // the current document's tables
+  std::vector<SlotToken> heldUse_;                                    // ... and their slots
+  std::unordered_map<uint32_t, SlotToken> compileHeld_;              // the last compile's (+ the running one's)
+  std::unordered_map<uint32_t, SlotToken> jobHeld_;                  // the running compile's
+  std::array<TuningSlotState, kTuningTables> slots_;
+  std::array<dsp::TuningTableView, kTuningTables> slotViews_{};
   std::vector<std::pair<uint64_t, std::weak_ptr<const dsp::TuningShape>>> shapes_;  // (kind, n) → shape
   std::array<const dsp::TuningTableView*, kTuningTables> tuningViews_{};
   std::array<dsp::TuningLiveInputs, kTuningTables> live_{};
@@ -1773,6 +1813,9 @@ private:
   std::unique_ptr<meta::TableBuilder> tables_;
 
   // UI thread state.
+  // Tables replaced behind their slot since the last sequence image, and the tuning params that belong to them.
+  bool tablesMoved_ = false;
+  std::vector<engine::Engine::ParamWrite> movedParams_;
   std::vector<float> written_;                   // per param slot: the value last written (NaN: never)
   std::vector<uint8_t> automated_;               // per param slot: an automation lane drives it
   std::unordered_map<uint32_t, SeqCacheEntry> seqCache_;  // track id
@@ -1961,7 +2004,13 @@ public:
   // unsavedRoot(), this run's excluded), and the delete of one the user chose to discard: only a direct child of
   // unsavedRoot() named like a session whose process is gone, through removeUnsavedFolder's guard. UI thread.
   std::vector<views::ViewContext::StaleRecordings> staleRecordings() const;
+  // app-8: discardUnsavedRecordings, and recycleStaleRecordings (the user's Discard), go through recycleUnsavedFolder: the
+  // takes and the autosave are in the Recycle Bin afterwards, or still there. discardStaleRecordings deletes: for what
+  // another file holds by then (a recovered session's autosave) and for sessions without a file of the user's.
   bool discardStaleRecordings(const std::string& dir);
+  Status recycleStaleRecordings(const std::string& dir);
+  void recycleAutosave();        // this session's autosave of an untitled project that was not saved; then its folder, if empty
+  std::string takeUnsavedKept();  // why the last discard kept the takes ("": it did not), once
   uint64_t recordCommits() const noexcept { return recordCommits_; }
   // T6.7b: the manual record offset (Preferences → Record, ViewPrefs::recordOffsetMs): ms, signed; the engine's recorder
   // gets it in frames at the current rate (kept across a sample-rate change). UI thread.
@@ -1974,7 +2023,10 @@ public:
   uint32_t usedAudioInputs() const noexcept { return inputsUsed_; }
   void setInputUseListener(std::function<void()> fn) { inputUseFn_ = std::move(fn); }
   bool recordingActive() const noexcept { return recording_ && recording_->active(); }
-  // AQ.21, UI thread: a running session ends here and its take is in the document on return (the app is closing on an error).
+  // BR22.M: a take of a session that ended waits for an open gesture (it is not in the document yet).
+  bool takeWaits() const noexcept { return !pendingTakes_.empty(); }
+  // AQ.21, UI thread: a running session ends here; its take, and those that wait, are in the document on return (the app or
+  // the project is closing) unless a gesture is still open.
   void endRecording();
   // T6.7b: the input channels the device has (whatever the stream opened): the strips' input chooser lists them.
   void setAvailableInputs(uint32_t n) noexcept { availableInputs_ = n; }
@@ -1985,6 +2037,9 @@ private:
   std::string unsavedBase() const;                                // this link's folder of untitled folders
   mutable std::string session_;                                   // TB.4: its name (made when first asked for; UI thread)
   bool insideUnsaved(const std::filesystem::path& p) const;       // lexically inside unsavedRoot()
+  std::filesystem::path staleSession(const std::string& dir) const;  // an ended session's folder, or its autosave's; else empty
+  std::string unsavedKept_;
+  bool takesStay_ = false;  // the last discard kept the takes: the autosave that names them stays with them
   void syncRecordInputs(const doc::Project& p, bool force);       // UI thread
   // BR22.Q, UI thread: a take from Resampling starts: the second master it records (made when its track was armed) is
   // playing when this returns, with its plugins and impulse responses. At once when it already is.

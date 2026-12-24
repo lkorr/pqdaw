@@ -251,6 +251,11 @@ void appendControlDepthItems(std::vector<ui::MenuItem>& items, ViewContext& ctx,
 std::string depthText(const doc::Project& p, const doc::Wire& w);
 // A value in a curve's units as text ("250 ms", "1.20 kHz", "−6.0 dB", "35 %"; a plain number without a unit).
 std::string formatCurveUnits(const dsp::Curve& c, double v);
+// The other way: typed text in the curve's units. A bare number has the unit the control shows at its value `now` (ms or s,
+// Hz or kHz), unless that is outside the curve's range and the other one is inside ("440" on "5.00 kHz": Hz); else a unit
+// that fits the curve ("1.5k", "20 ms", "50 %") or the control's own `unit`.
+// nullopt: no number, or something else behind it.
+std::optional<double> parseCurveUnits(const dsp::Curve& c, std::string_view text, double now, std::string_view unit = {});
 // The name of the control a cable drives: a value block's name, else "<device> <param>".
 std::string depthTargetName(const doc::Project& p, const doc::Wire& w);
 // The name of a cable's source as the arcs' help names it (a block inside a group: the group's name).

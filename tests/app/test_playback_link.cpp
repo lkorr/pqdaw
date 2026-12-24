@@ -116,16 +116,17 @@ TEST_CASE("idle gate: a sleep-on engine survives a freed zombie unit under a poi
   d.run(20);
   {
     alloc_trap::PoisonFrees poison;
-    // A unit image without a topology change (a tuning shape: the Mos track's tuning node gets another table):
+    // A unit image without a topology change (the Mos track's tuning becomes an EDO: another node, another table slot;
+    // a MOS of another size goes behind the slot and publishes no unit):
     // publish() collects first, which retires the dead zombie; the next block makes it freeable; collect() frees
     // (poisons) it.
     TuningDef def = findTuning(*f.snap(), f.tMos)->def;
-    tuning::MosParams mp = *def.mos();
-    mp.n = 5;
-    def.system = mp;
+    def.system = tuning::Edo::make(5).value();
     REQUIRE(f.store.dispatch(SetTuningDef{f.tMos, def}).ok());
     const uint64_t switches = program.stats().topologySwitches;
+    const uint64_t publishes = link->stats().unitPublishes;
     link->flush();
+    CHECK(link->stats().unitPublishes > publishes);
     d.run(2);
     link->engine().collect();
     CHECK(alloc_trap::PoisonFrees::poisoned() > 0);

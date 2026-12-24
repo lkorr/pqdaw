@@ -396,6 +396,40 @@ TEST_CASE("pool: streamed WAV and FLAC read through the disk thread equal a dire
   fs::remove_all(cacheDir, ec);
 }
 
+// A crash while a compressed file was decoded left up to 1.4 GB per hour of audio for good.
+TEST_CASE("pool: the next decode deletes what a crash left of another, and nothing else") {
+  const fs::path cacheDir = tempDir("pq_media_stream_abandoned");
+  PoolConfig cfg;
+  cfg.residentLimitBytes = 0;
+  cfg.headFrames = 1000;
+  cfg.decodedCacheDir = cacheDir;
+  const std::string left = "0123456789abcdef-0000000000001000-01da000000000000.f32.4242.17.tmp";
+  const auto put = [&](const std::string& name, int hours) {
+    writeBytes(cacheDir / name, {1, 2, 3});
+    fs::last_write_time(cacheDir / name, fs::file_time_type::clock::now() - std::chrono::hours(hours));
+  };
+  put(left, 2);
+  put("fedcba9876543210-0000000000001000-01da000000000000.f32.4242.17.tmp", 0);  // another pqdaw may be at it
+  const std::vector<std::string> notOurs = {"song.tmp", "0123456789abcdef.tmp", "take.f32.4242.17.tmp", left + ".wav",
+                                            "0123456789abcdef-0000000000001000-01da000000000000.f32.tmp"};
+  for (const std::string& n : notOurs) put(n, 1000);
+  const std::string held = "00112233445566ff-0000000000001000-01da000000000000.f32.4243.18.tmp";  // old, and still being written
+  put(held, 2);
+  const HANDLE h = CreateFileW((cacheDir / held).c_str(), GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+  REQUIRE(h != INVALID_HANDLE_VALUE);
+  SamplePool pool(cfg);
+  auto s = pool.load(fixture("flac_24.flac"));
+  CHECK(s.ok());
+  CHECK_FALSE(fs::exists(cacheDir / left));
+  CHECK(fs::exists(cacheDir / "fedcba9876543210-0000000000001000-01da000000000000.f32.4242.17.tmp"));
+  CHECK(fs::exists(cacheDir / held));
+  for (const std::string& n : notOurs) {
+    CAPTURE(n);
+    CHECK(fs::exists(cacheDir / n));
+  }
+  CloseHandle(h);
+}
+
 // M5 review H2: two A-law WAVs (decoded through the .f32 cache, 1 byte per frame, so an edit keeps the size, like
 // a CBR MP3 re-export) that differ only outside the content hash's three windows. They used to share one cache file,
 // so the second played the first one's audio. A third load of the first file reuses its own cache file.
@@ -699,6 +733,145 @@ TEST_CASE("pool: a shared budget: the pools behind give way first, in-use sample
   reclaimer.unregisterReader(*reader);
   front.reset();
   std::error_code ec;
+  fs::remove_all(dir, ec);
+}
+
+TEST_CASE("pool: a shared budget: a sample taken from a pool behind comes back into memory once it is in front and there is room") {
+  const fs::path dir = tempDir("pq_media_budget_back");
+  EpochReclaimer reclaimer(1);
+  PoolConfig cfg;
+  cfg.headFrames = 4096;
+  cfg.streamSlots = 8;
+  cfg.residentLimitBytes = 4u << 20;
+  cfg.budget = std::make_shared<PoolBudget>(5u << 20);  // two 2.2 MB files
+  cfg.reclaimer = &reclaimer;
+  cfg.decodedCacheDir = dir / "cache";
+  SamplePool front(cfg), tab(cfg);
+  uint32_t n = 0;
+  auto load = [&](SamplePool& p, int64_t frames = 48000 * 6) {
+    const fs::path f = dir / ("f" + std::to_string(n) + ".wav");
+    writePatternWav(f, frames, 2, n++);
+    auto s = p.load(f);
+    REQUIRE(s.ok());
+    return *s;
+  };
+  auto sum = [&] {
+    uint64_t b = 0;
+    for (const SamplePool* p : {&front, &tab}) b += p->stats().residentBytes + p->stats().headBytes;
+    return b;
+  };
+  SampleRef a = load(tab), longer = load(tab, 48000 * 12);  // (4.4 MB: over the limit of one file, always streamed)
+  CHECK(tab.demoted(*longer) == false);
+  const uint64_t was = tab.stats().residentBytes;
+  for (int round = 0; round < 3; ++round) {
+    CAPTURE(round);
+    tab.setBehind(true);
+    SampleRef b0 = load(front), b1 = load(front);
+    CHECK(tab.demoted(*a));
+    CHECK_FALSE(tab.promote(*a));  // behind
+    tab.setBehind(false);
+    CHECK_FALSE(tab.promote(*a));  // no room, and nothing gives way
+    CHECK_FALSE(b0->view().streamed());
+    CHECK_FALSE(b1->view().streamed());
+    b0.reset(), b1.reset();
+    CHECK(tab.promote(*a));
+    CHECK_FALSE(a->view().streamed());
+    CHECK(tab.promote(*a));  // (it is)
+    CHECK(tab.stats().residentBytes == was);
+    CHECK(tab.stats().streamedSamples == 1);
+    CHECK(cfg.budget->used() == sum());
+    bool same = true;
+    for (int64_t f = 0; f < a->view().frames; f += 997) same = same && a->view().data[1][f] == pattern(f, 1, 0) / 32768.0f;
+    CHECK(same);
+  }
+  CHECK_FALSE(tab.promote(*longer));
+  a.reset(), longer.reset();
+  CHECK(cfg.budget->used() == 0);
+  auto reader = reclaimer.registerReader();
+  reclaimer.quiescent(*reader);
+  (void)reclaimer.collect();
+  reclaimer.unregisterReader(*reader);
+  std::error_code ec;
+  fs::remove_all(dir, ec);
+}
+
+TEST_CASE("pool: a shared budget: two projects at its edge take nothing from each other when they are shown in turn") {
+  const fs::path dir = tempDir("pq_media_budget_edge");
+  EpochReclaimer reclaimer(1);
+  PoolConfig cfg;
+  cfg.headFrames = 4096;
+  cfg.streamSlots = 8;
+  cfg.residentLimitBytes = 4u << 20;
+  cfg.budget = std::make_shared<PoolBudget>(5u << 20);  // two 2.2 MB files, and no copy of either
+  cfg.reclaimer = &reclaimer;
+  cfg.decodedCacheDir = dir / "cache";
+  SamplePool pools[2] = {SamplePool(cfg), SamplePool(cfg)};
+  SampleRef s[2];
+  for (uint32_t k = 0; k < 2; ++k) {
+    const fs::path f = dir / ("e" + std::to_string(k) + ".wav");
+    writePatternWav(f, 48000 * 6, 2, k);
+    auto l = pools[k].load(f);
+    REQUIRE(l.ok());
+    s[k] = *l;
+  }
+  auto demotions = [&] { return pools[0].stats().demotions + pools[1].stats().demotions; };
+  auto show = [&](uint32_t k, bool evict) {  // as ProjectLink::unpark, and a publish (evict)
+    pools[1 - k].setBehind(true);
+    pools[k].setBehind(false);
+    CHECK(pools[k].promote(*s[k]));
+    CHECK(pools[k].buildMips(*s[k], 3, evict) == evict);
+  };
+  for (uint32_t n = 0; n < 6; ++n) show(n % 2, false);
+  CHECK(demotions() == 0);
+  CHECK_FALSE(s[0]->view().streamed());
+  CHECK_FALSE(s[1]->view().streamed());
+  show(0, true);  // (what the project in front really asks for still goes first)
+  CHECK(demotions() == 1);
+  CHECK(s[1]->view().streamed());
+  s[0].reset(), s[1].reset();
+  auto reader = reclaimer.registerReader();
+  reclaimer.quiescent(*reader);
+  (void)reclaimer.collect();
+  reclaimer.unregisterReader(*reader);
+  std::error_code ec;
+  fs::remove_all(dir, ec);
+}
+
+TEST_CASE("pool: a sample whose file was replaced by another meanwhile stays streamed") {
+  const fs::path dir = tempDir("pq_media_replaced");
+  EpochReclaimer reclaimer(1);
+  PoolConfig cfg;
+  cfg.headFrames = 4096;
+  cfg.streamSlots = 8;
+  cfg.budget = std::make_shared<PoolBudget>(5u << 20);
+  cfg.reclaimer = &reclaimer;
+  cfg.decodedCacheDir = dir / "cache";
+  const fs::path f = dir / "a.wav", other = dir / "b.wav", third = dir / "c.wav";
+  writePatternWav(f, 48000 * 6, 1, 1);
+  writePatternWav(other, 48000 * 6, 2, 2);
+  writePatternWav(third, 48000 * 6, 2, 3);
+  SamplePool tab(cfg), front(cfg);
+  auto a = tab.load(f);
+  REQUIRE(a.ok());
+  tab.setBehind(true);
+  {
+    auto b = front.load(other), c = front.load(third);
+    REQUIRE(b.ok());
+    REQUIRE(c.ok());
+    REQUIRE((*a)->view().streamed());
+  }
+  std::error_code ec;
+  fs::rename(f, dir / "old.wav", ec);
+  REQUIRE_FALSE(ec);
+  writePatternWav(f, 48000 * 6, 2, 4);  // (the same length, two channels)
+  tab.setBehind(false);
+  CHECK_FALSE(tab.promote(**a));
+  CHECK((*a)->view().streamed());
+  a->reset();
+  auto reader = reclaimer.registerReader();
+  reclaimer.quiescent(*reader);
+  (void)reclaimer.collect();
+  reclaimer.unregisterReader(*reader);
   fs::remove_all(dir, ec);
 }
 

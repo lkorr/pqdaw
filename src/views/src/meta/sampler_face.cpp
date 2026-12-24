@@ -67,6 +67,8 @@
 #include "pq/dsp/warp_voice.h"
 #include "pq/media/waveform.h"
 #include "pq/meta/sampler.h"
+#include "pq/ui/controls.h"
+#include "pq/ui/fine_drag.h"
 #include "pq/ui/waveform.h"
 
 namespace pq::views {
@@ -798,7 +800,7 @@ private:
   std::vector<Vec2> top_, bottom_, scratch_;  // (reserved once: paint allocates nothing after the first)
   std::vector<Rgba> meshCols_;
   std::vector<uint32_t> meshIdx_;
-  Vec2 gvPress_{0.0f, 0.0f};   // GV.1: a lens / stream drag: where it began (device px), the values then, its axis
+  ui::FineDrag gvWay_;         // GV.1: a lens / stream drag: its way, the values where it begins, its axis
   double gvA_ = 0.0, gvB_ = 0.0;
   int gvAxis_ = 0;             // 0: not yet chosen, 1: sideways, 2: up / down
   std::vector<FaceGrain> grainBuf_;  // SM.13: the live grains of the last poll (grainCount_ of them)
@@ -1004,7 +1006,12 @@ bool SamplerFace::pointerImpl(const FacePointer& e) {
   }
   if (e.kind == K::Move && (drag_ == kPLens || drag_ == kPStream)) {  // GV.1: the axis the drag first moves along
     const float s = std::max(0.1f, e.uiScale);
-    const float dx = (e.device.x - gvPress_.x) / s, dy = (gvPress_.y - e.device.y) / s;
+    if (gvAxis_ != 0 && gvWay_.turned(e.device, e.mods)) {
+      gvA_ = t.value(drag_ == kPLens ? meta::kSmpGrainSize : meta::kSmpDensity);
+      gvB_ = t.value(drag_ == kPLens ? meta::kSmpTranspose : meta::kSmpSprayPitch);
+    }
+    const Vec2 from = gvWay_.from();
+    const float dx = (e.device.x - from.x) / s, dy = (from.y - e.device.y) / s;
     const bool classic = std::lround(t.setting(meta::kSmpGranMode)) == 0;  // (Classic has no density: up / down only)
     if (gvAxis_ == 0 && std::max(std::fabs(dx), std::fabs(dy)) >= 4.0f)
       gvAxis_ = std::fabs(dx) > std::fabs(dy) && !(drag_ == kPStream && classic) ? 1 : 2;
@@ -1071,7 +1078,7 @@ bool SamplerFace::pointerImpl(const FacePointer& e) {
   }
   if (part == kPLens || part == kPStream) {  // GV.1: one undo step per drag (both of its params, whichever moved)
     drag_ = part;
-    gvPress_ = e.device;
+    gvWay_.press(e.device);
     gvAxis_ = 0;
     gvA_ = t.value(part == kPLens ? meta::kSmpGrainSize : meta::kSmpDensity);
     gvB_ = t.value(part == kPLens ? meta::kSmpTranspose : meta::kSmpSprayPitch);
@@ -1300,12 +1307,9 @@ void SamplerFace::commitRoot() {
   if (in.empty()) return;
   const meta::DataPtr d = t.data();
   {
-    char* end = nullptr;
-    double hz = std::strtod(in.c_str(), &end);
-    std::string_view rest(end);
-    while (!rest.empty() && rest.front() == ' ') rest.remove_prefix(1);
-    if (end != in.c_str() && (rest.empty() || rest == "hz" || rest == "k" || rest == "khz")) {
-      if (rest == "k" || rest == "khz") hz *= 1000.0;
+    const std::optional<ui::TypedNumber> n = ui::readNumber(in);
+    if (n && (n->rest.empty() || n->rest == "hz" || n->rest == "k" || n->rest == "khz")) {
+      const double hz = n->rest.starts_with("k") ? n->value * 1000.0 : n->value;
       if (!(hz >= 8.0 && hz <= 20000.0)) {
         t.notice("The root is 8 … 20000 Hz");
         return;

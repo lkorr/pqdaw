@@ -85,6 +85,7 @@ public:
     users_->setWidth(ui::Length::fixed(54));
     users_->setInfo("Groove Users", "How many tracks play this groove (every track that inherits it, or picked it).");
     on_ = &grow.add<ui::Toggle>("groove-on", "On", ui::ToggleStyle::Accent, false);
+    on_->setOffText("Off");
     on_->setSize(ui::Length::fixed(34), ui::Length::fixed(18));
     on_->setFocusable(false);
     on_->setInfo("Groove On", "Switches this groove on or off for every track that plays it. Off plays straight but keeps "

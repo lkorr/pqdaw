@@ -100,6 +100,12 @@ patch Sum {
   out = in
 }
 
+patch LateSum {
+  in  in : audio global mono
+  out out : audio global mono
+  out = latency(in, 480)
+}
+
 patch Keyed {
   in  in : audio global mono
   in  key : audio global mono = 0
@@ -397,6 +403,28 @@ TEST_CASE("pdc: the plan aligns every input of a sum (A_u = max, delays round(A_
   std::vector<eng::UnitLatency> z(4);
   z[2].compensated = {0, 1};
   CHECK(eng::planCompensation(l, z).none());
+  // Latency on the last unit alone: nothing waits for anything, but the output is late, and the program must hear of it.
+  z[3].compensated = {2};
+  z[3].out = {{3, 288.0}};
+  const eng::CompensationPlan master = eng::planCompensation(l, z);
+  CHECK(std::all_of(master.delays.begin(), master.delays.end(), [](const auto& d) { return d.empty(); }));
+  CHECK(master.unitLatency == std::vector<uint32_t>(4, 0));
+  CHECK(master.total == 288);
+  CHECK(!master.none());
+}
+
+TEST_CASE("pdc: a latent master and nothing else late: the program reports it and runs without a delay line") {
+  G g;
+  const uint32_t a = g.add("Impulse"), m = g.add("LateSum", graph::TrackRole::Master);
+  g.wire(a, "out", m, "in");
+  g.g.output = {m, "out"};
+  auto r = makeRig(g.g);
+  CHECK(r->program->outputLatency() == 480);
+  const auto y = nonzero(render(*r, 2048));
+  REQUIRE(y.size() == 1);
+  CHECK(y[0].first == 480);
+  for (uint32_t u = 0; u < r->program->numUnits(); ++u)
+    for (uint32_t b = 0; b < r->program->layout().busWidth.size(); ++b) CHECK(!r->program->compensating(u, b));
 }
 
 TEST_CASE("pdc: two tracks into a group, one with a 480-sample lookahead: aligned at the master (480 total)") {

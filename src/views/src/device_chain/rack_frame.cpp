@@ -139,11 +139,9 @@ public:
     return std::to_string(std::lround(std::clamp(position, 0.0, 1.0) * doc::kMacroMax));
   }
   std::optional<double> parse(const doc::Binding&, std::string_view text) const override {
-    const std::string t(text);
-    char* end = nullptr;
-    const double v = std::strtod(t.c_str(), &end);
-    if (end == t.c_str()) return std::nullopt;
-    return std::clamp(v, 0.0, doc::kMacroMax) / doc::kMacroMax;
+    const std::optional<ui::TypedNumber> n = ui::readNumber(text);
+    if (!n || !n->rest.empty()) return std::nullopt;
+    return std::clamp(n->value, 0.0, doc::kMacroMax) / doc::kMacroMax;
   }
   void begin(const doc::Binding&, const char* label) override {
     doc::DocumentStore& st = impl_.ctx().store();
@@ -690,7 +688,7 @@ public:
     }
     // An Instrument Rack's chain keeps its instrument first.
     if (instrument() && !c->devices.empty() && (c->devices.front()->kind == doc::DeviceKind::Instrument || doc::isGroupDevice(*c->devices.front())) &&
-        c->devices.front()->id != impl_.dragging)
+        !impl_.drags(c->devices.front()->id))
       slot = std::max(slot, 1u);
     out.kind = DropTarget::Kind::Chain;
     out.chain = c->id;

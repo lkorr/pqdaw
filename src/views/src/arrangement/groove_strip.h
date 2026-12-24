@@ -328,7 +328,6 @@ private:
   doc::ops::GrooveSplit split_;  // its commands: done with the first edit
   std::shared_ptr<const doc::GrooveList> seen_;  // the grooves edit() last read
   struct Gesture : groove::LayerGesture {
-    doc::Snapshot base_doc;  // the document at its begin (the split is done on it at every step)
     std::optional<doc::GrooveSection> draft;  // the draft at its begin (a cancel puts it back)
     bool all = false;     // GU3: every group's swing, by this much
     double by = 0.0;

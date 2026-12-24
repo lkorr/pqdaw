@@ -73,7 +73,8 @@ struct CompensationPlan {
   std::vector<double> arrival;                       // per unit: A_u
   std::vector<double> busLatency;                    // per bus: L(b)
   uint32_t total = 0;                                // round(L(output bus))
-  // No delay anywhere: the program runs exactly as without compensation (no rings).
+  // No delay anywhere and the output on time: the program runs exactly as without compensation (no rings), and it need not
+  // be told. (Latency on the master alone delays nothing, but `total` must reach the program: exports, takes, the metronome.)
   bool none() const noexcept;
   // Same delays (busLatency, arrival aside): publishing it again would change nothing in the program.
   bool sameAs(const CompensationPlan& o) const noexcept;

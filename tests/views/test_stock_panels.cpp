@@ -122,6 +122,41 @@ TEST_CASE("render: stock-utility-panel, stock-saturator-panel, stock-lfo-panel, 
 
 // DY.6: the Limiter's panel on an audio track: the reduction and output meters, Gain / Ceiling / Release, Auto (on), the
 // Lookahead (3 ms), Link (Stereo) and True Peak (Off) chips.
+TEST_CASE("Compressor and Limiter panels: the Out meter's scale stands clear of the GR meter beside it (2x)") {
+  for (const doc::ModuleKind k : {doc::ModuleKind::Compressor, doc::ModuleKind::Limiter}) {
+    CAPTURE(static_cast<int>(k));
+    // The two meters side by side (GR, Out), from the panel; the numbers stand left of Out's bars.
+    const doc::BlockSet set = doc::moduleBlocks(k);
+    std::vector<doc::PanelElement> meters;
+    for (const doc::PanelElement& e : set.devices.front()->panel->elements)
+      if (e.kind == "meter") meters.push_back(e);
+    REQUIRE(meters.size() == 2);
+    REQUIRE(meters[0].x + meters[0].w == doctest::Approx(meters[1].x));
+    const Image img = presetPanelImage(k, true);
+    // The brightest channel in column `x` over the 11 px about panel height `y`.
+    auto brightest = [&](uint32_t x, float y) {
+      int best = 0;
+      for (int dy = -5; dy <= 5; ++dy) {
+        const uint8_t* q = &img.rgba[(static_cast<size_t>(y * 2.0f + static_cast<float>(dy)) * img.width + x) * 4];
+        best = std::max(best, std::max({int{q[0]}, int{q[1]}, int{q[2]}}));
+      }
+      return best;
+    };
+    // GR's bars and ticks end 1.3 units before the seam; the two columns after them are the ground, at a tick too (the
+    // minus of "-12" lay there and read as the tick going on). 24: a stroke's edge may fade into them.
+    const doc::PanelElement& out = meters[1];
+    const auto seam = static_cast<uint32_t>(std::lround(out.x * 2.0f));
+    const float quarter = out.h * 0.25f;
+    for (int q = 1; q < 4; ++q) {
+      CAPTURE(q);
+      const float y = out.y + quarter * static_cast<float>(q);
+      const int ground = brightest(seam, y - quarter * 0.5f);  // (between two ticks)
+      CHECK(brightest(seam - 3, y) <= ground + 24);
+      CHECK(brightest(seam - 2, y) <= ground + 24);
+    }
+  }
+}
+
 TEST_CASE("render: limiter-panel (DY.6, 2x)") {
   checkImage("limiter-panel", presetPanelImage(doc::ModuleKind::Limiter, true));
 }

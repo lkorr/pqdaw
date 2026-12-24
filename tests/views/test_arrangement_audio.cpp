@@ -26,6 +26,7 @@
 #include "pq/document/audio_sequence.h"
 #include "pq/document/edit_clips.h"
 #include "pq/document/edit_tracks.h"
+#include "pq/document/pitch_resolve.h"
 #include "pq/ui/image.h"
 #include "pq/ui/test_driver.h"
 #include "pq/ui/tile_atlas.h"
@@ -428,6 +429,26 @@ TEST_CASE("arrangement audio: fade handles (length, Alt curve, Esc), crossfade p
   f.d.doubleClick(f.handle(beat, Handle::Gain));
   CHECK(f.get(beat).gainDb == 0.0f);
   CHECK(f.history() == h + 3);
+}
+
+TEST_CASE("arrangement audio (audit ux-5): Shift in the middle of a gain handle's drag does not move the gain") {
+  Fixture f;
+  const doc::ClipRef beat = f.clip("Drums", 0);
+  f.d.click(f.title(beat, kBar / 4));  // selected: handles shown
+  f.d.step();
+  const float g0 = f.get(beat).gainDb;
+  const Vec2 g = f.handle(beat, Handle::Gain);
+  f.d.down(g);
+  f.d.move({g.x, g.y - 30.0f});
+  f.d.step();
+  CHECK(f.get(beat).gainDb == doctest::Approx(g0 + 6.0f).epsilon(0.02));
+  f.d.move({g.x, g.y - 40.0f}, mod::kShift);  // 10 px of it fine
+  f.d.step();
+  CHECK(f.get(beat).gainDb == doctest::Approx(g0 + 6.2f).epsilon(0.02));
+  f.d.move({g.x, g.y - 45.0f});
+  f.d.step();
+  CHECK(f.get(beat).gainDb == doctest::Approx(g0 + 7.2f).epsilon(0.02));
+  f.d.up({g.x, g.y - 45.0f});
 }
 
 TEST_CASE("arrangement audio: a gain or fade handle's drag edits the clip once per frame; the release keeps the last value, Esc restores; an edit between stays") {
@@ -1557,4 +1578,66 @@ TEST_CASE("arrangement audio (TB.10, real dispatch): a clip copied in one projec
   b.ctx.setClipClipboard({});  // the clipboard's own link goes with the entry
   CHECK_FALSE(fs::exists(home / "clipboard"));
   fs::remove_all(home, ec);
+}
+
+TEST_CASE("arrangement audio (real dispatch): a clip pasted in another project brings its tuning's automation, and plays straight in no tuning that has some") {
+  const auto shared = std::make_shared<Clipboards>();
+  Other b(shared);
+  Fixture a;
+  a.ctx.setClipboards(shared);
+  const auto automate = [](Fixture& f, doc::TuningId t, doc::TrackId on, float to) {
+    auto l = std::make_shared<doc::AutomationLane>();
+    l->id = f.ctx.store().ids().lane();
+    l->param = doc::ParamRef::tuning(doc::ParamKind::TuningReference, t);
+    l->points = {{0, 440.0f, 0.5f, f.ctx.store().ids().breakpoint()}, {8 * kBar, to, 0.0f, f.ctx.store().ids().breakpoint()}};
+    REQUIRE(f.ctx.store().dispatch(doc::AddAutomationLane{on, l}).ok());
+    f.d.step();
+  };
+  const doc::TrackPath keys = *doc::findTrack(*a.ctx.doc(), a.track("Keys").id);
+  doc::TuningDef nineteen;
+  nineteen.system = *tuning::Edo::make(19);
+  const auto add = doc::ops::addMainTuning(*a.ctx.doc(), a.ctx.store().ids(), "Nineteen", nineteen, doc::Colour{0x123456});
+  REQUIRE(add.ok());
+  REQUIRE(a.ctx.store().dispatch(add->command).ok());
+  REQUIRE(a.ctx.store().dispatch(doc::SetDefaultTuning{add->tunings.at(0)}).ok());
+  const doc::TuningId there = doc::effectiveTuningRef(*a.ctx.doc(), keys).main;
+  REQUIRE(there == add->tunings.at(0));
+  automate(a, there, a.track("Keys").id, 220.0f);
+  // The second project plays 19 steps too, without automation.
+  doc::TuningSlot own;
+  own.id = b.ctx.store().ids().tuning();
+  own.name = "Nineteen";
+  own.def = nineteen;
+  REQUIRE(b.ctx.store().dispatch(doc::AddTuning{own}).ok());
+  REQUIRE(b.ctx.store().dispatch(doc::SetDefaultTuning{own.id}).ok());
+  const auto copy = [&] {
+    a.d.click(a.lane("Vox", 2 * kBar + kBar / 2));
+    a.d.step();
+    const IRect box = a.arr->clipRect(a.clip("Keys", 0));
+    a.d.click({static_cast<float>(box.x + 20), static_cast<float>(box.y + 7)});
+    CHECK(a.d.press("Ctrl+C") == KeyResult::Action);
+  };
+  copy();
+  const doc::TuningAssignment in = b.paste("Notes", kBar).clip->tuning;
+  REQUIRE(in.mode == doc::TuningMode::Main);
+  CHECK(in.main != own.id);
+  CHECK(doc::equalCurves(doc::curvesOf(*b.ctx.doc(), in.main), doc::curvesOf(*a.ctx.doc(), there)));
+  CHECK_FALSE(doc::curvesOf(*b.ctx.doc(), in.main).empty());
+  // Again: the one that came; undone twice, nothing of it is left.
+  CHECK(b.paste("Notes", 9 * kBar).clip->tuning.main == in.main);
+  REQUIRE(b.ctx.undo());
+  REQUIRE(b.ctx.undo());
+  CHECK(doc::findTuning(*b.ctx.doc(), in.main) == nullptr);
+  CHECK(b.track("Notes").lanes.empty());
+  // The other way round: heard straight there, while the same steps have automation here.
+  automate(b, own.id, b.track("Notes").id, 300.0f);
+  REQUIRE(a.ctx.undo());
+  a.d.step();
+  REQUIRE(doc::curvesOf(*a.ctx.doc(), there).empty());
+  copy();
+  const doc::TuningAssignment straight = b.paste("Notes", kBar).clip->tuning;
+  REQUIRE(straight.mode == doc::TuningMode::Main);
+  CHECK(straight.main != own.id);
+  CHECK(doc::curvesOf(*b.ctx.doc(), straight.main).empty());
+  CHECK_FALSE(doc::curvesOf(*b.ctx.doc(), own.id).empty());
 }

@@ -70,8 +70,8 @@ std::string refText() {
   return "import \"" + msenv + R"("
 patch Ref {
   param a   = 5ms   [0ms..60s] @unit(s)
-  param d   = 400ms [1ms..60s] @unit(s)
-  param r   = 250ms [1ms..60s] @unit(s)
+  param d   = 400ms [0ms..60s] @unit(s)
+  param r   = 250ms [0ms..60s] @unit(s)
   param sus = 0.6   [0..1]
   out out : audio voice mono
   out = msenv(voice.gate, a: a, d: d, r: r, sus: sus)
@@ -151,7 +151,7 @@ TEST_CASE("envelope: every curve 0 renders bit-identical to msenv (mode None) on
   };
   // Released inside the attack, inside the decay, after sustaining; overlapping voices; an instant attack.
   const std::string notes = "57@0:0.02 60@0.05:0.15 64@0.1:0.6 69@0.3:0.25 72@0.45:0.05";
-  for (const Set s : {Set{0.05f, 0.2f, 0.5f, 0.1f}, Set{0.0f, 0.03f, 0.0f, 0.4f}, Set{0.3f, 1.5f, 1.0f, 0.002f}}) {
+  for (const Set s : {Set{0.05f, 0.2f, 0.5f, 0.1f}, Set{0.0f, 0.03f, 0.0f, 0.4f}, Set{0.3f, 1.5f, 1.0f, 0.002f}, Set{0.0f, 0.0f, 0.5f, 0.0f}}) {
     for (const pqc::Backend b : {pqc::Backend::Interpreter, pqc::Backend::Jit}) {
       CAPTURE(compile::backendLabel(b));
       CAPTURE(s.a);
@@ -174,6 +174,34 @@ TEST_CASE("envelope: every curve 0 renders bit-identical to msenv (mode None) on
   }
   fs::remove(env);
   fs::remove(ref);
+}
+
+TEST_CASE("envelope: every time starts at 0 s: each goal at the next sample, finite on every curve, both backends") {
+  for (const uint32_t i : {kEnvAttack, kEnvDecay, kEnvRelease}) {
+    const ParamSpec& s = envelopeType().params[i];
+    CAPTURE(std::string(s.name));
+    CHECK(travelToValue(s, 0.0) == 0.0);
+    CHECK(travelToValue(s, valueToTravel(s, s.def)) == doctest::Approx(s.def));
+  }
+  CHECK(envelopeType().params[kEnvDecay].def == 0.4);
+  CHECK(envelopeType().params[kEnvRelease].def == 0.25);
+  const fs::path env = writeTemp("envz.pqp", kEnv);
+  for (const float c : {-1.0f, 0.0f, 1.0f})
+    for (const pqc::Backend b : {pqc::Backend::Interpreter, pqc::Backend::Jit}) {
+      CAPTURE(c);
+      CAPTURE(compile::backendLabel(b));
+      const std::vector<float> y = render(env, "69@0.1:0.2", 0.5,
+                                          {{"env1__attack", 0.0f}, {"env1__decay", 0.0f}, {"env1__sustain", 0.5f}, {"env1__release", 0.0f},
+                                           {"env1__acurve", c}, {"env1__dcurve", c}, {"env1__rcurve", c}}, b);
+      for (const float v : y) REQUIRE((std::isfinite(v) && v >= 0.0f && v <= 1.0f));
+      const auto on = static_cast<size_t>(std::find_if(y.begin(), y.end(), [](float v) { return v > 0.0f; }) - y.begin());
+      REQUIRE(on + 2 < y.size());
+      CHECK(y[on] == doctest::Approx(1.0).epsilon(1e-3));  // (a bent attack may take its last rounding on the next sample)
+      for (size_t i = on + 2; i < at(0.3) - 2; ++i) REQUIRE(y[i] == doctest::Approx(0.5).epsilon(1e-3));
+      for (size_t i = at(0.3) + 3; i < y.size(); ++i) REQUIRE(y[i] <= 1e-4f);
+      CHECK(y.back() == 0.0f);
+    }
+  fs::remove(env);
 }
 
 TEST_CASE("envelope: curves follow the law the face draws; goals reached at their times") {
@@ -375,6 +403,19 @@ TEST_CASE("AQ.13 envelope Trigger: a slow decay above zero ends at its time (it 
     CHECK(*std::min_element(y.begin() + 16, y.end()) >= 0.599f);
   }
   fs::remove(again);
+}
+
+TEST_CASE("TD.1 envelope Trigger: a Decay of 0 s releases from the sustain level, not from the peak") {
+  const fs::path trig = writeTemp("trigz.pqp", envWith(1.0, false, pulsedRoot(1.0)));
+  for (const pqc::Backend b : {pqc::Backend::Interpreter, pqc::Backend::Jit}) {
+    CAPTURE(compile::backendLabel(b));
+    const std::vector<float> y = render(trig, "", 0.3, {{"env1__attack", 0.0f}, {"env1__decay", 0.0f}, {"env1__sustain", 0.5f}, {"env1__release", 0.1f}}, b, "R");
+    CHECK(y[0] == 1.0f);
+    CHECK(y[1] == doctest::Approx(0.5).epsilon(1e-3));
+    CHECK(y[at(0.05)] == doctest::Approx(envFallLevel(envFallLaw(0.0), 0.5, 0.0, 1.0, 0.5)).epsilon(0.03));
+    CHECK(y[at(0.25)] < 1e-5f);
+  }
+  fs::remove(trig);
 }
 
 TEST_CASE("TD.1 envelope Trigger: a retrigger restarts the attack from the current level (no step); voices play one-shots") {

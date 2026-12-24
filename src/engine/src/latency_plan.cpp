@@ -7,6 +7,7 @@
 namespace pq::engine {
 
 bool CompensationPlan::none() const noexcept {
+  if (total != 0) return false;
   for (const auto& d : delays)
     if (!d.empty()) return false;
   for (const auto& d : clipDelays)

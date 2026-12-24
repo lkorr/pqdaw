@@ -232,6 +232,33 @@ TEST_CASE("library: initial scan of a small tree") {
   CHECK(res2.stats.filesProbed == 0);
 }
 
+TEST_CASE("library: a project's own cache folder is left out; its samples and other folders named cache are not") {
+  TempTree tree("project_cache");
+  const fs::path r = tree.root();
+  writeText(r / "Song" / "project.pqd", "{}");
+  writeWav(r / "Song" / "samples" / "recorded" / "take.wav", 100);
+  writeWav(r / "Song" / "samples" / "cache" / "kept.wav", 100);
+  writeWav(r / "Song" / "Cache" / "freeze" / "4-48000-0123456789abcdef.wav", 100);
+  writeWav(r / "Pack" / "cache" / "kick.wav", 100);
+  const std::vector<PlaceSpec> places = {{tree.rootUtf8(), PlaceKind::Folder, "Music"}, {utf8(r / "Song"), PlaceKind::Project, "Song"}};
+  ScanResult res = fullScan(nullptr, places);
+  CHECK(res.index->findDir(0, "Song\\Cache") == Index::kNone);
+  CHECK(res.index->findDir(1, "Cache") == Index::kNone);
+  CHECK(entryNamed(*res.index, "4-48000-0123456789abcdef.wav") == Index::kNone);
+  for (const char* n : {"take.wav", "kept.wav", "kick.wav"}) {
+    CAPTURE(std::string(n));
+    CHECK(entryNamed(*res.index, n) != Index::kNone);
+  }
+  // A render written later is not let in either; a folder that becomes a project loses its cache.
+  writeWav(r / "Song" / "Cache" / "freeze" / "5-48000-0123456789abcdef.wav", 100);
+  writeText(r / "Pack" / "project.pqd", "{}");
+  ScanResult d = dirtyScan(*res.index, places, {"Song", "Song\\Cache\\freeze", "Pack"}, {"Song\\Cache"});
+  CHECK(d.index->findDir(0, "Song\\Cache") == Index::kNone);
+  CHECK(d.index->findDir(0, "Pack\\cache") == Index::kNone);
+  CHECK(entryNamed(*d.index, "kick.wav") == Index::kNone);
+  CHECK(entryNamed(*d.index, "take.wav") != Index::kNone);
+}
+
 TEST_CASE("library: revalidation and relists reuse records; renames keep probe data") {
   TempTree tree("rescan");
   const fs::path r = tree.root();

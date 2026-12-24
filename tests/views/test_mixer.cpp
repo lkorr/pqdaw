@@ -23,6 +23,7 @@
 #include "pq/views/shell/shell.h"
 #include "pq/views/view_scenes.h"
 #include "../ui/golden_check.h"
+#include "../../src/views/src/mixer/internal.h"
 #include "mixer_fixture.h"
 #include "views_test_util.h"
 #include "pq/document/edit_tracks.h"
@@ -126,6 +127,14 @@ TEST_CASE("mixer: value mappings (volume taper, pan text, type-in parsers)") {
   CHECK(*parsePan("c") == 0.0);
   CHECK(*parsePan("50r") == doctest::Approx(1.0));
   CHECK_FALSE(parsePan("x").has_value());
+  // A decimal comma (audit ux-1), and nothing but the unit behind the number.
+  CHECK(parseVolume("-1,5 dB") == -1.5);
+  CHECK(parsePan("12,5L") == -0.25);
+  CHECK_FALSE(parseVolume("-6 foo").has_value());
+  const mixer::LiveBox delay("delay", mixer::LiveBox::Kind::Delay);
+  CHECK(delay.parser("-2,5") == -2.5);
+  CHECK(delay.parser("3 ms") == 3.0);
+  CHECK_FALSE(delay.parser("3 s").has_value());  // it was 3 ms
 }
 
 TEST_CASE("mixer: header strips show the document (labels, toggles, sends, output, tuning chip), returns + master pinned") {
@@ -568,6 +577,30 @@ TEST_CASE("mixer: the mixer view (Ctrl+Alt+M): strips from the same widget, a fa
   CHECK(f.d.press("Ctrl+Alt+M") == KeyResult::Action);
   CHECK_FALSE(f.mixer->shown());
   CHECK(f.arr->visible());
+}
+
+TEST_CASE("mixer (audit ux-13, real dispatch): Ctrl+click on a mixer fader types a volume in dB") {
+  Fixture f;
+  REQUIRE(f.d.press("Ctrl+Alt+M") == KeyResult::Action);
+  f.d.tree().layoutNow();
+  Fader* fader = f.mixer->strip(f.track("Lead").id)->fader();
+  REQUIRE(fader != nullptr);
+  const IRect r = fader->thumbRect();
+  const Vec2 at{static_cast<float>(r.x + r.w / 2), static_cast<float>(r.y + r.h / 2)};
+  const size_t h = f.history();
+  struct Typed {
+    const char* text;
+    float db;
+  };
+  for (const Typed t : {Typed{"-6", -6.0f}, Typed{"3", 3.0f}, Typed{"-1,5 dB", -1.5f}}) {
+    CAPTURE(t.text);
+    f.d.click(at, mod::kCtrl);
+    REQUIRE(fader->typingIn());
+    CHECK(f.d.type(t.text));
+    f.d.press("Enter");
+    CHECK(f.track("Lead").mixer.volumeDb == doctest::Approx(t.db));  // (a position 0 ... 1: -inf dB, or +6)
+  }
+  CHECK(f.history() == h + 3);
 }
 
 TEST_CASE("mixer: meters poll the MeterSource only while it is live, in one batched read; idle costs nothing") {

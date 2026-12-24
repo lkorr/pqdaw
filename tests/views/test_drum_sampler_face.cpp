@@ -10,6 +10,7 @@
 //             name and the role the name says — one undo step; several files load the following pads
 #include <doctest/doctest.h>
 
+#include <algorithm>
 #include <cmath>
 #include <filesystem>
 #include <memory>
@@ -327,6 +328,50 @@ TEST_CASE("render: drum-sampler-face-empty / -kit (DR.1: the pad grid, the selec
       s.d.advance(0.3);
       checkImage("drum-sampler-face-open" + suffix, s.render());
     }
+  }
+}
+
+TEST_CASE("drum sampler face: a loaded pad's key is readable and its role ends before it (Open Hat, D#1)") {
+  for (const float scale : {1.0f, 2.0f, 4.0f}) {
+    CAPTURE(scale);
+    Standalone s(scale);
+    loadPad(s.ctx.store(), s.ids.group, 3, "Open Hat long");
+    REQUIRE(kitOf(*s.ctx.doc(), s.ids.group).pads[3].role == doc::DrumRole::OpenHat);
+    s.show();
+    const Image img = s.render();
+    // Pad 3 (bottom row, right): its foot line, inside the outline.
+    const float x0 = doc::kDrumGridX + 3.0f * (doc::kDrumPadW + doc::kDrumPadGap), y1 = doc::kDrumGridY + 4.0f * doc::kDrumPadH + 3.0f * doc::kDrumPadGap;
+    auto px = [&](int x, int y) { return &img.rgba[(static_cast<size_t>(y) * img.width + static_cast<size_t>(x)) * 4]; };
+    auto lum = [](const uint8_t* q) {
+      double l = 0.0;
+      constexpr double kW[3] = {0.2126, 0.7152, 0.0722};
+      for (int c = 0; c < 3; ++c) {
+        const double v = q[c] / 255.0;
+        l += kW[c] * (v <= 0.04045 ? v / 12.92 : std::pow((v + 0.055) / 1.055, 2.4));
+      }
+      return l;
+    };
+    // The role is amber, its soft edges too (red over blue by more than 28); the key and the pad's ground are not (14 and
+    // 13), the key's strokes are lighter than the ground.
+    const int left = static_cast<int>((x0 + 2.0f) * scale), right = static_cast<int>((x0 + doc::kDrumPadW - 2.0f) * scale);
+    const int top = static_cast<int>((y1 - 8.0f) * scale), foot = static_cast<int>((y1 - 3.0f) * scale);
+    const double ground = lum(px(static_cast<int>((x0 + doc::kDrumPadW * 0.5f) * scale), static_cast<int>((y1 - 10.5f) * scale)));
+    int roleEnd = -1, keyStart = right;
+    double best = 1.0;
+    for (int x = left; x < right; ++x)
+      for (int y = top; y < foot; ++y) {
+        const uint8_t* q = px(x, y);
+        if (q[0] - q[2] > 28) {
+          roleEnd = std::max(roleEnd, x);
+        } else if (const double c = (lum(q) + 0.05) / (ground + 0.05); c > 1.5) {
+          keyStart = std::min(keyStart, x);
+          best = std::max(best, c);
+        }
+      }
+    CHECK(roleEnd > left);
+    CHECK(keyStart < right);
+    CHECK(keyStart > roleEnd + 1);  // a clear column between them at least
+    if (scale >= 2.0f) CHECK(best >= 3.5);  // (strokes wide enough for nearly the ink's own colour, 4.3; it was 1.7)
   }
 }
 

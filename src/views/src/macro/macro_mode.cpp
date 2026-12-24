@@ -575,8 +575,8 @@ bool MacroMode::blocked() const {
 // note's length); 0: not a length key.
 int MacroMode::lengthKey(const ui::KeyEvent& e) const {
   if ((e.mods & (ui::mod::kCtrl | ui::mod::kAlt | ui::mod::kSuper | ui::mod::kShift)) != ui::mod::kShift) return 0;
-  if (e.key == ui::key::kLeft) return -1;
-  if (e.key == ui::key::kRight) return 1;
+  if (e.key == ui::key::kLeft && !ui::isKeypad(e)) return -1;
+  if (e.key == ui::key::kRight && !ui::isKeypad(e)) return 1;
   ui::KeyEvent plain = e;  // the preset's keys are case-insensitive letters: Shift+A may arrive as 'A'
   if (plain.key >= 'A' && plain.key <= 'Z') plain.key = static_cast<ui::Key>(plain.key + ('a' - 'A'));
   const MacroBinding* b = preset_.find(plain);

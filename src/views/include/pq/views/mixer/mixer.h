@@ -255,6 +255,8 @@ private:
   double latencyShown_ = -1.0;
   ui::Control* chip_ = nullptr;
   ui::Meter* meter_ = nullptr;
+  ui::Widget* mark_ = nullptr;  // AF.5 (vertical layout, MIDI and audio tracks): a RenderMark, in the title
+  ui::Widget* reason_ = nullptr;  // ... with it: a RenderReason
   uint32_t automated_ = 0;   // T3.15
   uint32_t overridden_ = 0;
   bool metered_ = false, live_ = true, turned_ = false;  // VS.34 (turned_: since the gesture began)

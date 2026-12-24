@@ -687,6 +687,7 @@ private:
   void stepUnderstudies(uint32_t frames) noexcept;  // AF.2
   bool installAsleep(Unit& u, const Slot& s, Understudy& us) noexcept;
   void evictUnderstudy(Unit& u) noexcept;
+  void resumeLive(Unit& u) noexcept;
   bool runUnderstudy(Unit& u, const Slot& s, Understudy& us, uint32_t frames, int64_t time, WorkerLocal& w) noexcept;
   void maybeSwitchTopology() noexcept;
   void maybeSwitchCompensation() noexcept;                      // T6.2

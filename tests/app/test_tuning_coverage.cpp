@@ -575,6 +575,210 @@ TEST_CASE("tuning tables (M8): 1000 size / mode changes keep the pool bounded; t
   CHECK(link->tuningShapesAlive() <= 4);
 }
 
+namespace {
+
+// The chord of HeldChord and a second track of the same tuning.
+struct TwoTracks : HeldChord {
+  explicit TwoTracks(const TuningDef& def) : HeldChord(def) {
+    IdSource& ids = store.ids();
+    const TrackId second = ids.track();
+    Batch b{"second track", {}};
+    b.commands.push_back(AddTrack{midiTrack(second, ids, "Second"), {}, kAppend});
+    b.commands.push_back(SetTrackTuning{second, TuningAssignment::mainTuning(tuning)});
+    NoteClip c;
+    c.id = ids.clip();
+    c.start = 0;
+    c.length = 8 * kPpq;
+    Note n;
+    n.id = ids.note();
+    n.start = 0;
+    n.length = 4 * kPpq;
+    n.pitch = tuning::PitchId::fromDegree(3, 0);
+    c.notes = NoteSeq::fromNotes({n}).value();
+    b.commands.push_back(AddClip{second, std::make_shared<const NoteClip>(std::move(c))});
+    REQUIRE(store.dispatch(b).ok());
+    playback_fixture::wireSeries(store);
+    test_blocks::addProbeInstruments(store);
+  }
+};
+
+// Blocks as the audio thread runs them; the last sample (the probes: the sum of the held notes' Hz).
+float play(ProjectLink& link, int64_t& time, double seconds) {
+  std::vector<float> l(64), r(64);
+  float* ch[2] = {l.data(), r.data()};
+  for (const int64_t end = time + static_cast<int64_t>(at(seconds)); time < end; time += 64) {
+    RtScope rt;
+    DenormalGuard dg;
+    link.engine().process(engine::AudioBlock{nullptr, 0, ch, 2, 64, time});
+  }
+  return l[63];
+}
+
+// What a link made from the document plays there.
+float freshHz(const Snapshot& s) {
+  auto link = makeLink(s);
+  link->play(0);
+  int64_t time = 0;
+  return play(*link, time, 0.3);
+}
+
+std::string generatorKey(TuningId t) { return "tuning:" + std::to_string(t.value) + ":generator"; }
+
+}  // namespace
+
+TEST_CASE("tuning tables: a MOS dragged over regions, sizes and modes compiles nothing and plays each one's pitches") {
+  TwoTracks h(mosDef(7, 700.0));
+  auto link = makeLink(h.store.current());
+  [[maybe_unused]] const ListenerId sub = h.store.subscribe([&](const StoreEvent& e) { link->onDocumentChange(e); });
+  link->play(0);
+  int64_t time = 0;
+  (void)play(*link, time, 0.2);
+  REQUIRE(link->waitForJit());  // the regions are walked on compiled images
+  CHECK(play(*link, time, 0.1) == doctest::Approx(freshHz(h.store.current())).epsilon(1e-5));
+
+  // Regions of 5 to 13 notes per octave, each at its middle, with its hint; modes differ too.
+  std::vector<tuning::MosRegion> regions;
+  for (const tuning::MosRegion& r : tuning::buildMosRegions(13, 13, 1200.0, 1).regions)
+    if (r.perPeriodSize >= 5 && r.highCents - r.lowCents > 5.0) regions.push_back(r);
+  REQUIRE(regions.size() >= 10);
+  const app::LinkStats s0 = link->stats();
+  const app::JitStats j0 = link->jitStats();
+  const engine::TimelineStats t0 = link->engine().timeline().stats();
+  const uint32_t param = link->paramSlot(generatorKey(h.tuning));
+  REQUIRE(param != ProjectLink::kNoSlot);
+  REQUIRE(h.store.beginGesture("drag over the regions").ok());
+  float last = 0.0f;
+  int moved = 0;
+  for (size_t i = 0; i < 10; ++i) {
+    const tuning::MosRegion& r = regions[i * (regions.size() - 1) / 9];
+    TuningDef d = mosDef(r.perPeriodSize, 0.5 * (r.lowCents + r.highCents), static_cast<int32_t>(i) % r.perPeriodSize);
+    tuning::MosParams m = *d.mos();
+    m.region = r.hint();
+    d.system = m;
+    REQUIRE(h.store.dispatch(SetTuningDef{h.tuning, d}).ok());
+    const float before = play(*link, time, 0.03);  // the compile pass has not run yet
+    link->flush();
+    const float after = play(*link, time, 0.03);
+    CAPTURE(i);
+    CAPTURE(r.perPeriodSize);
+    CHECK(before == doctest::Approx(freshHz(h.store.current())).epsilon(1e-5));
+    CHECK(after == before);
+    moved += after != last;
+    last = after;
+  }
+  REQUIRE(h.store.commitGesture().ok());
+  CHECK(moved >= 8);
+  const app::LinkStats s1 = link->stats();
+  MESSAGE((s1.tableSwaps - s0.tableSwaps) << " tables, " << (s1.unitCompiles - s0.unitCompiles) << " units compiled, "
+                                        << (link->jitStats().wanted - j0.wanted) << " JIT images wanted");
+  CHECK(s1.tableSwaps - s0.tableSwaps >= 9);
+  CHECK(s1.unitCompiles == s0.unitCompiles);
+  CHECK(s1.unitPublishes == s0.unitPublishes);
+  CHECK(link->jitStats().wanted == j0.wanted);
+  CHECK(link->paramSlot(generatorKey(h.tuning)) == param);
+  // The held notes sound on, retuned.
+  const engine::TimelineStats t1 = link->engine().timeline().stats();
+  CHECK(t1.noteOffs == t0.noteOffs);
+  CHECK(t1.stoppedOnSwap == t0.stoppedOnSwap);
+  CHECK(t1.retunedOnSwap > t0.retunedOnSwap);
+  // The tables left behind are freed.
+  link->engine().collect();
+  (void)play(*link, time, 0.01);
+  link->engine().collect();
+  CHECK(link->tuningShapesAlive() <= 3);
+  // Undo: the first table again, still without a compile.
+  REQUIRE(h.store.undo());
+  link->flush();
+  CHECK(play(*link, time, 0.05) == doctest::Approx(freshHz(h.store.current())).epsilon(1e-5));
+  CHECK(link->stats().unitCompiles == s0.unitCompiles);
+}
+
+TEST_CASE("tuning tables: a generator lane drives the table that came last, and an EDO instead of a MOS is another patch") {
+  HeldChord h(mosDef(7, 700.0));
+  AutomationLane lane;
+  lane.id = h.store.ids().lane();
+  lane.param = ParamRef::tuning(ParamKind::MosGenerator, h.tuning);
+  lane.points = {{0, 705.0f, 0.0f, h.store.ids().breakpoint()}, {4 * kPpq, 705.0f, 0.0f, h.store.ids().breakpoint()}};
+  REQUIRE(h.store.dispatch(AddAutomationLane{h.track, std::make_shared<const AutomationLane>(lane)}).ok());
+  auto link = makeLink(h.store.current());
+  [[maybe_unused]] const ListenerId sub = h.store.subscribe([&](const StoreEvent& e) { link->onDocumentChange(e); });
+  link->play(0);
+  int64_t time = 0;
+  (void)play(*link, time, 0.2);
+  const uint64_t compiled = link->stats().unitCompiles;
+  REQUIRE(h.store.dispatch(SetTuningDef{h.tuning, mosDef(12, 701.0)}).ok());
+  const float during = play(*link, time, 0.05);  // 12 notes at the lane's 705, not at 701 and not 7 notes
+  CHECK(during == doctest::Approx(freshHz(h.store.current())).epsilon(1e-5));
+  link->flush();
+  CHECK(link->stats().unitCompiles == compiled);
+  CHECK(play(*link, time, 0.05) == doctest::Approx(during).epsilon(1e-6));
+
+  const uint32_t mosParam = link->paramSlot("tuning:" + std::to_string(h.tuning.value) + ":reference");
+  TuningDef edo;
+  edo.system = tuning::Edo::make(19).value();
+  REQUIRE(h.store.dispatch(SetTuningDef{h.tuning, edo}).ok());
+  link->flush();
+  CHECK(link->stats().unitCompiles > compiled);
+  CHECK(link->paramSlot("tuning:" + std::to_string(h.tuning.value) + ":reference") != mosParam);
+  CHECK(play(*link, time, 0.1) == doctest::Approx(freshHz(h.store.current())).epsilon(1e-5));
+}
+
+TEST_CASE("tuning tables: a slot given to another tuning under a held chord changes nothing before the chord moves to it") {
+  HeldChord h(mosDef(7, 700.0));
+  auto link = makeLink(h.store.current());
+  [[maybe_unused]] const ListenerId sub = h.store.subscribe([&](const StoreEvent& e) { link->onDocumentChange(e); });
+  link->play(0);
+  int64_t time = 0;
+  (void)play(*link, time, 0.1);
+  REQUIRE(link->waitForJit());
+  const auto slotOf = [&](TuningId t) { return link->tuningTable(t, findTuning(*h.store.current(), t)->def); };
+  const auto add = [&](Batch& b, int32_t n, double generator) {
+    const TuningId t = h.store.ids().tuning();
+    b.commands.push_back(AddTuning{TuningSlot{t, "T" + std::to_string(n), Colour{0x4466AA}, mosDef(n, generator)}});
+    return t;
+  };
+  // Retired images freed: the program's units, the timeline's sequences.
+  const auto drain = [&] {
+    for (int k = 0; k < 3; ++k) {
+      (void)play(*link, time, 0.04);
+      link->engine().collect();
+    }
+  };
+  const uint32_t first = slotOf(h.tuning);
+  // The chord moves to a second tuning; the first one is removed.
+  Batch away{"another tuning", {}};
+  const TuningId second = add(away, 5, 710.0);
+  away.commands.push_back(SetTrackTuning{h.track, TuningAssignment::mainTuning(second)});
+  away.commands.push_back(RemoveTuning{h.tuning});
+  REQUIRE(h.store.dispatch(away).ok());
+  link->flush();
+  REQUIRE(link->waitForJit());
+  drain();
+  // Nothing reads the first slot, but the last sequence image still names it: not given away yet.
+  Batch one{"a third", {}};
+  const TuningId third = add(one, 9, 690.0);
+  REQUIRE(h.store.dispatch(one).ok());
+  CHECK(slotOf(third) != first);
+  link->flush();
+  drain();
+  const engine::TimelineStats t0 = link->engine().timeline().stats();
+  const float held = play(*link, time, 0.05);
+  Batch two{"a fourth", {}};
+  const TuningId fourth = add(two, 12, 701.0);
+  REQUIRE(h.store.dispatch(two).ok());
+  CHECK(slotOf(fourth) == first);
+  CHECK(play(*link, time, 0.05) == held);  // the chord does not hear it
+  link->flush();
+  CHECK(play(*link, time, 0.05) == held);
+  // The held chord moves to it: its pitches before and after the compile, no note cut.
+  REQUIRE(h.store.dispatch(SetTrackTuning{h.track, TuningAssignment::mainTuning(fourth)}).ok());
+  const float moved = play(*link, time, 0.05);
+  CHECK(moved == doctest::Approx(freshHz(h.store.current())).epsilon(1e-5));
+  link->flush();
+  CHECK(play(*link, time, 0.1) == doctest::Approx(moved).epsilon(1e-6));
+  CHECK(link->engine().timeline().stats().noteOffs == t0.noteOffs);
+}
+
 TEST_CASE("tuning tables (M8): every slot in use leaves further tunings static, and says so; one shape per size") {
   // 300 main tunings with a signal, all 7-note MOS (one shape), each used by a track: 256 get a table, 44 play static
   // pitches, the link reports it.

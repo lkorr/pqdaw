@@ -7,6 +7,7 @@
 #include <system_error>
 
 #include "file_io.h"
+#include "temp_files.h"
 #include "pq/media/decoder.h"
 #include "pq/media/hash.h"
 #include "pq/media/pcm.h"
@@ -175,7 +176,7 @@ Status writeAll(HANDLE h, const void* p, std::size_t n, const std::filesystem::p
   return Ok{};
 }
 
-// Deletes the least recently written .f32 files until the directory fits `limit` (keeping `keep`).
+// Deletes the least recently written .f32 files until the directory fits `limit` (keeping `keep`), and what crashes left.
 void trimCache(const std::filesystem::path& dir, uint64_t limit, const std::filesystem::path& keep) {
   if (limit == 0) return;
   struct F {
@@ -187,7 +188,10 @@ void trimCache(const std::filesystem::path& dir, uint64_t limit, const std::file
   uint64_t total = 0;
   std::error_code ec;
   for (const auto& e : std::filesystem::directory_iterator(dir, ec)) {
-    if (e.path().extension() != ".f32") continue;
+    if (e.path().extension() != ".f32") {
+      detail::removeAbandonedTemp(e.path(), L".f32", L".tmp");
+      continue;
+    }
     F f{e.path(), e.file_size(ec), e.last_write_time(ec)};
     total += f.size;
     files.push_back(std::move(f));
@@ -392,7 +396,7 @@ void SamplePool::markInUse(std::span<const PooledSample* const> samples) {
     }
 }
 
-bool SamplePool::buildMips(const PooledSample& s, uint32_t levels) {
+bool SamplePool::buildMips(const PooledSample& s, uint32_t levels, bool evict) {
   levels = std::min(levels, dsp::kMaxMipLevels);
   if (levels == 0) return true;
   std::lock_guard budget(budget_->mutex_);  // the residency read below must not be demoted meanwhile
@@ -410,7 +414,8 @@ bool SamplePool::buildMips(const PooledSample& s, uint32_t levels) {
     total += static_cast<size_t>(frames[l] + 2 * G) * src.channels;
   }
   const uint64_t bytes = total * sizeof(float);
-  if (!makeRoom(bytes - std::min(bytes, s.mipBytes_), false)) return false;
+  const uint64_t more = bytes - std::min(bytes, s.mipBytes_);
+  if (evict ? !makeRoom(more, false) : !fits(more)) return false;
   auto m = std::make_unique<SampleMips>();
   m->levels = levels;
   m->storage = AlignedBuffer<float>(total);
@@ -441,7 +446,7 @@ bool SamplePool::buildMips(const PooledSample& s, uint32_t levels) {
   return true;
 }
 
-bool SamplePool::buildAtRate(const PooledSample& s, uint32_t rate) {
+bool SamplePool::buildAtRate(const PooledSample& s, uint32_t rate, bool evict) {
   std::lock_guard budget(budget_->mutex_);  // as buildMips
   if (s.pool_ != this || s.streamSource_ != 0 || rate == 0) return false;
   const SampleView& src = s.owned_->view;
@@ -455,7 +460,8 @@ bool SamplePool::buildAtRate(const PooledSample& s, uint32_t rate) {
   const uint32_t channels = std::min<uint32_t>(src.channels, 2);  // what a clip plays
   const auto stride = static_cast<size_t>(frames + 2 * G);
   const uint64_t bytes = uint64_t{stride} * channels * sizeof(float);
-  if (!makeRoom(bytes - std::min(bytes, s.atRateBytes_), false)) return false;
+  const uint64_t more = bytes - std::min(bytes, s.atRateBytes_);
+  if (evict ? !makeRoom(more, false) : !fits(more)) return false;
   auto r = std::make_unique<SampleAtRate>();
   r->storage = AlignedBuffer<float>(stride * channels);  // zeros: the resampler adds
   r->view.frames = r->view.residentFrames = frames;
@@ -524,41 +530,70 @@ Result<PinRef> SamplePool::pin(const SampleRef& ref, uint32_t mipLevels) {
     std::lock_guard lock(mutex_);
     ++s.pins_;
   }
-  if (streamed) {  // promote: decode the whole file into a new residency (TB.8: without the lock, other pools load meanwhile)
-    auto failed = [&](Error e) -> Result<PinRef> {
+  if (streamed)
+    if (Status st = makeResident(s, true); !st) {
       std::lock_guard lock(mutex_);
       --s.pins_;
-      return e;
-    };
-    if (config_.reclaimer == nullptr)
-      return failed(Error{ErrorCode::Unsupported, "pin: a streamed sample needs the pool's reclaimer", {}});
-    auto decoder = Decoder::open(s.path_);
-    if (!decoder) return failed(std::move(decoder).error());
-    auto r = allocResidency(info, static_cast<int64_t>(info.frames));
-    auto got = decodeInto(**decoder, *r, 0, static_cast<int64_t>(info.frames));
-    if (!got) return failed(std::move(got).error());
-    r->view.frames = r->view.residentFrames = *got;
-    std::lock_guard budget(budget_->mutex_);
-    if (s.streamSource_ != 0) {  // (else another pin of it was faster)
-      const uint64_t bytes = residencyBytes(*r);
-      std::unique_ptr<Residency> retired = std::move(s.owned_);
-      s.owned_ = std::move(r);
-      s.residency_.store(s.owned_.get(), std::memory_order_release);
-      config_.reclaimer->retire(retired.release());  // the audio thread may still read the old head this block
-      std::lock_guard lock(mutex_);
-      countHeads(-static_cast<int64_t>(s.bytes_));
-      --streamedSamples_;
-      countResident(static_cast<int64_t>(bytes));
-      s.bytes_ = bytes;
-      s.promotedSource_ = s.streamSource_;  // a clip may still stream from it: its source lives until the entry goes
-      s.streamSource_ = 0;
+      return std::move(st).error();
     }
-  }
   (void)buildMips(s, mipLevels);  // no room in the budget: the pin holds without mips (reads above rate 2 alias)
   auto pin = std::shared_ptr<SamplePin>(new SamplePin);
   pin->sample_ = ref;
   pin->pool_ = this;
   return PinRef(std::move(pin));
+}
+
+// Decodes a streamed sample's whole file into a new residency (TB.8: without the lock, other pools load meanwhile).
+Status SamplePool::makeResident(PooledSample& s, bool always) {
+  if (config_.reclaimer == nullptr) return Error{ErrorCode::Unsupported, "pin: a streamed sample needs the pool's reclaimer", {}};
+  const SampleInfo& info = s.info_;
+  auto decoder = Decoder::open(s.path_);
+  if (!decoder) return std::move(decoder).error();
+  if ((*decoder)->info().channels != info.channels || (*decoder)->info().frames != info.frames)
+    return Error{ErrorCode::Unsupported, "the sample's file has changed", {}};
+  auto r = allocResidency(info, static_cast<int64_t>(info.frames));
+  auto got = decodeInto(**decoder, *r, 0, static_cast<int64_t>(info.frames));
+  if (!got) return std::move(got).error();
+  r->view.frames = r->view.residentFrames = *got;
+  std::shared_ptr<Source> dropped;  // (closes its file after the locks)
+  std::lock_guard budget(budget_->mutex_);
+  if (s.streamSource_ == 0) return Ok{};  // another one was faster
+  const uint64_t bytes = residencyBytes(*r);
+  if (!always && !roomFor(s, bytes)) return Error{ErrorCode::Unsupported, "no room in the sample memory", {}};
+  std::unique_ptr<Residency> retired = std::move(s.owned_);
+  s.owned_ = std::move(r);
+  s.residency_.store(s.owned_.get(), std::memory_order_release);
+  config_.reclaimer->retire(retired.release());  // the audio thread may still read the old head this block
+  std::lock_guard lock(mutex_);
+  countHeads(-static_cast<int64_t>(s.bytes_));
+  --streamedSamples_;
+  countResident(static_cast<int64_t>(bytes));
+  s.bytes_ = bytes;
+  if (s.promotedSource_ != 0) {  // of the time before it was demoted again: nothing plays from that one any more
+    std::lock_guard sl(sourcesMutex_);
+    if (const auto it = sources_.find(s.promotedSource_); it != sources_.end()) {
+      dropped = std::move(it->second);
+      sources_.erase(it);
+    }
+  }
+  s.promotedSource_ = s.streamSource_;  // a clip may still stream from it: its source lives until the entry goes
+  s.streamSource_ = 0;
+  return Ok{};
+}
+
+bool SamplePool::roomFor(const PooledSample& s, uint64_t bytes) const noexcept {
+  return !behind_.load(std::memory_order_relaxed) && budget_->used() - std::min(s.bytes_, budget_->used()) + bytes <= budget_->limit();
+}
+
+bool SamplePool::promote(const PooledSample& s) {
+  if (s.pool_ != this) return false;
+  {
+    std::lock_guard budget(budget_->mutex_);
+    if (s.streamSource_ == 0) return true;
+    const uint64_t bytes = (s.info_.frames + 2 * kSampleGuardFrames) * s.info_.channels * sizeof(float);
+    if (s.info_.decodedBytes() > config_.residentLimitBytes || !roomFor(s, bytes)) return false;
+  }
+  return makeResident(const_cast<PooledSample&>(s), false).ok();
 }
 
 // Head + stream source for `s`. `d` decodes (at its start) when given; else `from` is the sample's current resident

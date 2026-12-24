@@ -9,6 +9,7 @@
 //   - Scancode: the physical key position (USB HID usage id, = SDL_Scancode).
 //   - Key: the layout-dependent key. Printable keys are their unshifted Unicode code point ('a', '1', '`');
 //     other keys are `scancode | kKeyScancodeBit` (= SDL_Keycode and SDL_SCANCODE_TO_KEYCODE).
+//     The keypad's keys have the plain keys' (Enter, digits, or with Num Lock off arrows …); the scancode tells them apart.
 // Chords (keymaps) match on Key + modifiers, like Ableton's shortcuts; a future macro mode (M8) that wants
 // positional keys can match on the scancode carried by the same event.
 
@@ -154,6 +155,11 @@ struct KeyEvent {
   Scancode scancode = Scancode::Unknown;
   Key key = key::kUnknown;
 };
+constexpr bool isKeypad(const KeyEvent& e) noexcept { return e.scancode >= Scancode::KpDivide && e.scancode <= Scancode::KpPeriod; }
+// A digit, sign or point of the keypad: for typing values only. No shortcut (`0` switches a clip off), no note key.
+constexpr bool isKeypadCharacter(const KeyEvent& e) noexcept {
+  return isKeypad(e) && e.key >= 0x20 && e.key < kKeyScancodeBit && e.key != key::kDelete;
+}
 
 // Committed text (after the IME / keyboard layout). Fixed buffer: dispatch never allocates.
 struct TextEvent {
@@ -198,7 +204,9 @@ struct Chord {
   bool operator==(const Chord&) const = default;
 };
 
-constexpr Chord chordOf(const KeyEvent& e) noexcept { return {e.key, static_cast<Mods>(e.mods & mod::kChordMask)}; }
+constexpr Chord chordOf(const KeyEvent& e) noexcept {
+  return {isKeypadCharacter(e) ? key::kUnknown : e.key, static_cast<Mods>(e.mods & mod::kChordMask)};
+}
 
 // Parses "Ctrl+Shift+T", "B", "Space", "F9", "Shift+Tab", "Ctrl+Alt+B", "Up", "`", "-", "=", "Ctrl+1".
 // Modifier names: Ctrl/Control, Shift, Alt, Super/Win/Cmd (case-insensitive). Key names: one printable ASCII

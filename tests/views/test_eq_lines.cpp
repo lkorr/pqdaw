@@ -394,7 +394,7 @@ TEST_CASE("VS.4 picture: an edit of the EQ composes the columns it changes, and 
 
 TEST_CASE("VS.4 picture: what the window shows after an EQ line is what it shows once the song was played through it") {
   Stage s;
-  if (!s.d.enableGpu().ok()) return;
+  REQUIRE(s.d.enableGpu().ok());
   auto picture = [&] {
     s.d.leave();
     Image img;

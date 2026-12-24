@@ -189,15 +189,13 @@ public:
       }
       slot_ = s;
       drag_ = true;
-      startDev_ = e.device;
+      way_.press(e.device);
       start_[s] = pos(t, s);
       t.begin(*b, s == 0 ? "Spread Min" : "Spread Max");
       return true;
     }
     if (e.kind == K::Move && drag_) {
-      const double px = static_cast<double>(e.device.x) - startDev_.x;
-      const double axis = static_cast<double>((x1() - x0()) * e.pxPerUnit);
-      t.setPosition(*binding(slot_), std::clamp(travelled(t, e, slot_, px, axis), 0.0, 1.0));
+      t.setPosition(*binding(slot_), dragged(t, e, slot_, 1.0f, 0.0f, static_cast<double>((x1() - x0()) * e.pxPerUnit)));
       return true;
     }
     if (e.kind == K::Up && drag_) {

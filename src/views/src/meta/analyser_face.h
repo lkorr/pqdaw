@@ -19,6 +19,7 @@
 
 #include "faces.h"
 #include "option_sheet.h"
+#include "pq/ui/fine_drag.h"
 #include "pq/views/meta/paint_probe.h"
 
 namespace pq::views::analyser {
@@ -249,8 +250,7 @@ public:
         if (sheet::pickerMove(panel_, opts_, *this, e.local)) return true;
         if (drag_) {
           const Opt& op = table_[dragOpt_];
-          const double k = ((e.mods & ui::mod::kShift) ? 0.1 : 1.0) / 160.0;
-          setOption(dragOpt_, sheet::fromTravel(op, std::clamp(pressTravel_ + (pressY_ - e.device.y) * k, 0.0, 1.0)));
+          setOption(dragOpt_, sheet::fromTravel(op, travel_.move(e.device, e.mods, 0.0, -1.0 / 160.0, 0.0, 1.0)));
           return true;
         }
         if (ownDrag(e)) return true;
@@ -613,8 +613,7 @@ private:
     }
     drag_ = true;
     dragOpt_ = o;
-    pressY_ = e.device.y;
-    pressTravel_ = sheet::toTravel(op, opts_[o]);
+    travel_.press(e.device, sheet::toTravel(op, opts_[o]));
     beginEdit(op.label);
     return true;
   }
@@ -692,8 +691,7 @@ private:
   sheet::Sheet panel_;
   bool drag_ = false;
   uint32_t dragOpt_ = 0;
-  float pressY_ = 0.0f;
-  double pressTravel_ = 0.0;
+  ui::FineValue travel_;
 };
 
 }  // namespace pq::views::analyser

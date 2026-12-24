@@ -85,6 +85,14 @@ struct Rig {
   }
   uint64_t key(size_t i) const { return clipRenderKey(*ctx->doc(), drums[i].track, clip(i)); }
   RenderedLookup look(size_t i) { return ctx->waveforms().rendered(ctx->doc(), drums[i], clip(i), key(i)); }
+  // What a paint below the finest overview level does (audio_paint.cpp paintClipWaveform): the frames, null while none.
+  const media::SampleWindow* deep(size_t i) {
+    const RenderedLookup l = look(i);
+    return l.wave != nullptr ? ctx->waveforms().renderedFrames(ctx->doc(), drums[i], clip(i), *l.wave) : nullptr;
+  }
+  void transpose(size_t i, double cents) {
+    apply(doc::ops::setAudioClipTranspose(*ctx->doc(), std::span<const doc::ClipRef>(&drums[i], 1), doc::AudioTranspose::inCents(cents)));
+  }
 };
 
 // A stand-in render: the clip body's frames at the config rate, a sine whose frequency follows the key bits it is given
@@ -369,6 +377,71 @@ TEST_CASE("rendered waves (SX.4): the memory budget drops the least recently dra
   const int before = fr.calls;
   CHECK(wf.renderedFrames(r.ctx->doc(), r.drums[1], r.clip(1), *big.wave) == nullptr);
   CHECK(fr.calls == before);
+}
+
+// Every version of a clip kept its frames (384 kB per second of clip and edit), up to the budget.
+TEST_CASE("rendered waves: only a clip's newest version keeps its frames; an undone one renders them again once, when a deep zoom asks") {
+  Rig r;
+  FakeRender fr;
+  Waveforms& wf = r.ctx->waveforms();
+  wf.setClipRenderer(fr.fn());
+  fr.frames = 100000;
+  constexpr uint64_t kFrames = 100000 * 2 * sizeof(float);
+  REQUIRE(r.look(1).wave != nullptr);  // (another clip's stay)
+  uint64_t overviews = r.look(1).wave->overview->bytes();
+  for (int i = 1; i <= 6; ++i) {
+    r.transpose(0, 100.0 * i);
+    const RenderedLookup l = r.look(0);
+    REQUIRE(l.wave != nullptr);
+    overviews += l.wave->overview->bytes();
+    CHECK(r.deep(0) != nullptr);
+    CHECK(fr.calls == 1 + i);  // no render more for the frames
+    CHECK(wf.renderBytes() == overviews + 2 * kFrames);
+  }
+  CHECK(r.deep(1) != nullptr);
+  REQUIRE(r.ctx->store().undo());
+  REQUIRE(r.look(0).wave != nullptr);  // its overview, at once
+  CHECK(fr.calls == 7);
+  for (int i = 0; i < 10; ++i) CHECK(r.deep(0) != nullptr);
+  CHECK(fr.calls == 8);
+  CHECK(wf.renderBytes() == overviews + 2 * kFrames);
+}
+
+TEST_CASE("rendered waves: a deep zoom on an older version without frames, drawn meanwhile, does not cancel the newer render") {
+  Rig r;
+  QueuePoster qp;
+  r.ctx->setUiPoster(qp.poster());
+  FakeRender fr;
+  Waveforms& wf = r.ctx->waveforms();
+  wf.setClipRenderer(fr.fn());
+  auto settle = [&](uint64_t started) {
+    REQUIRE(waitFor([&] { return wf.rendersStarted() >= started; }));
+    REQUIRE(wf.waitRendersIdle());
+    qp.pump();
+  };
+  (void)r.look(0);
+  settle(1);
+  r.transpose(0, 300.0);
+  (void)r.look(0);
+  settle(2);
+  REQUIRE(r.ctx->store().undo());  // back on the first version, whose frames went
+  REQUIRE(r.look(0).wave != nullptr);
+  CHECK_FALSE(r.look(0).wave->frames);
+  // Another edit; the first version is drawn, zoomed in, while the new one renders.
+  fr.gate = false;
+  r.transpose(0, 500.0);
+  CHECK(r.look(0).stale);
+  REQUIRE(waitFor([&] { return wf.rendersStarted() == 3; }));
+  for (int i = 0; i < 20; ++i) CHECK(r.deep(0) == nullptr);
+  std::this_thread::sleep_for(3 * Waveforms::kRenderDebounce);
+  CHECK(fr.cancelledSeen == 0);
+  CHECK(wf.rendersStarted() == 3);
+  fr.gate = true;
+  settle(3);
+  CHECK_FALSE(r.look(0).stale);
+  CHECK(r.deep(0) != nullptr);
+  CHECK(wf.rendersStarted() == 3);
+  r.ctx->setUiPoster({});
 }
 
 TEST_CASE("rendered waves (SX.4): the thread stops cleanly: renderer removed, project closed, context destroyed mid-render") {

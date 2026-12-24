@@ -16,6 +16,7 @@
 //              one; an EQ in L/R takes them merged (BR25.A)
 #include <doctest/doctest.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <map>
@@ -467,6 +468,27 @@ TEST_CASE("VS.11 lanes: Threshold, Gain, Frequency and Q move what the band does
   const Rendered w = f.play(1500);
   CHECK(std::fabs(at(w, 0.5) + 12.0) < 0.1);
   CHECK(std::fabs(at(w, 1.45)) < 0.1);
+}
+
+TEST_CASE("VS.11 times: Attack and Release start at 0 ms; at 0, and with lanes through 0, a steady tone is moved by the same law") {
+  constexpr double kHz = 1000.0, kLevel = -10.0;
+  Rig r({{kHz, kLevel, kLevel}});
+  const double dry = toneDb(r.play().L, kHz);
+  const DeviceId b = r.add(4, kHz, 1.0, -12.0);
+  r.dynamic(b, true, -30.0);
+  for (const DeviceId v : {r.band(b).attack, r.band(b).release}) {
+    CHECK(dsp::evalCurve(*findDevice(r.doc(), v).device->curve(kValueParam), 0.0) == 0.0);
+    set(r.s.store, v, 0.0);
+    CHECK(valueBlockUnits(*findDevice(r.doc(), v).device) == 0.0);
+  }
+  const Rendered x = r.play(), j = r.play(400, true);
+  CHECK(std::fabs(toneDb(x.L, kHz) - dry - law(kLevel, -30.0, -12.0)) < 0.25);
+  CHECK(maxDiff(x.L, j.L) <= 1e-5);
+  for (const DeviceId v : {r.band(b).attack, r.band(b).release})
+    lane(r.s.store, r.s.track, v, {{0, 0.1}, {kPpq / 2, 0.0}, {kPpq / 2 + kPpq / 4, 0.0}, {kPpq, 0.05}});
+  const Rendered m = r.play();
+  CHECK(std::all_of(m.L.begin(), m.L.end(), [](float s) { return std::isfinite(s) && std::fabs(s) < 1.0f; }));
+  CHECK(std::fabs(toneDb(m.L, kHz) - dry - law(kLevel, -30.0, -12.0)) < 0.25);
 }
 
 TEST_CASE("VS.11 time: no latency, with and without oversampling; the oversampled band follows the same law") {

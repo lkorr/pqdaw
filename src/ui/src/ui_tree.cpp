@@ -328,11 +328,12 @@ void UiTree::update(double now, HeldMove held) {
     frameWork_.clear();
   }
   if (drag_) autoScrollDrag(now);
+  else if (dragsCaptured()) scrollCaptured(now);
   layoutNow();
 }
 
 bool UiTree::needsFrame() const noexcept {
-  return damage_.needsFrame() || moveHeld() || !frameRequests_.empty() || layoutPending_ || (drag_ && drag_->scrolling);
+  return damage_.needsFrame() || moveHeld() || !frameRequests_.empty() || layoutPending_ || (drag_ && drag_->scrolling) || dragsCaptured();
 }
 
 double UiTree::nextWakeTime() const noexcept {
@@ -602,6 +603,8 @@ bool UiTree::bubblePointer(Widget* from, const PointerEvent& e, bool only) {
     if (w->tree_ != this) return true;
     if (e.type == PointerType::Down && !captured_) {
       captured_ = w;
+      dragLo_ = dragHi_ = e.pos;
+      edgeScroll_ = contentMoved_ = false;
       w->set(Widget::kCaptured, true);
     }
     return true;
@@ -637,6 +640,7 @@ void UiTree::deliverHeldMove() {
   layoutNow();
   if (w != captured_ || drag_ || panning_ || !captured_->enabled() || !captured_->holdsMoves()) return;  // its drag is over
   captured_->onPointer(e);
+  watchEdges();
 }
 
 // (Handlers may open or close a window that listens: by index. An input that a handler makes itself is a part of its own.)
@@ -663,6 +667,7 @@ bool UiTree::dispatchPointer(const PointerEvent& e) {
   }
   if (e.type == PointerType::Move && holdMove(e)) return true;
   deliverHeldMove();
+  if (e.type == PointerType::Up) followContent();
   layoutNow();  // hit testing needs current rects
   pointer_ = e.pos;
   mods_ = static_cast<Mods>(e.mods & mod::kChordMask);
@@ -709,6 +714,7 @@ bool UiTree::dispatchPointer(const PointerEvent& e) {
       }
     } else if (c->enabled()) {
       c->onPointer(e);
+      if (e.type == PointerType::Move) watchEdges();
     }
     if (e.type == PointerType::Up && buttonsHeld_ == 0 && captured_ == c) {
       captured_ = nullptr;

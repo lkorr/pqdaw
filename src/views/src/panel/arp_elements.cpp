@@ -70,6 +70,7 @@
 
 #include "elements_internal.h"
 #include "pq/views/face_type_in.h"
+#include "pq/ui/controls.h"
 #include "pq/ui/lines.h"
 #include "pq/core/note_stage_status.h"
 #include "pq/document/note_devices.h"
@@ -882,14 +883,14 @@ private:
     typing_ = false;
     const doc::Binding* b = step(typeStep_);
     if (b == nullptr || text_.empty() || !t.info(*b).valid) return;
-    char* end = nullptr;
     const std::string& in = text_.text();
-    const double v = std::strtod(in.c_str(), &end);
-    if (end == in.c_str() || !std::isfinite(v)) {
+    const std::optional<ui::TypedNumber> n = ui::readNumber(in);
+    const bool grid = txt("look", "bars") == "grid";
+    if (!n || !(n->rest.empty() || (!grid && n->rest == "%"))) {
       t.notice("'" + in + "' is not a value");
       return;
     }
-    const double units = txt("look", "bars") == "grid" ? std::round(v) : v / 100.0;
+    const double units = grid ? std::round(n->value) : n->value / 100.0;
     t.setOnce(*b, positionOf(t, *b, units), "Step Lane Value");
   }
   // ---- the lane's menu ----

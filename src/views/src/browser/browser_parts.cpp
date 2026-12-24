@@ -881,7 +881,7 @@ PreviewStrip::PreviewStrip(PreviewSource& source) : Widget("preview"), panel_(so
   sync_->setHeight(Length::fixed(16));
   sync_->setFocusable(false);
   sync_->setInfo("Raw / Sync", "Off (Raw): the file at its own speed. On (Sync): re-pitched to the project tempo when "
-                               "the file's tempo is known (stretching without a pitch change comes with M6).");
+                               "the file's tempo is known: its pitch moves with the speed.");
   sync_->onToggle = [this](bool on) { panel_.setSync(on); };
   wave_ = &add<Waveform>(panel_);
   wave_->setWidth(Length::flex(1));

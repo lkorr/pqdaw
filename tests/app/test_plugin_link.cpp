@@ -1176,6 +1176,56 @@ TEST_CASE("AU.2 plugins: a missing plugin's saved state is captured for Save As"
   CHECK(states[0].second == blob);
 }
 
+// Audit 12-24 app-1: a save that could not write the states left the pool looking for them in that folder; the next Save As
+// then took a missing plugin's for gone.
+TEST_CASE("app-1 plugins: after a save that failed, a missing plugin's state still comes from the project's own folder") {
+  pqt::TempDir dir("app1_states");
+  const std::vector<uint8_t> blob{1, 2, 3, 4, 5};
+  std::filesystem::create_directories(dir.path / "own" / "plugins");
+  {
+    std::ofstream f(dir.path / "own" / "plugins" / "00000000000000ab.bin", std::ios::binary);
+    f.write(reinterpret_cast<const char*>(blob.data()), std::streamsize(blob.size()));
+  }
+  std::filesystem::create_directories(dir.path / "bad");
+  { std::ofstream(dir.path / "bad" / "plugins") << "in the way"; }
+  Doc d;
+  const TrackId t = d.midi("Gone");
+  PluginRef gone = refOf(pqt::fxPath(PluginFormat::Clap));
+  gone.path = (dir.path / "not_here.clap").string();
+  gone.uid = "dev.pqdaw.tests.not-here";
+  gone.state = "00000000000000ab";
+  const DeviceId lost = d.plugin(t, gone);
+  app::LinkConfig c;
+  c.compileThread = false;
+  c.sleepAfterMs = 0.0f;
+  c.jit = false;
+  c.projectDir = (dir.path / "own").string();
+  auto made = app::ProjectLink::create(c, d.store.current());
+  REQUIRE(made.ok());
+  REQUIRE((*made)->pluginPool()->missing() == std::vector<DeviceId>{lost});
+  CHECK_FALSE((*made)->savePluginStates((dir.path / "bad").string()).ok());
+  const auto states = (*made)->savePluginStates((dir.path / "good").string());
+  REQUIRE(states.ok());
+  REQUIRE(states->size() == 1);
+  CHECK(std::filesystem::file_size(dir.path / "good" / "plugins" / (states->front().second + ".bin")) == blob.size());
+  // The same through the project's own saves, where the states can be written and project.pqd cannot.
+  REQUIRE(saveProject((dir.path / "own").string(), *d.store.current()).ok());
+  views::ViewContext ctx(**made);
+  (*made)->attach(ctx);
+  REQUIRE(ctx.openProject((dir.path / "own").string()).ok());
+  const std::filesystem::path blocked = dir.path / "blocked";
+  std::filesystem::create_directories(blocked / std::string(kProjectFileName));
+  { std::ofstream(blocked / std::string(kProjectFileName) / "x") << "x"; }
+  REQUIRE_FALSE(ctx.saveProjectAs(blocked.string()).ok());
+  std::filesystem::remove_all(blocked);
+  REQUIRE(ctx.saveProjectAs((dir.path / "next").string()).ok());
+  auto back = loadProject((dir.path / "next").string());
+  REQUIRE(back.ok());
+  const std::string key = findDevice(*back->project, lost).device->plugin->state;
+  CHECK(std::filesystem::exists(dir.path / "next" / "plugins" / (key + ".bin")));
+  (*made)->detach();
+}
+
 // AU.2: withPluginStates names the state of a plugin on the master (and on a return) too; before, it walked only the
 // main tree, so such a plugin reloaded at its defaults. prunePluginStates keeps exactly the saved project's states.
 TEST_CASE("AU.2 plugins: a master plugin's state is named in the saved project; a save prunes only unnamed states") {

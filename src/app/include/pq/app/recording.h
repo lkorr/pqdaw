@@ -113,6 +113,15 @@ void movesToCurves(const NoteMoves& m, Ticks onTick, const std::function<Ticks(i
 uint64_t removeUnsavedFolder(const std::filesystem::path& target, const std::filesystem::path& root,
                              std::string* why = nullptr);
 
+// app-8: the same guards, for a folder the user discards: every file in it (takes, bounces) and an `autosave` folder go to
+// the Recycle Bin through `bin`, each under its own name, so a take can be found there and Restore puts it where it was.
+// Only when all are gone are the `cache` folders deleted and the empty folders removed. A bin that refuses, or a file still
+// there afterwards: nothing is deleted, `why` says it. Returns the entries gone.
+// `bin`: all of them or an error, never a delete. Empty: refused.
+using RecycleFn = std::function<Status(const std::vector<std::filesystem::path>& items)>;
+uint64_t recycleUnsavedFolder(const std::filesystem::path& target, const std::filesystem::path& root, const RecycleFn& bin,
+                              std::string* why = nullptr);
+
 // M6 review L13: the Unsaved session folder of a run that ended without cleaning up (a crash, a killed process), and
 // the takes in it.
 // TB.9: a folder of this run in the Unsaved folder for the clipboards' links to takes (pq/views/clipboards.h): inside a

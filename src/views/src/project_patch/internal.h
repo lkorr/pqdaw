@@ -164,6 +164,8 @@ inline constexpr std::string_view kEditorFacePrefix = "\x01" "editor:";
 // VP.6 (editor_face.cpp): the face of a node editor — the editor's picture under a title strip, input forwarded.
 std::unique_ptr<Face> makeEditorFace(ProjectPatchView& view, doc::DeviceId device,
                                      std::unique_ptr<panel::PanelTarget> target);  // PB.7: the strip edits through it
+// The name in a plugin block's title strip (metrics::kEditorTitleH; the node editor's and the plugin face's).
+void paintPluginTitle(ui::FacePainter& p, std::string_view title, const ui::Theme& th);
 // PB.7 / BR.S (editor_face.cpp): the Configure toggle of a plugin block (the node editor's title and the plugin
 // face's): its glyph in `r`, its hover text, and the toggle itself (ViewContext::setPluginConfiguring + the status line).
 void paintConfigureGlyph(ui::FacePainter& p, const ui::Rect& r, bool on, const ui::Theme& th);

@@ -11,6 +11,8 @@
 #include <string_view>
 #include <vector>
 
+#include "pq/ui/controls.h"
+
 #include "pq/document/edit_clips.h"
 #include "pq/document/edit_notes.h"
 #include "pq/document/edit_tracks.h"
@@ -84,6 +86,18 @@ struct ScriptedDialogs final : FileDialogs {
     return choice;
   }
 };
+
+// Every toggle at or under `w` whose text is its state says the state it is in: none that is off reads "On". Returns how
+// many such toggles there are.
+inline int checkOnOffTexts(const ui::Widget& w) {
+  int n = 0;
+  if (const auto* t = dynamic_cast<const ui::Toggle*>(&w); t != nullptr && (t->shownText() == "On" || t->shownText() == "Off")) {
+    ++n;
+    CHECK_MESSAGE(t->shownText() == (t->on() ? "On" : "Off"), (w.parent() != nullptr ? w.parent()->name() : std::string()) << "/" << w.name());
+  }
+  for (size_t i = 0; i < w.childCount(); ++i) n += checkOnOffTexts(w.child(i));
+  return n;
+}
 
 // A fresh empty directory under the system temp directory (removed first if it exists).
 inline std::string tempDir(std::string_view name) {

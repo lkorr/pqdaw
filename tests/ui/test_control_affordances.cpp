@@ -4,6 +4,8 @@
 
 #include <doctest/doctest.h>
 
+#include <SDL3/SDL_events.h>
+
 #include <string>
 #include <vector>
 
@@ -12,6 +14,7 @@
 #include "pq/ui/overlay.h"
 #include "pq/ui/test_driver.h"
 #include "pq/ui/widget.h"
+#include "pq/ui/window.h"
 
 using namespace pq::ui;
 
@@ -257,4 +260,107 @@ TEST_CASE("affordances: typing a number into a focused drag box starts the type-
   CHECK(tempo.value() == 128.0);
   CHECK(f.d.press("Ctrl+1") != KeyResult::Widget);
   CHECK_FALSE(tempo.editing());
+}
+
+namespace {
+
+// A key of the keypad as SDL sends it, through the window's translation into the tree (with the text Windows makes of it).
+KeyResult keypad(TestDriver& d, SDL_Keycode k, bool numLock, const char* text = nullptr) {
+  SDL_Event e{};
+  e.key.key = k;
+  e.key.scancode = static_cast<SDL_Scancode>(k & ~SDLK_SCANCODE_MASK);
+  e.key.mod = static_cast<SDL_Keymod>(numLock ? SDL_KMOD_NUM : SDL_KMOD_NONE);
+  InputEvent in;
+  e.type = SDL_EVENT_KEY_DOWN;
+  REQUIRE(translateEvent(e, 1.0f, in));
+  const KeyResult r = d.tree().dispatchKey(in.key);
+  if (text != nullptr) (void)d.type(text);
+  e.type = SDL_EVENT_KEY_UP;
+  REQUIRE(translateEvent(e, 1.0f, in));
+  (void)d.tree().dispatchKey(in.key);
+  d.tree().layoutNow();
+  return r;
+}
+
+}  // namespace
+
+TEST_CASE("affordances (audit ux-2): the keypad types values and its Enter commits; Num Lock off, its arrows step") {
+  Fixture f;
+  auto& box = f.add<DragBox>(64, 18, "box", spec0to100());
+  auto& knob = f.add<Knob>(40, 40, "knob", spec0to100());
+  f.d.click(centre(box.rect()));
+  CHECK(keypad(f.d, SDLK_KP_1, true) == KeyResult::Widget);  // (opens the type-in with it)
+  REQUIRE(box.editing());
+  (void)keypad(f.d, SDLK_KP_2, true, "2");
+  (void)keypad(f.d, SDLK_KP_PERIOD, true, ",");  // (a keypad with a decimal comma)
+  (void)keypad(f.d, SDLK_KP_5, true, "5");
+  CHECK(box.editBuffer().text() == "12,5");  // each once
+  (void)keypad(f.d, SDLK_KP_ENTER, true);
+  CHECK_FALSE(box.editing());
+  CHECK(box.value() == doctest::Approx(12.5));
+  (void)keypad(f.d, SDLK_KP_8, false);  // Up
+  CHECK_FALSE(box.editing());
+  CHECK(box.value() == doctest::Approx(13.5));
+  (void)keypad(f.d, SDLK_KP_2, false);  // Down
+  CHECK(box.value() == doctest::Approx(12.5));
+  (void)keypad(f.d, SDLK_KP_PERIOD, false);  // Delete
+  CHECK(box.value() == 50.0);
+  f.d.click(centre(knob.rect()));
+  (void)keypad(f.d, SDLK_KP_7, true);
+  REQUIRE(knob.typingIn());
+  (void)keypad(f.d, SDLK_KP_ENTER, true);
+  CHECK(knob.value() == doctest::Approx(7.0));
+}
+
+TEST_CASE("affordances (audit ux-2): the keypad's characters run no shortcut, its other keys do") {
+  InputEvent in;
+  SDL_Event e{};
+  e.type = SDL_EVENT_KEY_DOWN;
+  const auto chord = [&](SDL_Keycode k, SDL_Keymod m) {
+    e.key.key = k;
+    e.key.scancode = static_cast<SDL_Scancode>(k & ~SDLK_SCANCODE_MASK);
+    e.key.mod = m;
+    REQUIRE(translateEvent(e, 1.0f, in));
+    return chordOf(in.key);
+  };
+  CHECK(chord(SDLK_KP_0, SDL_KMOD_NUM) != Chord{'0', mod::kNone});
+  CHECK(chord(SDLK_KP_MINUS, SDL_KMOD_NONE) != Chord{'-', mod::kNone});
+  CHECK(chord(SDLK_KP_1, SDL_KMOD_NUM | SDL_KMOD_CTRL).key == key::kUnknown);
+  CHECK(chord(SDLK_KP_4, SDL_KMOD_NONE) == Chord{key::kLeft, mod::kNone});
+  CHECK(chord(SDLK_KP_PERIOD, SDL_KMOD_NONE) == Chord{key::kDelete, mod::kNone});
+  CHECK(chord(SDLK_KP_ENTER, SDL_KMOD_CTRL) == Chord{key::kReturn, mod::kCtrl});
+  e.key.key = SDLK_0;  // the top row's
+  e.key.scancode = SDL_SCANCODE_0;
+  e.key.mod = SDL_KMOD_NONE;
+  REQUIRE(translateEvent(e, 1.0f, in));
+  CHECK(chordOf(in.key) == Chord{'0', mod::kNone});
+  CHECK(in.key.scancode == Scancode::Num0);
+}
+
+TEST_CASE("affordances (audit ux-13): Ctrl+click on a knob or fader types a value; its double-click with Ctrl does not reset") {
+  Fixture f;
+  auto& knob = f.add<Knob>(40, 40, "knob", spec0to100());
+  auto& fader = f.add<Fader>(100, 14, "fader", spec0to100(), Fader::Orientation::Horizontal);
+  for (ValueControl* c : {static_cast<ValueControl*>(&knob), static_cast<ValueControl*>(&fader)}) {
+    GestureLog g;
+    g.attach(*c);
+    const Vec2 at{static_cast<float>(c->rect().x) + 3.0f, centre(c->rect()).y};  // (off the fader's thumb: no jump)
+    f.d.click(at, mod::kCtrl);
+    REQUIRE(c->typingIn());
+    CHECK(f.d.tree().focus() == c);
+    CHECK(c->value() == 50.0);
+    CHECK(f.d.type("80"));
+    f.d.press("Enter");
+    CHECK_FALSE(c->typingIn());
+    CHECK(c->value() == 80.0);
+    CHECK(g.begins == 1);
+    f.d.doubleClick(at, mod::kCtrl);
+    CHECK(c->typingIn());
+    CHECK(c->value() == 80.0);
+    f.d.press("Escape");
+    CHECK(c->value() == 80.0);
+    c->setFocusable(false);  // it gets no keys: nothing to type into
+    f.d.click(at, mod::kCtrl);
+    CHECK_FALSE(c->typingIn());
+  }
 }

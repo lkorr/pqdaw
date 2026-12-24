@@ -333,6 +333,7 @@ void RollState::rebuildRows() {
     scrollY_ = p.centre - a.h / 2;
   }
   scrollByPx(0, 0);  // clamp
+  viewMoved();
 }
 
 // --- live morph (T3.12) -----------------------------------------------------------------------------------------
@@ -1058,19 +1059,34 @@ void RollState::revealSelectedRows(bool up) {
   if (y != scrollY_) scrollByPx(0.0f, static_cast<float>(y - scrollY_));
 }
 
+double RollState::firstTick() const noexcept { return static_cast<double>(std::min<Ticks>(0, regionStart()) - kTicksPerWhole); }
+
+void RollState::viewMoved() const noexcept {
+  if (noteArea != nullptr && noteArea->tree() != nullptr) noteArea->tree()->contentMoved();
+}
+
+HeldPoint RollState::heldPoint(ui::Vec2 p) const noexcept {
+  return {playedAtX(p.x), static_cast<double>(p.y) - area().y + scrollY_, rows_.contentHeight()};
+}
+
+ui::Vec2 RollState::screenPoint(const HeldPoint& h) const noexcept {
+  const double k = h.height > 0 ? static_cast<double>(rows_.contentHeight()) / h.height : 1.0;  // (the rows' height zoomed)
+  return {xOfPlayed(h.tick), static_cast<float>(h.y * k - scrollY_ + area().y)};
+}
+
 void RollState::scrollToTick(double t) {
-  const double minTick = static_cast<double>(std::min<Ticks>(0, regionStart()) - kTicksPerWhole);
-  scrollTick_ = std::max(t, minTick);
+  scrollTick_ = std::max(t, firstTick());
+  viewMoved();
   if (rulerView) rulerView->markDirty();
   markNotesDirty();
 }
 
 void RollState::scrollByPx(float dx, float dy) {
   if (dx != 0.0f && pxPerTick_ > 0.0) scrollToTick(scrollTick_ + dx / pxPerTick_);
-  const int32_t maxY = std::max(0, rows_.contentHeight() - area().h);
-  const int32_t y = std::clamp(scrollY_ + static_cast<int32_t>(std::lround(dy)), 0, maxY);
+  const int32_t y = std::clamp(scrollY_ + static_cast<int32_t>(std::lround(dy)), 0, maxScrollY());
   if (y != scrollY_) {
     scrollY_ = y;
+    viewMoved();
     if (keysView) keysView->markDirty();
     if (noteArea) noteArea->markDirty();
   }
@@ -1095,6 +1111,7 @@ void RollState::setRowHeight(int32_t logicalPx, double anchorCents, float anchor
     const int32_t at = static_cast<int32_t>(std::lround(rows_.yOfCents(anchorCents)));
     scrollY_ = at - (static_cast<int32_t>(std::floor(anchorScreenY)) - area().y);
     scrollByPx(0, 0);  // clamp
+    viewMoved();
   }
   if (keysView) keysView->markDirty();
   markNotesDirty();
@@ -1137,6 +1154,7 @@ void RollState::fitRows() {
   setRowHeight(std::clamp(static_cast<int32_t>(std::floor(rowPxLogical_ * k)), kMinRowPx + 2, kMaxRowPx));
   scrollY_ = static_cast<int32_t>(std::lround(rows_.yOfCents(0.5 * (lo + hi)))) - a.h / 2;
   scrollByPx(0, 0);
+  viewMoved();
   if (keysView) keysView->markDirty();
   markNotesDirty();
 }

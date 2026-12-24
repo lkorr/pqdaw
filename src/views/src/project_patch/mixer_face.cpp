@@ -30,6 +30,7 @@
 #include "internal.h"
 #include "pq/document/model.h"
 #include "pq/ui/face_painter.h"
+#include "pq/ui/fine_drag.h"
 #include "pq/ui/theme.h"
 #include "pq/views/meta/meta_face.h"
 #include "pq/views/mixer/mixer.h"
@@ -378,16 +379,14 @@ public:
       }
       case K::Move: {
         if (drag_ < 0) return false;
-        const double fine = (e.mods & ui::mod::kShift) ? 0.1 : 1.0;
         if (drag_ == kPan) {
-          const double dy = (static_cast<double>(e.device.y) - startDev_.y) * fine;
           view_.beginValueGesture("Set Pan");
-          view_.setPan(track_, static_cast<float>(std::clamp(start_ - 2.0 * dy / (120.0 * e.uiScale), -1.0, 1.0)));
+          view_.setPan(track_, static_cast<float>(value_.move(e.device, e.mods, 0.0, -2.0 / (120.0 * e.uiScale), -1.0, 1.0)));
           return true;
         }
         const bool vol = drag_ == kVolume;
         const double width = std::max(4.0, static_cast<double>((vol ? faderX1() - kFx0 : sendX1() - kSx0) * e.pxPerUnit));
-        const double pos = std::clamp(start_ + (static_cast<double>(e.device.x) - startDev_.x) * fine / width, 0.0, 1.0);
+        const double pos = value_.move(e.device, e.mods, 1.0 / width, 0.0, 0.0, 1.0);
         if (vol) {
           view_.beginValueGesture("Set Volume");
           view_.setVolume(track_, static_cast<float>(faderToVolume(pos)));
@@ -451,8 +450,7 @@ private:
   bool expanded_ = false, master_ = false;
   std::vector<MixerSend> sends_;
   int32_t drag_ = kNone;
-  double start_ = 0.0;
-  Vec2 startDev_{0.0f, 0.0f};
+  ui::FineValue value_;
   mutable MeterTap tap_;
   ui::MeterLevels meter_{};         // the last level read (silence until the meter source is live)
   std::array<int32_t, 4> shown_{};  // its drawn ends (quarter units): a poll that moves none repaints nothing
@@ -483,8 +481,7 @@ private:
   }
   void start(int32_t part, const FacePointer& e, double value) {
     drag_ = part;
-    start_ = value;
-    startDev_ = e.device;
+    value_.press(e.device, value);
   }
   template <class F>
   static void set(ProjectPatchView& v, const char* label, F&& f) {

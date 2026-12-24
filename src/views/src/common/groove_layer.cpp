@@ -67,10 +67,11 @@ bool LayerGesture::dispatch(ViewContext& ctx, const doc::ops::EditResult& e) {
     ctx.setStatus("Groove: " + e.error().message);
     return false;
   }
-  if (e->empty()) return false;
   doc::DocumentStore& st = ctx.store();
   if (!open) {
+    if (e->empty()) return false;
     if (st.inGesture() || !st.beginGesture(label)) return false;  // another gesture holds the store: the end stores it
+    base_doc = st.current();
     open = true;  // (before the dispatch: its notification's refresh sees the gesture)
   }
   if (Status s = st.dispatchReplacing(e->command); !s) {

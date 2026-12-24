@@ -40,6 +40,7 @@ struct ClipClipboard {
     doc::TrackId track;  // LK.1: the track it was copied from, and its start there (a paste onto that track brings the
     Ticks from = 0;      //        envelopes of that range unless Project::lockEnvelopes)
     doc::TuningSlotPtr tuning;  // what it was heard in; null: nothing in it asks for a tuning
+    std::vector<doc::LanePtr> tuningCurves;  // that tuning's over-time curves (doc::curvesOf)
   };
   std::vector<Entry> clips;
   Ticks length = 0;       // the copied span (a range, or the clips' extent)
@@ -80,6 +81,7 @@ struct GrooveRangeClipboard {
 // GL.5: a named groove, copied on a groove block (ViewContext::grooveClipboard).
 struct GrooveClipboard {
   doc::GrooveSlotPtr groove;  // as it was at the copy
+  std::vector<doc::LanePtr> curves;  // and its over-time curves (doc::curvesOf)
   uint64_t document = 0;
 };
 

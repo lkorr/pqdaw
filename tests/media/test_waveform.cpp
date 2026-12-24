@@ -411,6 +411,30 @@ TEST_CASE("waveform overview (perf): a 10-minute 48 kHz stereo WAV builds in <= 
   fs::remove_all(dir);
 }
 
+TEST_CASE("waveform overview: the shared cache's trim deletes what a crash left of a write, and nothing else") {
+  const fs::path dir = fs::temp_directory_path() / "pq_test_overview_abandoned";
+  fs::remove_all(dir);
+  fs::create_directories(dir);
+  const auto put = [&](const char* name, int hours) {
+    std::ofstream(dir / name) << "x";
+    fs::last_write_time(dir / name, fs::file_time_type::clock::now() - std::chrono::hours(hours));
+  };
+  put("0123456789abcdef-4d2.pqwf.4242.17.part", 2);
+  put("0123456789abcdef-4d2-1da0000.pqwf.4242.17.part", 2);
+  put("0123456789abcdef-4d3.pqwf.4242.17.part", 0);
+  put("0123456789abcdef-4d2.pqwf", 1000);
+  put("song.part", 1000);
+  put("song.pqwf.4242.17.part", 1000);
+  trimOverviewCache(dir, 1 << 20);
+  CHECK_FALSE(fs::exists(dir / "0123456789abcdef-4d2.pqwf.4242.17.part"));
+  CHECK_FALSE(fs::exists(dir / "0123456789abcdef-4d2-1da0000.pqwf.4242.17.part"));
+  CHECK(fs::exists(dir / "0123456789abcdef-4d3.pqwf.4242.17.part"));
+  CHECK(fs::exists(dir / "0123456789abcdef-4d2.pqwf"));
+  CHECK(fs::exists(dir / "song.part"));
+  CHECK(fs::exists(dir / "song.pqwf.4242.17.part"));
+  fs::remove_all(dir);
+}
+
 // BR.V: an overview filled out of file order (a clip's rendered waveform arrives as ranges).
 TEST_CASE("waveform overview: ranges merged in any order give the builder's overview; a clone is its own copy") {
   const uint64_t n = 100000 + 37;  // (a last, shorter bucket)

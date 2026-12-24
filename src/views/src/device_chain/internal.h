@@ -7,6 +7,7 @@
 // panel system (hosts()): the view's control features (drop targets, LEDs, rings, map mode, the control menu) visit
 // their controls alike.
 
+#include <algorithm>
 #include <cstdint>
 #include <functional>
 #include <map>
@@ -112,6 +113,10 @@ struct DeviceChainView::Impl {
   // Reordering by dragging a title bar (T4.8: into and out of rack chains too).
   drag::Tracker drag;
   doc::DeviceId dragging;
+  // AU.8: what the drag takes along: the selected devices of the pressed one's list (it among them), in their order.
+  std::vector<doc::DeviceId> dragged;
+  bool collapse = false;  // released without a drag, a plain press on one of several selected leaves it alone selected
+  bool drags(doc::DeviceId id) const noexcept { return std::find(dragged.begin(), dragged.end(), id) != dragged.end(); }
   device_chain::DropTarget drop;
   // T4.8: per rack (by device id): the chain its frame shows, its zone editor's tab (kZonesHidden: hidden).
   static constexpr uint8_t kZonesHidden = 0xFF;
@@ -160,6 +165,10 @@ struct DeviceChainView::Impl {
   void startDrag(doc::DeviceId id, const ui::PointerEvent& e);
   void moveDrag(const ui::PointerEvent& e);
   void endDrag(bool commit);
+  std::vector<doc::DeviceId> dragList(doc::DeviceId id) const;
+  const char* refusal(const device_chain::DropTarget& d, doc::DeviceId moved) const;  // why `moved` cannot go there (null: it can)
+  // The edit that puts `id` at the drop, or right in front of `before` (valid: the one of the drag placed last).
+  doc::ops::EditResult placeDragged(const device_chain::DropTarget& d, doc::DeviceId id, doc::DeviceId before) const;
   // T4.8: rebuilds `all` from the frames (after any frame was added or removed).
   void reindex();
   // T4.8: the device menu for a list: the catalog's instruments (where they go) and audio effects, and the racks; a

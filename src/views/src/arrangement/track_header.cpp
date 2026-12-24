@@ -7,6 +7,7 @@
 #include <cmath>
 
 #include "../common/paint.h"
+#include "../common/render_mark.h"
 #include "../common/selected_track.h"
 #include "internal.h"
 #include "pq/document/edit_tracks.h"
@@ -19,6 +20,7 @@ namespace am = arrangement_metrics;
 
 TrackHeader::TrackHeader(std::string name, ArrangementView& view) : Control(std::move(name)), view_(view) {
   setLayout(LayoutKind::Custom);
+  reason_ = &add<RenderReason>(view.context());  // AF.5: first: it spans the title, everything else there is on top
   fold_ = &add<arrangement::FoldButton>(view);
   mixer_ = &add<Widget>("mixer");
   mixer_->setLayout(LayoutKind::Row);
@@ -32,6 +34,11 @@ TrackHeader::TrackHeader(std::string name, ArrangementView& view) : Control(std:
   chooser_->setVisible(false);
   lanesToggle_ = &add<arrangement::LanesToggle>(view);
   lanesToggle_->setVisible(false);
+  auto& mark = add<RenderMark>(view.context());  // AF.5
+  mark.onTaken = [this] {
+    if (tree()) tree()->damagePart(*this, titleRect());  // the name ends before it
+  };
+  mark_ = &mark;
   // T4.16a: both open / flip something on a click.
   chooser_->setCursor(Cursor::Pointer);
   lanesToggle_->setCursor(Cursor::Pointer);
@@ -60,26 +67,13 @@ void TrackHeader::bind(const ArrangementRow& row, std::span<const ArrangementRow
   }
   if (colour_ != t.colour.rgb || active_ != t.active) changed = true;
   // FZ.3: the frozen badge and the render's status (cached by the context: no per-header source reads).
-  const FreezeView& fz = view_.context().freezeStatus(row.id);
-  if (frozen_ != t.frozen || !(freeze_ == fz)) {
-    frozen_ = t.frozen;
-    freeze_ = fz;
-    tip_.clear();
-    if (frozen_) {
-      switch (freeze_.state) {
-        case FreezeView::State::Rendering:
-          tip_ = "Frozen: rendering " + std::to_string(static_cast<int>(std::lround(100.0f * freeze_.progress))) +
-                 " % (the track plays live meanwhile)";
-          break;
-        case FreezeView::State::Failed: tip_ = "Freeze failed: " + freeze_.error + " (the track plays live)"; break;
-        case FreezeView::State::Ready: tip_ = "Frozen: the track plays its render (Unfreeze Track to edit it)"; break;
-        case FreezeView::State::None: tip_ = "Frozen (Unfreeze Track to edit it)"; break;
-      }
-    }
-    changed = true;
-  }
+  // AF.5: the icon draws it and repaints itself.
+  frozen_ = t.frozen;
+  if (const FreezeView& fz = view_.context().freezeStatus(row.id); !(freeze_ == fz)) freeze_ = fz;
   colour_ = t.colour.rgb;
   active_ = t.active;
+  static_cast<RenderMark*>(mark_)->show(id_, frozen_, titleColour());
+  static_cast<RenderReason*>(reason_)->show(id_, frozen_);
   // Group stripes: outermost first. Compared, so a group's colour change repaints its members' headers.
   size_t n = 0;
   for (int32_t p = row.parent; p >= 0; p = rows[static_cast<size_t>(p)].parent) ++n;
@@ -157,6 +151,8 @@ void TrackHeader::arrange(LayoutPass& pass) {
   const IRect t = titleRect();
   if (fold_->visible()) pass.place(*fold_, {t.x, t.y, std::min(t.w, s.px(18.0f)), t.h});
   if (lanesToggle_->visible()) pass.place(*lanesToggle_, {t.right() - std::min(t.w, s.px(16.0f)), t.y, std::min(t.w, s.px(16.0f)), t.h});
+  pass.place(*reason_, titleRect());
+  pass.place(*mark_, renderMarkRect());  // AF.5
   // RT.4: the mixer section spans the header right of the group stripes (the strip leaves the title's area empty).
   if (mixer_->visible()) pass.place(*mixer_, {t.x, r.y, std::max(0, r.right() - t.x), std::max(0, r.h - 1)});
   // The chip section: the name column's third line (under volume / pan; an audio track has its input there), at the
@@ -206,29 +202,13 @@ void TrackHeader::paint(PaintContext& ctx) {
   if (t.empty()) return;
   const Rgba fill = titleColour();
   dl.addRectFilled(t.toRect(), fill);
-  // FZ.3: a frozen track's title bar: the snowflake badge at its right end (the error colour when the render failed)
-  // and, while it renders, a progress bar along its bottom edge.
-  const IRect badge = freezeBadgeRect();
-  if (!badge.empty()) {
-    const bool failed = freeze_.state == FreezeView::State::Failed;
-    dl.addRoundedRectFilled(badge.toRect(), static_cast<float>(ctx.scale.px(2.0f)), failed ? th.code.error : th.track.frozen);
-    const float rad = 0.36f * static_cast<float>(std::min(badge.w, badge.h));
-    paint::snowflake(dl, {static_cast<float>(badge.x) + 0.5f * static_cast<float>(badge.w), static_cast<float>(badge.y) + 0.5f * static_cast<float>(badge.h)},
-                     rad, std::max(1.0f, static_cast<float>(ctx.scale.px(1.0f))), th.surface.background);
-    if (freeze_.state == FreezeView::State::Rendering) {
-      const float h = static_cast<float>(std::max(2, ctx.scale.px(2.0f)));
-      const float bx0 = static_cast<float>(t.x), bx1 = static_cast<float>(t.right()), by1 = static_cast<float>(t.bottom());
-      dl.addRectFilled({bx0, by1 - h, bx1, by1}, withAlpha(th.surface.background, 160));
-      const float p = std::clamp(freeze_.progress, 0.0f, 1.0f);
-      if (p > 0.0f) dl.addRectFilled({bx0, by1 - h, bx0 + std::round((bx1 - bx0) * p), by1}, th.track.frozen);
-    }
-  }
   if (rename_) return;  // the text field draws the name
   const Rgba text = view_.model().clipTextColour(th, fill);
   if (const ThemeFonts* f = ctx.res.uiFonts) {
     const int32_t padL = fold_->visible() ? ctx.scale.px(18.0f) : ctx.scale.px(6.0f);
     int32_t padR = lanesToggle_->visible() ? ctx.scale.px(18.0f) : ctx.scale.px(4.0f);  // T3.15: the lanes toggle
-    if (!badge.empty()) padR = t.right() - badge.x + ctx.scale.px(3.0f);
+    if (const IRect mark = renderMarkRect(); !mark.empty() && static_cast<const RenderMark*>(mark_)->taken())  // AF.5
+      padR = t.right() - mark.x + ctx.scale.px(3.0f);
     paint::text(ctx, f->bodyStrong, t, name_, text, TextAlign::Left, padL, padR);
   }
 }
@@ -238,17 +218,13 @@ void TrackHeader::paintOver(PaintContext& ctx) {
   if (alone_ && ctx.res.theme != nullptr) selected_track::frame(ctx.dl, *ctx.res.theme, {r.x, r.y, r.w, r.h - 1}, ctx.scale);
 }
 
-IRect TrackHeader::freezeBadgeRect() const noexcept {
-  if (!frozen_) return {};
-  const IRect t = titleRect();
-  const UiScale s = tree() ? tree()->uiScale() : UiScale{};
-  const int32_t side = std::min(t.h - 2 * s.px(2.0f), s.px(13.0f));
-  if (side < s.px(6.0f) || t.w < side + s.px(40.0f)) return {};
-  const int32_t right = t.right() - (lanesToggle_->visible() ? s.px(18.0f) : s.px(3.0f));
-  return {right - side, t.y + (t.h - side) / 2, side, side};
-}
+IRect TrackHeader::freezeBadgeRect() const noexcept { return frozen_ ? renderMarkRect() : IRect{}; }
 
-std::string_view TrackHeader::tooltip() const { return tip_; }
+// (18: the lanes toggle's place, kept free also while it is hidden, so the icon never moves.)
+IRect TrackHeader::renderMarkRect() const noexcept { return RenderMark::placeIn(titleRect(), tree() ? tree()->uiScale() : UiScale{}, 18.0f); }
+
+// A frozen track's is the whole header's; the rest says it at the icon only.
+std::string_view TrackHeader::tooltip() const { return frozen_ ? mark_->tooltip() : std::string_view(); }
 
 bool TrackHeader::onResizeEdge(Vec2 pos) const noexcept {
   const float scale = tree() ? tree()->scale() : 1.0f;

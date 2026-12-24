@@ -1137,6 +1137,13 @@ dsp::Curve rateFromZero(double max, double k) { return withUnit(dsp::curvePreset
 dsp::Curve delayFromZero(double max, double k) {
   return withUnit(dsp::curvePreset(dsp::CurvePreset::Exp0, 0.0, max, k), dsp::CurveUnit::Seconds);
 }
+// The time constant of a follower from exactly 0 s (instant: a retention of 0) up to `max`: fine * ((1 + max / fine)^t - 1), so
+// `fine` is where it turns from straight to exponential; far above it the knob stands where octave(fine, max) has it.
+dsp::Curve timeFromZero(double fine, double max) {
+  return withUnit(dsp::curvePreset(dsp::CurvePreset::Exp0, 0.0, max, std::log2(1.0 + max / fine)), dsp::CurveUnit::Seconds);
+}
+dsp::Curve attackCurve() { return timeFromZero(0.00001, 1.0); }
+dsp::Curve releaseCurve() { return timeFromZero(0.001, 3.0); }
 // A gain in dB (the knob's units), the block giving the linear gain.
 dsp::Curve gainDb(double min, double max) {
   dsp::Curve c = linear(min, max, dsp::CurveUnit::Db);
@@ -1925,8 +1932,8 @@ dsp::Curve bandFrequencyCurve() {
 
 dsp::Curve bandThresholdCurve() { return linear(kBandThresholdMinDb, 0.0, dsp::CurveUnit::Db); }
 dsp::Curve bandRatioCurve() { return octave(1.0, 100.0); }
-dsp::Curve bandAttackCurve() { return octave(0.00001, 1.0, dsp::CurveUnit::Seconds); }
-dsp::Curve bandReleaseCurve() { return octave(0.001, 3.0, dsp::CurveUnit::Seconds); }
+dsp::Curve bandAttackCurve() { return attackCurve(); }
+dsp::Curve bandReleaseCurve() { return releaseCurve(); }
 dsp::Curve bandStagesCurve(bool dynamic) {
   dsp::Curve c = linear(1.0, dynamic ? 1.0 : 64.0);
   c.step = 1.0;
@@ -2690,8 +2697,8 @@ BlockSet compressorBlocks(IdSource& ids, const StockModuleOptions& o) {
     return k.op("mux", std::move(n), {{"index", index}, {"in0", in0}, {"in1", in1}});
   };
   // The controls (the panel's labels are the blocks' names; the Gain Computer's own are inside it).
-  const Sig attack = k.val("Attack", octave(0.00001, 1.0, dsp::CurveUnit::Seconds), 0.002);
-  const Sig release = k.val("Release", octave(0.001, 3.0, dsp::CurveUnit::Seconds), 0.05);
+  const Sig attack = k.val("Attack", attackCurve(), 0.002);
+  const Sig release = k.val("Release", releaseCurve(), 0.05);
   const Sig autoRelease = k.val("Auto", stepped(2), 0.0);
   const Sig makeup = k.val("Makeup", detent(linear(-24.0, 24.0, dsp::CurveUnit::Db), 0.0), 0.0);
   const Sig dryWet = k.mix(1.0);  // BR21.B: the strip's Mix
@@ -2810,7 +2817,7 @@ BlockSet limiterBlocks(IdSource& ids, const StockModuleOptions& o) {
   // The controls (the panel's labels are the blocks' names).
   const Sig gain = k.val("Gain", detent(gainDb(-12.0, 24.0), 0.0), 0.0);
   const Sig ceiling = k.val("Ceiling", linear(-24.0, 0.0, dsp::CurveUnit::Db), -0.3);
-  const Sig release = k.val("Release", octave(0.001, 3.0, dsp::CurveUnit::Seconds), 0.3);
+  const Sig release = k.val("Release", releaseCurve(), 0.3);
   const Sig autoRelease = k.val("Auto", stepped(2), 1.0);
   const Sig lookahead = k.val("Lookahead", threeChoiceCurve(0.0015, 0.003, 0.006, 0.0005, dsp::CurveUnit::Seconds), 0.003);
   const Sig link = k.val("Link", stepped(2), 0.0);  // Stereo | L-R (M-S removed: Q266, user 2026-11-13)
@@ -2898,8 +2905,8 @@ BlockSet envelopeFollowerBlocks(IdSource& ids, const StockModuleOptions& o) {
   };
   // The controls (the panel's labels are the blocks' names). Gain's block gives the linear gain.
   const Sig gain = k.val("Gain", detent(gainDb(-24.0, 24.0), 0.0), 0.0);
-  const Sig attack = k.val("Attack", octave(0.00001, 1.0, dsp::CurveUnit::Seconds), 0.005);
-  const Sig release = k.val("Release", octave(0.001, 3.0, dsp::CurveUnit::Seconds), 0.15);
+  const Sig attack = k.val("Attack", attackCurve(), 0.005);
+  const Sig release = k.val("Release", releaseCurve(), 0.15);
   const Sig detector = k.val("Detector", stepped(2), 0.0);  // Peak | RMS
   const Sig scale = k.val("Scale", stepped(2), 0.0);        // Lin | dB
   constexpr std::array<double, 5> kLookaheads = {0.0, 0.001, 0.005, 0.010, 0.020};

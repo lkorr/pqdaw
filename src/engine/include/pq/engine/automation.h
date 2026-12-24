@@ -117,7 +117,8 @@ struct TickSpan {
 // Renders an AutomationImage's lanes into one audio-rate buffer per lane (the Timeline owns one). Per lane an
 // incremental cursor (the segment of the last rendered sample), so a block costs O(frames) for a moving value and
 // O(1) for a constant one: a lane whose block is constant (before the first point, after the last, on a flat
-// stretch, or while the transport is stopped) fills its buffer once and then only compares the value.
+// stretch, or while the transport is stopped) fills its buffer once; until its next point is reached (rest_) render()
+// spends one compare on it, whatever the other lanes do.
 class AutomationRenderer {
 public:
   // Off the audio thread: buffers for up to maxLanes lanes of maxBlockFrames frames.
@@ -128,8 +129,10 @@ public:
   // Frames [frame, frame + len) of the block, whose samples have the ticks `ticks` (frame + len ≤ maxBlockFrames).
   // `wholeBlock`: this run is the whole block. Lanes with a shift are left to renderLane. RT-safe.
   void render(const TickSpan& ticks, uint32_t frame, uint32_t len, bool wholeBlock) noexcept;
-  // T6.2b: one lane (a shifted one: its own ticks), the same paths as render(). RT-safe.
-  void renderLane(uint32_t lane, const TickSpan& ticks, uint32_t frame, uint32_t len, bool wholeBlock) noexcept;
+  // T6.2b: one lane (a shifted one: its own ticks), the same paths as render(). Returns the tick before which the whole
+  // buffer stays right for later runs (its next point; +inf: none), -inf when the run moved or was not the whole block.
+  // RT-safe.
+  double renderLane(uint32_t lane, const TickSpan& ticks, uint32_t frame, uint32_t len, bool wholeBlock) noexcept;
   // Every lane constant at its value at `tick` for frames [frame, frame + len) (transport stopped). RT-safe.
   void renderHold(double tick, uint32_t frame, uint32_t len, bool wholeBlock) noexcept;
   // GR.5: one lane constant at its value at `tick` (a warped lane's own tick). RT-safe.
@@ -145,6 +148,9 @@ public:
   const float* buffer(uint32_t lane) const noexcept { return buf_.data() + static_cast<size_t>(lane) * stride_; }
   // True when the last block of `lane` was one constant (buffer() then holds it in every frame).
   bool constant(uint32_t lane) const noexcept { return lanes_[lane].constValid != 0; }
+  // That constant, without a look into the buffer (constant(lane) only).
+  float constantValue(uint32_t lane) const noexcept { return lanes_[lane].constValue; }
+  uint64_t lookups() const noexcept { return lookups_; }  // lanes whose points were looked up so far (tests)
   uint32_t target(uint32_t lane) const noexcept { return image_->lanes()[lane].target; }
   const AutomationImage* image() const noexcept { return image_; }
 
@@ -170,6 +176,10 @@ private:
   bool allConst_ = false;        // the last render() found every lane constant over a whole block …
   double holdUntil_ = 0.0;       // … until this tick (the earliest next point of those lanes)
   double lastTick_ = 0.0;        // the tick of the last rendered sample
+  // Per lane render() renders: the tick before which its buffer holds its value for every run that does not go back
+  // (its next point; -inf: not known). Dense: a resting lane costs this one read.
+  std::vector<double> rest_;
+  uint64_t lookups_ = 0;
   std::vector<LaneState> lanes_;
 };
 

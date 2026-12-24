@@ -41,6 +41,7 @@
 #include <limits>
 #include <memory>
 #include <numbers>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -2374,6 +2375,40 @@ TEST_CASE("BR.Y math face (bug 2026-12-08_20-36-25): a biquad with its coefficie
     });
     CHECK(plotOf(r).evaluations == still);
   }
+}
+
+TEST_CASE("BR.Y math face: the phase curve does not cross out its legend") {
+  constexpr float kS = 4.0f;
+  FaceRig r("0.1 * A + 0.9 * y[-1]", kS);
+  showView(r, 0);
+  const Image img = r.render();
+  const panel::test::MathPlotState s = plotOf(r);
+  REQUIRE(s.phase);
+  // The legend stands right under the chips, its right end at theirs; the curve climbs through it to 0 at Nyquist.
+  const Rect e = r.element(doc::kMathPlotId).rect();
+  const float right = s.chips[1].x1, mid = s.chips[0].y0 + 13.0f;
+  auto mint = [&](Vec2 at) {  // how much of the response's ink is at `at` (element units): green over red
+    const Vec2 p = r.px({e.x0 + at.x, e.y0 + at.y});
+    const uint8_t* q = &img.rgba[(static_cast<size_t>(p.y) * img.width + static_cast<size_t>(p.x)) * 4];
+    return int{q[1]} - int{q[0]};
+  };
+  // Where the curve passes the line `y` last: on the legend's upper edge (above its letters), and well below the legend.
+  auto crossing = [&](float y) -> std::optional<Vec2> {
+    for (size_t k = s.phasePoints.size(); k-- > 1;) {
+      const Vec2 a = s.phasePoints[k - 1], b = s.phasePoints[k];
+      if ((a.y - y) * (b.y - y) <= 0.0f && a.y != b.y) return Vec2{a.x + (b.x - a.x) * (y - a.y) / (b.y - a.y), y};
+    }
+    return std::nullopt;
+  };
+  const std::optional<Vec2> under = crossing(mid - 2.8f), open = crossing(mid + 9.0f);
+  REQUIRE(under.has_value());
+  REQUIRE(open.has_value());
+  REQUIRE(under->x < right);
+  REQUIRE(under->x > right - 40.0f);  // (behind the legend, not left of it)
+  const int full = mint(*open), behind = mint(*under);
+  MESSAGE("the curve's ink: " << full << " in the open, " << behind << " behind the legend");
+  CHECK(full > 60);
+  CHECK(behind * 2 < full);
 }
 
 TEST_CASE("render: math-plot-allpass (BR.Y: the allpass in the Response view — the flat magnitude and the phase curve "

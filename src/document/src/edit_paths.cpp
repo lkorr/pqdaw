@@ -99,6 +99,36 @@ bool takesNotes(const Track& t, const Device& d) {
   if (isGroupDevice(d)) return playsWholeNotes(t.devices, d.id);
   return d.kind == DeviceKind::Instrument || isNoteDevice(d) || isMetaDevice(d);
 }
+// Whether the notes that reach `d` go no further than into it: it takes them, or it is a group in which nothing reads the
+// In (an Instrument Rack's chain with no instrument yet), or only member groups of that kind do (a group around such a
+// rack). Such a block stands where an instrument does: before the effects that have no input (splice), and what fed it is
+// not joined to them (detach). (Only a member is asked in turn, so it ends: groups nest without a loop.)
+bool notesEndIn(const Project& p, const Track& t, const Device& d) {
+  if (takesNotes(t, d)) return true;
+  if (!isGroupDevice(d)) return false;
+  for (const Wire& w : wiresOf(p))
+    if (w.from == d.id && w.port == kGroupInPort) {
+      const Device* to = w.toMixer() ? nullptr : findDevice(p, w.to).device;
+      if (to == nullptr || to->group != d.id || !isGroupDevice(*to) || !w.param.empty() || !notesEndIn(p, t, *to)) return false;
+    }
+  return true;
+}
+// Whether `d` is to get the notes when the block before it goes: it takes them, or it is an Instrument Rack's chain that
+// has no instrument yet (it holds a chain mixer; nothing reads its In, or only member chains of that kind do). Any other
+// group with an unread In makes its sound itself, in a rack too: the notes would turn it into an instrument
+// (instrument_groups.cpp voiceContexts), silent without a note. (Only a member is asked in turn, as above.)
+bool waitsForNotes(const Project& p, const Track& t, const Device& d) {
+  if (takesNotes(t, d)) return true;
+  if (std::none_of(t.devices.begin(), t.devices.end(),
+                   [&](const DevicePtr& m) { return m->group == d.id && rackRole(*m) == RackRole::Mixer; }))
+    return false;
+  for (const Wire& w : wiresOf(p))
+    if (w.from == d.id && w.port == kGroupInPort) {
+      const Device* to = w.toMixer() ? nullptr : findDevice(p, w.to).device;
+      if (to == nullptr || to->group != d.id || !isGroupDevice(*to) || !w.param.empty() || !waitsForNotes(p, t, *to)) return false;
+    }
+  return true;
+}
 // The head of the series into track `t`'s mixer that nothing feeds (what a deleted instrument left: dissolveDevices), or
 // none. Followed back along main links, the oldest first.
 DeviceId unfedHead(const Project& p, const Track& t, DeviceId except) {
@@ -111,7 +141,7 @@ DeviceId unfedHead(const Project& p, const Track& t, DeviceId except) {
       if (in == nullptr && !w.toMixer() && w.to == at && w.param.empty()) in = &w;
     if (in == nullptr) {
       const DeviceLoc l = findDevice(p, at);
-      return l.track == &t && l.device != nullptr && !takesNotes(t, *l.device) ? at : DeviceId{};
+      return l.track == &t && l.device != nullptr && !notesEndIn(p, t, *l.device) ? at : DeviceId{};
     }
     if (!in->from.valid() || !in->mainLink()) return {};
     at = in->from;
@@ -136,7 +166,8 @@ Status splice(Steps& k, IdSource& ids, TrackId track, DeviceId device, uint32_t 
   auto leftBy = [&]() -> DeviceId {
     const Track* now = findTrackPtr(k.blocks(), track);
     const DeviceLoc dl = findDevice(k.blocks(), device);
-    if (now->kind != TrackKind::Midi || dl.device == nullptr || isNoteDevice(*dl.device) || !takesNotes(*now, *dl.device)) return {};
+    if (now->kind != TrackKind::Midi || dl.device == nullptr || isNoteDevice(*dl.device) || !notesEndIn(k.blocks(), *now, *dl.device))
+      return {};
     return unfedHead(k.blocks(), *now, device);
   };
   if (path.links.empty()) {  // no path at all: the source → it → the mixer
@@ -207,7 +238,7 @@ Status detach(Steps& k, IdSource& ids, const DeviceLibrary* lib, DeviceId device
   // (Asked only for a join the notes may come through: it looks over all that is in a group.)
   const auto instrument = [&k, device] {
     const DeviceLoc l = findDevice(k.blocks(), device);
-    return l.device != nullptr && !isNoteDevice(*l.device) && takesNotes(*l.track, *l.device);
+    return l.device != nullptr && !isNoteDevice(*l.device) && notesEndIn(k.blocks(), *l.track, *l.device);
   };
   std::vector<Wire> sources, targets;
   for (const Wire& w : wiresOf(k.blocks())) {
@@ -259,7 +290,7 @@ Status detach(Steps& k, IdSource& ids, const DeviceLibrary* lib, DeviceId device
         const Track* src = j.fromNoteSource() ? findTrackPtr(k.blocks(), j.noteSource) : nullptr;
         const Device* before = j.fromNoteSource() ? nullptr : findDevice(k.blocks(), j.from).device;
         const bool notes = (src != nullptr && src->kind == TrackKind::Midi) || (before != nullptr && isNoteDevice(*before));
-        if (notes && to.device != nullptr && instrument() && !takesNotes(*to.track, *to.device)) continue;
+        if (notes && to.device != nullptr && instrument() && !waitsForNotes(k.blocks(), *to.track, *to.device)) continue;
       }
       // GU.9 (racks.h): a parallel branch already joins the two ends (another group fed from the same point and summed
       // into the same one, a rack's other chain): no bypass beside it.

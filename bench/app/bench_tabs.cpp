@@ -7,7 +7,7 @@
 //   switch   round the tabs, one at a time: ShellApp::activate (the projects park and unpark, the output takes the other
 //            engine), the first frame's layout and paint, its drawing on the GPU, waited for
 // Usage: pq_bench_tabs [--no-device] [--switches N] [--idle SECONDS] [--jit-cache FOLDER] [--regions] [--pictures FOLDER]
-//                      [--edits N] [--session SECONDS] [--wavetables] <project folder | new> ...
+//                      [--edits N] [--session SECONDS] [--wavetables] [--regions-drag N] <project folder | new> ...
 // --jit-cache: compiled code is kept there. A second run with the same folder is the usual case in the app: projects whose
 // code is known. Without it (or the first time) every unit is compiled while its tab opens, which costs memory of its own.
 // --edits: afterwards, in the first project: what a fresh load holds, then N rounds that switch one track after the other off
@@ -17,6 +17,8 @@
 // nothing played, after SECONDS of playing with it open, with it closed again, and after it was opened and closed five times.
 // --wavetables: afterwards, in the first project: `fold` of one wavetable after the other moved 60 times, 20 ms apart (a drag),
 // the memory 4 s after each drag; then moved once more each, and the memory after that.
+// --regions-drag: afterwards, in the first project: the tuning most tracks play (a MOS; else it is made one) moved N times to
+// another MOS region (5 to 18 notes), 0.1 s apart, in one gesture: units compiled and JIT images wanted by it, and the memory.
 // --regions: the private memory by allocation size; --pictures: what was drawn after each switch, as PNG files.
 // The projects are read where they are; settings, sessions and autosaves go to a temporary folder. Ship build.
 
@@ -44,7 +46,9 @@
 #include "pq/app/project_link.h"
 #include "pq/document/commands.h"
 #include "pq/document/model.h"
+#include "pq/document/pitch_resolve.h"
 #include "pq/document/store.h"
+#include "pq/tuning/mos_regions.h"
 #include "pq/ui/gpu.h"
 #include "pq/ui/image.h"
 #include "pq/ui/offscreen.h"
@@ -263,6 +267,55 @@ void editRounds(Bench& b, int rounds, bool regions) {
   report("the undo history dropped, rounds", rounds);
 }
 
+// --regions-drag (see the head of the file).
+void dragRegions(Bench& b, int steps, bool regions) {
+  b.app->activate(0);
+  doc::DocumentStore& store = b.app->context().store();
+  const doc::Snapshot first = store.current();
+  std::map<uint32_t, int> users;
+  doc::forEachTrack(*first, [&](const doc::Track& t, const doc::Track*) {
+    if (t.kind != doc::TrackKind::Midi || !t.active) return;
+    if (const auto path = doc::findTrack(*first, t.id)) ++users[doc::effectiveTuningRef(*first, *path).main.value];
+  });
+  doc::TuningId moved = first->defaultTuning;
+  int most = 0;
+  for (const auto& [id, n] : users)
+    if (id != 0 && n > most) moved = doc::TuningId{id}, most = n;
+  auto def = [&](const tuning::MosRegion& r) {
+    doc::TuningDef d = doc::findTuning(*first, moved)->def;
+    tuning::MosParams m;
+    m.n = r.perPeriodSize;
+    m.generator = 0.5 * (r.lowCents + r.highCents);
+    m.region = r.hint();
+    d.system = m;
+    return d;
+  };
+  std::vector<tuning::MosRegion> to;
+  for (const tuning::MosRegion& r : tuning::buildMosRegions(18, 18, 1200.0, 1).regions)
+    if (r.perPeriodSize >= 5) to.push_back(r);
+  if (to.empty()) die("--regions-drag: no regions");
+  if (Status s = store.dispatch(doc::SetTuningDef{moved, def(to[0])}); !s) die(s.error().message);
+  (void)b.quiet();
+  const LinkStats l0 = b.app->front().link()->stats();
+  const JitStats j0 = b.app->front().link()->jitStats();
+  const Memory m0 = memoryNow();
+  if (Status s = store.beginGesture("regions"); !s) die(s.error().message);
+  for (int i = 1; i <= steps; ++i) {
+    if (Status s = store.dispatch(doc::SetTuningDef{moved, def(to[static_cast<size_t>(i) % to.size()])}); !s) die(s.error().message);
+    b.run(0.1);
+  }
+  if (Status s = store.commitGesture(); !s) die(s.error().message);
+  (void)b.quiet();
+  const LinkStats l1 = b.app->front().link()->stats();
+  const JitStats j1 = b.app->front().link()->jitStats();
+  const Memory m1 = memoryNow();
+  std::printf("%d regions of a tuning %d tracks play: %llu units compiled, %llu JIT images wanted, %llu built in %.0f ms; memory %.0f -> %.0f MB\n", steps, most,
+              static_cast<unsigned long long>(l1.unitCompiles - l0.unitCompiles), static_cast<unsigned long long>(j1.wanted - j0.wanted),
+              static_cast<unsigned long long>(j1.built - j0.built), j1.totalCompileMs - j0.totalCompileMs, m0.committed, m1.committed);
+  if (regions) printRegions();
+  std::fflush(stdout);
+}
+
 // --wavetables (see the head of the file).
 void dragWavetables(Bench& b, bool regions) {
   b.app->activate(0);
@@ -347,7 +400,7 @@ int main(int argc, char** argv) {
   double idle = 6.0;
   std::string pictures, jitCache;
   bool regions = false;
-  int edits = 0;
+  int edits = 0, regionsDrag = 0;
   double session = 0.0;
   bool wavetables = false;
   for (int i = 1; i < argc; ++i) {
@@ -360,6 +413,7 @@ int main(int argc, char** argv) {
     else if (a == "--regions") regions = true;
     else if (a == "--wavetables") wavetables = true;
     else if (a == "--session" && i + 1 < argc) session = std::max(0.0, std::atof(argv[++i]));
+    else if (a == "--regions-drag" && i + 1 < argc) regionsDrag = std::max(0, std::atoi(argv[++i]));
     else if (a == "--edits" && i + 1 < argc) edits = std::max(0, std::atoi(argv[++i]));
     else projects.push_back(a == "new" ? std::string() : a);
   }
@@ -434,6 +488,7 @@ int main(int argc, char** argv) {
   }
   if (session > 0.0) sessionSteps(b, session, regions);
   if (wavetables) dragWavetables(b, regions);
+  if (regionsDrag > 0) dragRegions(b, regionsDrag, regions);
   if (edits > 0) editRounds(b, edits, regions);
   b.stop();
   SDL_Quit();

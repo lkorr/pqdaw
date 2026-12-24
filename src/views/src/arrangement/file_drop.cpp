@@ -355,16 +355,10 @@ std::string FileDrop::importMidi(uint64_t key, std::vector<doc::ClipRef>& made) 
   return r->status;
 }
 
-bool FileDrop::autoScroll(Vec2 pos, double dt) {
-  const IRect lv = view_.lanesViewport();
+bool FileDrop::autoScroll(const IRect& lv, Vec2 pos, double dt, uint8_t ways) {
   if (lv.empty() || pos.y < static_cast<float>(lv.y) || pos.y >= static_cast<float>(lv.bottom())) return false;
   const float s = view_.tree() ? view_.tree()->scale() : 1.0f;
-  const float zone = ScrollView::kDragScrollZone * s;
-  float v = 0;
-  if (pos.x < static_cast<float>(lv.x) + zone && view_.originTick() > 0.0)
-    v = -ScrollView::kDragScrollSpeed * s * std::clamp(1.0f - (pos.x - static_cast<float>(lv.x)) / zone, 0.0f, 1.0f);
-  else if (pos.x > static_cast<float>(lv.right()) - zone)
-    v = ScrollView::kDragScrollSpeed * s * std::clamp(1.0f - (static_cast<float>(lv.right()) - pos.x) / zone, 0.0f, 1.0f);
+  const float v = ScrollView::dragScrollSpeed(pos.x, lv.x, lv.right(), s, (ways & kDragLeft) && view_.originTick() > 0.0, (ways & kDragRight) != 0);
   if (v == 0) return false;
   if (dt <= 0.0) return true;
   autoScrollAcc_ += static_cast<float>(v * dt);
@@ -453,6 +447,7 @@ void LaneCanvas::dragLeave() { view_.fileDrop().leave(view_.surfaces().own()); }
 DropEffect LaneCanvas::drop(const DragPayload& p, Vec2 pos, Mods mods) {
   return view_.fileDrop().drop(view_.surfaces().own(), p, pos, mods);
 }
-bool LaneCanvas::autoScrollDrag(Vec2 pos, double dt) { return view_.fileDrop().autoScroll(pos, dt); }
+bool LaneCanvas::autoScrollDrag(Vec2 pos, double dt, uint8_t ways) { return view_.fileDrop().autoScroll(view_.lanesViewport(), pos, dt, ways); }
+bool BottomLanes::autoScrollDrag(Vec2 pos, double dt, uint8_t ways) { return view_.fileDrop().autoScroll(rect(), pos, dt, ways); }
 
 }  // namespace pq::views::arrangement

@@ -100,7 +100,7 @@ void UiTree::updateDrag(Vec2 pos, Mods mods) {
   }
   // Would anything under the pointer scroll? (The actual steps run in update().)
   bool scroll = false;
-  for (Widget* w = hitTest(pos); w && !scroll; w = w->parent_) scroll = w->visible() && w->autoScrollDrag(pos, 0.0);
+  for (Widget* w = hitTest(pos); w && !scroll; w = w->parent_) scroll = w->visible() && w->autoScrollDrag(pos, 0.0, kDragAll);
   if (scroll && !d.scrolling) d.lastTick = -1.0;
   d.scrolling = scroll;
 }
@@ -113,13 +113,77 @@ void UiTree::autoScrollDrag(double now) {
   if (dt <= 0.0) return;
   bool moved = false;
   for (Widget* w = hitTest(d.pos); w; w = w->parent_)
-    if (w->visible() && w->autoScrollDrag(d.pos, dt)) moved = true;
+    if (w->visible() && w->autoScrollDrag(d.pos, dt, kDragAll)) moved = true;
   if (!moved) {
     d.scrolling = false;
     return;
   }
   layoutNow();
   updateDrag(d.pos, d.mods);  // the content moved under the pointer: retarget (the arrangement's ghost clips follow)
+}
+
+// --- AU.6: the drag of the widget holding the pointer --------------------------------------------------------
+
+void UiTree::contentMoved() noexcept {
+  if (captured_ == nullptr || drag_ || panning_ || captured_->dragScrolls() == 0) return;
+  contentMoved_ = true;
+  if (host_) host_->treeNeedsUpdate();
+}
+
+bool UiTree::scrollAtEdge(double dt) {
+  if (captured_ == nullptr || drag_ || panning_ || !captured_->enabled()) return false;
+  // Only where the drag went: a press beside an edge, or on a clip's title strip at the top, does not scroll by itself.
+  const float way = 0.5f * ScrollView::kDragScrollZone * scale_.factor;
+  uint8_t ways = static_cast<uint8_t>(captured_->dragScrolls() & kDragAll);
+  if (dragHi_.x - pointer_.x < way) ways &= static_cast<uint8_t>(~kDragLeft);
+  if (pointer_.x - dragLo_.x < way) ways &= static_cast<uint8_t>(~kDragRight);
+  if (dragHi_.y - pointer_.y < way) ways &= static_cast<uint8_t>(~kDragUp);
+  if (pointer_.y - dragLo_.y < way) ways &= static_cast<uint8_t>(~kDragDown);
+  if (ways == 0) return false;
+  IRect seen = captured_->rect();  // beyond it (the pointer is held): as at its edge
+  for (const Widget* w = captured_->parent_; w; w = w->parent_) seen = intersect(seen, w->rect());
+  if (seen.empty()) return false;
+  const Vec2 at{std::clamp(pointer_.x, static_cast<float>(seen.x), static_cast<float>(seen.right() - 1)),
+                std::clamp(pointer_.y, static_cast<float>(seen.y), static_cast<float>(seen.bottom() - 1))};
+  bool any = false;
+  for (Widget* w = captured_; w; w = w->parent_)
+    if (w->visible() && w->autoScrollDrag(at, dt, ways)) any = true;
+  return any;
+}
+
+void UiTree::watchEdges() {
+  dragLo_ = {std::min(dragLo_.x, pointer_.x), std::min(dragLo_.y, pointer_.y)};
+  dragHi_ = {std::max(dragHi_.x, pointer_.x), std::max(dragHi_.y, pointer_.y)};
+  contentMoved_ = false;  // (it has just seen the content where it is)
+  const bool on = scrollAtEdge(0.0);
+  if (on && !edgeScroll_) edgeTick_ = -1.0;
+  edgeScroll_ = on;
+  if (on && host_) host_->treeNeedsUpdate();
+}
+
+void UiTree::followContent() {
+  if (!contentMoved_) return;
+  layoutNow();
+  if (captured_ == nullptr || drag_ || panning_ || !captured_->enabled() || captured_->dragScrolls() == 0) {
+    contentMoved_ = false;
+    return;
+  }
+  PointerEvent e;
+  e.type = PointerType::Move;
+  e.pos = pointer_;
+  e.mods = mods_;
+  captured_->onPointer(e);
+  contentMoved_ = false;  // (also what the drag itself moved)
+}
+
+void UiTree::scrollCaptured(double now) {
+  if (edgeScroll_) {
+    const double dt = edgeTick_ < 0 ? 0.0 : std::min(0.1, now - edgeTick_);
+    edgeTick_ = now;
+    if (dt > 0.0) edgeScroll_ = scrollAtEdge(dt);
+  }
+  followContent();
+  if (edgeScroll_ && host_) host_->treeNeedsUpdate();
 }
 
 void UiTree::endDrag(bool dropIt) {
@@ -173,24 +237,24 @@ void UiTree::paintGhost(PaintContext& ctx) {
 
 // --- ScrollView -------------------------------------------------------------------------------------------
 
-bool ScrollView::autoScrollDrag(Vec2 pos, double dt) {
+float ScrollView::dragScrollSpeed(float pos, int32_t lo, int32_t hi, float scale, bool back, bool on) noexcept {
+  const float zone = kDragScrollZone * scale;
+  // Rises linearly from 0 at the zone's inner edge to kDragScrollSpeed at the view's edge.
+  const auto speed = [&](float depth) { return kDragScrollSpeed * scale * std::clamp(1.0f - depth / zone, 0.0f, 1.0f); };
+  if (pos < static_cast<float>(lo) + zone && back) return -speed(pos - static_cast<float>(lo));
+  if (pos > static_cast<float>(hi) - zone && on) return speed(static_cast<float>(hi) - pos);
+  return 0.0f;
+}
+
+bool ScrollView::autoScrollDrag(Vec2 pos, double dt, uint8_t ways) {
   const IRect r = rect();
   if (r.empty() || !r.contains(pos)) return false;
   const float s = tree() ? tree()->scale() : 1.0f;
-  const float zone = kDragScrollZone * s;
-  // Speed rises linearly from 0 at the zone's inner edge to kDragScrollSpeed at the viewport's edge.
-  auto speed = [&](float depth) { return kDragScrollSpeed * s * std::clamp(1.0f - depth / zone, 0.0f, 1.0f); };
   float vx = 0, vy = 0;
-  if (scrollsVertically()) {
-    const int32_t maxY = std::max(0, content_.h - r.h);
-    if (pos.y < static_cast<float>(r.y) + zone && scrollY_ > 0) vy = -speed(pos.y - static_cast<float>(r.y));
-    else if (pos.y > static_cast<float>(r.bottom()) - zone && scrollY_ < maxY) vy = speed(static_cast<float>(r.bottom()) - pos.y);
-  }
-  if (scrollsHorizontally()) {
-    const int32_t maxX = std::max(0, content_.w - r.w);
-    if (pos.x < static_cast<float>(r.x) + zone && scrollX_ > 0) vx = -speed(pos.x - static_cast<float>(r.x));
-    else if (pos.x > static_cast<float>(r.right()) - zone && scrollX_ < maxX) vx = speed(static_cast<float>(r.right()) - pos.x);
-  }
+  if (scrollsVertically())
+    vy = dragScrollSpeed(pos.y, r.y, r.bottom(), s, (ways & kDragUp) && scrollY_ > 0, (ways & kDragDown) && scrollY_ < std::max(0, content_.h - r.h));
+  if (scrollsHorizontally())
+    vx = dragScrollSpeed(pos.x, r.x, r.right(), s, (ways & kDragLeft) && scrollX_ > 0, (ways & kDragRight) && scrollX_ < std::max(0, content_.w - r.w));
   if (vx == 0 && vy == 0) return false;
   if (dt <= 0.0) return true;
   // Fractions accumulate (a slow edge still moves, a pixel every few frames).

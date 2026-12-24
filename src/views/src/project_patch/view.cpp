@@ -2769,7 +2769,8 @@ bool ProjectPatchView::pasteGroove(doc::TrackId track, bool independent) {
     return false;
   }
   const doc::TrackId self[1] = {track};
-  const doc::ops::EditResult e = !here ? doc::ops::adoptGroove(*p, ctx_.store().ids(), *g, self, !independent, independent ? "Paste Groove Copy" : "Paste Groove")
+  const doc::ops::EditResult e = !here ? doc::ops::adoptGroove(*p, ctx_.store().ids(), *g, ctx_.clipboards().groove.curves, self, !independent,
+                                                               independent ? "Paste Groove Copy" : "Paste Groove")
                                  : independent ? doc::ops::newGroove(*p, ctx_.store().ids(), g, self, "Paste Groove Copy")
                                              : doc::ops::assignGroove(*p, self, doc::GrooveAssignment::mainGroove(g->id), "Paste Groove");
   if (!e) {

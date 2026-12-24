@@ -31,7 +31,7 @@ class Shell;
 
 class RecoverRecordingsPopover : public ui::Popover {
 public:
-  static constexpr float kWidth = 460.0f, kHeight = 132.0f;  // logical px
+  static constexpr float kWidth = 460.0f, kHeight = 148.0f;  // logical px
 
   RecoverRecordingsPopover(ViewContext& ctx, std::vector<ViewContext::StaleRecordings> stale);
   const ViewContext::StaleRecordings& current() const { return stale_.front(); }
@@ -59,6 +59,8 @@ private:
   ui::Button* all_ = nullptr;  // TB.7
   ui::Label* line1_ = nullptr;
   ui::Label* line2_ = nullptr;
+  ui::Label* line3_ = nullptr;     // app-8: what Discard does with how many
+  ui::Button* discard_ = nullptr;
 };
 
 // Opens the popover over `shell` when earlier runs left recordings; null when there are none.

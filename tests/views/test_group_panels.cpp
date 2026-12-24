@@ -16,9 +16,11 @@
 #include <vector>
 
 #include "../ui/golden_check.h"
+#include "pq/document/carry.h"
 #include "pq/document/devices.h"
 #include "pq/document/edit_devices.h"
 #include "pq/document/edit_meta.h"
+#include "pq/document/edit_notes.h"
 #include "pq/document/edit_panels.h"
 #include "pq/document/modules.h"
 #include "pq/document/instrument_groups.h"
@@ -881,4 +883,37 @@ TEST_CASE("groove clipboard (TB.10): a groove copied in another project comes al
   CHECK(u.ctx.doc()->grooves->size() == n + 1);
   REQUIRE(u.view().pasteGroove(u.ids.keys, true));
   CHECK(u.ctx.doc()->grooves->size() == n + 2);
+}
+
+TEST_CASE("groove clipboard: a groove's over-time curves come along, as a copy here and into another project") {
+  Ui u;
+  const doc::GrooveId master = u.ctx.doc()->masterGroove;
+  const doc::Snapshot straight = u.ctx.doc();
+  doc::GrooveSection sec;
+  sec.range = {0, 4 * kTicksPerWhole};
+  sec.groove.beat = doc::grooveSwing(doc::grooveDivide(kTicksPerWhole / 4, 2), 0.2);
+  const auto add = doc::ops::addGrooveSection(*u.ctx.doc(), master, sec);
+  REQUIRE(add.ok());
+  REQUIRE(u.ctx.store().dispatch(add->command).ok());
+  const doc::GrooveId self[1] = {master};
+  const std::vector<doc::Breakpoint> ramp = {{0, 0.0f, 0.5f, {}}, {3 * kTicksPerWhole, 0.5f, 0.0f, {}}};
+  const auto draw = doc::ops::setGrooveAutomation(*u.ctx.doc(), u.ctx.store().ids(), self, doc::ParamKind::GrooveSwing, doc::GrooveLayer::Beat, sec.range, ramp);
+  REQUIRE(draw.ok());
+  REQUIRE(u.ctx.store().dispatch(draw->command).ok());
+  const std::vector<doc::LanePtr> was = doc::curvesOf(*u.ctx.doc(), master);
+  REQUIRE(was.size() == 1);
+  u.d.step();
+  REQUIRE(u.view().copyGroove(u.ids.keys));
+  REQUIRE(u.view().pasteGroove(u.ids.keys, true));
+  const auto now = [&] { return doc::trackGroove(*u.ctx.doc(), u.ids.keys)->id; };
+  CHECK(now() != master);
+  CHECK(doc::equalCurves(doc::curvesOf(*u.ctx.doc(), now()), was));
+  // Another project, where the same sections already play straight through: not that one.
+  u.ctx.store().reset(straight);
+  u.d.step();
+  REQUIRE(u.ctx.store().dispatch(add->command).ok());
+  const size_t n = u.ctx.doc()->grooves->size();
+  REQUIRE(u.view().pasteGroove(u.ids.keys, false));
+  CHECK(u.ctx.doc()->grooves->size() == n + 1);
+  CHECK(doc::equalCurves(doc::curvesOf(*u.ctx.doc(), now()), was));
 }

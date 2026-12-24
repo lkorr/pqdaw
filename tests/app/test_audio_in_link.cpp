@@ -410,8 +410,8 @@ TEST_CASE("BR22.Q Resampling: arming leaves a master that another track modulate
       r.link->flush();
       r.run(200);
       CHECK(r.link->stats().compileErrors == 0);
-      // (A and the master in one unit and nothing beside them late: no plan, and the readout is 0; not this test's.)
-      if (latentB || !cable) CHECK(r.link->outputLatency() == ref.link->outputLatency());
+      CHECK(r.link->outputLatency() == ref.link->outputLatency());
+      CHECK(ref.link->outputLatency() >= 2048);  // (also with A and the master in one unit: nothing waits, the output is late)
       REQUIRE(ref.outL.size() == r.outL.size());
       CHECK(rms(ref.outL) > 0.01);
       float worst = 0.0f;

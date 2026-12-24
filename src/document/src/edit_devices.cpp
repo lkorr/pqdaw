@@ -376,6 +376,12 @@ Status placeSet(Steps& k, IdSource& ids, TrackId track, const DeviceSet& set, co
     steps.push_back(AddDevice{track, std::move(d), kAppend});
   }
   PQ_DOC_TRY(k.addAll(steps));  // (FD.8: in one pass)
+  // What reads the groups' Ins first: whether a group passes the notes on decides its place (edit_paths.cpp notesEndIn).
+  const auto readsIn = [](const Wire& w) { return !w.fromNoteSource() && w.port == kGroupInPort; };
+  steps.clear();
+  for (const Wire& w : fresh.wires)
+    if (readsIn(w)) steps.push_back(AddWire{w});
+  PQ_DOC_TRY(k.addAll(steps));
   // The places.
   struct Placed {
     size_t place;
@@ -383,7 +389,7 @@ Status placeSet(Steps& k, IdSource& ids, TrackId track, const DeviceSet& set, co
   };
   std::unordered_map<uint32_t, Placed> placed;   // by fresh block
   std::unordered_map<uint32_t, uint32_t> after;  // by series (its chain's id; 0: the path): where its next place goes
-  std::unordered_set<uint32_t> hasPlace;
+  std::unordered_set<uint32_t> hasPlace, plays;  // (plays: the series that got their instrument)
   for (size_t n = 0; n < set.places.size(); ++n) {
     const DevicePlace& pl = set.places[n];
     std::vector<DeviceId> stage;
@@ -394,6 +400,9 @@ Status placeSet(Steps& k, IdSource& ids, TrackId track, const DeviceSet& set, co
     e.devices.push_back(stage.front());
     const Spot at = spotOf(pl.blocks.front());
     if (at.index == kOffPath) continue;
+    // One replaces the instrument there; the next one would delete the copy just placed, without a word.
+    if (pl.instrument && !plays.insert(at.group.value).second)
+      return invalid("Paste: one instrument at a time (each would take the place of the one before)");
     uint32_t& next = after.try_emplace(at.group.value, at.index).first->second;
     if (at.group.valid()) {
       PQ_DOC_TRY(intoChain(k, ids, at.group, stage, next, pl.instrument));
@@ -418,6 +427,7 @@ Status placeSet(Steps& k, IdSource& ids, TrackId track, const DeviceSet& set, co
   // The cables: all but the links the series now makes (from a place to the next one of its series, or one it made anyway).
   steps.clear();
   for (Wire& w : fresh.wires) {
+    if (readsIn(w)) continue;  // (above)
     if (w.mainLink()) {
       const auto a = placed.find(w.from.value), b = placed.find(w.to.value);
       if (a != placed.end() && b != placed.end() &&

@@ -28,7 +28,6 @@
 // cursor always says what a press would do; the note area highlights the note part a press would grab.
 
 #include <algorithm>
-#include <charconv>
 #include <cmath>
 #include <cstdio>
 #include <functional>
@@ -190,14 +189,58 @@ bool NoteAreaWidget::pressPen(const PointerEvent& e) {
   return true;
 }
 
+uint8_t NoteAreaWidget::dragScrolls() const noexcept {
+  const DragState& d = s_.drag;
+  if (!captured() || !d.moved) return 0;
+  switch (d.kind) {
+    case DragKind::None: return 0;
+    case DragKind::Move:
+    case DragKind::Copy:
+    case DragKind::Rubber:
+    case DragKind::ProportionBox:
+    case DragKind::Draw: return kDragAll;
+    case DragKind::ResizeStart:
+    case DragKind::ResizeEnd:
+    case DragKind::PenDraw:
+    case DragKind::PenVibrato:
+    case DragKind::CurvePoint:
+    case DragKind::WarpNew:
+    case DragKind::WarpMove:
+    case DragKind::WarpGlide: return kDragX;
+    default: return kDragFollows;
+  }
+}
+
+bool NoteAreaWidget::autoScrollDrag(Vec2 pos, double dt, uint8_t ways) {
+  const IRect a = rect();
+  if (a.empty() || !a.contains(pos)) return false;
+  const float s = tree() ? tree()->scale() : 1.0f;
+  const float vx = ScrollView::dragScrollSpeed(pos.x, a.x, a.right(), s, (ways & kDragLeft) && s_.scrollTick() > s_.firstTick(), (ways & kDragRight) != 0);
+  const float vy = ScrollView::dragScrollSpeed(pos.y, a.y, a.bottom(), s, (ways & kDragUp) && s_.scrollY() > 0, (ways & kDragDown) && s_.scrollY() < s_.maxScrollY());
+  if (vx == 0.0f && vy == 0.0f) return false;
+  if (dt <= 0.0) return true;
+  edgeY_ += static_cast<float>(vy * dt);
+  const float dy = std::trunc(edgeY_);
+  edgeY_ -= dy;
+  s_.scrollByPx(static_cast<float>(vx * dt), dy);
+  return true;
+}
+
 void NoteAreaWidget::dragTo(Vec2 p, Mods mods) {
   DragState& d = s_.drag;
   const float scale = tree() ? tree()->scale() : 1.0f;
   if (!d.moved && !moreThanSlop(p, d.press, scale)) return;
   if (!d.moved) s_.markNotesDirty();  // T7.14: the vibrato grips of the selected notes go while another gesture runs
   d.moved = true;
+  // AU.6: the view may have scrolled or zoomed since: what was grabbed stays under the pointer.
+  const auto keep = [&](const HeldPoint& h, Vec2& at) {
+    if (const Vec2 v = s_.screenPoint(h); std::fabs(v.x - at.x) > 0.01f || std::fabs(v.y - at.y) > 0.01f) at = v;
+  };
+  keep(d.pressAt, d.press);
+  keep(d.lastAt, d.last);
   const Vec2 prev = d.last;
   d.last = p;
+  d.lastAt = s_.heldPoint(p);
   d.travel = std::max(d.travel, std::max(std::fabs(p.x - d.press.x), std::fabs(p.y - d.press.y)));
   const Grid g = s_.grid();
   Ticks raw = roundTicks(s_.tickAtX(p.x) - s_.tickAtX(d.press.x));
@@ -335,6 +378,13 @@ void NoteAreaWidget::dragTo(Vec2 p, Mods mods) {
 bool NoteAreaWidget::onPointer(const PointerEvent& e) {
   if (!s_.hasClip()) return false;
   if (e.type != PointerType::Wheel) s_.setPointerMods(e.mods);  // T7.16a: Alt shows the finer series, widens the bend edges
+  struct Hold {  // whatever the press starts: where it holds the content
+    RollState& s;
+    bool on;
+    ~Hold() {
+      if (on) s.drag.pressAt = s.heldPoint(s.drag.press), s.drag.lastAt = s.heldPoint(s.drag.last);
+    }
+  } const hold{s_, e.type == PointerType::Down};
   switch (e.type) {
     case PointerType::Down: {
       if (e.button == PointerButton::Right) {
@@ -1162,6 +1212,7 @@ bool VelocityLaneWidget::onPointer(const PointerEvent& e) {
       d.kind = DragKind::Velocity;
       d.pressed = best->id;
       d.press = d.last = e.pos;
+      d.value.press(e.pos, 0.0);
       s_.beginDragTracking();
       return true;
     }
@@ -1173,8 +1224,8 @@ bool VelocityLaneWidget::onPointer(const PointerEvent& e) {
       }
       if (d.kind != DragKind::Velocity) return false;
       const float usable = std::max(1.0f, static_cast<float>(rect().h) - 8.0f * scale);
-      float dv = -(e.pos.y - d.press.y) / usable * valueRange();
-      if (e.mods & mod::kShift) dv *= 0.1f;  // fine
+      const double range = valueRange();
+      float dv = static_cast<float>(d.value.move(e.pos, e.mods, 0.0, -range / usable, -range, range));
       if (!s_.showChance()) dv = std::round(dv);
       d.dValue = dv;
       d.moved = true;
@@ -1304,10 +1355,8 @@ ClipBoxPanel::ClipBoxPanel(RollState& s) : Widget("clip-box"), s_(s) {
   grid_->formatter = [](double v) { return v < 0.5 ? std::string("Off") : std::to_string(std::lround(v)) + "-EDO"; };
   grid_->parser = [](std::string_view t) -> std::optional<double> {
     if (t == "Off" || t == "off") return 0.0;
-    int v = 0;
-    const auto [p, ec] = std::from_chars(t.data(), t.data() + t.size(), v);
-    if (ec != std::errc{} || p == t.data()) return std::nullopt;
-    return static_cast<double>(v);
+    const std::optional<TypedNumber> n = readNumber(t);
+    return n && (n->rest.empty() || sameUnit(n->rest, "-EDO") || sameUnit(n->rest, "EDO")) ? std::optional<double>(n->value) : std::nullopt;
   };
   grid_->setSpec(gs);  // re-formats with the formatter
   grid_->setInfo("Background EDO Grid", "Shows an EDO of the octave behind the scale (0 = off). Cents notes step and "

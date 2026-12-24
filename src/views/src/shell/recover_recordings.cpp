@@ -25,6 +25,8 @@ RecoverRecordingsPopover::RecoverRecordingsPopover(ViewContext& ctx, std::vector
   line1_->setHeight(Length::fixed(16));
   line2_ = &add<Label>("kept", "", FontRoleId::Small, TextTone::Secondary);
   line2_->setHeight(Length::fixed(16));
+  line3_ = &add<Label>("discards", "", FontRoleId::Small, TextTone::Secondary);
+  line3_->setHeight(Length::fixed(16));
   add<Widget>("space").setHeight(Length::flex(1));
   auto& row = add<Widget>("buttons");
   row.setLayout(LayoutKind::Row);
@@ -55,8 +57,7 @@ RecoverRecordingsPopover::RecoverRecordingsPopover(ViewContext& ctx, std::vector
                 [this] { recoverAll(); });
   button("reveal", "Show in Explorer", 116.0f, "Shows the folder with the takes. Nothing is changed.", [this] { reveal(); });
   row.add<Widget>("gap").setWidth(Length::flex(1));
-  button("discard", "Discard", 70.0f, "Deletes the autosave and the takes of that session, and their folder.",
-         [this] { discard(); });
+  discard_ = button("discard", "Discard", 70.0f, "", [this] { discard(); });
   button("later", "Later", 60.0f, "Keeps them; they are offered again at the next start.", [this] { later(); });
   showCurrent();
 }
@@ -97,6 +98,9 @@ void RecoverRecordingsPopover::showCurrent() {
   line2_->setText(stale_.size() > 1 ? kept + " (" + std::to_string(stale_.size() - 1) + " more session" +
                                           (stale_.size() > 2 ? "s" : "") + " after this)."
                                     : kept + ".");
+  line3_->setText(discardTakesText(s.files.size()));
+  discard_->setInfo("Discard", discardTakesText(s.files.size()) + (autosave && !s.files.empty() ? " The autosave goes with them." : "") +
+                                   " Restore them there and pqdaw offers them again. What cannot go there stays.");
 }
 
 void RecoverRecordingsPopover::next() {
@@ -174,9 +178,9 @@ void RecoverRecordingsPopover::later() {
 InfoText RecoverRecordingsPopover::info() const {
   if (!stale_.empty() && stale_.front().autosave)
     return {"Recover", "An earlier session ended without closing properly; its document was autosaved. Nothing is "
-                       "deleted unless you choose Discard."};
+                       "moved unless you choose; Discard puts it into the Recycle Bin."};
   return {"Recover Recordings", "An earlier session ended without saving its untitled project; these takes were "
-                                "recorded in it. Nothing is deleted unless you choose Discard."};
+                                "recorded in it. Nothing is moved unless you choose; Discard puts them into the Recycle Bin."};
 }
 
 RecoverRecordingsPopover* offerRecordingRecovery(Shell& shell) {

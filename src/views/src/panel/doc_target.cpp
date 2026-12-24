@@ -57,6 +57,7 @@
 #include "pq/document/plugin_devices.h"
 #include "pq/document/racks.h"
 #include "pq/views/meta/face_targets.h"
+#include "pq/ui/controls.h"
 #include "pq/views/panel/group_panel_face.h"
 #include "pq/views/panel/group_responses.h"
 #include "pq/views/browser/sample_picker.h"
@@ -249,7 +250,7 @@ public:
         r.info.curve.unit == r.param.declared.unit) {  // the declared range and unit: the param's own reader
       devices::ParamInfo pi = r.param;
       pi.curve = r.info.curve;
-      const std::optional<double> v = devices::parseValue(pi, text);
+      const std::optional<double> v = devices::parseValue(pi, text, devices::fromPosition(pi, hint));
       if (!v) return std::nullopt;
       return devices::toPosition(pi, *v, hint);
     }
@@ -258,18 +259,13 @@ public:
     if (!r.maxLabel.empty() && text.size() == r.maxLabel.size() &&  // BR.X: the top's word, any case
         std::equal(text.begin(), text.end(), r.maxLabel.begin(), [](char a, char c) { return std::tolower(static_cast<unsigned char>(a)) == std::tolower(static_cast<unsigned char>(c)); }))
       return 1.0;
-    // A number in the curve's units, with an optional suffix: k (× 1000), ms (seconds), % (a fraction).
-    const std::string s(text);
-    char* end = nullptr;
-    double v = std::strtod(s.c_str(), &end);
-    if (end == s.c_str()) return std::nullopt;
-    std::string_view rest(end);
-    while (!rest.empty() && rest.front() == ' ') rest.remove_prefix(1);
-    if (rest.starts_with("k") || rest.starts_with("K")) v *= 1000.0;
-    else if (rest.starts_with("ms")) v /= 1000.0;
-    else if (r.info.curve.unit == dsp::CurveUnit::Percent) v /= 100.0;
+    // A number in the unit the control shows, or with its own.
+    const double now = r.how == How::Param || r.how == How::MetaParam ? dsp::evalCurveUnits(r.info.curve, hint) : settingValue(r.info.curve, hint);
+    std::optional<double> v = parseCurveUnits(r.info.curve, text, now, r.unit);
+    if (!v && r.info.curve.unit == dsp::CurveUnit::Db && (ui::sameUnit(text, "-inf") || ui::sameUnit(text, "-inf dB"))) v = r.info.curve.min;
+    if (!v) return std::nullopt;
     // (a value in the curve's own units: a dB curve's output conversion applies after it)
-    return dsp::curvePosition(r.info.curve, dsp::curveOutput(r.info.curve, v), hint);
+    return dsp::curvePosition(r.info.curve, dsp::curveOutput(r.info.curve, *v), hint);
   }
 
   void begin(const doc::Binding& b, const char* label) override {

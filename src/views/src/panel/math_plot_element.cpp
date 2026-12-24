@@ -240,6 +240,12 @@ public:
         if (phaseRuns_[i + 1] - phaseRuns_[i] >= 2)
           p.polyline(all.subspan(phaseRuns_[i], phaseRuns_[i + 1] - phaseRuns_[i]), 1.1f, ui::mulAlpha(th.device.response, 0.9f));
       for (const float y : phaseTicks_) p.line({r.x1 - 3.0f, y}, {r.x1, y}, 0.8f, th.device.response);
+      // The labels' grounds, in the well's colour as the chips': over the phase curve, which would cross them out, and
+      // under the magnitude, which stays whole.
+      for (const Label& l : phaseLabels_) {
+        const float w = p.textWidth(l.text, kLabelPx), x0 = l.at.x - w * l.align;
+        p.roundedRect({x0 - 1.0f, l.at.y - 3.5f, x0 + w + 1.0f, l.at.y + 3.5f}, 1.5f, ui::withAlpha(th.device.display, 200));
+      }
     }
     if (curve_ && stems_) {  // MX.22: a short impulse response, a stem per sample from the zero line
       if (tracePts_.size() >= 2) p.polyline(tracePts_, 1.2f, ui::mulAlpha(c, 0.55f));  // BR21.C: the traced waveform

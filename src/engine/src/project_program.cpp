@@ -241,6 +241,7 @@ struct ProjectProgram::Unit {  // (128-aligned: its ring)
   // T1.x-silence: what its image reported after the last block it ran (ProcessContext::dormant / tailsDone).
   bool dormant = false;
   bool tailsDone = true;
+  bool endVoices = false;    // AF.2: its next events begin with an AllSoundOff (evictUnderstudy)
   // Audio thread, colder.
   EventBuffer eventBuf{1};
   UnitStats stats;
@@ -1770,15 +1771,29 @@ void ProjectProgram::maybeSwitchTopology() noexcept {  // RT-safe
   Topology& t = *topoPending_;
   for (const auto& [idx, p] : t.swaps) {
     const Unit& U = *t.order[idx].unit;
-    if (U.fadeFrom != nullptr || !U.ring.emptyApprox()) {  // its earlier images first
+    if (U.fadeFrom != nullptr || U.next != nullptr || !U.ring.emptyApprox()) {  // its earlier images first
       ++stats_.topologyWaitBlocks;
       return;
     }
-    if (const Understudy* us = U.understudy.load(std::memory_order_acquire);
-        us != nullptr && us->live.load(std::memory_order_acquire) == Understudy::Clearing) {  // AF.2: its live side is taken
-      ++stats_.topologyWaitBlocks;
-      return;
-    }
+  }
+  // AF.2: the live sides of sleeping units that get an image or lose their understudy, all of them or none (one is being
+  // cleared: the next block).
+  const auto sleeper = [](Unit& U) noexcept -> Understudy* {
+    Understudy* us = U.understudy.load(std::memory_order_acquire);
+    return us != nullptr && us->phase == SleepPhase::Asleep ? us : nullptr;
+  };
+  bool taken = true;
+  for (const auto& [idx, p] : t.swaps)
+    if (Understudy* us = sleeper(*t.order[idx].unit)) taken = taken && us->hold();
+  for (Unit* U : t.evict)
+    if (Understudy* us = sleeper(*U)) taken = taken && us->hold();
+  if (!taken) {
+    for (const auto& [idx, p] : t.swaps)
+      if (Understudy* us = sleeper(*t.order[idx].unit)) us->give();
+    for (Unit* U : t.evict)
+      if (Understudy* us = sleeper(*U)) us->give();
+    ++stats_.topologyWaitBlocks;
+    return;
   }
   for (BusStore* b : t.zeroAtSwitch) std::memset(b->data.data(), 0, sizeof(float) * b->data.size());
   topo_ = topoPending_;
@@ -1790,15 +1805,11 @@ void ProjectProgram::maybeSwitchTopology() noexcept {  // RT-safe
   for (const auto& [idx, p] : t.swaps) {
     if (p->paramsNeeded > numParams_) adoptProjectParams();
     Unit& U = *t.order[idx].unit;
-    Understudy* us = U.understudy.load(std::memory_order_acquire);
-    if (us != nullptr && us->phase == SleepPhase::Asleep) {  // AF.2 (taken by a clear since the look above: next block)
-      U.next = p;
-      (void)installAsleep(U, t.order[idx], *us);
-      continue;
-    }
-    install(U, t.order[idx], p);
+    install(U, t.order[idx], p, sleeper(U) != nullptr);  // (AF.2: without running it)
   }
   for (Unit* U : t.evict) evictUnderstudy(*U);
+  for (const auto& [idx, p] : t.swaps)
+    if (Understudy* us = sleeper(*t.order[idx].unit)) us->give();
   ++stats_.topologySwitches;
   topoCurrent_.store(t.seq, std::memory_order_release);
 }
@@ -2535,6 +2546,12 @@ void ProjectProgram::gatherEvents() noexcept {  // RT-safe
 void ProjectProgram::gatherUnitEvents(Unit& U, const Slot& s) noexcept {  // RT-safe
   if (s.events.fn == nullptr || (!U.voices && U.cfg.eventSlot == kNoSlot) || (U.cur == nullptr && U.next == nullptr)) return;
   U.eventBuf.clear();
+  if (U.endVoices) [[unlikely]] {  // AF.2: first, so the block's own note-ons still start
+    U.endVoices = false;
+    NoteEvent all;
+    all.kind = NoteEventKind::AllSoundOff;
+    U.eventBuf.push(all);
+  }
   s.events.fn(s.events.user, blockTime_, blockFrames_, U.eventBuf);
 }
 

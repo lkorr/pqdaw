@@ -43,6 +43,7 @@
 #include "elements_internal.h"
 #include "pq/views/face_type_in.h"
 #include "pq/document/lanes.h"
+#include "pq/ui/controls.h"
 #include "pq/ui/lines.h"
 
 namespace pq::views::panel {
@@ -93,19 +94,11 @@ double roundSig(double v) noexcept {
   const double e = std::pow(10.0, std::floor(std::log10(std::abs(v))) - 2.0);
   return std::round(v / e) * e;
 }
-// A typed number: digits, one '.', a leading '-', an optional k (× 1000).
-std::optional<double> parseTyped(std::string t) {
-  if (t.empty()) return std::nullopt;
-  double mul = 1.0;
-  if (t.back() == 'k' || t.back() == 'K') {
-    mul = 1000.0;
-    t.pop_back();
-  }
-  if (t.empty() || t == "-" || t == "." || t == "-.") return std::nullopt;
-  char* end = nullptr;
-  const double v = std::strtod(t.c_str(), &end);
-  if (end != t.c_str() + t.size() || !std::isfinite(v)) return std::nullopt;
-  return v * mul;
+// A typed number, an optional k (× 1000) behind it.
+std::optional<double> parseTyped(std::string_view t) {
+  const std::optional<ui::TypedNumber> n = ui::readNumber(t);
+  if (!n || !(n->rest.empty() || ui::sameUnit(n->rest, "k"))) return std::nullopt;
+  return n->rest.empty() ? n->value : n->value * 1000.0;
 }
 // The pitch as semitones + cents ("+7 st", "−12 st +14 ¢", "+3.5 ¢", "0 st").
 std::string formatPitch(double cents) {
@@ -1156,8 +1149,7 @@ public:
       const float dx = ax == "vertical" ? 0.0f : 1.0f, dy = ax == "horizontal" ? 0.0f : 1.0f;
       const float px = static_cast<float>(num("dragPx", 150.0) / (hi_ - lo_)) * e.uiScale;  // BR22.E: dragPx for what is shown
       if (spreadMove(e, t, px, {dx, -dy})) return true;  // LV.1: the range, not the value (the arc's own axis and law)
-      const double d = (static_cast<double>(e.device.x) - startDev_.x) * dx - (static_cast<double>(e.device.y) - startDev_.y) * dy;
-      double p = travelled(t, e, 0, d, px);  // (Shift: fine; TX.detent: held at the curve's detents)
+      double p = travelled(t, e, 0, dx, dy, px);  // (Shift: fine; TX.detent: held at the curve's detents)
       if (t.info(*b).curve.mode == dsp::CurveMode::Wrap) p -= std::floor(p);
       t.setPosition(*b, quantise(t, std::clamp(p, 0.0, 1.0)));
       return true;

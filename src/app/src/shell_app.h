@@ -26,6 +26,7 @@
 #include "pq/app/bug_reporter.h"
 #include "pq/app/cli.h"
 #include "pq/app/os_drop.h"
+#include "pq/app/recording.h"
 #include "pq/app/patch_preview.h"
 #include "pq/app/plugin_scanner.h"
 #include "pq/app/plugin_watchdog.h"
@@ -52,6 +53,7 @@ struct WindowHost {
   std::function<void()> drawNow;                          // a frame before the call returns (a question comes next)
   std::function<void(std::string_view, const ui::ThemeParts&)> applyTheme;  // TH.1
   views::FileDialogs* dialogs = nullptr;                  // tests; null: SDL's
+  RecycleFn recycle;  // app-8: where discarded takes go (commands.cpp: recycleFiles). Empty: they stay (no test fills the user's bin)
 };
 
 class ShellApp final : public views::ProjectTabs {
@@ -119,6 +121,7 @@ private:
   uint32_t inputsBehind(const ProjectTab* shown) const;  // the input channels the other projects use
   void syncOpenProjects();                       // the browser's places: every open project's folder
   bool askAllToLeave();                          // quitting: true when every project may go
+  void sayKept(ProjectTab& t);                   // app-8: the Recycle Bin did not take the takes it was to get
   void startDevices(ProjectLink& link, const views::AudioSettings& audio, const CliOptions& o);
   void startIndexer(const views::Library& lib);
   void updateTitle();

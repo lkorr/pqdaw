@@ -27,9 +27,9 @@ patch Midi46 {
 
 patch meta_envelope__d88__4c75b9dc9733b2c5 {
   param attack = 0.005s [0s..60s] @label("Attack") @curve(exp0, 15.872698924987581)
-  param decay = 0.4s [0.001s..60s] @label("Decay") @curve(exp0, 15.872698924987581)
+  param decay = 0.4s [0s..60s] @label("Decay") @curve(exp0, 15.872698924987581)
   param sustain = 0.6 [0..1] @label("Sustain")
-  param release = 0.25s [0.001s..60s] @label("Release") @curve(exp0, 15.872698924987581)
+  param release = 0.25s [0s..60s] @label("Release") @curve(exp0, 15.872698924987581)
   param acurve = 0 [-1..1] @label("Attack curve")
   param dcurve = 0 [-1..1] @label("Decay curve")
   param rcurve = 0 [-1..1] @label("Release curve")

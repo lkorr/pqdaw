@@ -9,6 +9,7 @@
 #include <filesystem>
 #include <ctime>
 #include <fstream>
+#include <iterator>
 #include <memory>
 #include <optional>
 #include <random>
@@ -280,6 +281,7 @@ struct Stale {
   std::unique_ptr<Shell> shell;
   fs::path root, session;
   int fresh = 0, discards = 0;
+  bool binRefuses = false;  // app-8
   std::optional<ViewContext::StaleAutosave> autosave;  // AS.2: listed while <session>/autosave/project.pqd exists
   Stale() {
     root = fs::temp_directory_path() / ("pq_l13_views_" + std::to_string(std::random_device{}())) / "Unsaved";
@@ -309,6 +311,13 @@ struct Stale {
       ++discards;
       std::error_code ec;
       return fs::remove_all(fs::path(std::u8string(dir.begin(), dir.end())), ec) > 0;
+    };
+    u.recycleStale = [this](const std::string& dir) -> Status {
+      if (binRefuses) return Error{ErrorCode::Io, "the Recycle Bin is turned off", {}};
+      ++discards;
+      std::error_code ec;
+      fs::remove_all(fs::path(std::u8string(dir.begin(), dir.end())), ec);
+      return Ok{};
     };
     ctx.setUnsavedRecordings(std::move(u));
     auto s = Shell::create(d.tree(), ctx);
@@ -587,6 +596,52 @@ TEST_CASE("TB.7: with project tabs Recover hands the session to them and closes;
   CHECK(f.popover() == nullptr);
   CHECK(tabs.asked == std::vector<std::pair<size_t, size_t>>{{1, 1}, {2, 1}});
   f.ctx.setProjectTabs(nullptr);
+}
+
+TEST_CASE("app-8: the recovery window says how many recordings Discard moves to the Recycle Bin; one that refuses keeps them") {
+  Stale f;
+  RecoverRecordingsPopover* p = offerRecordingRecovery(*f.shell);
+  REQUIRE(p != nullptr);
+  f.d.step();
+  auto* line = dynamic_cast<ui::Label*>(f.d.find("overlay/recover-recordings/discards"));
+  REQUIRE(line != nullptr);
+  CHECK(line->text() == "Discard moves 2 recordings to the Recycle Bin.");
+  CHECK(p->info().body.find("Recycle Bin") != std::string::npos);
+  f.binRefuses = true;
+  f.click("discard");
+  CHECK(f.discards == 0);
+  CHECK(fs::exists(f.session / "1" / "beat.wav"));
+  CHECK(f.ctx.status().find("the Recycle Bin is turned off") != std::string::npos);
+  CHECK(discardTakesText(1) == "Discard moves 1 recording to the Recycle Bin.");
+  CHECK(untitledTakesText(5).find("5 recordings are only in this untitled project") == 0);
+}
+
+TEST_CASE("app-9: a recovered autosave with an item left out keeps its original, also after a save; it is offered again") {
+  Stale f;
+  // As AQ.4's test makes one: a mapping of a track that is not there.
+  doc::DocumentStore crashed;
+  auto p = std::make_shared<doc::Project>(*crashed.current());
+  p->controlMappings = std::make_shared<const doc::ControlMappingList>(doc::ControlMappingList{doc::controlMappingFor(
+      doc::ParamRef::track(doc::ParamKind::TrackVolume, doc::TrackId{999999}), "", "", 0, doc::ControlSourceKind::Cc, 7)});
+  f.writeAutosave(*p, "", "Untitled");
+  const fs::path file = f.session / "autosave" / "project.pqd";
+  const auto read = [&] {
+    std::ifstream in(file, std::ios::binary);
+    return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+  };
+  const std::string was = read();
+  REQUIRE_FALSE(was.empty());
+  std::vector<ViewContext::StaleRecordings> offered = f.ctx.staleRecordings();
+  REQUIRE(offered.size() == 1);
+  REQUIRE(f.ctx.recoverAutosave(offered[0]));
+  CHECK(f.ctx.status().find("The autosave as it was is kept") != std::string::npos);
+  CHECK(f.ctx.heldRecovery() == 0);  // nothing the Autosaver's first write would release
+  REQUIRE(f.ctx.saveProjectAs(u8s(f.root.parent_path() / "Song")).ok());
+  CHECK(read() == was);
+  CHECK(f.discards == 0);
+  offered = f.ctx.staleRecordings();
+  REQUIRE(offered.size() == 1);
+  CHECK(offered[0].autosave.has_value());
 }
 
 TEST_CASE("AS.2: Later keeps an autosave (offered again); Discard deletes it with the session") {

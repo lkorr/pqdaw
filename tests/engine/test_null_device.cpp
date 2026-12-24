@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstdint>
 #include <functional>
+#include <string>
 #include <thread>
 #include <vector>
 
@@ -183,6 +184,78 @@ TEST_CASE("null device: a callback slower than the buffer period counts as a dea
   CHECK(st.deadlineMisses == 1);
   CHECK(st.maxDurationUs > 2500.0);
   CHECK(st.maxDurationUs < 100000.0);
+}
+
+TEST_CASE("callback stats: a long callback, a gap and a device underrun are kept with their times; a normal one is not") {
+  CallbackStats stats;
+  stats.reset(480, 48000);  // 10 ms
+  const double ms = tscFrequencyHz() / 1000.0;
+  const uint64_t begin = readTsc() - static_cast<uint64_t>(5000.0 * ms);  // the stream began 5 s ago
+  auto at = [&](double t) { return begin + static_cast<uint64_t>(t * ms); };
+  double t = 0.0;
+  const uint64_t violations = pq::alloc_trap::countRtViolations([&] {
+    for (int k = 0; k < 20; ++k) {
+      if (k == 15) t += 30.0;  // 40 ms after the one before it
+      if (k == 10) t += 10.0;  // two periods: a driver's rhythm, nothing late
+      const double inside = k == 7 ? 14.0 : 2.0;
+      stats.record(at(t), at(t + inside), 480, false, k == 18);
+      t += 10.0;
+    }
+  });
+  CHECK(violations == 0);
+  const CallbackStats::Snapshot s = stats.snapshot();
+  CHECK(s.callbacks == 20);
+  CHECK(s.deadlineMisses == 1);
+  CHECK(s.lateCallbacks == 3);
+  REQUIRE(s.numLate == 3);
+  const double agoMs[3] = {5000.0 - 70.0, 5000.0 - 190.0, 5000.0 - 220.0}, inside[3] = {14.0, 2.0, 2.0}, gap[3] = {10.0, 40.0, 10.0};
+  for (int i = 0; i < 3; ++i) {
+    CAPTURE(i);
+    CHECK(s.late[i].secondsAgo * 1000.0 >= agoMs[i] - 0.1);
+    CHECK(s.late[i].secondsAgo * 1000.0 < agoMs[i] + 2000.0);  // (a busy machine between the two clock reads)
+    CHECK(s.late[i].durationUs == doctest::Approx(inside[i] * 1000.0).epsilon(1e-4));
+    CHECK(s.late[i].gapUs == doctest::Approx(gap[i] * 1000.0).epsilon(1e-4));
+    CHECK(s.late[i].underflow == (i == 2));
+  }
+  const std::string text = describeLateCallbacks(s);
+  CHECK(std::count(text.begin(), text.end(), '\n') == 3);
+  CHECK(text.find("14.00 ms inside the callback, 10.00 ms after the one before it\n") != std::string::npos);
+  CHECK(text.find("2.00 ms inside the callback, 40.00 ms after the one before it\n") != std::string::npos);
+  CHECK(text.find("device underrun\n") != std::string::npos);
+  // More than it keeps: the newest, oldest first. A new stream starts empty.
+  for (int k = 0; k < 40; ++k, t += 20.0) stats.record(at(t), at(t + 11.0 + k), 480, false, false);
+  const CallbackStats::Snapshot many = stats.snapshot();
+  CHECK(many.lateCallbacks == 43);
+  REQUIRE(many.numLate == CallbackStats::kLateKept);
+  for (uint32_t i = 0; i < many.numLate; ++i) CHECK(many.late[i].durationUs == doctest::Approx((11.0 + 24.0 + i) * 1000.0).epsilon(1e-4));
+  stats.reset(480, 48000);
+  CHECK(stats.snapshot().numLate == 0);
+  CHECK(describeLateCallbacks(stats.snapshot()).empty());
+}
+
+TEST_CASE("callback stats: a reader beside the audio thread never sees half a late callback") {
+  CallbackStats stats;
+  stats.reset(48, 48000);
+  const auto unit = static_cast<uint64_t>(tscFrequencyHz() * 0.002);  // twice the period
+  std::atomic<bool> done{false};
+  std::thread writer([&] {  // each gap is twice the duration of the callback after it
+    uint64_t start = 1;
+    for (uint64_t k = 0; k < 200000; ++k) {
+      const uint64_t dur = unit * (1 + k % 97);
+      start += 2 * dur;
+      stats.record(start, start + dur, 48, false, false);
+    }
+    done.store(true, std::memory_order_release);
+  });
+  uint64_t torn = 0;
+  while (!done.load(std::memory_order_acquire)) {
+    const CallbackStats::Snapshot s = stats.snapshot();
+    for (uint32_t i = 0; i < s.numLate; ++i)
+      if (s.late[i].gapUs != 0.0 && std::fabs(s.late[i].gapUs - 2.0 * s.late[i].durationUs) > 1e-6 * s.late[i].gapUs) ++torn;
+  }
+  writer.join();
+  CHECK(torn == 0);
+  CHECK(stats.snapshot().lateCallbacks == 200000);
 }
 
 TEST_CASE("null device: the callback path runs under RtScope (allocation trap)") {

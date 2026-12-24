@@ -19,6 +19,7 @@
 #include "pq/core/alloc_trap.h"
 #include "pq/ui/actions.h"
 #include "pq/ui/controls.h"
+#include "pq/ui/fine_drag.h"
 #include "pq/ui/image.h"
 #include "pq/ui/keymap_file.h"
 #include "pq/ui/offscreen.h"
@@ -623,6 +624,56 @@ TEST_CASE("drag box: Ctrl+click type-in commits with Enter, cancels with Esc, re
   CHECK(g.ends > ends);
 }
 
+TEST_CASE("fine drag (audit ux-5): Shift scales the way from where it was pressed, within the limits") {
+  FineValue v;
+  v.press({10, 100}, 0.5);
+  CHECK(v.move({10, 60}, mod::kNone, 0.0, -0.01, 0.0, 1.0) == doctest::Approx(0.9));
+  CHECK(v.move({10, 60}, mod::kShift, 0.0, -0.01, 0.0, 1.0) == doctest::Approx(0.9));
+  CHECK(v.move({10, 70}, mod::kShift, 0.0, -0.01, 0.0, 1.0) == doctest::Approx(0.89));
+  CHECK(v.move({10, 70}, mod::kNone, 0.0, -0.01, 0.0, 1.0) == doctest::Approx(0.89));
+  CHECK(v.move({10, 20}, mod::kNone, 0.0, -0.01, 0.0, 1.0) == 1.0);
+  CHECK(v.move({10, 30}, mod::kShift, 0.0, -0.01, 0.0, 1.0) == doctest::Approx(0.99));  // (counts from the end it reached)
+  v.press({0, 0}, 0.0);  // Shift from the press on
+  CHECK(v.move({10, 0}, mod::kShift, 1.0, 0.0) == doctest::Approx(1.0));
+  FineDrag d;
+  d.press({0, 0});
+  CHECK_FALSE(d.turned({5, 0}, mod::kNone));
+  CHECK(d.turned({7, 0}, mod::kShift));
+  CHECK_FALSE(d.turned({7, 0}, mod::kShift));  // (a second slot asks with the same event)
+  CHECK(d.x() == 2.0);
+}
+
+TEST_CASE("typed numbers (audit ux-1): a decimal comma, a unit behind it, nothing else") {
+  const auto read = [](std::string_view s) { return readNumber(s); };
+  REQUIRE(read(" 1,5 ms ").has_value());
+  CHECK(read(" 1,5 ms ")->value == 1.5);
+  CHECK(read(" 1,5 ms ")->rest == "ms");
+  CHECK(read("+.5")->value == 0.5);
+  CHECK(read("-3.")->value == -3.0);
+  CHECK(read("1e3Hz")->value == 1000.0);
+  CHECK(read("1e3Hz")->rest == "Hz");
+  CHECK(read("2 e")->rest == "e");
+  for (const char* no : {"", " ", "-", ".", ",", "ms", "inf", "nan", "+-1"}) {
+    CAPTURE(no);
+    CHECK_FALSE(read(no).has_value());
+  }
+  Fixture f;
+  auto& box = f.add<DragBox>(64, 18, "box", spec0to100(50));
+  const Vec2 c = centre(box.rect());
+  f.d.click(c, mod::kCtrl);
+  f.d.type("42,5");
+  f.d.press("Enter");
+  CHECK(box.value() == doctest::Approx(42.5));
+  f.d.click(c, mod::kCtrl);
+  f.d.type("1,000.5");
+  f.d.press("Enter");
+  CHECK(box.value() == doctest::Approx(42.5));  // unreadable: it stays
+  f.d.click(c, mod::kCtrl);
+  f.d.type("-inf");
+  f.d.press("Enter");
+  CHECK(box.value() == 0.0);  // (its lowest)
+}
+
 TEST_CASE("drag box: a drag frame allocates nothing") {
   Fixture f;
   auto& box = f.add<DragBox>(64, 18, "box", spec0to100());
@@ -807,6 +858,19 @@ TEST_CASE("button and toggle: click semantics, keyboard, disabled, focus ring on
   CHECK(toggles == 2);
   t.setOn(true);  // programmatic: no callback
   CHECK(toggles == 2);
+}
+
+TEST_CASE("toggle: one whose text is its state says Off while it is off; one that names a thing keeps its text") {
+  Fixture f;
+  auto& t = f.add<Toggle>(40, 20, "loop", "On");
+  CHECK(t.shownText() == "On");  // (one text for both states, as "Track" or "S")
+  t.setOffText("Off");
+  CHECK(t.shownText() == "Off");
+  f.d.click(centre(t.rect()));
+  CHECK(t.on());
+  CHECK(t.shownText() == "On");
+  f.d.click(centre(t.rect()));
+  CHECK(t.shownText() == "Off");
 }
 
 // --- text edit ------------------------------------------------------------------------------------------

@@ -49,6 +49,7 @@
 
 #include "elements_internal.h"
 #include "pq/dsp/scope.h"
+#include "pq/ui/fine_drag.h"
 #include "pq/ui/lines.h"
 #include "pq/views/devices/analysis.h"
 #include "pq/views/panel/trace_scope.h"
@@ -505,7 +506,7 @@ public:
         return true;
       }
       drag_ = true;
-      grabDev_ = e.device.y;
+      way_.press(e.device);
       grabValue_ = valueOf(t, *b);
       t.begin(*b, "Threshold");
       return true;
@@ -515,8 +516,8 @@ public:
       const Rect r = plot();
       const float span = gate() ? 1.0f : range_.hi() - range_.lo();
       const float perUnit = (r.y1 - r.y0) * e.pxPerUnit / std::max(span, 1e-6f);  // device px per value unit
-      const float fine = (e.mods & ui::mod::kShift) != 0 ? 0.1f : 1.0f;
-      const double v = grabValue_ - static_cast<double>((e.device.y - grabDev_) / perUnit * fine);
+      if (way_.turned(e.device, e.mods)) grabValue_ = valueOf(t, *b);
+      const double v = grabValue_ - way_.y() / perUnit * way_.rate();
       const BoundInfo& i = t.info(*b);
       t.setPosition(*b, std::clamp(dsp::curvePosition(i.curve, dsp::curveOutput(i.curve, v), t.position(*b)), 0.0, 1.0));
       return true;
@@ -782,7 +783,7 @@ private:
   static constexpr float kLevelHit = 4.0f;
   float levelY_ = std::numeric_limits<float>::quiet_NaN();
   bool drag_ = false;
-  float grabDev_ = 0.0f;
+  ui::FineDrag way_;
   double grabValue_ = 0.0;
   mutable Reader reader_;
   std::vector<Vec2> up_, dn_, pts_;

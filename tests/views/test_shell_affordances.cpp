@@ -159,6 +159,75 @@ TEST_CASE("shell affordances: typing a number into the focused tempo sets it (on
   CHECK(f.history() == h0 + 2);
 }
 
+TEST_CASE("shell affordances (audit ux-4): a double-click on the tempo types a value, as its help says; it does not reset it") {
+  Fixture f;
+  auto* tempo = dynamic_cast<DragBox*>(f.d.find("main/control-bar/tempo"));
+  REQUIRE(tempo != nullptr);
+  f.d.click(mid(tempo->rect()));
+  f.d.press("9");
+  f.d.type("0");
+  f.d.press("Enter");
+  REQUIRE(f.ctx.doc()->timeline->tempo.front().bpm == doctest::Approx(90.0));
+  const size_t h0 = f.history();
+  f.d.doubleClick(mid(tempo->rect()));
+  CHECK(tempo->editing());
+  CHECK(f.ctx.doc()->timeline->tempo.front().bpm == doctest::Approx(90.0));
+  CHECK(f.history() == h0);
+  f.d.type("95");  // (the old text is selected)
+  f.d.press("Enter");
+  CHECK(f.ctx.doc()->timeline->tempo.front().bpm == doctest::Approx(95.0));
+  CHECK(f.history() == h0 + 1);
+}
+
+TEST_CASE("shell affordances (audit ux-11): text the tempo cannot read leaves it, and the status line says so") {
+  Fixture f;
+  auto* tempo = dynamic_cast<DragBox*>(f.d.find("main/control-bar/tempo"));
+  REQUIRE(tempo != nullptr);
+  const double bpm = f.ctx.doc()->timeline->tempo.front().bpm;
+  f.d.click(mid(tempo->rect()));
+  f.d.press("9");
+  f.d.type("x");
+  f.d.press("Enter");
+  CHECK(f.ctx.doc()->timeline->tempo.front().bpm == bpm);
+  CHECK(f.ctx.status() == "'9x' is not a value");
+}
+
+TEST_CASE("shell affordances (audit ux-2): the keypad's digits play no note and switch no clip off; they type into the tempo") {
+  Fixture f;
+  ComputerKeyboard& kb = f.ctx.computerKeyboard();
+  kb.layoutSource = [] { return ComputerKeyboard::Layout{false, 31}; };  // (the top row plays notes)
+  const auto key = [&](Scancode sc, Key k, bool down) {
+    KeyEvent e;
+    e.scancode = sc;
+    e.key = k;
+    e.down = down;
+    return f.d.tree().dispatchKey(e);
+  };
+  f.d.click(mid(f.header("Drums").titleRect()));  // a track selected: `0` is its activator
+  const size_t h0 = f.history();
+  CHECK(key(Scancode::Kp0, '0', true) != KeyResult::Action);
+  (void)key(Scancode::Kp0, '0', false);
+  CHECK(f.history() == h0);
+  kb.setActive(true);
+  CHECK(key(Scancode::Num2, '2', true) == KeyResult::Widget);
+  CHECK(kb.heldKeys() == 1);
+  (void)key(Scancode::Kp2, '2', true);
+  CHECK(kb.heldKeys() == 1);
+  (void)key(Scancode::Kp2, '2', false);
+  CHECK(kb.heldKeys() == 1);  // (the top row's 2 still sounds)
+  (void)key(Scancode::Num2, '2', false);
+  CHECK(kb.heldKeys() == 0);
+  auto* tempo = dynamic_cast<DragBox*>(f.d.find("main/control-bar/tempo"));
+  REQUIRE(tempo != nullptr);
+  f.d.click(mid(tempo->rect()));
+  (void)key(Scancode::Kp9, '9', true);
+  (void)key(Scancode::Kp9, '9', false);
+  REQUIRE(tempo->editing());
+  f.d.type("5");
+  (void)key(Scancode::KpEnter, pq::ui::key::kReturn, true);
+  CHECK(f.ctx.doc()->timeline->tempo.front().bpm == doctest::Approx(95.0));
+}
+
 TEST_CASE("shell affordances: track headers (title, bottom edge, fold, mixer section)") {
   Fixture f;
   TrackHeader& drums = f.header("Drums");

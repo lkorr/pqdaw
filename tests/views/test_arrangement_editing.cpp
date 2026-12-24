@@ -765,6 +765,248 @@ TEST_CASE("arrangement editing: delete, delete / insert time, Ctrl+L, Ctrl+Shift
   CHECK(f.starts("Bass").back() == 16 * kBar);
 }
 
+TEST_CASE("arrangement editing (AU.3, real dispatch): cut, copy, paste, duplicate and delete take the clips of a folded group along") {
+  Fixture f;
+  // FX is folded; beside its Riser a second track with a clip of its own.
+  doc::DocumentStore& st = f.ctx.store();
+  const auto run = [&](const doc::ops::EditResult& e) {
+    REQUIRE(e.ok());
+    REQUIRE(st.dispatch(e->command).ok());
+    return *e;
+  };
+  const doc::TrackId boom = run(doc::ops::createTrack(*f.ctx.doc(), st.ids(), doc::TrackKind::Midi, f.track("Riser").id, "Boom")).tracks.at(0);
+  REQUIRE(f.track("FX").children.size() == 2);
+  run(doc::ops::insertEmptyClip(*f.ctx.doc(), st.ids(), boom, 7 * kBar, 9 * kBar, "Boom"));
+  f.arr->setTimeView(0.0, 40.0 / static_cast<double>(kBar));
+  f.d.step();
+  const auto clips = [&] {  // "Track start+length …", in bars
+    std::string s;
+    doc::forEachTrack(*f.ctx.doc(), [&](const doc::Track& t, const doc::Track*) {
+      for (const doc::ClipSlot& c : t.clips)
+        s += t.name + " " + std::to_string(c.start() / kBar) + "+" + std::to_string(c.length() / kBar) + ", ";
+    });
+    return s;
+  };
+  // One undo step from `was` to `now`, there and back.
+  const auto oneStep = [&](size_t h, const std::string& was, const std::string& now) {
+    CHECK(f.history() == h + 1);
+    CHECK(clips() == now);
+    REQUIRE(f.ctx.undo());
+    CHECK(clips() == was);
+    REQUIRE(f.ctx.redo());
+    CHECK(clips() == now);
+  };
+  const std::string all = clips();
+  REQUIRE(all.find("Riser 6+2, Riser 14+2, Boom 7+2, ") != std::string::npos);
+
+  // Everything: cut and pasted, it is where it was, in the folded group too.
+  f.d.click(f.lane("Drums", 0));
+  f.d.press("Ctrl+A");
+  size_t h = f.history();
+  CHECK(f.d.press("Ctrl+X") == KeyResult::Action);
+  oneStep(h, all, "");
+  h = f.history();
+  CHECK(f.d.press("Ctrl+V") == KeyResult::Action);
+  oneStep(h, "", all);
+
+  // A time range over the folded group alone.
+  const auto range = [&] {
+    f.d.drag(f.lane("FX", 6 * kBar), f.lane("FX", 10 * kBar), 6);
+    REQUIRE(f.arr->selection().range);
+    REQUIRE(*f.arr->selection().time == TickRange{6 * kBar, 10 * kBar});
+    REQUIRE(f.arr->selection().tracks == std::vector<doc::TrackId>{f.track("FX").id});
+  };
+  const std::string rest = all.substr(0, all.find("Riser"));
+  range();
+  h = f.history();
+  CHECK(f.d.press("Delete") == KeyResult::Action);
+  oneStep(h, all, rest + "Riser 14+2, ");
+  REQUIRE(f.ctx.undo());
+  range();
+  h = f.history();
+  CHECK(f.d.press("Ctrl+X") == KeyResult::Action);
+  oneStep(h, all, rest + "Riser 14+2, ");
+  h = f.history();
+  CHECK(f.d.press("Ctrl+V") == KeyResult::Action);
+  oneStep(h, rest + "Riser 14+2, ", all);
+  range();
+  h = f.history();
+  CHECK(f.d.press("Ctrl+D") == KeyResult::Action);
+  oneStep(h, all, rest + "Riser 6+2, Riser 10+2, Riser 14+2, Boom 7+2, Boom 11+2, ");
+  REQUIRE(f.ctx.undo());
+  // Copied, and pasted at another time by a click on the folded group; the status line says that they are out of sight.
+  range();
+  h = f.history();
+  CHECK(f.d.press("Ctrl+C") == KeyResult::Action);
+  CHECK(f.history() == h);
+  f.d.click(f.lane("FX", 18 * kBar));
+  const Ticks at = f.arr->selection().time->start;
+  CHECK(f.d.press("Ctrl+V") == KeyResult::Action);
+  CHECK(f.history() == h + 1);
+  CHECK(f.starts("Riser") == std::vector<Ticks>{6 * kBar, 14 * kBar, at});
+  CHECK(f.starts("Boom") == std::vector<Ticks>{7 * kBar, at + kBar});
+  CHECK(f.ctx.status() == "Paste: 2 clips in a folded group");
+  // Over clips that lie there: it says how many.
+  h = f.history();
+  f.d.click(f.lane("FX", 14 * kBar));
+  CHECK(f.d.press("Ctrl+V") == KeyResult::Action);
+  CHECK(f.history() == h + 1);
+  CHECK(f.ctx.status() == "Paste: 2 clips in a folded group, over 1 clip that lay there");
+  REQUIRE(f.ctx.undo());
+  CHECK(f.starts("Riser") == std::vector<Ticks>{6 * kBar, 14 * kBar, at});
+}
+
+TEST_CASE("arrangement editing (AU.3, real dispatch): pasted again and again, clips copied from below an empty track stay on their track") {
+  Fixture f;
+  doc::DocumentStore& st = f.ctx.store();
+  std::vector<doc::ClipRef> drums;
+  for (size_t i = 0; i < f.track("Drums").clips.size(); ++i) drums.push_back(f.clip("Drums", i));
+  if (!drums.empty()) {
+    const auto e = doc::ops::deleteClips(*st.current(), drums);
+    REQUIRE(e.ok());
+    REQUIRE(st.dispatch(e->command).ok());
+  }
+  f.arr->setTimeView(0.0, 30.0 / static_cast<double>(kBar));
+  f.d.step();
+  f.d.drag(f.lane("Drums", 4 * kBar), f.lane("Bass", 8 * kBar), 6);
+  REQUIRE(f.arr->selection().range);
+  REQUIRE(f.arr->selection().tracks == std::vector<doc::TrackId>{f.track("Drums").id, f.track("Bass").id});
+  CHECK(f.d.press("Ctrl+C") == KeyResult::Action);
+  const size_t bass = f.track("Bass").clips.size(), piano = f.track("Piano").clips.size();
+  f.d.click(f.lane("Drums", 24 * kBar));
+  const size_t h = f.history();
+  for (size_t n = 1; n <= 3; ++n) {
+    INFO(n);
+    CHECK(f.d.press("Ctrl+V") == KeyResult::Action);
+    CHECK(f.history() == h + n);
+    CHECK(f.track("Drums").clips.empty());
+    CHECK(f.track("Bass").clips.size() == bass + n);
+    CHECK(f.track("Piano").clips.size() == piano);
+  }
+  for (int n = 0; n < 3; ++n) REQUIRE(f.ctx.undo());
+  CHECK(f.track("Bass").clips.size() == bass);
+  for (int n = 0; n < 3; ++n) REQUIRE(f.ctx.redo());
+  CHECK(f.track("Bass").clips.size() == bass + 3);
+}
+
+TEST_CASE("arrangement editing (AU.7, real dispatch): a right click chooses where its menu's Paste, Insert MIDI Clip and Split go; "
+          "inside the selection it leaves it alone") {
+  Fixture f;
+  f.arr->setTimeView(0.0, 60.0 / static_cast<double>(kBar));
+  f.d.step();
+  const auto right = [&](Vec2 p, std::string_view pick) {  // right click, then the item (empty: Escape)
+    f.d.click(p, mod::kNone, PointerButton::Right);
+    OverlayLayer* layer = OverlayLayer::of(*f.arr);
+    REQUIRE(layer != nullptr);
+    auto* menu = dynamic_cast<Menu*>(layer->top());
+    REQUIRE(menu != nullptr);
+    int32_t at = -1;
+    for (size_t i = 0; i < menu->items().size(); ++i)
+      if (menu->items()[i].label == pick) at = static_cast<int32_t>(i);
+    if (pick.empty()) {
+      f.d.press("Escape");
+    } else {
+      REQUIRE(at >= 0);
+      menu->choose(at);
+    }
+    f.d.step();
+  };
+  const auto oneStep = [&](size_t h, const auto& now) {
+    CHECK(f.history() == h + 1);
+    now(true);
+    REQUIRE(f.ctx.undo());
+    now(false);
+    REQUIRE(f.ctx.redo());
+    now(true);
+    REQUIRE(f.ctx.undo());
+  };
+  // Copied from the Bass; the marker at the start of the Strings, whose first clip is at bar 5.
+  const doc::ClipRef bassA = f.clip("Bass", 0), bassB = f.clip("Bass", 1);
+  f.d.click(f.title(bassA, kBar));
+  f.d.press("Ctrl+C");
+  f.d.click(f.lane("Drums", 0));
+  f.ctx.placeStart(kBar);
+  const std::vector<Ticks> strings = f.starts("Strings");
+  REQUIRE(strings == std::vector<Ticks>{4 * kBar});
+  size_t h = f.history();
+  right(f.lane("Strings", 13 * kBar), "Paste");
+  oneStep(h, [&](bool done) { CHECK(f.starts("Strings") == (done ? std::vector<Ticks>{4 * kBar, 13 * kBar} : strings)); });
+  CHECK(f.ctx.startMarker() == kBar);  // Play starts where it did
+  f.d.click(f.lane("Drums", 0));
+  f.ctx.placeStart(kBar);
+  h = f.history();
+  right(f.lane("Strings", kBar), "Insert MIDI Clip");
+  oneStep(h, [&](bool done) { CHECK(f.starts("Strings") == (done ? std::vector<Ticks>{kBar, 4 * kBar} : strings)); });
+
+  // A clip that is not selected: selected, with the cut at the pointer (its title or its body).
+  const std::vector<Ticks> bass = f.starts("Bass");
+  for (const bool title : {true, false}) {
+    INFO(title);
+    f.d.click(f.lane("Drums", 0));
+    f.ctx.placeStart(kBar);
+    h = f.history();
+    right(title ? f.title(bassB, 2 * kBar) : f.body(bassB, 2 * kBar), "Split");
+    oneStep(h, [&](bool done) { CHECK(f.starts("Bass").size() == bass.size() + (done ? 1u : 0u)); });
+    CHECK(f.ctx.startMarker() == kBar);
+  }
+
+  // Inside a selected range, and on one of several selected clips: as it was.
+  f.d.drag(f.lane("Strings", kBar), f.lane("Strings", 3 * kBar), 6);
+  const ArrangementView::Selection range = f.arr->selection();
+  REQUIRE(range.range);
+  right(f.lane("Strings", 2 * kBar), "");
+  CHECK(f.arr->selection().range);
+  CHECK(f.arr->selection().time == range.time);
+  right(f.lane("Strings", 14 * kBar), "");  // outside it
+  CHECK_FALSE(f.arr->selection().range);
+  CHECK(*f.arr->selection().time == TickRange{14 * kBar, 14 * kBar});
+  // On a clip that reaches out of the range: beside the range the pointer chooses, in it the range stays.
+  const auto part = [&] {
+    f.d.drag(f.body(bassB, kBar), f.body(bassB, 2 * kBar), 6);
+    REQUIRE(f.arr->selection().range);
+    REQUIRE(*f.arr->selection().time == TickRange{5 * kBar, 6 * kBar});
+    REQUIRE(f.selected(bassB));
+  };
+  part();
+  right(f.body(bassB, kBar + kBar / 2), "");
+  CHECK(f.arr->selection().range);
+  CHECK(*f.arr->selection().time == TickRange{5 * kBar, 6 * kBar});
+  h = f.history();
+  right(f.body(bassB, 3 * kBar), "Split");
+  oneStep(h, [&](bool done) {
+    const std::vector<Ticks> now = f.starts("Bass");
+    CHECK(now.size() == bass.size() + (done ? 1u : 0u));
+    CHECK((std::find(now.begin(), now.end(), 7 * kBar) != now.end()) == done);
+  });
+  f.d.click(f.title(bassA, kBar));
+  f.d.click(f.title(bassB, kBar), mod::kCtrl);
+  REQUIRE(f.arr->selection().clips.size() == 2);
+  right(f.title(bassA, kBar), "");
+  CHECK(f.arr->selection().clips.size() == 2);
+}
+
+TEST_CASE("arrangement editing (AU.15, real dispatch): Split and Copy with nothing to act on say so, and change nothing") {
+  Fixture f;
+  const doc::Snapshot before = f.ctx.doc();
+  const auto says = [&](std::string_view key, std::string_view text) {
+    INFO(std::string(key));
+    f.ctx.setStatus("");
+    CHECK(f.d.press(key) == KeyResult::Action);
+    CHECK(f.ctx.status() == text);
+    CHECK(f.ctx.doc() == before);
+  };
+  // A whole clip picked by its title; the marker where the track has no clip.
+  f.d.click(f.title(f.clip("Bass", 0), kBar));
+  says("Ctrl+E", "Split: click in a clip or select a time range");
+  f.d.click(f.lane("Strings", kBar));
+  says("Ctrl+E", "Split: click in a clip or select a time range");
+  // A time range without a clip in it: the clipboard keeps what it held, and a cut cuts nothing.
+  f.d.drag(f.lane("Strings", kBar), f.lane("Strings", 3 * kBar), 6);
+  REQUIRE(f.arr->selection().range);
+  says("Ctrl+C", "No clips in the selection: nothing was copied");
+  says("Ctrl+X", "No clips in the selection: nothing was copied");
+}
+
 TEST_CASE("arrangement editing: the right-click grid menu (every item) and Ctrl+1–5 edit the grid, not the document") {
   Fixture f;
   const size_t h0 = f.history();

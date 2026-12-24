@@ -40,7 +40,8 @@ EditResult moveOnPath(const Project& p, IdSource& ids, const DeviceLibrary* lib,
 // Dissolve (the circuit's and the Device view's Delete: BR21.D): removes the devices, each first joining every wire into
 // its main input to every wire out of its main output (so a path through it stays connected; its other wires go with
 // it). A device without a main input or output simply goes. BR22.C: an instrument's notes are not joined to an effect
-// after it (it would play their Hz as audio), nor to the mixer beside another chain that reaches it.
+// after it (it would play their Hz as audio), nor to the mixer beside another chain that reaches it. A group in which
+// nothing reads the In (an empty Instrument Rack) counts as an instrument here and where a block goes onto the path.
 EditResult dissolveDevices(const Project& p, IdSource& ids, const DeviceLibrary* lib, std::span<const DeviceId> devices);
 // Splice (Tab, Z and the menus on a cable): `device` goes between wire `wire`'s ends — wire.from.port → its main input,
 // its main output → wire.to.param (the wire's depth, polarity and reducer kept) — in the group that holds the cable
@@ -129,7 +130,7 @@ DeviceSet deviceSetOf(BlockSet blocks);
 // Pastes a copy of `set` (fresh ids) into `track`: its places in series from slot `index` of the main path on (kAppend:
 // last; kOffPath: beside it), or from position `index` of rack chain `chain` on; the other blocks beside them; the cables
 // among them all. A place that is an instrument replaces the instrument there (a MIDI track's, an Instrument Rack
-// chain's; elsewhere it is refused). Edit::devices: the first block of each place, then the blocks with no place. One step.
+// chain's; elsewhere it is refused; two for the same series are refused). Edit::devices: the first block of each place, then the blocks with no place. One step.
 EditResult pasteDevices(const Project& p, IdSource& ids, TrackId track, const DeviceSet& set, uint32_t index = kAppend,
                         DeviceId chain = {});
 // Ctrl+D: copies of the devices right after the last of them on their path or in their rack chain, a block off both beside

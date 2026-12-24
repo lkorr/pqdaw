@@ -793,6 +793,7 @@ void ArrangementAutomation::press(const PointerEvent& e, const AutomationBand& b
 
   drag_.band = b;
   drag_.press = e.pos;
+  drag_.pressTick = geo().axis(b.row).tick(e.pos.x);
   // BR.AE: draw mode (B, as in the piano roll): every left press draws; the stroke replaces the swept range on release.
   if (ctx_.drawMode()) {
     clearSelection();
@@ -905,9 +906,35 @@ void ArrangementAutomation::press(const PointerEvent& e, const AutomationBand& b
   ctx_.placeStart(at);
 }
 
+uint8_t ArrangementAutomation::dragScrolls() const noexcept {
+  if (!drag_.moved) return 0;
+  switch (drag_.kind) {
+    case DragKind::Points:
+    case DragKind::Range:
+    case DragKind::Draw: return kDragX;
+    case DragKind::Curve: return kDragFollows;
+    case DragKind::None: break;
+  }
+  return 0;
+}
+
+void ArrangementAutomation::anchorDrag() {
+  AutomationBand& b = drag_.band;
+  if (const std::optional<AutomationBand> now = band(b.track, b.param, b.overClips)) {
+    const float h0 = b.bottom - b.top, h1 = now->bottom - now->top;
+    if (now->top != b.top || h0 != h1) drag_.press.y = now->top + (drag_.press.y - b.top) * (h0 > 0.0f ? h1 / h0 : 1.0f);
+    b.rect = now->rect;
+    b.top = now->top;
+    b.bottom = now->bottom;
+    b.row = now->row;
+  }
+  if (const float x = geo().axis(b.row).x(drag_.pressTick); std::fabs(x - drag_.press.x) > 0.01f) drag_.press.x = x;
+}
+
 void ArrangementAutomation::dragTo(const PointerEvent& e) {
   if (drag_.kind == DragKind::Draw) {  // BR.AE: every move draws (no slop: the stroke starts at the press)
     drag_.moved = true;
+    anchorDrag();
     drawTo(e.pos, (e.mods & mod::kShift) != 0);
     drag_.previewDue = true;  // AQ.21: the paint's: a long stroke's fit takes ms, and it ran twice per move
     damageDrag();
@@ -918,6 +945,7 @@ void ArrangementAutomation::dragTo(const PointerEvent& e) {
     return;
   const bool first = !drag_.moved;
   drag_.moved = true;
+  anchorDrag();
   const AutomationBand& b = drag_.band;
   switch (drag_.kind) {
     case DragKind::Points: {

@@ -52,6 +52,7 @@
 #include <string>
 
 #include "elements_internal.h"
+#include "pq/ui/controls.h"
 #include "pq/views/face_type_in.h"
 #include "pq/document/edit_panels.h"
 #include "pq/document/modules_effects.h"
@@ -355,7 +356,7 @@ public:
         drag_ = true;
         dragMicro_ = true;
         dragSync_ = false;
-        startDev_ = e.device;
+        way_.press(e.device);
         lastSamples_ = std::clamp(std::round(samplesOf(t, pos(t, kTime))), 1.0, kMicroMax);
         dragStart_ = lastSamples_;
         t.begin(*binding(kTime), "Delay Samples");
@@ -383,7 +384,7 @@ public:
       }
       drag_ = true;
       dragSync_ = sync;
-      startDev_ = e.device;
+      way_.press(e.device);
       dragStart_ = shownPosition(t, marks(t, ppu(e)));
       lastSync_ = sync ? syncIndex(t) : 0;
       t.begin(*binding(slot), sync ? "Delay Sync" : "Delay Time");
@@ -397,8 +398,8 @@ public:
     if (e.kind == K::Move && drag_ && dragMicro_) {
       const Rect mg = microGroove();
       const double len = std::max(4.0, static_cast<double>(mg.x1 - mg.x0) * e.pxPerUnit);
-      const bool fine = (e.mods & ui::mod::kShift) != 0;
-      const double moved = (static_cast<double>(e.device.x) - startDev_.x) / len * (kMicroMax - 1.0) * (fine ? 0.1 : 1.0);
+      if (way_.turned(e.device, e.mods)) dragStart_ = lastSamples_;
+      const double moved = way_.x() / len * (kMicroMax - 1.0) * way_.rate();
       const double n = std::clamp(std::round(dragStart_ + moved), 1.0, kMicroMax);
       if (n != lastSamples_) {
         lastSamples_ = n;
@@ -410,8 +411,9 @@ public:
       const Marks& m = marks(t, ppu(e));
       const Rect g = groove();
       const double len = std::max(4.0, static_cast<double>(g.x1 - g.x0) * e.pxPerUnit);
-      const bool fine = (e.mods & ui::mod::kShift) != 0;
-      const double raw = std::clamp(dragStart_ + (static_cast<double>(e.device.x) - startDev_.x) / len * (fine ? 0.1 : 1.0), 0.0, 1.0);
+      if (way_.turned(e.device, e.mods)) dragStart_ = shownPosition(t, m);
+      const bool fine = way_.fine();
+      const double raw = std::clamp(dragStart_ + way_.x() / len * way_.rate(), 0.0, 1.0);
       if (dragSync_) {
         const uint32_t i = nearestSync(m, raw);
         if (i != lastSync_) {
@@ -640,13 +642,15 @@ private:
   }
   void commitTyping(PanelTarget& t) {
     typing_ = false;
-    double n = 0.0;
-    const std::string& in = text_.text();
-    const auto [end, ec] = std::from_chars(in.data(), in.data() + in.size(), n);
-    if (ec != std::errc() || end == in.data() || binding(kTime) == nullptr || !editable(t, kTime)) return;
+    if (text_.text().empty() || binding(kTime) == nullptr || !editable(t, kTime)) return;
+    const std::optional<ui::TypedNumber> n = ui::readNumber(text_.text());
+    if (!n || !n->rest.empty()) {
+      t.notice("'" + text_.text() + "' is not a value");
+      return;
+    }
     const BoundInfo& i = bound(t, kTime);
     const double most = std::max(1.0, std::floor(std::max(i.curve.min, i.curve.max) * t.sampleRate()));
-    t.setOnce(*binding(kTime), placeOfSamples(t, std::clamp(std::round(n), 1.0, most)), "Delay Samples");
+    t.setOnce(*binding(kTime), placeOfSamples(t, std::clamp(std::round(n->value), 1.0, most)), "Delay Samples");
   }
   void paintMicro(ui::FacePainter& p, const PanelTarget& t, const ui::Theme& th, Rgba accent, bool ok) const {
     const Rect mg = microGroove();
@@ -867,7 +871,7 @@ private:
   double lastSamples_ = 0.0;
   uint32_t lastSync_ = 0;
   bool typing_ = false;  // DT.4: the micro bar's type-in is open
-  FaceTypeIn text_{[](char c, std::string_view) { return (c >= '0' && c <= '9') || c == '.'; }};  // SW-A-27
+  FaceTypeIn text_{[](char c, std::string_view) { return (c >= '0' && c <= '9') || c == '.' || c == ','; }};  // SW-A-27
 };
 
 }  // namespace

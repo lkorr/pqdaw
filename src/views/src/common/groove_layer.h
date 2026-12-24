@@ -63,8 +63,10 @@ struct LayerGesture {
   std::optional<doc::Groove> pending;  // a proposal not dispatched yet (the editors that flush once per frame)
   std::string label;
   bool open = false;  // the store gesture is open
+  doc::Snapshot base_doc;  // the document it was opened on (null before): each step replaces the last, so it is made from this
   // `e` replacing the gesture's previous step (the first opens the store gesture). False: nothing stored — another
-  // gesture holds the store (the end stores it as one plain step), or `e` is refused / empty.
+  // gesture holds the store (the end stores it as one plain step), or `e` is refused, or empty before the first step
+  // (after it an empty `e` puts the document of the begin back: a drag that came back to where it started).
   bool dispatch(ViewContext& ctx, const doc::ops::EditResult& e);
   // The store gesture ended: commit (ONE undo step) or cancel (the document as at the begin). No-op when not open.
   void finish(ViewContext& ctx, bool commit);

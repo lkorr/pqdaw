@@ -124,6 +124,7 @@ std::string ProjectLink::unsavedBase() const {
 }
 
 std::string ProjectLink::freshUnsavedDir() {  // UI thread
+  takesStay_ = false;
   unsavedDir_ = genericUtf8Of(pathFromUtf8(unsavedBase()) / std::to_string(++unsavedSerial_));
   return unsavedDir_;
 }
@@ -144,9 +145,25 @@ uint64_t ProjectLink::discardUnsavedRecordings(const std::string& dir) {  // UI 
   }
   if (dir == unsavedDir_) pendingTakes_.clear();
   std::string why;
-  const uint64_t n = removeUnsavedFolder(pathFromUtf8(dir), pathFromUtf8(unsavedBase()), &why);
-  if (!why.empty()) setError("unsaved recordings: " + why);
+  const uint64_t n = recycleUnsavedFolder(pathFromUtf8(dir), pathFromUtf8(unsavedBase()), cfg_.recycle, &why);
+  if (!why.empty()) {
+    setError("unsaved recordings: " + why);
+    unsavedKept_ = why;
+    takesStay_ = true;
+  }
   return n;
+}
+
+std::string ProjectLink::takeUnsavedKept() { return std::exchange(unsavedKept_, {}); }
+
+void ProjectLink::recycleAutosave() {  // UI thread
+  if (takesStay_) return;  // offered together at the next start
+  const std::filesystem::path base = pathFromUtf8(unsavedBase());
+  std::string why;
+  (void)recycleUnsavedFolder(base / std::filesystem::path(kAutosaveFolderName), base, cfg_.recycle, &why);
+  if (!why.empty()) setError("autosave: " + why);  // (it is offered at the next start)
+  std::error_code ec;
+  std::filesystem::remove(base, ec);  // only when empty
 }
 
 std::vector<views::ViewContext::StaleRecordings> ProjectLink::staleRecordings() const {  // UI thread
@@ -173,24 +190,41 @@ std::vector<views::ViewContext::StaleRecordings> ProjectLink::staleRecordings() 
   return out;
 }
 
-bool ProjectLink::discardStaleRecordings(const std::string& dir) {  // UI thread
+std::filesystem::path ProjectLink::staleSession(const std::string& dir) const {
   const std::filesystem::path root = pathFromUtf8(unsavedRoot()).lexically_normal();
   std::filesystem::path d = pathFromUtf8(dir).lexically_normal();
   if (!d.has_filename()) d = d.parent_path();  // a trailing separator
   // A session folder itself, or (AS.2: its document was recovered) only its autosave folder.
   const bool autosaveOnly = d.filename() == pathFromUtf8(std::string(kAutosaveFolderName)) && d.parent_path().parent_path() == root;
   const std::filesystem::path session = autosaveOnly ? d.parent_path() : d;
-  if (session.parent_path() != root) return false;
+  if (session.parent_path() != root) return {};
   const std::string name = genericUtf8Of(session.filename());
   unsigned long pid = 0;
   long long started = 0;
   char tail = 0;
   if (std::sscanf(name.c_str(), "%lu-%lld%c", &pid, &started, &tail) != 2 || sessionAlive(static_cast<uint32_t>(pid), started))
-    return false;  // not a session folder, or its run is still going (this one's too)
+    return {};  // not a session folder, or its run is still going (this one's too)
+  return d;
+}
+
+bool ProjectLink::discardStaleRecordings(const std::string& dir) {  // UI thread
+  const std::filesystem::path d = staleSession(dir);
+  if (d.empty()) return false;
   std::string why;
-  const uint64_t n = removeUnsavedFolder(d, root, &why);
+  const uint64_t n = removeUnsavedFolder(d, pathFromUtf8(unsavedRoot()), &why);
   if (!why.empty()) setError("unsaved recordings: " + why);
   return n > 0;
+}
+
+Status ProjectLink::recycleStaleRecordings(const std::string& dir) {  // UI thread
+  const std::filesystem::path d = staleSession(dir);
+  if (d.empty()) return Error{ErrorCode::InvalidArgument, "its session is still running", {}};
+  std::string why;
+  const uint64_t n = recycleUnsavedFolder(d, pathFromUtf8(unsavedRoot()), cfg_.recycle, &why);
+  if (n > 0) return Ok{};
+  if (why.empty()) why = "it is not there any more";
+  setError("unsaved recordings: " + why);
+  return Error{ErrorCode::Io, std::move(why), {}};
 }
 
 bool ProjectLink::insideUnsaved(const std::filesystem::path& p) const {
@@ -440,9 +474,11 @@ void ProjectLink::pollRecording() {  // UI thread
 }
 
 void ProjectLink::endRecording() {
-  if (!recordingActive()) return;
-  stop();
-  finishRecording();
+  if (recordingActive()) {
+    stop();
+    finishRecording();
+  }
+  if (!pendingTakes_.empty()) commitTakes();  // BR22.M: those that waited for a gesture, which closing has just ended
 }
 
 // The hand's value plays at once, on the sound that is at the control then. A lane is read as much later as that sound is behind the
@@ -545,15 +581,13 @@ void ProjectLink::commitTake(doc::DocumentStore& target, const PendingTake& take
         std::filesystem::path to = dir / path.filename();
         for (int n = 2; std::filesystem::exists(to, ec); ++n)
           to = dir / pathFromUtf8(genericUtf8Of(path.stem()) + " (" + std::to_string(n) + ")" + genericUtf8Of(path.extension()));
-        ec.clear();
-        std::filesystem::rename(path, to, ec);
-        if (ec) {
-          ec.clear();
-          std::filesystem::copy_file(path, to, ec);
-          if (!ec) std::filesystem::remove(path, ec);
+        Status in = ctx_ != nullptr ? ctx_->renameTake(genericUtf8Of(path), genericUtf8Of(to)) : renameFile(path, to);
+        if (!in) {  // (another volume: the original goes only once the copy is whole and on the disk)
+          in = copyToNewFile(path, to);
+          if (in) std::filesystem::remove(path, ec);
         }
-        if (!ec || std::filesystem::exists(to)) path = to;
-        else setError("recording: could not move " + genericUtf8Of(rt.path) + " into the project: " + ec.message());
+        if (in) path = to;
+        else setError("recording: could not move " + genericUtf8Of(rt.path) + " into the project: " + in.error().message);
       }
       // M6 review M8: the frames the file holds, as read back from it (a write error or RF64 included).
       const Result<media::SampleInfo> info = media::probe(path);

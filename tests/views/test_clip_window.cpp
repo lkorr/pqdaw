@@ -444,7 +444,16 @@ TEST_CASE("clip window (ZW.4): joined to its clip by the lens; follows moves and
   const Vec2 from{static_cast<float>(cv.x) + 40.0f, static_cast<float>(cv.y) + 40.0f};
   f.d.drag(from, {from.x + 30.0f, from.y + 50.0f}, 4, mod::kNone, PointerButton::Middle);
   f.d.step();
-  CHECK((lens().from() != onPatch || layer.paths().size() != wasPaths.size() || !(layer.paths()[0] == wasPaths[0])));
+  const Rect laneNow = patch->clipLaneRect(f.b);
+  REQUIRE(std::abs(laneNow.y0 - lane.y0 - 50.0f) <= 1.0f);  // with the pointer
+  CHECK(laneNow.x0 >= lane.x0 - 1.0f);  // (over a lane it is the time that moves, and that stops at 0)
+  if (const IRect now = lens().from(); !now.empty()) {  // in view: the lens, where the lane is now
+    CHECK(now != onPatch);
+    CHECK(within({static_cast<float>(now.x), static_cast<float>(now.y)}, laneNow));
+  } else {  // out of view: the tether
+    REQUIRE(layer.paths().size() == 1);
+    if (!wasPaths.empty()) CHECK_FALSE(layer.paths()[0] == wasPaths[0]);
+  }
   patch->setShown(false, false);
   f.d.step();
 

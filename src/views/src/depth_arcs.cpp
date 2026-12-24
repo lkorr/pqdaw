@@ -11,6 +11,7 @@
 #include "pq/document/meta.h"
 #include "pq/document/wire_depth.h"
 #include "pq/meta/registry.h"
+#include "pq/ui/controls.h"
 #include "pq/views/meta/meta_face.h"
 #include "pq/views/view_context.h"
 
@@ -611,22 +612,62 @@ std::string depthText(const doc::Project& p, const doc::Wire& w) {
   return depthSourceName(p, w) + " \u2192 " + depthTargetName(p, w) + buf + depthSpanText(p, w);
 }
 
+namespace {
+bool reaches(double x, double t) noexcept { return x >= t * (1.0 - 1e-9); }
+}  // namespace
+
+std::optional<double> parseCurveUnits(const dsp::Curve& c, std::string_view text, double now, std::string_view unit) {
+  const std::optional<ui::TypedNumber> n = ui::readNumber(text);
+  if (!n) return std::nullopt;
+  const double v = n->value;
+  const auto is = [&](std::string_view u) { return ui::sameUnit(n->rest, u); };
+  const bool bare = n->rest.empty() || (!unit.empty() && is(unit));
+  // A bare number is in the unit shown, unless only the other one puts it within the control's range.
+  const auto within = [&](double x) { return x >= std::min(c.min, c.max) && x <= std::max(c.min, c.max); };
+  const auto likelier = [&](double shown, double other) { return !within(shown) && within(other) ? other : shown; };
+  switch (c.unit) {
+    case dsp::CurveUnit::Hz:
+      if (bare) return reaches(now, 1000.0) ? likelier(v * 1000.0, v) : likelier(v, v * 1000.0);
+      if (is("Hz")) return v;
+      if (is("k") || is("kHz")) return v * 1000.0;
+      break;
+    case dsp::CurveUnit::Db:
+      if (bare || is("dB")) return v;
+      break;
+    case dsp::CurveUnit::Percent:
+      if (bare || is("%")) return v / 100.0;
+      break;
+    case dsp::CurveUnit::Seconds:
+      if (bare) return reaches(now, 1.0) ? likelier(v, v / 1000.0) : likelier(v / 1000.0, v);
+      if (is("s")) return v;
+      if (is("ms")) return v / 1000.0;
+      break;
+    case dsp::CurveUnit::Cents:
+      if (bare || is("c") || is("ct") || is("cents") || is("\xC2\xA2")) return v;
+      break;
+    case dsp::CurveUnit::None:
+      if (bare) return v;
+      if (is("k")) return v * 1000.0;
+      break;
+  }
+  return std::nullopt;
+}
+
 std::string formatCurveUnits(const dsp::Curve& c, double v) {
   char b[64];
   auto fmt = [&](const char* f, double x) {
     std::snprintf(b, sizeof b, f, x);
     return std::string(b);
   };
-  auto at = [](double x, double t) { return x >= t * (1.0 - 1e-9); };
   switch (c.unit) {
     case dsp::CurveUnit::Hz:
-      if (at(v, 10000.0)) return fmt("%.1f kHz", v / 1000.0);
-      if (at(v, 1000.0)) return fmt("%.2f kHz", v / 1000.0);
-      return fmt(at(v, 100.0) ? "%.0f Hz" : "%.1f Hz", v);
+      if (reaches(v, 10000.0)) return fmt("%.1f kHz", v / 1000.0);
+      if (reaches(v, 1000.0)) return fmt("%.2f kHz", v / 1000.0);
+      return fmt(reaches(v, 100.0) ? "%.0f Hz" : "%.1f Hz", v);
     case dsp::CurveUnit::Db: return fmt("%.1f dB", v);
     case dsp::CurveUnit::Percent: return fmt("%.0f %%", v * 100.0);
     case dsp::CurveUnit::Seconds: {
-      if (at(v, 1.0)) return fmt("%.2f s", v);
+      if (reaches(v, 1.0)) return fmt("%.2f s", v);
       // A fraction below 10 ms shows a decimal (0.5 ms read "1 ms"); a whole number stays whole.
       const double ms = v * 1000.0;
       return fmt(ms < 9.95 && std::fabs(ms - std::round(ms)) >= 0.05 ? "%.1f ms" : "%.0f ms", ms);

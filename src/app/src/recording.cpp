@@ -103,11 +103,14 @@ std::vector<BendPoint> bendCurve(int64_t start, float startCents, std::span<cons
   return out;
 }
 
-uint64_t removeUnsavedFolder(const std::filesystem::path& target, const std::filesystem::path& root, std::string* why) {
+namespace {
+
+// removeUnsavedFolder's guards: `target` normalised, or empty and `why` the reason ("": it is not there).
+std::filesystem::path guardedUnsaved(const std::filesystem::path& target, const std::filesystem::path& root, std::string* why) {
   namespace fs = std::filesystem;
   auto refuse = [why](std::string r) {
     if (why != nullptr) *why = std::move(r);
-    return uint64_t{0};
+    return fs::path();
   };
   auto parts = [](const fs::path& p) {
     size_t n = 0;
@@ -132,6 +135,62 @@ uint64_t removeUnsavedFolder(const std::filesystem::path& target, const std::fil
     if (a == INVALID_FILE_ATTRIBUTES) return refuse("");  // absent: nothing to delete
     if ((a & FILE_ATTRIBUTE_REPARSE_POINT) != 0) return refuse("a link on the way: " + genericUtf8Of(walk));
   }
+  return t;
+}
+
+// What of the user's lies in `dir`, the `cache` folders left out (into `caches`), and the folders on the way, the inner first.
+// False: something could not be read, or is a link.
+bool unsavedContents(const std::filesystem::path& dir, std::vector<std::filesystem::path>& items,
+                     std::vector<std::filesystem::path>& caches, std::vector<std::filesystem::path>& folders) {
+  namespace fs = std::filesystem;
+  std::error_code ec;
+  fs::directory_iterator it(dir, ec);
+  if (ec) return false;
+  for (const fs::directory_iterator end; it != end; it.increment(ec)) {
+    const DWORD a = GetFileAttributesW(it->path().c_str());
+    if (a == INVALID_FILE_ATTRIBUTES || (a & FILE_ATTRIBUTE_REPARSE_POINT) != 0) return false;
+    if ((a & FILE_ATTRIBUTE_DIRECTORY) == 0) items.push_back(it->path());
+    else if (it->path().filename() == "cache") caches.push_back(it->path());
+    else if (it->path().filename() == fs::path(kAutosaveFolderName)) items.push_back(it->path());
+    else if (!unsavedContents(it->path(), items, caches, folders)) return false;
+  }
+  if (ec) return false;
+  folders.push_back(dir);
+  return true;
+}
+
+}  // namespace
+
+uint64_t recycleUnsavedFolder(const std::filesystem::path& target, const std::filesystem::path& root, const RecycleFn& bin,
+                              std::string* why) {
+  namespace fs = std::filesystem;
+  auto keep = [why](std::string r) {
+    if (why != nullptr) *why = std::move(r);
+    return uint64_t{0};
+  };
+  if (why != nullptr) why->clear();
+  const fs::path t = guardedUnsaved(target, root, why);
+  if (t.empty()) return 0;
+  std::vector<fs::path> items, caches, folders;
+  if (t.filename() == fs::path(kAutosaveFolderName)) items.push_back(t);
+  else if (!unsavedContents(t, items, caches, folders)) return keep("it could not be read, or has a link in it");
+  if (!items.empty()) {
+    if (!bin) return keep("there is no Recycle Bin");
+    if (const Status s = bin(items); !s) return keep(s.error().message);
+    for (const fs::path& p : items)
+      if (GetFileAttributesW(p.c_str()) != INVALID_FILE_ATTRIBUTES) return keep(genericUtf8Of(p.filename()) + " is still there");
+  }
+  uint64_t n = items.size();
+  std::error_code ec;
+  for (const fs::path& c : caches) fs::remove_all(c, ec);
+  for (const fs::path& f : folders) n += fs::remove(f, ec) ? 1 : 0;  // (only an empty one: a file that came meanwhile stays)
+  return n;
+}
+
+uint64_t removeUnsavedFolder(const std::filesystem::path& target, const std::filesystem::path& root, std::string* why) {
+  namespace fs = std::filesystem;
+  const fs::path t = guardedUnsaved(target, root, why);
+  if (t.empty()) return 0;
   std::error_code ec;
   const std::uintmax_t n = fs::remove_all(t, ec);
   if (ec) {

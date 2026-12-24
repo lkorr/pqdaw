@@ -1166,6 +1166,57 @@ TEST_CASE("warp: streamed samples render bit-identically to resident ones (offli
   fs::remove_all(wav.parent_path(), ec);
 }
 
+// The grains of Tones and Texture and the loops of a Beats slice read back. Where the first read that ended past the resident head
+// was not the one that began lowest, the next one fell below the history: the stream was claimed anew, a hole until the disk came.
+TEST_CASE("warp: a streamed clip crosses the end of its resident head on the stream it claimed, wherever its grains fall") {
+  const fs::path wav = writeWav("warp_head.wav", 120000, 2, busy);
+  auto renderWith = [&](bool streamed, const e::AudioClipDesc& c) {
+    pq::media::PoolConfig pc;
+    pc.residentLimitBytes = streamed ? 0 : (1ull << 30);
+    pc.headFrames = 24000;  // (well over the 4096 frames kept behind a read)
+    pc.streamSlots = 16;
+    pc.ringFloats = 2 * 16384;
+    pq::media::SamplePool pool(pc);
+    pool.startDiskThread();
+    auto smp = pool.load(wav);
+    REQUIRE(smp.ok());
+    REQUIRE((*smp)->view().streamed() == streamed);
+    std::vector<float> out;
+    {
+      Rig rig(128, &pool.streams());
+      rig.tl->clipPlayer().setStreamFill(&fillWait, &pool);
+      rig.tempo({{0, 126.0, pq::TempoCurve::Step}});
+      e::ClipSample cs;
+      cs.pooled = *smp;
+      rig.audio({{1, {c}}}, {cs});
+      pool.engage();
+      rig.play(0);
+      out = rig.render(36000);
+      pool.disengage();
+      const e::ClipPlayerStats& st = rig.tl->clipPlayer().stats();
+      CHECK(st.missingFrames == 0);
+      CHECK(st.streamRestarts == 0);
+    }
+    pool.stopDiskThread();
+    return out;
+  };
+  for (const pq::dsp::AudioWarp w : {pq::dsp::AudioWarp::Tones, pq::dsp::AudioWarp::Texture})
+    for (const double pitch : {1.0, 1.5})
+      for (int k = 0; k < 8; ++k) {  // over one hop
+        CAPTURE(static_cast<int>(w));
+        CAPTURE(pitch);
+        CAPTURE(k);
+        e::AudioClipDesc c = warped(w, 1, 0, kPpq * 3, 120.0);
+        c.contentStart = static_cast<Ticks>(k * 90 / c.framesPerTick);
+        c.stretch.pitchRatio = pitch;
+        const std::vector<float> res = renderWith(false, c), str = renderWith(true, c);
+        CHECK(rmsOf(res, 20000, 30000) > 0.01);
+        CHECK(res == str);
+      }
+  std::error_code ec;
+  fs::remove_all(wav.parent_path(), ec);
+}
+
 TEST_CASE("rt: the warp modes (Re-Pitch markers, Beats, Tones, Texture, Complex, Complex Pro; streamed, swaps) allocate nothing") {
   REQUIRE(pq::alloc_trap::installed());
   const fs::path wav = writeWav("warp_rt.wav", 400000, 2, busy);

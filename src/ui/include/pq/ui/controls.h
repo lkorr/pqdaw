@@ -149,6 +149,14 @@ public:
     text_ = std::move(text);
     markDirty();
   }
+  // The word while it is off, for a toggle whose text names its state ("On" / "Off") and not the thing it switches: both
+  // words in the bold face, the off one in the secondary ink. Empty (the default): one text for both states.
+  void setOffText(std::string text) {
+    if (text == offText_) return;
+    offText_ = std::move(text);
+    markDirty();
+  }
+  std::string_view shownText() const noexcept { return on_ || offText_.empty() ? text_ : offText_; }
 
   void paint(PaintContext& ctx) override;
   bool onPointer(const PointerEvent& e) override;
@@ -157,7 +165,7 @@ public:
 
 private:
   void flip();
-  std::string text_;
+  std::string text_, offText_;
   ToggleStyle style_;
   bool on_;
 };
@@ -252,6 +260,16 @@ struct ValueSpec {
 // The value controls' default display text (fixed `decimals`, then " unit") and type-in parser (a decimal number,
 // optionally followed by the unit, case-insensitive; a leading '+' is allowed). Shared with ui::RadialMenu's controls.
 std::string formatValue(double v, const ValueSpec& spec);
+// A typed number and what follows it (`rest`, trimmed: a unit). '.' or ',' is the decimal point ("1,5"), a leading '+' is
+// allowed. nullopt: it does not begin with a number. Readers of typed values begin with
+// this one; ratios, pitches and bars have their own.
+struct TypedNumber {
+  double value = 0.0;
+  std::string_view rest;
+};
+std::optional<TypedNumber> readNumber(std::string_view text) noexcept;
+// Whether `typed` is `unit`, in any case.
+bool sameUnit(std::string_view typed, std::string_view unit) noexcept;
 std::optional<double> parseValue(std::string_view text, const ValueSpec& spec);
 
 // Shared value model, gestures and keys of DragBox, Fader and Knob. Keys when focused: Up/Down (+Shift: fine, or
@@ -311,7 +329,7 @@ public:
   void onTimer(uint32_t id) override;
 
   // T4.17: a type-in over a focused Knob or Fader (Live: select a parameter, type a value). A digit, '.' or '-' typed
-  // while focused opens a field over the control holding it; Enter commits (one gesture), Esc cancels, focus loss
+  // while focused opens a field over the control holding it, a Ctrl+click an empty one; Enter commits (one gesture), Esc cancels, focus loss
   // commits; an unparsable entry reverts. DragBox has its own (inside its box).
   bool typingIn() const noexcept { return typing_; }
   const TextBuffer& typeInBuffer() const noexcept { return typeIn_; }
@@ -319,11 +337,15 @@ public:
 protected:
   // The type-in's keys / text (false: not the type-in's) and its field, drawn over the control (paintOver).
   bool typeInKey(const KeyEvent& e);
+  bool typeInPress(const PointerEvent& e);  // a left press: Ctrl opens it (a double one too), and while it is open it has them
+  void beginTypeIn(std::string text);
   bool typeInText(const TextEvent& e);
   void typeInFocus(bool focused);
   // `area`: where the field goes (empty: centred across the control).
   void paintTypeIn(PaintContext& ctx, IRect area = {});
   void endTypeIn(bool commit);
+  // Typed text as the value (one gesture); unreadable: the value stays, and the tree's notice says so.
+  void setTyped(const std::string& text);
   // A Wheel event: steps the value (see above). False when the wheel is not the control's (pass it on).
   bool handleWheel(const PointerEvent& e);
   // Ends a wheel gesture now (no-op when none is running).
@@ -398,6 +420,7 @@ private:
 
 // Fader: a track with a value fill and a thumb. Dragging the thumb is relative (the thumb follows the pointer;
 // Shift: fine); pressing the track elsewhere jumps there first, then drags. Double-click: the default value.
+// Ctrl+click: type a value.
 class Fader : public ValueControl {
 public:
   enum class Orientation : uint8_t { Vertical, Horizontal };
@@ -432,6 +455,7 @@ struct ModulationRing {
 
 // Rotary knob, Live style: track arc, value arc (from the minimum, or from 0 for bipolar ranges), needle.
 // Vertical drag over spec.dragPixels sweeps the range (Shift: fine). Double-click: the default value.
+// Ctrl+click: type a value.
 class Knob : public ValueControl {
 public:
   Knob(std::string name, ValueSpec spec);

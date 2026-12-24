@@ -229,6 +229,8 @@ void RollState::beginVibratoDrag(const VibratoHit& h, ui::Vec2 p) {
     const doc::NoteVibrato v = vibratoOf(h.note);
     d.vibDepth = v.set() ? static_cast<double>(v.depthCents) : 0.0;
     d.vibRate = v.set() ? static_cast<double>(v.rate) : kDefaultVibratoHz;
+    d.vibWay.press(p);
+    d.vibDepth0 = d.vibDepth, d.vibRate0 = d.vibRate;
   }
 }
 
@@ -245,19 +247,20 @@ void RollState::vibratoDragTo(ui::Vec2 p, ui::Mods mods) {
   if (d.kind == DragKind::Vibrato) {
     // Up / down: the depth, in the roll's own pitch scale (the crest follows the pointer); through 0 (off) it goes
     // negative: the inverted vibrato. Left / right: the rate, continuous (the wave stretches smoothly, no steps).
-    double dc = centsAtScreenY(p.y) - centsAtScreenY(d.press.y);
-    if (fine) dc *= 0.1;
-    const double depth0 = base->base.set() ? static_cast<double>(base->base.depthCents) : 0.0;
+    // The rate moves once the pointer is past a dead zone round the press.
+    const auto gone = [&](float x) {
+      const float dead = 8.0f * sc, dx = x - d.press.x;
+      return std::fabs(dx) <= dead ? 0.0f : dx - std::copysign(dead, dx);
+    };
+    if (d.vibWay.turned(p, mods)) d.vibDepth0 = d.vibDepth, d.vibRate0 = d.vibRate, d.vibGone0 = gone(d.vibWay.from().x);
+    const double dc = (centsAtScreenY(p.y) - centsAtScreenY(d.vibWay.from().y)) * d.vibWay.rate();
     const double step = fine ? 0.1 : 1.0;
     const double maxDepth = static_cast<double>(doc::kMaxVibratoCents);
-    const double depth = std::clamp(std::round((depth0 + dc) / step) * step, -maxDepth, maxDepth);
-    const float dead = 8.0f * sc;
-    float dx = p.x - d.press.x;
-    dx = std::fabs(dx) <= dead ? 0.0f : dx - std::copysign(dead, dx);
+    const double depth = std::clamp(std::round((d.vibDepth0 + dc) / step) * step, -maxDepth, maxDepth);
+    const float dx = gone(p.x) - d.vibGone0;
     const bool beats = base->base.set() && base->base.unit == doc::NoteVibrato::RateUnit::Beats;
-    const double rate0 = base->base.set() ? static_cast<double>(base->base.rate) : kDefaultVibratoHz;
     const double lo = beats ? doc::kMinVibratoBeats : doc::kMinVibratoHz, hi = beats ? doc::kMaxVibratoBeats : doc::kMaxVibratoHz;
-    const double rate = std::clamp(rate0 * std::exp2(-static_cast<double>(dx) / (static_cast<double>(fine ? 1200.0f : 120.0f) * sc)), lo, hi);
+    const double rate = std::clamp(d.vibRate0 * std::exp2(-static_cast<double>(dx) / (static_cast<double>(fine ? 1200.0f : 120.0f) * sc)), lo, hi);
     d.vibDepth = depth;
     d.vibRate = rate;
     for (const DragState::VibratoTarget& t : d.vibrato) {

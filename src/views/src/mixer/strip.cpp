@@ -6,6 +6,7 @@
 #include <cstdio>
 
 #include "../common/paint.h"
+#include "../common/render_mark.h"
 #include "../common/selected_track.h"
 #include "internal.h"
 #include "pq/document/audio_in.h"
@@ -345,7 +346,17 @@ void MixerStrip::build(doc::TrackKind kind) {
   latencyShown_ = -1.0;
   chip_ = nullptr;
   meter_ = nullptr;
+  mark_ = nullptr;
+  reason_ = nullptr;
   MixerController* ctl = ctl_.get();
+  if (layout_ == StripLayout::Vertical && (kind == doc::TrackKind::Midi || kind == doc::TrackKind::Audio)) {  // AF.5
+    reason_ = &add<RenderReason>(ctl->ctx);
+    auto& mark = add<RenderMark>(ctl->ctx);
+    mark.onTaken = [this] {
+      if (tree()) tree()->damagePart(*this, {rect().x, rect().y, rect().w, tree()->uiScale().px(20.0f)});  // the name ends before it
+    };
+    mark_ = &mark;
+  }
   const bool master = kind == doc::TrackKind::Master, bar = layout_ == StripLayout::Bar;
   // T4.16a: in the arrangement's headers the wheel scrolls the tracks (it would otherwise change whatever box passes
   // under the pointer); the mixer view's controls take it, as Live's mixer does.
@@ -378,6 +389,10 @@ void MixerStrip::build(doc::TrackKind kind) {
     s.keyStep = 0.01;
     fader_ = &add<Fader>("fader", s, Fader::Orientation::Vertical);
     fader_->formatter = [](double pos) { return formatVolume(faderToVolume(pos)); };
+    fader_->parser = [](std::string_view t) -> std::optional<double> {  // (dB, as the box: its own value is a position)
+      const std::optional<double> db = parseVolume(t);
+      return db ? std::optional<double>(volumeToFader(*db)) : std::nullopt;
+    };
     fader_->setInfo("Track Volume", "Drag the fader (Shift: fine); Delete for 0 dB.");
     valueHooks(*fader_, "Track Volume");
     fader_->onChange = [this](double pos) {
@@ -585,6 +600,10 @@ void MixerStrip::bind(const doc::Project& p, const doc::Track& t) {
     title_ = t.name;
     colour_ = t.colour.rgb;
     markDirty();
+  }
+  if (mark_) {
+    static_cast<RenderMark*>(mark_)->show(t.id, t.frozen, hex(t.colour.rgb));
+    static_cast<RenderReason*>(reason_)->show(t.id, t.frozen);
   }
   const double vol = volumeToFader(t.mixer.volumeDb);
   if (volume_ && !volume_->inGesture() && !(fader_ && fader_->inGesture())) volume_->setValue(vol);
@@ -808,6 +827,11 @@ void MixerStrip::arrangeVertical(LayoutPass& pass) {
   const UiScale s(pass.scale());
   const float W = mm::kStripWidth, B = 16.0f, G = 3.0f;
   const float H = static_cast<float>(r.h) / pass.scale();
+  if (mark_) {
+    const IRect title{r.x, r.y, r.w - std::max(1, s.px(1.0f)), s.px(20.0f)};
+    pass.place(*reason_, title);
+    pass.place(*mark_, RenderMark::placeIn(title, s, 3.0f));
+  }
   float y = 24.0f;
   auto row = [&](Widget* w) {
     if (!w) return;
@@ -893,7 +917,8 @@ void MixerStrip::paint(PaintContext& ctx) {
   const Rgba col = hex(colour_);
   dl.addRectFilled(title.toRect(), col);
   if (const ThemeFonts* f = ctx.res.uiFonts)
-    paint::text(ctx, f->bodyStrong, title, title_, textOn(*th, col), TextAlign::Left, ctx.scale.px(5.0f), ctx.scale.px(3.0f));
+    paint::text(ctx, f->bodyStrong, title, title_, textOn(*th, col), TextAlign::Left, ctx.scale.px(5.0f),
+                mark_ && static_cast<const RenderMark*>(mark_)->taken() ? title.right() - mark_->rect().x + ctx.scale.px(2.0f) : ctx.scale.px(3.0f));
   if (meter_ && meter_->visible()) dl.addRectFilled(meter_->rect().toRect(), m.meterWell);
 }
 

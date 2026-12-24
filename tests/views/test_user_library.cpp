@@ -18,6 +18,7 @@
 
 #include "../../src/views/src/browser/browser_parts.h"  // the panel parts (private to views)
 #include "../support/blocks.h"
+#include "../support/fake_bin.h"
 #include "../ui/golden_check.h"
 #include "pq/document/devices.h"
 #include "pq/document/edit_clips.h"
@@ -792,6 +793,79 @@ TEST_CASE("browser (SW.6, real dispatch): rename follows its file across a re-so
   CHECK_FALSE(b.list().renaming());
   CHECK(l.exists(in("a.wav")));
   CHECK(l.exists(in("renamed.wav")));
+}
+
+TEST_CASE("app-10 browser: Delete puts a file in the Recycle Bin; one the bin refuses stays, in the list too, and the status says why") {
+  struct Dialogs final : FileDialogs {
+    test_support::FakeBin bin{fs::path(views::test::tempDir("userlib_delete_bin"))};
+    void chooseProjectToOpen(PathCallback done) override { done({}); }
+    void chooseProjectToSave(std::string_view, PathCallback done) override { done({}); }
+    SaveChoice askSaveChanges(std::string_view) override { return SaveChoice::Cancel; }
+    Status recycle(const std::string& p) override { return bin({fs::path(std::u8string(p.begin(), p.end()))}); }
+  } dialogs;
+  Lib l("delete");
+  l.ctx.setFileDialogs(&dialogs);
+  std::error_code ec;
+  const std::string src = views::test::fixtureDir("audio") + "/samples/beat.wav";
+  fs::create_directories(fs::path(l.path("Samples")), ec);
+  for (const char* n : {"Samples\\a.wav", "Samples\\b.wav", "Samples\\c.wav"}) {
+    fs::copy_file(fs::path(std::u8string(src.begin(), src.end())), fs::path(l.path(n)), ec);
+    REQUIRE_FALSE(ec);
+  }
+  library::IndexerConfig ic;  // the real one: the list follows the disk, not the menu
+  ic.places = l.ctx.library().places();
+  library::Indexer indexer(ic);
+  indexer.start();
+  REQUIRE(indexer.waitIdle(std::chrono::seconds(10)));
+  l.ctx.library().setIndexer(&indexer);
+  l.ctx.library().indexChanged();
+  BrowserPanel& b = l.browser();
+  b.setSource({BrowserSource::Kind::Category, static_cast<uint32_t>(library::Category::Samples)});
+  REQUIRE(l.names() == std::vector<std::string>{"a.wav", "b.wav", "c.wav"});
+  auto del = [&](const char* file) {  // right-click the row → Delete
+    l.d.tree().layoutNow();
+    const int32_t row = b.rowOf(l.path(std::string("Samples\\") + file));
+    REQUIRE(row >= 0);
+    const IRect r = b.rowRect(row);
+    const Vec2 at{static_cast<float>(r.x + 30), static_cast<float>(r.y + r.h / 2)};
+    l.d.down(at, PointerButton::Right);
+    l.d.up(at, PointerButton::Right);
+    views::test::clickMenuItem(l.d, l.shell->overlay(), "Delete");
+  };
+  auto listed = [&](const char* gone) {  // the rows once the index has seen `gone` go
+    const std::string p = l.path(std::string("Samples\\") + gone);
+    for (int i = 0; i < 2000 && indexer.index()->findPath(p) != library::Index::kNone; ++i)
+      std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    l.ctx.library().indexChanged();
+    l.d.step();
+    return l.names();
+  };
+  const std::string pa = l.path("Samples\\a.wav"), pb = l.path("Samples\\b.wav"), pc = l.path("Samples\\c.wav");
+  // The bin takes this one.
+  del("a.wav");
+  CHECK_FALSE(l.exists("Samples\\a.wav"));
+  CHECK(dialogs.bin.named("a.wav") == 1);
+  CHECK(l.ctx.status() == "Moved to the Recycle Bin: " + pa);
+  CHECK(listed("a.wav") == std::vector<std::string>{"b.wav", "c.wav"});
+  // ... and not this one: it stays on the disk and in the list.
+  dialogs.bin->refuse = true;
+  del("b.wav");
+  CHECK(l.exists("Samples\\b.wav"));
+  CHECK(l.ctx.status() == "Not deleted, the Recycle Bin is turned off: " + pb);
+  indexer.rescanAll();
+  REQUIRE(indexer.waitIdle(std::chrono::seconds(10)));
+  l.ctx.library().indexChanged();
+  l.d.step();
+  CHECK(l.names() == std::vector<std::string>{"b.wav", "c.wav"});
+  // One another program took meanwhile (the list has not heard of it yet) is not said to have stayed.
+  fs::remove(fs::path(pc), ec);
+  REQUIRE_FALSE(ec);
+  del("c.wav");
+  CHECK(l.ctx.status() == "No longer there: " + pc);
+  CHECK(listed("c.wav") == std::vector<std::string>{"b.wav"});
+  l.ctx.library().setIndexer(nullptr);
+  indexer.stop();
+  l.ctx.setFileDialogs(nullptr);
 }
 
 TEST_CASE("browser: the right edge resizes the browser (the width is a view preference)") {

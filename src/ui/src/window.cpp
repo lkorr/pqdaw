@@ -91,7 +91,7 @@ void Window::applyMinimumSize() noexcept {
 
 // --- SDL input adapter -----------------------------------------------------------------------------------
 
-// pq::ui::Key / Scancode / PointerButton use SDL3's numbering, so they translate by copying.
+// pq::ui::Key / Scancode / PointerButton use SDL3's numbering, so they translate by copying (but the keypad's: keyFromSdl).
 static_assert(SDLK_A == 'a' && SDLK_0 == '0' && SDLK_GRAVE == '`' && SDLK_SPACE == key::kSpace);
 static_assert(SDLK_RETURN == key::kReturn && SDLK_ESCAPE == key::kEscape && SDLK_BACKSPACE == key::kBackspace);
 static_assert(SDLK_TAB == key::kTab && SDLK_DELETE == key::kDelete && SDLK_CAPSLOCK == key::kCapsLock);
@@ -101,6 +101,7 @@ static_assert(SDLK_LCTRL == key::kLCtrl && SDLK_RGUI == key::kRSuper && SDLK_HOM
 static_assert(SDL_SCANCODE_A == static_cast<int>(Scancode::A) && SDL_SCANCODE_0 == static_cast<int>(Scancode::Num0));
 static_assert(SDL_SCANCODE_F1 == static_cast<int>(Scancode::F1) && SDL_SCANCODE_UP == static_cast<int>(Scancode::Up));
 static_assert(SDL_SCANCODE_LCTRL == static_cast<int>(Scancode::LCtrl) && SDL_SCANCODE_RGUI == static_cast<int>(Scancode::RSuper));
+static_assert(SDL_SCANCODE_KP_DIVIDE == static_cast<int>(Scancode::KpDivide) && SDL_SCANCODE_KP_PERIOD == static_cast<int>(Scancode::KpPeriod));
 static_assert(SDL_BUTTON_LEFT == 1 && SDL_BUTTON_MIDDLE == 2 && SDL_BUTTON_RIGHT == 3 && SDL_BUTTON_X2 == 5);
 
 namespace {
@@ -113,6 +114,30 @@ Mods modsFromSdl(SDL_Keymod m) noexcept {
   if (m & SDL_KMOD_GUI) r |= mod::kSuper;
   if (m & SDL_KMOD_CAPS) r |= mod::kCapsLock;
   return static_cast<Mods>(r);
+}
+
+// The keypad's keycodes are SDL's own (SDLK_KP_1 …) whatever Num Lock says: the plain keys' instead, as Windows has them.
+Key keyFromSdl(SDL_Keycode k, SDL_Keymod m) noexcept {
+  const bool digits = (m & SDL_KMOD_NUM) != 0;
+  switch (k) {
+    case SDLK_KP_ENTER: return key::kReturn;
+    case SDLK_KP_DIVIDE: return '/';
+    case SDLK_KP_MULTIPLY: return '*';
+    case SDLK_KP_MINUS: return '-';
+    case SDLK_KP_PLUS: return '+';
+    case SDLK_KP_PERIOD: return digits ? Key{'.'} : key::kDelete;
+    case SDLK_KP_0: return digits ? Key{'0'} : key::kInsert;
+    case SDLK_KP_1: return digits ? Key{'1'} : key::kEnd;
+    case SDLK_KP_2: return digits ? Key{'2'} : key::kDown;
+    case SDLK_KP_3: return digits ? Key{'3'} : key::kPageDown;
+    case SDLK_KP_4: return digits ? Key{'4'} : key::kLeft;
+    case SDLK_KP_5: return digits ? Key{'5'} : key::kUnknown;
+    case SDLK_KP_6: return digits ? Key{'6'} : key::kRight;
+    case SDLK_KP_7: return digits ? Key{'7'} : key::kHome;
+    case SDLK_KP_8: return digits ? Key{'8'} : key::kUp;
+    case SDLK_KP_9: return digits ? Key{'9'} : key::kPageUp;
+    default: return static_cast<Key>(k);
+  }
 }
 
 }  // namespace
@@ -190,7 +215,7 @@ bool translateEvent(const SDL_Event& e, float density, InputEvent& out) noexcept
       out.key.repeat = e.key.repeat;
       out.key.mods = modsFromSdl(e.key.mod);
       out.key.scancode = static_cast<Scancode>(e.key.scancode);
-      out.key.key = static_cast<Key>(e.key.key);
+      out.key.key = keyFromSdl(e.key.key, e.key.mod);
       return true;
     case SDL_EVENT_TEXT_INPUT:
       out.kind = InputKind::Text;

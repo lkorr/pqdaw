@@ -24,6 +24,7 @@
 #include "pq/app/startup.h"
 #include "pq/app/user_settings.h"
 #include "pq/compile/compile.h"
+#include "pq/core/file_io.h"
 #include "pq/meta/user_defaults.h"
 #include "pq/ui/code_editor.h"
 #include "pq/views/browser/library.h"
@@ -106,9 +107,11 @@ public:
   }
   // T5.10: the browser's context menu (pq/app/os_drop.h).
   void showInExplorer(const std::string& path) override { app::showInExplorer(path); }
-  bool recycle(const std::string& path) override { return moveToRecycleBin(path); }
+  Status recycle(const std::string& path) override { return recycleFiles({pathFromUtf8(path)}); }
   views::SaveChoice askSaveChanges(std::string_view projectName) override {
-    const std::string msg = "Save changes to \"" + std::string(projectName) + "\" before closing it?";
+    return askSave("Save changes to \"" + std::string(projectName) + "\" before closing it?");
+  }
+  views::SaveChoice askSave(const std::string& msg) {
     const SDL_MessageBoxButtonData buttons[] = {
         {SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT, 0, "Save"},
         {0, 1, "Don't Save"},
@@ -124,6 +127,12 @@ public:
     int id = 2;
     if (!SDL_ShowMessageBox(&box, &id)) return views::SaveChoice::Cancel;
     return id == 0 ? views::SaveChoice::Save : id == 1 ? views::SaveChoice::Discard : views::SaveChoice::Cancel;
+  }
+  views::SaveChoice askSaveUntitled(std::string_view projectName, size_t recordings) override {
+    return askSave("Save changes to \"" + std::string(projectName) + "\" before closing it?\n\n" + views::untitledTakesText(recordings));
+  }
+  void tell(std::string_view text) override {
+    SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_WARNING, "pqdaw", std::string(text).c_str(), window_);
   }
   bool confirm(std::string_view question, std::string_view yes) override {  // TB.5
     const std::string msg(question), go(yes);
@@ -211,6 +220,7 @@ Result<std::unique_ptr<ShellApp>> ShellApp::create(WindowHost host, SDL_Window* 
   sv.tabs = raw;
   sv.sleepUsers = std::make_shared<SleepFolderUsers>();
   sv.sampleMemory = std::make_shared<media::PoolBudget>();
+  sv.recycle = app->host_.recycle;
   sv.sessionUsed = [raw](uint32_t id, const std::string& dir) {
     return std::any_of(raw->tabs_.begin(), raw->tabs_.end(), [&](const auto& t) { return t->id() != id && t->context().usesSession(dir); });
   };
@@ -504,7 +514,7 @@ Result<size_t> ShellApp::addTab(const std::string& project) {
 }
 
 bool ShellApp::replaceable(ProjectTab& t) {
-  return t.context().untouched() && !t.working() && (t.link() == nullptr || !t.link()->recordingActive());
+  return t.context().untouched() && !t.working() && (t.link() == nullptr || (!t.link()->recordingActive() && !t.link()->takeWaits()));
 }
 
 void ShellApp::openNow(const std::string& dir) {
@@ -620,13 +630,11 @@ void ShellApp::closeNow(uint32_t id) {
   t.shell().cancelInteraction();  // (a take waits while a control is held, a preview is not to be saved)
   if (t.link() != nullptr) t.link()->endRecording();  // the take is in the document before anything is asked
   if (tabs_.size() == 1 && replaceable(t)) return;    // the one empty project: there is nothing to close
-  if (t.working() || t.context().dirty()) {
+  if (t.working() || t.context().asksToLeave()) {
     activate(i);
     if (host_.drawNow) host_.drawNow();  // the question is about what is on the screen
   }
-  if (t.working() && !services_.dialogs->confirm("\"" + t.context().projectName() +
-                                                     "\" is still rendering audio. Closing it cancels that.",
-                                                 "Close"))
+  if (const char* what = t.working(); what != nullptr && !services_.dialogs->confirm("\"" + t.context().projectName() + "\" is still " + what + ". Closing it cancels that.", "Close"))
     return;
   if (t.context().askToLeave([this, id] { closeTab(id); }) == views::ViewContext::Leave::Stay) return;
   if (tabs_.size() == 1) {
@@ -637,6 +645,7 @@ void ShellApp::closeNow(uint32_t id) {
   }
   if (i == front_) activate(i + 1 < tabs_.size() ? i + 1 : i - 1);
   t.context().leave();
+  sayKept(t);
   t.closeAutosave(true);
   destroyTab(i);
 }
@@ -672,13 +681,13 @@ bool ShellApp::askAllToLeave() {
     ProjectTab& t = *tabById(id);
     t.shell().cancelInteraction();  // as closeNow
     if (t.link() != nullptr) t.link()->endRecording();
-    if (t.working() && !stopWork_) {
+    if (const char* what = t.working(); what != nullptr && !stopWork_) {
       activate(indexOf(id));
       if (host_.drawNow) host_.drawNow();
-      stopWork_ = services_.dialogs->confirm("\"" + t.context().projectName() + "\" is still rendering audio. Quitting cancels that.", "Quit");
+      stopWork_ = services_.dialogs->confirm("\"" + t.context().projectName() + "\" is still " + what + ". Quitting cancels that.", "Quit");
       if (!stopWork_) return false;
     }
-    if (!t.context().dirty()) continue;
+    if (!t.context().asksToLeave()) continue;
     const auto known = std::find_if(goUnsaved_.begin(), goUnsaved_.end(), [&](const auto& g) { return g.first == id; });
     if (known != goUnsaved_.end() && known->second == t.context().doc()) continue;  // answered before the Save As dialog
     if (id != front().id()) {
@@ -691,8 +700,18 @@ bool ShellApp::askAllToLeave() {
       case views::ViewContext::Leave::Saved: break;
     }
   }
-  for (const auto& t : tabs_) t->context().leave();  // only now
+  for (const auto& t : tabs_) {  // only now
+    t->context().leave();
+    sayKept(*t);
+  }
   return true;
+}
+
+void ShellApp::sayKept(ProjectTab& t) {
+  if (t.link() == nullptr) return;
+  if (const std::string why = t.link()->takeUnsavedKept(); !why.empty())
+    services_.dialogs->tell("The recordings of \"" + t.context().projectName() + "\" could not go to the Recycle Bin (" + why +
+                            "). Nothing was deleted: what is not in the Recycle Bin is still there, and pqdaw offers it at the next start.");
 }
 
 // T4.4: the project engine was rebuilt at another rate: the preview follows (it stops; the next edit or Play restarts it).
@@ -744,6 +763,7 @@ bool ShellApp::handleEvent(const SDL_Event& e, bool /*consumedByTree*/) {
       case kEditorTick:
       case kPluginPump:
       case kPluginPoll:
+      case kSleepPoll:
       case kAutosave:
         if (ProjectTab* t = tabById(tabOf(e.user))) t->onEvent(e.user.code);
         break;

@@ -19,6 +19,7 @@
 #include "pq/document/plugin_devices.h"
 #include "pq/views/depth_arcs.h"
 #include "pq/ui/face_painter.h"
+#include "pq/ui/fine_drag.h"
 #include "pq/ui/theme.h"
 #include "pq/views/panel/element.h"
 #include "pq/views/plugin_editors.h"
@@ -75,10 +76,10 @@ public:
     p.roundedRect({0.0f, 0.0f, block_.x, block_.y}, 4.0f, th.face.body);
     p.roundedRect({0.0f, 0.0f, block_.x, m::kEditorTitleH}, 4.0f, th.face.frame);
     if (d == nullptr) return;
-    p.textAligned({6.0f, m::kEditorTitleH * 0.5f}, deviceTitle(*d), 11.0f, th.face.ink, 0.0f);
+    paintPluginTitle(p, deviceTitle(*d), th);
     if (hovered_ == kConfigure) p.roundedRect(configureRect(), 3.0f, th.face.hover);
     paintConfigureGlyph(p, configureRect(), view_.context().pluginConfiguring(device_), th);
-    p.textAligned({6.0f, m::kEditorTitleH + m::kPluginFaceInfoH * 0.5f + 1.0f}, vendorLine(*d), 9.5f, th.face.tick, 0.0f);
+    p.textAligned({6.0f, m::kEditorTitleH + m::kPluginFaceInfoH * 0.5f + 1.0f}, vendorLine(*d), 9.5f, th.face.ink, 0.0f);
     {  // the button
       const Rect b = buttonRect();
       const bool usable = canOpen();
@@ -135,8 +136,7 @@ public:
     if (target_ != nullptr && depth_.pointer(e, *target_)) return true;  // PB.7: a ring's depth drag
     if (dragging_) {
       if (e.kind == K::Move || e.kind == K::Up) {
-        const float scale = (e.mods & ui::mod::kShift) != 0 ? 0.1f : 1.0f;
-        const double pos = std::clamp(from_ + static_cast<double>((press_.y - e.device.y) / (kDragPx * e.uiScale)) * scale, 0.0, 1.0);
+        const double pos = value_.move(e.device, e.mods, 0.0, -1.0 / (kDragPx * e.uiScale), 0.0, 1.0);
         if (target_ != nullptr && drag_ < params_.size()) target_->setPosition(binding(drag_), pos);
         if (e.kind == K::Up) {
           dragging_ = false;
@@ -172,8 +172,7 @@ public:
         return true;
       }
       drag_ = static_cast<size_t>(part);
-      from_ = std::clamp(target_->position(b), 0.0, 1.0);
-      press_ = e.device;
+      value_.press(e.device, std::clamp(target_->position(b), 0.0, 1.0));
       target_->begin(b, "Change Plugin Param");
       dragging_ = true;
       return true;
@@ -313,8 +312,7 @@ private:
   mutable size_t more_ = 0;
   bool dragging_ = false;
   size_t drag_ = 0;
-  double from_ = 0.0;
-  Vec2 press_{0.0f, 0.0f};
+  ui::FineValue value_;
   DepthArcDrag depth_;  // PB.7
 };
 

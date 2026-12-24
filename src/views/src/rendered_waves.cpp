@@ -157,7 +157,11 @@ struct Waveforms::Renders {
   };
   std::unordered_map<uint64_t, Cached> cache;
   std::unordered_map<uint32_t, uint64_t> latest;  // clip -> the key of its render drawn last
-  std::unordered_map<uint64_t, uint64_t> asked;   // keys queued or running -> their job's run number
+  struct Asked {
+    uint64_t run = 0;
+    uint32_t clip = 0;
+  };
+  std::unordered_map<uint64_t, Asked> asked;  // keys queued or running -> their job's run number and clip
   struct Partial {
     PartialWave w;
     uint64_t run = 0;
@@ -307,7 +311,7 @@ void Waveforms::requestRender(RenderJob j) {
     return;
   }
   j.run = ++r.runs;
-  r.asked[j.key] = j.run;
+  r.asked[j.key] = {j.run, j.ref.clip.value};
   j.generation = r.generation;
   bool startPump = false;
   {
@@ -468,7 +472,7 @@ bool Waveforms::drainRenders() {
   Renders& r = *renders_;
   for (RenderDone& d : got) {
     const auto a = r.asked.find(d.key);
-    const bool current = a != r.asked.end() && a->second == d.run;  // (a cancelled run was taken out of `asked`)
+    const bool current = a != r.asked.end() && a->second.run == d.run;  // (a cancelled run was taken out of `asked`)
     if (d.partial) {
       // BR.V: only a part of the run the UI still waits for (never one of a cancelled run, of an older project, or
       // behind its own result).
@@ -512,6 +516,14 @@ void Waveforms::storeRender(RenderDone d) {
   c.use = ++renderClock_;
   renderBytes_ += waveBytes(c.w);
   ++rendersDone_;
+  // The clip's other versions (each edit, each tempo change is one) keep their overviews, which an undo draws at once, not
+  // their frames: about 190 times the size, and rendered again if a deep zoom asks.
+  if (!d.failed)
+    for (auto& [k, e] : r.cache)
+      if (k != d.key && e.clip == d.clip && e.w.frames) {
+        renderBytes_ -= e.w.frames->data.size() * sizeof(float);
+        e.w.frames.reset();
+      }
   // The budget: the least recently drawn renders' frames first (never this one's), then whole renders.
   while (renderBytes_ > renderBudget_) {
     Renders::Cached* lru = nullptr;
@@ -617,12 +629,16 @@ RenderedLookup Waveforms::rendered(const doc::Snapshot& doc, doc::ClipRef ref, c
 const media::SampleWindow* Waveforms::renderedFrames(const doc::Snapshot& doc, doc::ClipRef ref, const doc::AudioClip& c,
                                                      const RenderedWave& w) {
   if (w.frames) return w.frames.get();
-  // Dropped for the budget: rendered again with its frames (at once: a deep zoom asked), the finest overview level
-  // drawn stretched meanwhile. A render too long to keep frames never has them.
+  // Dropped (an older version, the budget): rendered again with its frames (at once: a deep zoom asked), the finest
+  // overview level drawn stretched meanwhile. A render too long to keep frames never has them.
   if (!renders_ || !renderFn_ || !doc || !w.overview) return nullptr;
   if (w.overview->frames() * w.overview->channels() * sizeof(float) > renderBudget_ / 2) return nullptr;
   const auto it = renders_->cache.find(w.key);
-  if (it == renders_->cache.end() || renders_->asked.count(w.key) != 0) return nullptr;
+  if (it == renders_->cache.end()) return nullptr;
+  // A render of the clip is on its way: this one, or the newer version `w` stands in for (asking for `w` would cancel that
+  // one, and the next lookup this one: on every frame).
+  for (const auto& [key, a] : renders_->asked)
+    if (a.clip == c.id.value) return nullptr;
   const ClipWaveConfig cfg = renderConfig_ ? renderConfig_() : ClipWaveConfig{};
   RenderJob j;
   j.doc = doc;

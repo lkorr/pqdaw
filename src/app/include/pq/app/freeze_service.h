@@ -58,8 +58,9 @@
 // `<track id>.json` (the key, the file, frames, channels, rate); an untitled project's live in its Unsaved folder's
 // `cache/freeze`. On load (or any sync) a frozen track whose `.json` matches its key and whose WAV exists plays it without
 // rendering; deleting cache/ re-renders. A superseded render's WAV is deleted when replaced (best effort: a file the pool
-// still streams stays), and the first job in a folder sweeps it (M5): WAVs and `.part` files no `.json` names and no
-// track plays are deleted. Files are content-named, so a render never overwrites a file a playing image may read.
+// still streams stays), and the first job in a folder sweeps it (M5): the app's renders and `.part` files that no `.json`
+// names and nothing uses, an hour old at least, are deleted (freeze_cache.h "Strays"), unless another pqdaw runs. Files are content-named, so a render never overwrites a file a playing image may read. The files
+// of a track that is no longer frozen stay for an undo; once the project is opened again, old ones go (trimUnused).
 
 #include <atomic>
 #include <condition_variable>
@@ -77,6 +78,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include "pq/app/freeze_cache.h"
 #include "pq/app/main_thread_calls.h"
 #include "pq/app/plugin_pool.h"
 #include "pq/core/result.h"
@@ -198,8 +200,9 @@ struct SleepRenderStats {
   double seconds = 0.0;        // song seconds rendered
   bool unsettled = false;      // CP.6a: it failed because no two laps agreed
 };
+// `pause`: called between blocks; it returns when the render may go on. True: it is given up (as cancelled).
 Result<OwnRender> renderTrackAsHeard(const OwnRenderRequest& rq, bool loop, bool unheard = false,
-                                     SleepRenderStats* stats = nullptr, const std::atomic<bool>* hold = nullptr);
+                                     SleepRenderStats* stats = nullptr, const std::function<bool()>& pause = {});
 
 // What the track header shows (FZ.3) and the link reports.
 enum class FreezeState : uint8_t {
@@ -211,6 +214,7 @@ enum class FreezeState : uint8_t {
 struct FreezeStatus {
   FreezeState state = FreezeState::None;
   float progress = 0.0f;  // Rendering: 0 … 1
+  bool waiting = false;   // Rendering: queued, it has not begun
   std::string error;      // Failed
 };
 
@@ -243,6 +247,7 @@ public:
     std::function<uint64_t(const std::filesystem::path&)> freeBytes;
     // TB.5: shared by the services that share a folder of sleep renders (the open projects). Null: this one alone.
     std::shared_ptr<SleepFolderUsers> sleepUsers;
+    FreezeCacheRules unused;  // trimUnused's and the sweep's
   };
   // A render the link publishes: the file of the track's newest finished render (current or stale).
   struct Render {
@@ -272,6 +277,10 @@ public:
   void pluginsChanged(const std::vector<doc::DeviceId>& devices);
   // UI thread: the sample rate changed (every render is stale; the next sync queues the jobs).
   void setRate(double rate);
+  // UI thread: the project is behind another one, so a hold (holdSleepRenders) may last for hours. A held render that runs stands
+  // still, but not in the way: while this is on, or when a frozen track asks for its render, it is given up, and rendered anew
+  // once nothing holds it.
+  void setBehind(bool on);
 
   // AF.2 (UI thread): sleeping tracks' renders (renderTrackAsHeard), beside the frozen tracks' and never touching them:
   // the same thread (one render at a time, frozen tracks first) and key (which also names the range). `document`:
@@ -299,6 +308,7 @@ public:
   void requestSleepRender(SleepRequest rq);
   void dropSleepRender(doc::TrackId track);  // cancels it and lets its file go (it stays in the cache)
   std::vector<SleepResult> takeSleepResults();
+  bool sleepRuns(doc::TrackId track) const;        // AF.5: it is being rendered, or has been: not queued, not held
   float sleepProgress(doc::TrackId track) const;   // 0 … 1; 0: none runs
   // While held, no sleep render goes on (tracks are waking: the CPU is theirs). Any thread.
   void holdSleepRenders(bool on);
@@ -308,10 +318,16 @@ public:
   void tidySleepRenders(const std::string& dir, bool clear);
   std::optional<uint64_t> sleepBytes() const;  // what they take, as last counted (any thread; nullopt: not counted yet)
 
+  // UI thread, right after the sync of a project that was opened (its undo history is empty): on the service thread, after
+  // the jobs that wait, the old renders of its folder that nothing uses are deleted, once (pq/app/freeze_cache.h).
+  void trimUnused(const std::string& projectDir);
+
   bool empty() const;                                  // no frozen track (any thread)
   std::vector<Render> renders() const;                 // UI thread: the files to publish
   FreezeStatus status(doc::TrackId track) const;       // any thread
-  uint64_t generation() const noexcept { return gen_.load(std::memory_order_acquire); }  // bumps on every change
+  // Differs after every change, and with every percent a frozen track's running render gets on. One atomic read or two while
+  // none runs.
+  uint64_t generation() const;
   // Paths that stopped being a track's file since the last call (UI thread): the link forgets their loads.
   std::vector<std::string> takeSuperseded();
   // Waits until no render is queued or running (true), at most `timeoutSeconds`. Any thread but the render thread.
@@ -322,6 +338,7 @@ public:
     uint64_t planned = 0;    // render documents serialised and hashed (the service thread)
     uint64_t cacheHits = 0;  // files found for a key without rendering (a `.json` hit, or a copy into a new folder)
     uint64_t swept = 0;      // stray files deleted from cache folders (M5)
+    uint64_t unused = 0;     // files trimUnused deleted
     uint64_t started = 0, finished = 0, cancelled = 0, failed = 0;
   };
   Stats stats() const;
@@ -344,6 +361,7 @@ private:
     SleepRenderStats sleepStats;
     double renderSeconds = 0.0;
     std::atomic<bool> cancel{false};
+    bool gaveUp = false;        // AF.2: a held sleep render that let another go first (service thread)
     std::atomic<float> progress{0.0f};
     // Result (service thread -> takeResults).
     bool done = false, ok = false;
@@ -364,6 +382,10 @@ private:
     std::string projectDir;         // the last sync's
     bool pluginsMoved = false;      // AF.0: a plugin's state may differ from the one `file` was made with
   };
+  struct Unused {  // (under mutex_)
+    std::string projectDir;
+    std::vector<doc::Snapshot> docs;  // the opened document and what it became until the folder is looked through
+  };
   void plan(Entry& e, const doc::Snapshot& s, const FreezeIndex& ix, const doc::Track& t, const std::string& cacheDir,
             const std::string& projectDir, bool fresh);
   void queue(Entry& e, doc::TrackId id, const std::string& projectDir, double delay);
@@ -375,10 +397,13 @@ private:
   void renderJob(const std::shared_ptr<Job>& job);  // service thread, mutex_ not held
   void finish(const std::shared_ptr<Job>& job);     // mutex_ held: the job ends (to results_)
   void deliver(const std::shared_ptr<Job>& job);    // mutex_ held: its result, to who asked for it
+  bool pauseSleep(Job& job);                        // service thread, mutex_ not held: renderTrackAsHeard's `pause`
   void sweep(const std::filesystem::path& dir, bool shared = false);  // service thread, mutex_ not held (M5)
   // AF.3, service thread, mutex_ not held.
   uint64_t trimSleep(const std::filesystem::path& dir, uint64_t limit, bool clear = false, size_t* left = nullptr);
   Status roomForSleep(const Job& job);
+  bool anotherServiceIn(const std::filesystem::path& projectDir) const;  // another open project's, by its last sync
+  void trimUnusedNow(const Unused& u);              // service thread, mutex_ not held
   void bump() noexcept { gen_.fetch_add(1, std::memory_order_acq_rel); }
 
   Options opt_;
@@ -394,7 +419,8 @@ private:
   };
   std::map<uint32_t, SleepEntry> sleeps_;               // AF.2, by track id (under mutex_)
   std::vector<std::shared_ptr<Job>> sleepResults_;
-  std::atomic<bool> holdSleep_{false};
+  std::atomic<bool> holdSleep_{false};  // (written under mutex_)
+  bool behind_ = false;                 // under mutex_
   std::atomic<uint64_t> sleepLimit_{kSleepDiskBytes};
   static constexpr uint64_t kNotCounted = ~0ull;
   std::atomic<uint64_t> sleepBytes_{kNotCounted};
@@ -406,6 +432,9 @@ private:
   };
   std::optional<Tidy> tidy_;
   bool tidying_ = false;
+  std::optional<Unused> unused_;
+  doc::Snapshot synced_;   // the last sync's document and folder (under mutex_)
+  std::string syncedDir_;
   std::vector<std::string> superseded_;
   Stats stats_;
   uint32_t nextClip_ = 0x80000000u;  // render clip ids: above every document id
@@ -414,6 +443,7 @@ private:
   std::thread worker_;  // started with the first job
   std::atomic<bool> workerDone_{false};  // VP.5: workerMain returned (the destructor drains the main-thread queue until)
   std::atomic<uint64_t> gen_{1};
+  std::atomic<bool> freezing_{false};  // AF.5: a frozen track's render runs
 };
 
 }  // namespace pq::app

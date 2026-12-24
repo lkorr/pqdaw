@@ -19,7 +19,9 @@
 #include "pq/document/edit_tracks.h"
 #include "pq/document/library_files.h"
 #include "pq/document/modules_imager.h"
+#include "pq/document/note_devices.h"
 #include "pq/document/panel.h"
+#include "pq/document/plugin_devices.h"
 #include "pq/document/racks.h"
 #include "pq/document/wire_depth.h"
 
@@ -242,6 +244,45 @@ TEST_CASE("device sets (AQ.7): a pasted instrument takes the instrument's place;
   CHECK(r.chain(r.midi) == std::vector<std::string>{"Basic Synth", "Utility", "Utility"});
   // No notes reach a group track.
   CHECK_FALSE(ops::pasteDevices(r.doc(), r.store.ids(), r.group, set).ok());
+}
+
+TEST_CASE("device sets (AU.8): two instruments are not pasted onto one path or into one chain, where the second would delete the first") {
+  Rig r;
+  const auto plugin = [&](const char* name) {
+    PluginRef ref;
+    ref.format = "vst3";
+    ref.uid = std::string(32, name[0]);
+    ref.name = name;
+    ref.mainIn = ref.mainOut = 2;
+    ref.noteIn = 1;
+    Device d = makePluginDevice(std::move(ref), true);
+    d.id = r.store.ids().device();
+    d.name = name;
+    const DeviceId id = d.id;
+    REQUIRE(r.store.dispatch(AddDevice{r.midi, std::make_shared<const Device>(std::move(d)), kAppend}).ok());
+    return id;
+  };
+  const DeviceId a = plugin("Ada"), b = plugin("Bob");  // off the path
+  const DeviceSet two = r.copy({a, b});
+  REQUIRE(two.places.size() == 2);
+  REQUIRE(two.places[0].instrument);
+  REQUIRE(two.places[1].instrument);
+  const auto onPath = ops::pasteDevices(r.doc(), r.store.ids(), r.midi, two);
+  REQUIRE_FALSE(onPath.ok());
+  CHECK(onPath.error().message.find("one instrument") != std::string::npos);
+  // Beside the path both go, and one alone takes the instrument's place.
+  const size_t n = r.track(r.midi).devices.size();
+  r.edit(ops::pasteDevices(r.doc(), r.store.ids(), r.midi, two, ops::kOffPath));
+  CHECK(r.track(r.midi).devices.size() == n + 2);
+  r.edit(ops::pasteDevices(r.doc(), r.store.ids(), r.midi, r.copy({a})));
+  CHECK(r.chain(r.midi) == std::vector<std::string>{"Ada"});
+  // An Instrument Rack's chain.
+  const DeviceId chain = r.edit(ops::addRack(r.doc(), r.store.ids(), r.midi, true)).devices.at(0);
+  CHECK_FALSE(ops::pasteDevices(r.doc(), r.store.ids(), r.midi, two, 0, chain).ok());
+  r.edit(ops::pasteDevices(r.doc(), r.store.ids(), r.midi, r.copy({b}), 0, chain));
+  const std::optional<RackInfo> k = rackOf(r.doc(), chain);
+  REQUIRE(k);
+  CHECK(k->findChain(chain)->devices.size() == 1);
 }
 
 TEST_CASE("device sets (AQ.7): a module's and a rack's preset file hold all of it and say what they are for") {
@@ -502,4 +543,178 @@ TEST_CASE("groups (AQ.7): the last device taken out of a group's series leaves t
   REQUIRE(path.blocks.size() == 2);
   CHECK(path.blocks[0]->id == own);
   CHECK(path.blocks[1]->id == sat);
+}
+
+namespace {
+// Whether the track's notes reach `d`'s main input.
+bool fedNotes(const Project& p, TrackId t, DeviceId d) {
+  return std::any_of(wiresOf(p).begin(), wiresOf(p).end(),
+                     [&](const Wire& w) { return w.noteSource == t && !w.toMixer() && w.to == d && w.param.empty(); });
+}
+}  // namespace
+
+TEST_CASE("racks (AU.8b): an empty Instrument Rack stands where the instrument stood, before the effects, wherever it is moved") {
+  Rig r;
+  const DeviceId util = test_blocks::addModule(r.store, r.midi, "utility");
+  test_blocks::addModule(r.store, r.midi, "saturator");
+  using Names = std::vector<std::string>;
+  REQUIRE(r.chain(r.midi) == Names{"Basic Synth", "Utility", "Saturator"});
+  const DeviceId rack = r.edit(ops::addRack(r.doc(), r.store.ids(), r.midi, true)).devices.at(0);
+  const Names with{"Chain 1", "Utility", "Saturator"};
+  CHECK(r.chain(r.midi) == with);
+  CHECK(mainPath(r.doc(), r.track(r.midi)).complete);
+  CHECK_FALSE(fedNotes(r.doc(), r.midi, util));
+  REQUIRE(rackOf(r.doc(), rack));
+  CHECK(rackOf(r.doc(), rack)->instrument);
+  CHECK(rackOf(r.doc(), rack)->chains.at(0).devices.empty());
+  REQUIRE(r.store.undo());
+  CHECK(r.chain(r.midi) == Names{"Basic Synth", "Utility", "Saturator"});
+  REQUIRE(r.store.redo());
+  CHECK(r.chain(r.midi) == with);
+  // Dragged behind the Utility: the notes are no audio for the effects; it stays before them, as an instrument does.
+  r.edit(ops::moveOnPath(r.doc(), r.store.ids(), nullptr, rack, {}, 2));
+  CHECK_FALSE(fedNotes(r.doc(), r.midi, util));
+  CHECK(r.chain(r.midi) == with);
+  // An instrument goes into it, the effects behind it as they were.
+  const DeviceId op = r.edit(ops::addToChain(r.doc(), r.store.ids(), rack, "module:operator", DeviceKind::Instrument)).devices.at(0);
+  CHECK(r.chain(r.midi) == with);
+  REQUIRE(rackOf(r.doc(), rack)->chains.at(0).devices.size() == 1);
+  CHECK(rackOf(r.doc(), rack)->chains.at(0).devices.at(0)->id == op);
+}
+
+TEST_CASE("racks (AU.8b): an Audio Effect Rack passes its In on: on a MIDI track it goes behind the instrument as before") {
+  Rig r;
+  test_blocks::addModule(r.store, r.midi, "utility");
+  const DeviceId rack = r.edit(ops::addRack(r.doc(), r.store.ids(), r.midi, false, 1)).devices.at(0);
+  using Names = std::vector<std::string>;
+  CHECK(r.chain(r.midi) == Names{"Basic Synth", "Chain 1", "Utility"});
+  r.edit(ops::dissolveDevices(r.doc(), r.store.ids(), nullptr, std::vector<DeviceId>{rack}));
+  CHECK(r.chain(r.midi) == Names{"Basic Synth", "Utility"});
+}
+
+TEST_CASE("device sets (AU.8b): an effect pasted or loaded from a preset where the instrument is gone goes where Add puts it") {
+  Rig r;
+  const DeviceId util = test_blocks::addModule(r.store, r.midi, "utility");
+  const DeviceId sat = test_blocks::addModule(r.store, r.midi, "saturator");
+  const DeviceSet copy = r.copy({sat});
+  auto blocks = ops::copyBlocks(r.doc(), std::vector<DeviceId>{sat});
+  REQUIRE(blocks.ok());
+  const Result<std::string> text = serializeGroupPreset(*blocks, "Warm");
+  REQUIRE_MESSAGE(text.ok(), (text.ok() ? std::string() : text.error().message));
+  Result<PresetFile> file = parsePreset(*text, "Warm.pqpreset");
+  REQUIRE_MESSAGE(file.ok(), (file.ok() ? std::string() : file.error().message));
+  const DeviceSet preset = ops::deviceSetOf(std::move(file->blocks));
+  REQUIRE(preset.places.size() == 1);
+  r.edit(ops::dissolveDevices(r.doc(), r.store.ids(), nullptr, std::vector<DeviceId>{sat}));  // (the Utility reaches the mixer)
+  const auto feedsUtility = [&] {
+    return std::any_of(wiresOf(r.doc()).begin(), wiresOf(r.doc()).end(),
+                       [&](const Wire& w) { return !w.toMixer() && w.to == util && w.param.empty(); });
+  };
+  // A path that ends before the mixer, where the Utility, without an input, still reaches it.
+  bool ended = false;
+  SUBCASE("no path") {}
+  SUBCASE("a path that ends at a note device") {
+    ended = true;
+    r.edit(ops::addDevice(r.doc(), r.store.ids(), r.midi, noteDevicePatch("arpeggiator"), DeviceKind::AudioEffect, 0));
+  }
+  r.edit(ops::dissolveDevices(r.doc(), r.store.ids(), nullptr, std::vector<DeviceId>{r.onPath(r.midi, ended ? 1 : 0)}));
+  REQUIRE(r.chain(r.midi).size() == (ended ? 1u : 0u));
+  REQUIRE_FALSE(feedsUtility());
+  const std::vector<std::string> before = r.chain(r.midi);
+  test_blocks::addModule(r.store, r.midi, "saturator");
+  const std::vector<std::string> added = r.chain(r.midi);
+  CHECK(added.size() == before.size() + 1);
+  CHECK_FALSE(feedsUtility());
+  REQUIRE(r.store.undo());
+  for (const DeviceSet* set : {&copy, &preset}) {
+    CAPTURE(set == &preset);
+    r.edit(ops::pasteDevices(r.doc(), r.store.ids(), r.midi, *set));
+    CHECK(r.chain(r.midi) == added);
+    CHECK_FALSE(feedsUtility());
+    REQUIRE(r.store.undo());
+    CHECK(r.chain(r.midi) == before);
+    REQUIRE(r.store.redo());
+    CHECK(r.chain(r.midi) == added);
+    REQUIRE(r.store.undo());
+  }
+}
+
+TEST_CASE("racks (AU.8b): a group around an empty Instrument Rack stands for an instrument too; the notes are no audio behind it") {
+  Rig r;
+  const DeviceId util = test_blocks::addModule(r.store, r.midi, "utility");
+  const DeviceId rack = r.edit(ops::addRack(r.doc(), r.store.ids(), r.midi, true)).devices.at(0);
+  const DeviceId outer = r.edit(ops::groupDevices(r.doc(), r.store.ids(), std::vector<DeviceId>{rack})).devices.at(0);
+  REQUIRE(findDevice(r.doc(), rack).device->group == outer);
+  const auto path = [&] {
+    std::vector<DeviceId> out;
+    for (const Device* d : mainPath(r.doc(), r.track(r.midi)).blocks) out.push_back(d->id);
+    return out;
+  };
+  using Ids = std::vector<DeviceId>;
+  CHECK(path() == Ids{outer, util});
+  r.edit(ops::moveOnPath(r.doc(), r.store.ids(), nullptr, outer, {}, 2));
+  CHECK(path() == Ids{outer, util});
+  CHECK_FALSE(fedNotes(r.doc(), r.midi, util));
+  r.edit(ops::dissolveDevices(r.doc(), r.store.ids(), nullptr, Ids{outer}));
+  CHECK_FALSE(fedNotes(r.doc(), r.midi, util));
+  // The next instrument goes before the effect left.
+  const DeviceId op = test_blocks::addModule(r.store, r.midi, "operator", 0);
+  CHECK(path() == Ids{op, util});
+  REQUIRE(r.store.undo());
+  REQUIRE(r.store.undo());
+  CHECK(path() == Ids{outer, util});
+  REQUIRE(r.store.redo());
+  CHECK_FALSE(fedNotes(r.doc(), r.midi, util));
+}
+
+TEST_CASE("racks (AU.8b): the instrument before an empty Instrument Rack goes: the rack gets the notes, a group with its own sound does not") {
+  Rig r;
+  const DeviceId util = test_blocks::addModule(r.store, r.midi, "utility");
+  using Ids = std::vector<DeviceId>;
+  const auto path = [&] {
+    Ids out;
+    for (const Device* d : mainPath(r.doc(), r.track(r.midi)).blocks) out.push_back(d->id);
+    return out;
+  };
+  SUBCASE("an empty rack") {
+    const DeviceId rack = r.edit(ops::addRack(r.doc(), r.store.ids(), r.midi, true)).devices.at(0);
+    PluginRef ref;
+    ref.format = "vst3";
+    ref.uid = std::string(32, 'A');
+    ref.name = "Ada";
+    ref.mainIn = ref.mainOut = 2;
+    ref.noteIn = 1;
+    Device d = makePluginDevice(std::move(ref), true);
+    d.id = r.store.ids().device();
+    const DeviceId plugin = d.id;
+    REQUIRE(r.store.dispatch(AddDevice{r.midi, std::make_shared<const Device>(std::move(d)), kAppend}).ok());
+    r.edit(ops::insertOnPath(r.doc(), r.store.ids(), plugin, 0));
+    REQUIRE(path() == Ids{plugin, rack, util});
+    r.edit(ops::dissolveDevices(r.doc(), r.store.ids(), &library(), Ids{plugin}));
+    CHECK(path() == Ids{rack, util});
+    CHECK(fedNotes(r.doc(), r.midi, rack));
+    REQUIRE(r.store.undo());
+    CHECK(path() == Ids{plugin, rack, util});
+    REQUIRE(r.store.redo());
+    CHECK(path() == Ids{rack, util});
+  }
+  SUBCASE("a group whose In nothing reads") {
+    std::vector<WireId> reads;
+    for (const Wire& w : wiresOf(r.doc()))
+      if (w.from == util && w.port == kGroupInPort) reads.push_back(w.id);
+    REQUIRE_FALSE(reads.empty());
+    for (const WireId w : reads) REQUIRE(r.store.dispatch(RemoveWire{w}).ok());
+    DeviceId block = util;  // what stands behind the instrument
+    SUBCASE("on the path") {}
+    SUBCASE("in an Audio Effect Rack") {
+      block = r.edit(ops::groupDevices(r.doc(), r.store.ids(), Ids{util})).devices.at(0);
+      REQUIRE(rackOf(r.doc(), block));
+      REQUIRE_FALSE(rackOf(r.doc(), block)->instrument);
+    }
+    REQUIRE(path().size() == 2);
+    REQUIRE(path()[1] == block);
+    r.edit(ops::dissolveDevices(r.doc(), r.store.ids(), &library(), Ids{r.onPath(r.midi, 0)}));
+    CHECK_FALSE(fedNotes(r.doc(), r.midi, block));
+    CHECK_FALSE(fedNotes(r.doc(), r.midi, util));
+  }
 }

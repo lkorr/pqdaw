@@ -7,6 +7,7 @@
 
 #include "latency_rules.h"
 #include "pq/dsp/oversample.h"
+#include "pq/dsp/wave_live.h"
 
 namespace pq::graph {
 
@@ -20,6 +21,14 @@ double frames(const LatencyArgs& a) noexcept {
 double converter(const LatencyArgs& a) noexcept {
   if (a.numInputs < 2 || a.known[1] == 0) return 0.0;
   return 0.5 * dsp::os::roundTripLatency(dsp::os::sanitizeFactor(static_cast<float>(a.value[1])));
+}
+
+double waveLive(const LatencyArgs& a) noexcept {
+  constexpr uint32_t kMode = 9, kCorr = 10;
+  if (a.numInputs <= kCorr || a.known[kCorr] == 0 || a.value[kCorr] == 0.0) return 0.0;
+  const uint32_t n = std::max(a.factor, 1u);
+  const bool automatic = a.known[kMode] != 0 && a.value[kMode] != std::floor(a.value[kMode]);
+  return static_cast<double>(dsp::liveCorrDelay(n, automatic)) / static_cast<double>(n);
 }
 
 }  // namespace latency_rules

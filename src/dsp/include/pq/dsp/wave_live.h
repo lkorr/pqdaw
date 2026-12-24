@@ -107,6 +107,12 @@ inline constexpr uint32_t kLiveResidualSteps = 1024;  // residual table resoluti
 inline constexpr float kShapeAdaaMin = 1.0f / 4096.0f;  // |Δu| below which Shape mode reads the midpoint
 inline constexpr double kShapeHoldSeconds = 0.05;
 inline constexpr float kLiveAutomatic = 0.25f;  // WV.1: added to `mode`: the region's factor is automatic ("Stride")
+inline constexpr uint32_t kLiveStrideRate = 4;  // WV.1: a stride leaves at least this factor
+
+// With `corr`: how late the output is, in the samples of a region at factor n (graph's latency rule reports it).
+constexpr uint32_t liveCorrDelay(uint32_t n, bool automatic) noexcept {  // RT-safe
+  return automatic && n >= 2 * kLiveStrideRate ? kLiveCorrHalf * (n / kLiveStrideRate) : kLiveCorrHalf;
+}
 
 // Shape mode's input → table position: u = clamp((x + 1)/2, 0, 1) (NaN → 0). The one mapping the kernel's voice tap
 // writes and the Wavetable face draws its x axis with (x = −1 … 1 spans the display; BR.wt).

@@ -97,6 +97,7 @@
 #include "land_time.h"
 #include "pointer_box.h"
 #include "pq/ui/controls.h"
+#include "pq/ui/fine_drag.h"
 #include "pq/ui/terrain.h"
 #include "pq/views/view_context.h"
 #include "print_picture.h"
@@ -564,9 +565,10 @@ private:
   std::optional<EqLines::End> pullsAt_;  // the pointer is at it, or pulls from there …
   bool endLeft_ = false;             // … and has been away from it: back there the filter is gone
   doc::DeviceId hover_, dragged_;
-  ui::Vec2 dragFrom_{}, dragPress_{};
+  ui::Vec2 dragFrom_{}, dragPress_{}, dragAt_{};  // (the node where dragWay_ begins, and now)
+  ui::FineDrag dragWay_;
   bool resting_ = false;  // it has not left the press yet (EqLines::kSlip)
-  double dragQ_ = 0.0;
+  ui::FineValue dragQ_;
   uint64_t wheelKey_ = 0;
   doc::DeviceId wheeled_;
   float aside_ = 0.0f;  // parts of a notch that did not move the song yet

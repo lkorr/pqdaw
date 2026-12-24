@@ -271,6 +271,7 @@ void addModules(NodeCatalog& c, std::vector<NodeEntry>& visualisers) {
       if (doc::isValueDevice(*d) && d->group == set.devices.front()->id && d->curve(doc::kValueParam) != nullptr &&
           d->name != doc::kPaReference) {
         const dsp::Curve& cv = *d->curve(doc::kValueParam);
+        if (cv.min == cv.max) continue;  // a constant of the circuit (lower.h: min == max), nothing to turn
         const doc::DeviceValue* v = d->param(doc::kValueParam);
         e.params.push_back({d->name, number(dsp::evalCurve(cv, v != nullptr ? v->value : 0.0))});
       }

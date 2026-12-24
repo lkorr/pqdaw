@@ -1479,7 +1479,7 @@ void joinLanes(const float* const (&src)[8], uint32_t c, float* dst, size_t step
 }
 
 // ---- WV.1: strides (wave_live.h "Stride") -----------------------------------------------------------------------------
-constexpr uint32_t kStrideRate = 4;  // a stride leaves at least this factor
+constexpr uint32_t kStrideRate = kLiveStrideRate;
 constexpr uint32_t kMaxStride = 4;   // (×16 at a quarter)
 constexpr uint32_t kWaitRows = kD * (kMaxStride - 1);
 static_assert(sizeof(WavetableLiveState::wait) == kWaitRows * 8 * sizeof(float));

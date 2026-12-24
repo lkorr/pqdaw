@@ -13,6 +13,7 @@
 #include <array>
 #include <chrono>
 #include <cmath>
+#include <cstdlib>
 #include <memory>
 #include <optional>
 #include <string>
@@ -25,6 +26,7 @@
 #include "pq/document/edit_devices.h"
 #include "pq/document/edit_tracks.h"
 #include "pq/document/modules.h"
+#include "pq/document/modules_imager.h"  // moduleBlocks
 #include "pq/document/lanes.h"
 #include "pq/document/main_path.h"
 #include "pq/document/meta.h"
@@ -363,6 +365,38 @@ TEST_CASE("node catalog: typed specs — literals, operators with an operand, at
   inst.inputs.push_back({"x", graph::portType(graph::Kind::Real, graph::Rate::Audio), false});
   inst.outputs.push_back({"out", graph::portType(graph::Kind::Real, graph::Rate::Audio, graph::Poly::Voice), false});
   CHECK(mainPortsOf(inst, nullptr, true).in.empty());
+}
+
+TEST_CASE("node catalog: a module's params are its controls — the constants inside its circuit are not among them") {
+  FakeTransport port;
+  ViewContext ctx{port};
+  const std::shared_ptr<const NodeCatalog> cat = nodeCatalog(NodeCatalog::Scope::Project, ctx);
+  REQUIRE(cat != nullptr);
+  size_t modules = 0, constants = 0;
+  for (const doc::ModuleInfo& m : doc::moduleInfos()) {
+    const std::string key = std::string(doc::kModuleItemPrefix) + std::string(m.key);
+    const auto e = std::find_if(cat->entries.begin(), cat->entries.end(), [&](const NodeEntry& x) { return x.key == key; });
+    if (e == cat->entries.end()) continue;
+    ++modules;
+    // As many params as value blocks with a range, and none named like one without (a module may have both by one name).
+    const doc::BlockSet set = doc::moduleBlocks(m.kind);
+    size_t controls = 0;
+    for (const doc::DevicePtr& d : set.devices) {
+      if (!doc::isValueDevice(*d) || d->group != set.devices.front()->id || d->name == doc::kPaReference) continue;
+      const dsp::Curve* c = d->curve(doc::kValueParam);
+      if (c == nullptr) continue;
+      if (c->min == c->max) ++constants;
+      else ++controls;
+    }
+    CHECK_MESSAGE(e->params.size() == controls, key);
+    for (const auto& p : e->params) {
+      char* end = nullptr;
+      (void)std::strtod(p.name.c_str(), &end);
+      CHECK_MESSAGE((p.name.empty() || *end != 0), key << " lists a param named " << p.name);
+    }
+  }
+  CHECK(modules > 10);
+  CHECK(constants > 0);  // (there is something to leave out)
 }
 
 TEST_CASE("node search: fuzzy over names, aliases and descriptions; categories; compatible first; Recent") {

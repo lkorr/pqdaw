@@ -8,6 +8,7 @@
 
 #include <cstddef>
 #include <filesystem>
+#include <functional>
 #include <string>
 #include <string_view>
 
@@ -30,5 +31,14 @@ inline std::string genericUtf8Of(const std::filesystem::path& p) {  // '/' separ
 }
 
 Status writeFileAtomic(const std::filesystem::path& file, const void* bytes, std::size_t size);
+
+// For files that are the only copy of something (recordings). renameFile: on one volume only, and never over another file.
+// std::filesystem::rename does both: between volumes it copies and deletes the source, before the copy is known to be on
+// the disk.
+Status renameFile(const std::filesystem::path& from, const std::filesystem::path& to);
+// A copy under a new name, flushed to the disk and of the source's size; a failed one leaves nothing at `to`.
+// `copy` (tests): what copies the bytes, in CopyFileW's place.
+Status copyToNewFile(const std::filesystem::path& from, const std::filesystem::path& to,
+                     const std::function<bool(const std::filesystem::path& from, const std::filesystem::path& to)>& copy = {});
 
 }  // namespace pq

@@ -14,7 +14,7 @@
 //            plus whatever preview the target draws; it may start background work such as probing dropped files the
 //            first time it sees a payload). dragLeave when the pointer moves to another target, leaves the window or the
 //            drag is cancelled; drop() at the release instead (no dragLeave follows a drop).
-//   scroll   while the pointer rests near the edge of a scrolling widget, the tree calls autoScrollDrag(pos, dt) on the
+//   scroll   while the pointer rests near the edge of a scrolling widget, the tree calls autoScrollDrag(pos, dt, ways) on the
 //            widget under the pointer and its ancestors once per frame; each scrolls its own axis (ScrollView: the edges
 //            of its viewport) and returns whether it moved, which keeps frames coming until the pointer leaves the edge.
 //   ghost    the tree paints a ghost next to the pointer (the payload's label in a small box, or the payload's own

@@ -15,8 +15,16 @@
 #include <shlobj.h>
 
 #include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <cstdint>
 #include <cstdio>
+#include <memory>
+#include <mutex>
+#include <optional>
 #include <string>
+#include <thread>
+#include <utility>
 
 namespace pq::app {
 
@@ -72,14 +80,131 @@ void showInExplorer(const std::string& path) {
   ILFree(pidl);
 }
 
-bool moveToRecycleBin(const std::string& path) {
-  std::wstring from = wideOf(path);
-  from.push_back(L'\0');  // a double-NUL terminated list
-  SHFILEOPSTRUCTW op{};
-  op.wFunc = FO_DELETE;
-  op.pFrom = from.c_str();
-  op.fFlags = FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI;
-  return SHFileOperationW(&op) == 0 && !op.fAnyOperationsAborted;
+namespace {
+
+// Ends the operation at an item Windows would delete for good; whether each one did arrive in the bin.
+class BinOnly final : public IFileOperationProgressSink {
+public:
+  bool lost = false;
+  STDMETHODIMP QueryInterface(REFIID id, void** out) override {
+    if (out == nullptr) return E_POINTER;
+    *out = id == __uuidof(IUnknown) || id == __uuidof(IFileOperationProgressSink) ? static_cast<IFileOperationProgressSink*>(this) : nullptr;
+    return *out != nullptr ? S_OK : E_NOINTERFACE;
+  }
+  STDMETHODIMP_(ULONG) AddRef() override { return 2; }  // (it lives on the stack, longer than the operation)
+  STDMETHODIMP_(ULONG) Release() override { return 1; }
+  STDMETHODIMP PreDeleteItem(DWORD flags, IShellItem*) override { return (flags & TSF_DELETE_RECYCLE_IF_POSSIBLE) != 0 ? S_OK : E_ABORT; }
+  STDMETHODIMP PostDeleteItem(DWORD, IShellItem*, HRESULT hr, IShellItem* now) override {
+    lost = lost || FAILED(hr) || now == nullptr;
+    return S_OK;
+  }
+  STDMETHODIMP StartOperations() override { return S_OK; }
+  STDMETHODIMP FinishOperations(HRESULT) override { return S_OK; }
+  STDMETHODIMP PreRenameItem(DWORD, IShellItem*, LPCWSTR) override { return S_OK; }
+  STDMETHODIMP PostRenameItem(DWORD, IShellItem*, LPCWSTR, HRESULT, IShellItem*) override { return S_OK; }
+  STDMETHODIMP PreMoveItem(DWORD, IShellItem*, IShellItem*, LPCWSTR) override { return S_OK; }
+  STDMETHODIMP PostMoveItem(DWORD, IShellItem*, IShellItem*, LPCWSTR, HRESULT, IShellItem*) override { return S_OK; }
+  STDMETHODIMP PreCopyItem(DWORD, IShellItem*, IShellItem*, LPCWSTR) override { return S_OK; }
+  STDMETHODIMP PostCopyItem(DWORD, IShellItem*, IShellItem*, LPCWSTR, HRESULT, IShellItem*) override { return S_OK; }
+  STDMETHODIMP PreNewItem(DWORD, IShellItem*, LPCWSTR) override { return S_OK; }
+  STDMETHODIMP PostNewItem(DWORD, IShellItem*, LPCWSTR, LPCWSTR, DWORD, HRESULT, IShellItem*) override { return S_OK; }
+  STDMETHODIMP UpdateProgress(UINT, UINT) override { return S_OK; }
+  STDMETHODIMP ResetTimer() override { return S_OK; }
+  STDMETHODIMP PauseTimer() override { return S_OK; }
+  STDMETHODIMP ResumeTimer() override { return S_OK; }
+};
+
+uint64_t bytesUnder(const std::filesystem::path& p) {
+  namespace fs = std::filesystem;
+  std::error_code ec;
+  if (fs::is_regular_file(p, ec)) {
+    const std::uintmax_t n = fs::file_size(p, ec);
+    return ec ? 0 : n;
+  }
+  uint64_t sum = 0;
+  for (fs::recursive_directory_iterator it(p, ec), end; !ec && it != end; it.increment(ec)) {
+    std::error_code fec;
+    if (const std::uintmax_t n = it->file_size(fec); !fec) sum += n;
+  }
+  return sum;
+}
+
+// What Explorer's settings say of the bin of `item`'s drive, asked before: "" when `bytes` more fit beside
+// what is in it. Over its limit Windows deletes the oldest things in it for good: the user's, or the takes put there a
+// moment before. What cannot be read counts as full.
+std::string binRefuses(const std::filesystem::path& item, uint64_t bytes) {
+  wchar_t mount[MAX_PATH], volume[64];
+  if (!GetVolumePathNameW(item.c_str(), mount, MAX_PATH) || !GetVolumeNameForVolumeMountPointW(mount, volume, 64)) return "this drive has no Recycle Bin";
+  std::wstring id(volume);  // "\\\\?\\Volume{...}\\"
+  const size_t a = id.find(L'{'), b = id.find(L'}');
+  if (a == std::wstring::npos || b == std::wstring::npos) return "this drive has no Recycle Bin";
+  const std::wstring key = L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\BitBucket\\Volume\\" + id.substr(a, b - a + 1);
+  auto number = [&](const wchar_t* name) -> std::optional<DWORD> {
+    DWORD v = 0, n = sizeof v;
+    if (RegGetValueW(HKEY_CURRENT_USER, key.c_str(), name, RRF_RT_REG_DWORD, nullptr, &v, &n) != ERROR_SUCCESS) return std::nullopt;
+    return v;
+  };
+  if (number(L"NukeOnDelete").value_or(0) != 0) return "the Recycle Bin is turned off";
+  const std::optional<DWORD> mb = number(L"MaxCapacity");
+  SHQUERYRBINFO in{};
+  in.cbSize = sizeof in;
+  if (!mb || FAILED(SHQueryRecycleBinW(mount, &in)) || in.i64Size < 0) return "how full the Recycle Bin is could not be read";
+  if (bytes + static_cast<uint64_t>(in.i64Size) > uint64_t{*mb} << 20) return "there is not enough room left in the Recycle Bin";
+  return {};
+}
+
+Status recycleHere(const std::vector<std::filesystem::path>& items) {
+  const auto refused = [](std::string why) { return Error{ErrorCode::Io, std::move(why), {}}; };
+  uint64_t bytes = 0;
+  for (const std::filesystem::path& p : items) bytes += bytesUnder(p);
+  if (std::string why = binRefuses(items.front(), bytes); !why.empty()) return refused(std::move(why));
+  IFileOperation* op = nullptr;
+  HRESULT hr = CoCreateInstance(__uuidof(FileOperation), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&op));
+  if (FAILED(hr)) return refused("the Recycle Bin is not available");
+  BinOnly sink;
+  hr = op->SetOperationFlags(FOF_ALLOWUNDO | FOF_NO_UI | FOFX_RECYCLEONDELETE | FOFX_EARLYFAILURE);
+  for (const std::filesystem::path& p : items) {
+    if (FAILED(hr)) break;
+    IShellItem* item = nullptr;
+    std::wstring w = p.wstring();
+    for (wchar_t& c : w)
+      if (c == L'/') c = L'\\';
+    hr = SHCreateItemFromParsingName(w.c_str(), nullptr, IID_PPV_ARGS(&item));
+    if (SUCCEEDED(hr)) hr = op->DeleteItem(item, &sink);
+    if (item != nullptr) item->Release();
+  }
+  BOOL aborted = FALSE;
+  if (SUCCEEDED(hr)) hr = op->PerformOperations();
+  if (SUCCEEDED(hr)) hr = op->GetAnyOperationsAborted(&aborted);
+  op->Release();
+  if (FAILED(hr) || aborted || sink.lost) return refused("the Recycle Bin did not take everything");
+  return Ok{};
+}
+
+}  // namespace
+
+Status recycleFiles(const std::vector<std::filesystem::path>& items) {
+  if (items.empty()) return Ok{};
+  struct Shared {
+    std::mutex mutex;
+    std::condition_variable done;
+    std::optional<Status> result;
+  };
+  const auto shared = std::make_shared<Shared>();
+  std::thread([shared, items] {  // (its own: the shell pumps messages, which must not reach a window that is closing)
+    const HRESULT com = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+    Status s = recycleHere(items);
+    if (SUCCEEDED(com)) CoUninitialize();
+    {
+      std::lock_guard lock(shared->mutex);
+      shared->result.emplace(std::move(s));
+    }
+    shared->done.notify_all();
+  }).detach();
+  std::unique_lock lock(shared->mutex);
+  if (!shared->done.wait_for(lock, std::chrono::seconds(10), [&] { return shared->result.has_value(); }))
+    return Error{ErrorCode::Io, "the Recycle Bin did not answer", {}};
+  return *shared->result;
 }
 
 std::vector<std::string> filesOfDataObject(void* dataObject) {

@@ -9,6 +9,7 @@
 #include <filesystem>
 
 #include "browser_parts.h"
+#include "pq/core/file_io.h"
 #include "pq/document/model.h"
 #include "pq/library/indexer.h"
 #include "pq/library/tags.h"
@@ -1338,7 +1339,7 @@ std::vector<std::string> BrowserPanel::saveDroppedClips(const DragPayload& p, st
     const doc::ClipSlot& c = t->clips[static_cast<size_t>(i)];
     Result<std::string> r = Error{ErrorCode::Unknown, "", {}};
     if (render) {
-      if (!c.audio) r = Error{ErrorCode::Unsupported, "MIDI clips render to audio with M11's MIDI export (not yet)", {}};
+      if (!c.audio) r = Error{ErrorCode::Unsupported, "only audio clips can be rendered to a file here", {}};
       else if (!lib_.clipRenderer()) r = Error{ErrorCode::Unsupported, "rendering is not available here", {}};
       else r = lib_.clipRenderer()(ref, folder);
     } else {
@@ -1412,8 +1413,16 @@ void BrowserPanel::openContextMenu(int32_t row, Vec2 at) {
     items.push_back(std::move(ren));
     MenuItem del = MenuItem::item("Delete", [this, path] {
       FileDialogs* d = ctx_.fileDialogs();
-      if (d && d->recycle(path)) ctx_.setStatus("Moved to the Recycle Bin: " + path);
-      else ctx_.setStatus("Could not delete " + path);
+      if (!d) return;
+      if (const Status s = d->recycle(path); s.ok()) {
+        ctx_.setStatus("Moved to the Recycle Bin: " + path);
+      } else {  // app-10: what the disk says (another program may have taken it, or a slow bin just now)
+        std::error_code ec;
+        const bool gone = !std::filesystem::exists(pathFromUtf8(path), ec) && !ec;
+        ctx_.setStatus(gone ? "No longer there: " + path : "Not deleted, " + s.error().message + ": " + path);
+      }
+      // The row goes when the index sees the file gone: the watcher's work, except in a place without one.
+      if (library::Indexer* ix = lib_.indexer()) ix->rescanUnwatched();
     });
     del.enabled = userLib;
     items.push_back(std::move(del));

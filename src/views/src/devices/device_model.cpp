@@ -3,9 +3,9 @@
 #include "pq/views/devices/device_model.h"
 
 #include "pq/graph/param_curve.h"
+#include "pq/views/depth_arcs.h"
 
 #include <algorithm>
-#include <charconv>
 #include <cmath>
 #include <numbers>
 #include <cstdio>
@@ -244,7 +244,7 @@ std::string formatValue(const ParamInfo& p, double v) {
   }
 }
 
-std::optional<double> parseValue(const ParamInfo& p, std::string_view s) {
+std::optional<double> parseValue(const ParamInfo& p, std::string_view s, double now) {
   while (!s.empty() && s.front() == ' ') s.remove_prefix(1);
   while (!s.empty() && s.back() == ' ') s.remove_suffix(1);
   if (s.empty()) return std::nullopt;
@@ -257,30 +257,18 @@ std::optional<double> parseValue(const ParamInfo& p, std::string_view s) {
     if (p.unit == DisplayUnit::Db) return p.min;
     return std::nullopt;
   }
-  double num = 0.0;
-  const char* b = s.data();
-  const char* e = s.data() + s.size();
-  const auto r = std::from_chars(b, e, num);
-  if (r.ec != std::errc{}) return std::nullopt;
-  std::string_view rest(r.ptr, static_cast<size_t>(e - r.ptr));
-  while (!rest.empty() && rest.front() == ' ') rest.remove_prefix(1);
-  double d = num;
-  if (rest.empty()) {
-  } else if (rest == "k" || rest == "kHz" || rest == "khz" || rest == "K") {
-    if (p.unit != DisplayUnit::Hz) return std::nullopt;
-    d = num * 1000.0;
-  } else if (rest == "Hz" || rest == "hz") {
-    if (p.unit != DisplayUnit::Hz) return std::nullopt;
-  } else if (rest == "dB" || rest == "db") {
-    if (p.unit != DisplayUnit::Db) return std::nullopt;
-  } else if (rest == "%") {
-    if (p.unit != DisplayUnit::Percent) return std::nullopt;
-  } else if (rest == "ms") {
-    if (p.unit != DisplayUnit::Seconds) return std::nullopt;
-  } else if (rest == "s") {
-    if (p.unit != DisplayUnit::Seconds) return std::nullopt;
-    d = num * 1000.0;
-  } else return std::nullopt;
+  dsp::Curve c;  // the unit it is shown in, and the range
+  c.min = p.min, c.max = p.max;
+  switch (p.unit) {
+    case DisplayUnit::Hz: c.unit = dsp::CurveUnit::Hz; break;
+    case DisplayUnit::Db: c.unit = dsp::CurveUnit::Db; break;
+    case DisplayUnit::Percent: c.unit = dsp::CurveUnit::Percent; break;
+    case DisplayUnit::Seconds: c.unit = dsp::CurveUnit::Seconds; break;
+    default: break;
+  }
+  const std::optional<double> v = parseCurveUnits(c, s, now);
+  if (!v) return std::nullopt;
+  const double d = p.unit == DisplayUnit::Percent ? *v * 100.0 : p.unit == DisplayUnit::Seconds ? *v * 1000.0 : *v;  // (as toDisplay)
   return clampV(p, fromDisplay(p, d));
 }
 

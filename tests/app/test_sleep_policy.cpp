@@ -87,6 +87,43 @@ TEST_CASE("CP.6 policy: heard again: after a finished render no wait but the mut
   }
 }
 
+TEST_CASE("AF.5 policy: every track whose turn has come is due, the next one among them; of a busy project only the next one") {
+  SleepPolicy p;
+  std::vector<Track> t{track(1, 3.0f), track(2, 9.0f), track(3, 1.0f), track(4, 5.0f)};
+  t[3].may = false;
+  CHECK_FALSE(p.next(0.0, -1.0, t));
+  CHECK(p.due().empty());
+  CHECK(p.next(120.0, -1.0, t) == one(2));
+  CHECK(p.due() == std::vector<uint32_t>{1, 2});
+  t[1].asked = true;  // it is being rendered
+  CHECK(p.next(121.0, -1.0, t) == one(1));
+  CHECK(p.due() == std::vector<uint32_t>{1});
+  p.touch(1, 122.0, false);
+  CHECK_FALSE(p.next(123.0, -1.0, t));
+  CHECK(p.due().empty());
+  CHECK(p.next(140.0, 60.0, t) == one(1));  // busy: 15 s
+  t[2].cost = 1.5f;
+  CHECK(p.next(141.0, 60.0, t) == one(1));
+  CHECK(p.due() == std::vector<uint32_t>{1});
+}
+
+TEST_CASE("AF.5 policy: a muted track is due 3 s after the mute, also beside a dearer one, and no more once it is heard") {
+  SleepPolicy p;
+  std::vector<Track> t{track(1, 9.0f), track(2, 1.0f)};
+  CHECK_FALSE(p.next(0.0, -1.0, t));
+  CHECK(p.next(130.0, -1.0, t) == one(1));
+  CHECK(p.due() == std::vector<uint32_t>{1});
+  t[1].unheard = t[1].muted = true;
+  (void)p.next(131.0, -1.0, t);
+  (void)p.next(133.9, -1.0, t);
+  CHECK(p.due() == std::vector<uint32_t>{1});  // (no dots yet)
+  CHECK(p.next(134.0, -1.0, t) == one(1));
+  CHECK(p.due() == std::vector<uint32_t>{1, 2});
+  t[1].unheard = t[1].muted = false;
+  (void)p.next(135.0, -1.0, t);
+  CHECK(p.due() == std::vector<uint32_t>{1});
+}
+
 TEST_CASE("AF.3 policy: a busy project: from 40 %, the dearest first, until under 30 %; no way back and forth") {
   SleepPolicy p;
   std::vector<Track> t{track(1, 5.0f), track(2, 9.0f), track(3, 7.0f), track(4, 0.1f), track(5, 1.0f)};

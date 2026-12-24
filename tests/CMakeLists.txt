@@ -177,9 +177,11 @@ pq_add_test(pq_tests_playback PERF SHARDS 4  # T5.12: the 60-s clip render (perf
     app/test_sleep_policy.cpp  # AF.3: which track falls asleep next (a fake clock), the renders' folder and its limits
     app/test_auto_sleep.cpp  # AF.3: heavy tracks fall asleep by themselves, through the link
     app/test_auto_sleep_songs.cpp  # AF.4: the policy on the user's songs
+    app/test_render_marks_link.cpp  # AF.5: what the link tells the views of each track's render
     app/test_track_sleep.cpp  # AF.2: tracks that play their render, against a link where none does
     app/test_track_awake.cpp  # AF.1: why a track must stay live, both answers per reason; slow: the survey of the user's projects
     app/test_freeze.cpp  # FZ.2: frozen tracks through the link (master null vs live, one clip player, tempo re-render, cache reuse, the key)
+    app/test_freeze_cache.cpp  # the renders of tracks no longer frozen: what goes when the project is opened, and all that stays
     app/test_render_edits.cpp  # FZ.4: Flatten / Bounce to New Track / Consolidate audio through the service (nulls, one undo step, stale, save / load)
     app/test_pitch_out_link.cpp  # VP.5: pitch out through the link (Hz / MIDI clip interchange, in tune, curves, expression, setting, Bounce's live state)
     app/test_mts_esp_link.cpp  # VP.11: the MTS-ESP master (fake LibMTS: tables, morph per block, multi-channel, refusal, absent) and MtsEsp pitch out
@@ -364,6 +366,7 @@ pq_add_test(pq_tests_views PERF  # T4.13: the project patch view's wall-clock ch
     views/test_piano_roll_pen.cpp  # T7.6 / T7.14: derived bends between notes, Ctrl+G, pen strokes, breakpoints, detune, Clear Bends (real dispatch), goldens
     views/test_piano_roll_groups.cpp  # T7.14: JI groups (Tune to JI switch + chooser, frames, warps, walk, proportion tool, Add Note at Ratio; real dispatch), goldens
     views/test_curve_render.cpp  # bug-curve-render: moving notes drawn cleanly at every zoom (roll paths in device px, vibrato bands, AA clip previews), goldens
+    views/test_drag_scroll.cpp  # AU.6: drags past the visible part scroll along; a view scrolled under a drag keeps what is held (clips, selections, breakpoints, notes; real dispatch)
     views/test_piano_roll_note_ops.cpp  # BR.AK: the clip box's Legato / x2 / /2 / Arp [step] buttons (real dispatch)
     views/test_transform_menu.cpp  # TF.1: the transform menu (Ctrl+Q radial, popover preview / Enter / Esc / outside, Ctrl+Shift+Q, the button, the arrangement; real dispatch)
     views/test_piano_roll_keyed.cpp  # VP.2: the keyed 128-key roll of a MIDI clip (Hz | MIDI switch, draw / move / detune by keys, undo; real dispatch), golden
@@ -388,6 +391,7 @@ pq_add_test(pq_tests_views PERF  # T4.13: the project patch view's wall-clock ch
     views/test_mos_wheel.cpp
     views/test_automation.cpp
     views/test_audio_prefs.cpp
+    views/test_render_marks.cpp  # AF.5: the icon of a track's render in the header and the mixer strip, golden
     views/test_freeze_views.cpp  # FZ.3: Freeze / Unfreeze Track (real dispatch: menus, a group, arm, a refused drag, the status line's Unfreeze, header status by generation, the Device view's veil), goldens
     views/test_export_window.cpp  # EX.2: the Export Audio window (real dispatch: rows, Export → job, progress, Cancel, selection, settings), golden
     views/test_look.cpp

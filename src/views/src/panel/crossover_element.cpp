@@ -46,6 +46,7 @@
 #include "pq/document/modules_eq.h"
 #include "pq/dsp/crossover.h"
 #include "pq/dsp/curve.h"
+#include "pq/ui/fine_drag.h"
 #include "pq/ui/theme.h"
 #include "pq/views/devices/spectrum_plot.h"
 #include "pq/views/panel/crossover_display.h"
@@ -556,8 +557,8 @@ private:
   struct Drag {
     bool on = false;
     Hot hot;
-    Vec2 startDev{0.0f, 0.0f};
-    double start = 0.0;  // the crossover's Hz / the band's dB at the press
+    ui::FineDrag way;
+    double start = 0.0;  // the crossover's Hz / the band's dB where it begins
   };
   struct Reader final : VoiceTapReader {
     devices::SpectrumFeed* feed = nullptr;
@@ -600,22 +601,23 @@ private:
     drag_ = {};
     drag_.on = true;
     drag_.hot = h;
-    drag_.startDev = e.device;
+    drag_.way.press(e.device);
     drag_.start = start;
   }
   void dragTo(const FacePointer& e, PanelTarget& t) {
-    const float k = ((e.mods & ui::mod::kShift) != 0 ? 0.1f : 1.0f) / std::max(e.pxPerUnit, 0.01f);
     const uint32_t i = drag_.hot.index;
+    if (drag_.way.turned(e.device, e.mods) && i < m_.count) drag_.start = drag_.hot.kind == Hot::Dot ? m_.db[i] : m_.hz[i];
+    const double k = drag_.way.rate() / std::max(e.pxPerUnit, 0.01f);
     if (drag_.hot.kind == Hot::Handle && i + 1 < m_.count) {
       // Held 1/6 octave inside its neighbours (the kernel's own spacing): the handles never cross.
       const double lo = i > 0 ? m_.hz[i - 1] * dsp::kCrossoverSpacing : kLoHz;
       const double hi = i + 2 < m_.count ? m_.hz[i + 1] / dsp::kCrossoverSpacing : kHiHz;
-      const float x = xOf(drag_.start) + (e.device.x - drag_.startDev.x) * k;
+      const float x = xOf(drag_.start) + static_cast<float>(drag_.way.x() * k);
       const double hz = std::clamp(hzOfT(x / std::max(desc_.w, 1.0f)), lo, hi);
       t.setPosition(m_.xo[i], positionOf(t, m_.xo[i], hz));
     } else if (drag_.hot.kind == Hot::Dot && i < m_.count) {
       const double perDb = (bot_() - top_()) / (kTopDb - kBotDb);
-      const double db = std::clamp(drag_.start - (e.device.y - drag_.startDev.y) * k / perDb, -kGainDb, kGainDb);
+      const double db = std::clamp(drag_.start - drag_.way.y() * k / perDb, -kGainDb, kGainDb);
       t.setPosition(m_.gain[i], positionOf(t, m_.gain[i], db));
     }
   }

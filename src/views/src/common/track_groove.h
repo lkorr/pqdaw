@@ -75,7 +75,7 @@ public:
   std::optional<doc::ParamRef> grooveParam(doc::ParamKind k) const override;
 
 private:
-  // The edited layer of the shown section set to `g` (doc::ops::setGrooveLayer): one plain step, or (`gesture`) the
+  // The edited layer of the shown section set to `g` (doc::ops::setGrooveLayerHeard): one plain step, or (`gesture`) the
   // running gesture's replacing step.
   bool store(const doc::Groove& g, std::string_view label, bool gesture);
 

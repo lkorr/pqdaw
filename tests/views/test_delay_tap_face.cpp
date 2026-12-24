@@ -559,6 +559,15 @@ TEST_CASE("delay tap face: the micro bar — opens below (the face grows), a dra
   CHECK(std::fabs(u.seconds() * kRate - 48.0) < 1e-9);
   CHECK(u.history() == h1 + 1);
   CHECK(hoverReadout(u).starts_with("1.00 ms | 48 smp."));
+  // Two points are no number: nothing changes (audit ux-1; it dropped the comma: 201 samples).
+  u.d.click(u.at(kBox));
+  u.d.step();
+  REQUIRE(u.d.type("20,1.2"));
+  u.d.keyDown(key::kReturn);
+  u.d.keyUp(key::kReturn);
+  u.d.step();
+  CHECK(std::fabs(u.seconds() * kRate - 48.0) < 1e-9);
+  CHECK(u.history() == h1 + 1);
   // Esc cancels a type-in.
   u.d.click(u.at(kBox));
   u.d.step();

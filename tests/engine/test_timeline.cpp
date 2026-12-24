@@ -15,6 +15,7 @@
 
 #include "pq/core/alloc_trap.h"
 #include "pq/core/automation_curve.h"
+#include "pq/core/rt_scope.h"
 #include "pq/document/automation_curve.h"
 #include "pq/document/clip_time.h"
 #include "pq/engine/automation.h"
@@ -954,6 +955,116 @@ TEST_CASE("automation: block-rate lanes give the same param values; taps carry m
     REQUIRE(c.publishAutomation(std::move(e::AutomationImage::build(lanes).value())));
     c.process(600000 + block, block);
     for (const float* t : taps) CHECK(t == nullptr);
+  }
+}
+
+TEST_CASE("automation: resting lanes are not looked up while another one moves, shifted ones neither") {
+  constexpr uint32_t kRest = 200;
+  std::vector<e::AutomationLaneDesc> lanes(kRest + 1);
+  for (uint32_t l = 0; l < kRest; ++l) {  // flat stretches with a step at bar 1 (one block for all) and at bar 6
+    lanes[l].target = l;
+    lanes[l].perSample = false;
+    const float v = static_cast<float>(l);
+    lanes[l].points = {{0, v, 0.0f}, {kBar, v, 0.0f}, {kBar, v + 0.5f, 0.0f}, {6 * kBar, v + 0.5f, 0.0f}, {6 * kBar, v, 0.0f}};
+    if (l % 2 != 0) lanes[l].shiftFrames = 480;
+  }
+  lanes[kRest].target = kRest;
+  lanes[kRest].perSample = false;
+  for (int i = 0; i <= 32; ++i) lanes[kRest].points.push_back({i * kBar / 4, static_cast<float>(i % 2), 0.0f});
+  e::Timeline tl(config());
+  auto tempo = [](double bpm) { return tempoImage({{0, bpm, pq::TempoCurve::Step}}); };
+  REQUIRE(tl.publishTempo(tempo(120.0)));
+  REQUIRE(tl.publishAutomation(std::move(e::AutomationImage::build(lanes).value())));
+  tl.apply(cmd(e::TransportCommandKind::Play, kBar / 2));
+  std::vector<float> params(kRest + 1, -1.0f);
+  int64_t clock = 0;
+  double bpm = 120.0;
+  auto block = [&]() -> uint64_t {  // lanes looked up in one block; every param checked against the law
+    const uint64_t before = tl.automation().lookups();
+    tl.process(clock, 256);
+    tl.writeAutomatedParams(params);
+    clock += 256;
+    const pq::TempoMap tm = tempo(bpm)->tempo();
+    const int64_t song = tl.snapshot().songSample;
+    for (uint32_t l = 0; l <= kRest; ++l) {
+      const double want = e::evalAutomation(std::span<const e::AutomationPoint>(lanes[l].points),
+                                            tm.samplesToTicks(song - static_cast<int64_t>(lanes[l].shiftFrames), kSr));
+      REQUIRE(params[l] == doctest::Approx(want).epsilon(1e-5));
+    }
+    return tl.automation().lookups() - before;
+  };
+  CHECK(block() == kRest + 1);  // a new image: everybody
+  for (int i = 0; i < 20; ++i) REQUIRE(block() == 1);
+  // Over the step at bar 1: looked up around it, at rest again behind it.
+  tl.apply(cmd(e::TransportCommandKind::Locate, kBar - kPpq / 8));
+  for (int i = 0; i < 40; ++i) (void)block();
+  for (int i = 0; i < 20; ++i) REQUIRE(block() == 1);
+  // Back over the step: the old values are not kept.
+  tl.apply(cmd(e::TransportCommandKind::Locate, kBar / 2));
+  CHECK(block() == kRest + 1);
+  CHECK(block() == 1);
+  // Another tempo moves the shifted lanes' samples.
+  bpm = 90.0;
+  REQUIRE(tl.publishTempo(tempo(bpm)));
+  for (int i = 0; i < 3; ++i) (void)block();
+  CHECK(block() == 1);
+  // Stopped behind the step, then playing before it: what the stop wrote into the buffers does not stand.
+  tl.apply(cmd(e::TransportCommandKind::Stop));
+  tl.apply(cmd(e::TransportCommandKind::Locate, 2 * kBar));
+  tl.process(clock, 256);
+  tl.writeAutomatedParams(params);
+  clock += 256;
+  tl.apply(cmd(e::TransportCommandKind::Play, kBar / 2));
+  for (int i = 0; i < 3; ++i) (void)block();
+}
+
+TEST_CASE("automation: a lane that rests does not stay frozen after a loop wrap or a count-in's end off the 64-frame grid") {
+  // The run from the wrap (the start) to the block's end may hold no frame a block-rate lane is read at: nothing was looked
+  // up in it, so nothing may be taken for known after it. Blocks of 64 are what the engine splits such a block into.
+  std::vector<e::AutomationLaneDesc> lanes(5);
+  lanes[0].points = {{0, 1.0f, 0.0f}, {kBar, 1.0f, 0.0f}, {kBar, 0.25f, 0.0f}};  // another value at the loop's end
+  lanes[1].points = {{kBar / 2, 0.0f, 0.0f}, {kBar, 2.0f, 0.0f}};                 // flat, a ramp, flat
+  lanes[2].points = {{0, 0.5f, 0.0f}};                                          // never moves
+  lanes[3].points = {{kBar / 4, 3.0f, 0.0f}, {kBar / 4, 4.0f, 0.0f}};           // its first point after a flat start
+  lanes[4].points = lanes[0].points;
+  for (uint32_t l = 0; l < 5; ++l) {
+    lanes[l].target = l;
+    lanes[l].perSample = l == 4;
+  }
+  const double bpm = 97.0;  // a bar is 118762.9 samples: neither the loop's end nor the count-in's falls on the grid
+  const pq::TempoMap tm = tempoImage({{0, bpm, pq::TempoCurve::Step}})->tempo();
+  for (const uint32_t block : {37u, 64u, 256u}) {
+    for (const bool countIn : {false, true}) {
+      CAPTURE(block);
+      CAPTURE(countIn);
+      e::Timeline tl(config());
+      REQUIRE(tl.publishTempo(tempoImage({{0, bpm, pq::TempoCurve::Step}})));
+      REQUIRE(tl.publishAutomation(std::move(e::AutomationImage::build(lanes).value())));
+      const Ticks loopEnd = kBar + kBar / 2;
+      tl.apply(loopCmd(0, loopEnd));
+      REQUIRE(tm.ticksToSamples(loopEnd, kSr) % 64 != 0);
+      std::vector<float> params(5, -1.0f);
+      int64_t clock = 0;
+      uint64_t wrong = 0, blocks = 0;
+      auto run = [&] {  // one block: every param is the law's value at its first frame
+        tl.process(clock, block);
+        tl.writeAutomatedParams(params);
+        clock += block;
+        ++blocks;
+        const double tick = tm.samplesToTicks(tl.snapshot().songSample, kSr);
+        for (uint32_t l = 0; l < 5; ++l) {
+          const double want = e::evalAutomation(std::span<const e::AutomationPoint>(lanes[l].points), tick);
+          if (std::abs(params[l] - want) > 1e-5) ++wrong;
+        }
+      };
+      for (int i = 0; i < 4; ++i) run();  // stopped at 0
+      e::TransportCommand play = cmd(e::TransportCommandKind::Play, 0);
+      play.countInBars = countIn ? 1 : 0;
+      tl.apply(play);
+      while (tl.stats().loopWraps < 3 && blocks < 40000) run();
+      CHECK(tl.stats().loopWraps == 3);
+      CHECK(wrong == 0);
+    }
   }
 }
 
@@ -2257,4 +2368,62 @@ TEST_CASE("timeline (DR.6): the Song run after a loop wrap says so (TransportRun
     }
     CHECK(again == 1);
   }
+}
+
+TEST_CASE("timeline: a sequence image brings its tuning tables: whole, in its own block, freed only once replaced") {
+  auto table = [](int32_t n) {
+    auto t = std::make_shared<pq::dsp::TuningTableView>();
+    t->n = n;
+    t->generator = 100.0 * n;
+    return t;
+  };
+  pq::dsp::TuningTableView slot;
+  auto seven = table(7), five = table(5);
+  const std::weak_ptr<pq::dsp::TuningTableView> seven0 = seven, five0 = five;
+  auto with = [&](std::shared_ptr<pq::dsp::TuningTableView> t) {
+    e::TrackSequenceDesc d;
+    d.id = 1;
+    d.clips.push_back(clip(1, 0, kBar, {note(1, 0, kBar)}));
+    e::SequenceBuildOptions o;
+    o.tunings.push_back({&slot, t.get(), t});
+    auto r = e::SequenceImage::build(std::span<const e::TrackSequenceDesc>(&d, 1), o);
+    REQUIRE(r.ok());
+    return std::move(r.value());
+  };
+  e::TimelineConfig cfg;
+  cfg.sampleRate = kSr;
+  cfg.maxTracks = 8;
+  e::Timeline tl(cfg);
+  int64_t now = 0;
+  auto block = [&] {
+    pq::RtScope rt;  // copying the table allocates, frees and locks nothing
+    tl.process(now, 64);
+    now += 64;
+  };
+  REQUIRE(tl.publishSequence(with(std::move(seven))).ok());
+  CHECK(slot.n == 12);  // the slot is the audio thread's: nothing before its block
+  block();
+  CHECK(slot.n == 7);
+  CHECK(slot.generator == 700.0);
+  REQUIRE(tl.publishSequence(with(std::move(five))).ok());
+  tl.collect();
+  CHECK(slot.n == 7);
+  CHECK_FALSE(seven0.expired());  // still what the slot points into
+  block();
+  CHECK(slot.n == 5);
+  CHECK(slot.generator == 500.0);
+  tl.collect();
+  block();
+  tl.collect();
+  CHECK(seven0.expired());
+  CHECK_FALSE(five0.expired());
+  // An image nobody took never touches the slot.
+  REQUIRE(tl.publishSequence(with(table(9))).ok());
+  REQUIRE(tl.publishSequence(with(table(11))).ok());
+  block();
+  CHECK(slot.n == 11);
+  // A swap without a slot or a table is refused.
+  e::SequenceBuildOptions bad;
+  bad.tunings.push_back({nullptr, &slot, nullptr});
+  CHECK_FALSE(e::SequenceImage::build({}, bad).ok());
 }

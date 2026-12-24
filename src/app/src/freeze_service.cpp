@@ -16,6 +16,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <exception>
 #include <fstream>
 #include <limits>
 #include <set>
@@ -305,16 +306,6 @@ std::optional<FreezeService::Render> lookupCache(const fs::path& dir, doc::Track
   r.current = true;
   if (r.frames == 0 || r.channels == 0 || r.channels > 2) return std::nullopt;
   return r;
-}
-
-// The WAV a cache folder's `.json` names ("" when unreadable).
-std::string cacheFileOf(const fs::path& meta) {
-  std::ifstream in(meta, std::ios::binary);
-  std::stringstream ss;
-  ss << in.rdbuf();
-  const json j = json::parse(ss.str(), nullptr, false);
-  if (!j.is_object() || !j.contains("file") || !j["file"].is_string()) return {};
-  return j["file"].get<std::string>();
 }
 
 Status writeCacheMeta(const fs::path& dir, doc::TrackId track, const FreezeKey& key, const fs::path& wav,
@@ -974,7 +965,7 @@ class LapGate final : public engine::AudioSink {
 public:
   LapSink* laps = nullptr;
   const std::atomic<bool>* cancel = nullptr;
-  const std::atomic<bool>* hold = nullptr;
+  const std::function<bool()>* pause = nullptr;
   std::atomic<float>* progress = nullptr;
   uint64_t total = 1, done = 0;
   bool stopped = false;
@@ -982,21 +973,17 @@ public:
   Status write(const float* const*, uint32_t frames) override {
     done += frames;
     if (progress != nullptr) progress->store(static_cast<float>(static_cast<double>(done) / static_cast<double>(total)), std::memory_order_relaxed);
-    waitWhileHeld(hold, cancel);
+    if (*pause && (*pause)()) stopped = true;
     if (cancel != nullptr && cancel->load(std::memory_order_relaxed)) stopped = true;
     if (stopped || laps->settled) return Error{ErrorCode::Unknown, "lap render stopped", {}};
     return Ok{};
   }
   Status end() override { return Ok{}; }
-  static void waitWhileHeld(const std::atomic<bool>* hold, const std::atomic<bool>* cancel) {
-    while (hold != nullptr && hold->load(std::memory_order_relaxed) && !(cancel != nullptr && cancel->load(std::memory_order_relaxed)))
-      std::this_thread::sleep_for(std::chrono::milliseconds(5));
-  }
 };
 }  // namespace
 
 Result<OwnRender> renderTrackAsHeard(const OwnRenderRequest& rq, bool loop, bool unheard, SleepRenderStats* stats,
-                                     const std::atomic<bool>* hold) {
+                                     const std::function<bool()>& pause) {
   if (!rq.project) return freezeError("no document");
   if (rq.to <= rq.from) return freezeError("empty range");
   if (rq.file.empty()) return freezeError("no file");
@@ -1023,14 +1010,15 @@ Result<OwnRender> renderTrackAsHeard(const OwnRenderRequest& rq, bool loop, bool
   if (!loop) {
     OwnSink sink(part);
     PassSpec spec;
+    std::atomic<bool> stop{false};
     spec.from = rq.from;
     spec.to = rq.to;
     spec.tailMaxSeconds = rq.tailMaxSeconds;
     spec.untrimmed = true;
     spec.targets.push_back(PassTarget{bus, &sink});
-    spec.cancel = rq.cancel;
-    spec.progress = [&](uint64_t done, uint64_t total) {
-      LapGate::waitWhileHeld(hold, rq.cancel);
+    spec.cancel = &stop;
+    spec.progress = [&](uint64_t done, uint64_t total) {  // (called before each look at `cancel`)
+      if ((pause && pause()) || (rq.cancel != nullptr && rq.cancel->load(std::memory_order_relaxed))) stop.store(true, std::memory_order_relaxed);
       if (rq.progress != nullptr)
         rq.progress->store(static_cast<float>(static_cast<double>(done) / static_cast<double>(std::max<uint64_t>(total, 1))), std::memory_order_relaxed);
     };
@@ -1070,7 +1058,7 @@ Result<OwnRender> renderTrackAsHeard(const OwnRenderRequest& rq, bool loop, bool
   LapGate gate;
   gate.laps = &laps;
   gate.cancel = rq.cancel;
-  gate.hold = hold;
+  gate.pause = &pause;
   gate.progress = rq.progress;
   gate.total = most * static_cast<uint64_t>(lap);
   engine::BusCapture capture;
@@ -1093,7 +1081,7 @@ Result<OwnRender> renderTrackAsHeard(const OwnRenderRequest& rq, bool loop, bool
     if (!r) return r.error();
     char db[32];
     std::snprintf(db, sizeof(db), "%.0f dB", laps.worstDb);
-    return freezeError("its laps do not settle: after " + std::to_string(laps.laps) + " the last two differ by " + db);
+    return freezeError("its loop sounds different every time around (after " + std::to_string(laps.laps) + " rounds the last two still differ by " + db + ")");
   }
   // The settled lap → the WAV.
   Status written = [&]() -> Status {
@@ -1234,6 +1222,9 @@ bool FreezeService::sync(const doc::Snapshot& s, const std::string& cacheDir, co
                          bool reset) {
   if (!s) return false;
   std::lock_guard lock(mutex_);
+  synced_ = s;
+  syncedDir_ = cacheDir;
+  if (unused_ && unused_->docs.back() != s) unused_->docs.push_back(s);
   auto fingerprint = [&] {  // what the link publishes: each track's file and whether it is current
     std::vector<std::tuple<uint32_t, std::string, bool>> f;
     for (const auto& [id, e] : entries_)
@@ -1272,6 +1263,50 @@ bool FreezeService::sync(const doc::Snapshot& s, const std::string& cacheDir, co
   const bool changed = fingerprint() != before;
   if (changed || reset || stats_.synced != syncedBefore) bump();
   return changed;
+}
+
+void FreezeService::trimUnused(const std::string& projectDir) {
+  std::lock_guard lock(mutex_);
+  if (!synced_ || projectDir.empty()) return;
+  unused_ = Unused{projectDir, {synced_}};
+  if (!worker_.joinable()) worker_ = std::thread([this] { workerMain(); });
+  cv_.notify_all();
+}
+
+bool FreezeService::anotherServiceIn(const fs::path& dir) const {
+  std::vector<std::string> others;
+  {
+    std::lock_guard folder(opt_.sleepUsers->folder);
+    for (const FreezeService* s : opt_.sleepUsers->services) {
+      if (s == this) continue;
+      std::lock_guard lock(s->mutex_);
+      if (!s->syncedDir_.empty()) others.push_back(s->syncedDir_);
+    }
+  }
+  for (const std::string& o : others) {
+    const fs::path other = pathFromUtf8(o);
+    std::error_code ec, sec;
+    if (fs::status(other, sec).type() == fs::file_type::not_found) continue;  // (an untitled project's, not made yet)
+    if (fs::equivalent(other, dir, ec) || ec) return true;
+  }
+  return false;
+}
+
+void FreezeService::trimUnusedNow(const Unused& u) {
+  const fs::path dir = pathFromUtf8(u.projectDir);
+  if (anotherServiceIn(dir)) return;
+  FreezeCacheRules rules = opt_.unused;
+  rules.inUse = [this](uint32_t track) {  // (frozen again meanwhile: its render is looked for after this)
+    std::lock_guard lock(mutex_);
+    return quit_ || entries_.count(track) != 0;
+  };
+  uint64_t n = 0;
+  try {
+    n = trimUnusedRenders(dir, u.docs, rules);
+  } catch (const std::exception&) {  // (out of memory, a name that is no text: what is left stays)
+  }
+  std::lock_guard lock(mutex_);
+  stats_.unused += n;
 }
 
 bool FreezeService::takeResults() {
@@ -1401,9 +1436,27 @@ float FreezeService::sleepProgress(doc::TrackId track) const {
 }
 
 void FreezeService::holdSleepRenders(bool on) {
-  if (holdSleep_.exchange(on, std::memory_order_acq_rel) == on) return;
+  if (holdSleep_.load(std::memory_order_acquire) == on) return;  // (asked for at every tick)
   std::lock_guard lock(mutex_);
+  holdSleep_.store(on, std::memory_order_release);
   cv_.notify_all();
+}
+
+void FreezeService::setBehind(bool on) {
+  std::lock_guard lock(mutex_);
+  behind_ = on;
+  cv_.notify_all();
+}
+
+bool FreezeService::pauseSleep(Job& job) {
+  if (!holdSleep_.load(std::memory_order_relaxed)) return false;
+  std::unique_lock lock(mutex_);
+  const auto wanted = [&] {  // the thread, by a render that no hold is meant for
+    return behind_ || std::any_of(jobs_.begin(), jobs_.end(), [](const std::shared_ptr<Job>& j) { return !j->sleep; });
+  };
+  cv_.wait(lock, [&] { return quit_ || job.cancel.load(std::memory_order_relaxed) || !holdSleep_.load(std::memory_order_relaxed) || wanted(); });
+  job.gaveUp = !quit_ && !job.cancel.load(std::memory_order_relaxed) && holdSleep_.load(std::memory_order_relaxed);
+  return job.gaveUp;
 }
 
 // ---- AF.3: the sleeping tracks' folder ---------------------------------------------------------------------------------
@@ -1472,7 +1525,7 @@ Status FreezeService::roomForSleep(const Job& job) {
   if (!job.loop) frames += kFreezeTailSeconds * rate;
   const auto bytes = static_cast<uint64_t>(std::max(frames, 0.0) * 2.0 * sizeof(float));
   const uint64_t limit = sleepLimit_.load(std::memory_order_relaxed);
-  if (bytes > limit || trimSleep(job.dir, limit - bytes) > limit - bytes) return freezeError("the background renders may not take more of the disk");
+  if (bytes > limit || trimSleep(job.dir, limit - bytes) > limit - bytes) return freezeError("the recordings already use all of the disk space they may take (Preferences > Audio > Disk Space)");
   uint64_t free = 0;
   if (opt_.freeBytes) {
     free = opt_.freeBytes(job.dir);
@@ -1510,6 +1563,22 @@ void FreezeService::setRate(double rate) {
   bump();
 }
 
+bool FreezeService::sleepRuns(doc::TrackId track) const {
+  std::lock_guard lock(mutex_);
+  const auto it = sleeps_.find(track.value);
+  if (it == sleeps_.end() || !it->second.job) return false;
+  const Job& job = *it->second.job;
+  return job.done || (running_.get() == &job && job.planned && !holdSleep_.load(std::memory_order_relaxed));
+}
+
+uint64_t FreezeService::generation() const {
+  const uint64_t g = gen_.load(std::memory_order_acquire) << 8;
+  if (!freezing_.load(std::memory_order_acquire)) return g;
+  std::lock_guard lock(mutex_);
+  const float p = running_ && !running_->sleep ? running_->progress.load(std::memory_order_relaxed) : 0.0f;
+  return g + 1 + static_cast<uint64_t>(100.0f * std::clamp(p, 0.0f, 1.0f));
+}
+
 bool FreezeService::empty() const {
   std::lock_guard lock(mutex_);
   return entries_.empty();
@@ -1535,11 +1604,13 @@ FreezeStatus FreezeService::status(doc::TrackId track) const {
   } else if (e.job) {
     s.state = FreezeState::Rendering;
     s.progress = e.job->progress.load(std::memory_order_relaxed);
+    s.waiting = !e.job->done && (running_ != e.job || !e.job->planned);
   } else if (!e.error.empty()) {
     s.state = FreezeState::Failed;
     s.error = e.error;
   } else {
     s.state = FreezeState::Rendering;  // (synced, nothing queued: not reached)
+    s.waiting = true;
   }
   return s;
 }
@@ -1552,7 +1623,7 @@ std::vector<std::string> FreezeService::takeSuperseded() {
 bool FreezeService::waitIdle(double timeoutSeconds) {
   const auto until = std::chrono::steady_clock::now() + std::chrono::duration<double>(timeoutSeconds);
   std::unique_lock lock(mutex_);
-  auto idle = [&] { return jobs_.empty() && !running_ && !tidy_ && !tidying_; };
+  auto idle = [&] { return jobs_.empty() && !running_ && !tidy_ && !tidying_ && !unused_; };
   if (opt_.pluginMainThread == nullptr || !opt_.pluginMainThread->onOwnerThread())
     return cv_.wait_until(lock, until, idle);
   // VP.5: on the main thread a render may wait for it (its plugin calls): drain while waiting.
@@ -1577,37 +1648,26 @@ void FreezeService::finish(const std::shared_ptr<Job>& job) {  // mutex_ held
   deliver(job);
 }
 
-// `shared`: another pqdaw may be writing there: what is an hour old at least.
+// The strays of a folder (pq/app/freeze_cache.h), once, before anything is rendered into it. `shared`: the sleeping tracks'.
+// (What this service cancels or replaces goes where that happens: renderJob, takeResults.)
 void FreezeService::sweep(const fs::path& dir, bool shared) {
   if (std::find(swept_.begin(), swept_.end(), dir) != swept_.end()) return;
   swept_.push_back(dir);
-  std::error_code ec;
-  if (!fs::is_directory(dir, ec)) return;
-  std::set<std::string> named;  // the WAVs the folder's `.json` files name
-  std::vector<fs::path> candidates;
-  for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
-    std::error_code fec;
-    if (!it->is_regular_file(fec)) continue;
-    const fs::path& f = it->path();
-    const std::string ext = utf8Of(f.extension());
-    if (ext == ".json") {
-      if (std::string n = cacheFileOf(f); !n.empty()) named.insert(std::move(n));
-    } else if (ext == ".wav" || ext == ".part") {  // (`<file>.wav.part`, `<id>.json.part`: an interrupted write)
-      candidates.push_back(f);
-    }
+  const fs::path project = shared ? fs::path() : dir.parent_path().parent_path();
+  if (!shared && anotherServiceIn(project)) return;
+  std::vector<doc::Snapshot> docs;
+  {
+    std::lock_guard lock(mutex_);
+    if (synced_) docs.push_back(synced_);
   }
-  if (ec) return;  // an unreadable folder: delete nothing
   uint64_t n = 0;
-  for (const fs::path& f : candidates) {
-    if (utf8Of(f.extension()) == ".wav" && named.count(utf8Of(f.filename())) != 0) continue;
-    if (std::error_code tec; shared) {
-      const auto at = fs::last_write_time(f, tec);
-      if (tec || fs::file_time_type::clock::now() - at < std::chrono::hours(1)) continue;
-    }
-    std::lock_guard folder(opt_.sleepUsers->folder);
-    if (usedByAny(utf8Of(f))) continue;
-    std::error_code rec;
-    if (fs::remove(f, rec)) ++n;
+  try {
+    n = sweepStrayRenders(dir, project, docs, opt_.unused, [this](const fs::path& f) {
+      std::lock_guard folder(opt_.sleepUsers->folder);
+      std::error_code ec;
+      return !usedByAny(utf8Of(f)) && fs::remove(f, ec) && !ec;
+    });
+  } catch (const std::exception&) {  // (as in trimUnusedNow)
   }
   std::lock_guard lock(mutex_);
   stats_.swept += n;
@@ -1692,9 +1752,9 @@ void FreezeService::planJob(const std::shared_ptr<Job>& job) {
   std::unique_lock folder(opt_.sleepUsers->folder, std::defer_lock);
   if (job->sleep) folder.lock();  // TB.5: until finish() below
   if (!found) found = lookupCache(job->dir, job->track, job->plan.key, job->sleep);
-  if (found && job->sleep) {  // AF.3: used now
+  if (found) {  // AF.3, trimUnused: used now
     std::error_code ec;
-    fs::last_write_time(metaPath(job->dir, job->track, job->plan.key, true), fs::file_time_type::clock::now(), ec);
+    fs::last_write_time(metaPath(job->dir, job->track, job->plan.key, job->sleep), fs::file_time_type::clock::now(), ec);
   }
   bool stale = false;
   {
@@ -1780,7 +1840,7 @@ void FreezeService::renderJob(const std::shared_ptr<Job>& job) {
   }
   Result<OwnRender> r = ec ? Result<OwnRender>(freezeError("cannot create " + utf8Of(job->dir) + ": " + ec.message()))
                         : !room.ok() ? Result<OwnRender>(room.error())
-                        : job->sleep ? renderTrackAsHeard(rq, job->loop, job->unheard, &job->sleepStats, &holdSleep_)
+                        : job->sleep ? renderTrackAsHeard(rq, job->loop, job->unheard, &job->sleepStats, [&] { return pauseSleep(*job); })
                                      : renderTrackOwn(rq);
   job->renderSeconds = nowSeconds() - begun;
   bool ended = false;
@@ -1802,6 +1862,10 @@ void FreezeService::renderJob(const std::shared_ptr<Job>& job) {
       ended = true;
     } else if (r->cancelled) {
       ++stats_.cancelled;
+      if (std::exchange(job->gaveUp, false) && !quit_ && !job->cancel.load(std::memory_order_relaxed)) {  // later, from its beginning
+        job->progress.store(0.0f, std::memory_order_relaxed);
+        jobs_.push_front(job);
+      }
     } else {
       job->ok = true;
       job->path = utf8Of(wav);
@@ -1834,7 +1898,7 @@ void FreezeService::workerMain() {
     bool render = false;
     {
       std::unique_lock lock(mutex_);
-      cv_.wait(lock, [&] { return quit_ || !jobs_.empty() || tidy_; });
+      cv_.wait(lock, [&] { return quit_ || !jobs_.empty() || tidy_ || unused_; });
       if (quit_) return;
       // A due job to plan first (planning is cheap and a load's cache hits must not wait behind a render), then a
       // planned one to render. The debounce: a newer edit cancels a job meanwhile.
@@ -1876,6 +1940,16 @@ void FreezeService::workerMain() {
             job = j;
             render = true;
           }
+      if (unused_ && (!job || render)) {  // (after the plans: what they find counts as used)
+        const Unused u = *std::exchange(unused_, std::nullopt);
+        tidying_ = true;
+        lock.unlock();
+        trimUnusedNow(u);
+        lock.lock();
+        tidying_ = false;
+        cv_.notify_all();
+        continue;
+      }
       if (!job && held && next == std::numeric_limits<double>::infinity()) {
         cv_.wait(lock);
         continue;
@@ -1890,8 +1964,13 @@ void FreezeService::workerMain() {
       }
       running_ = job;
     }
-    if (render) renderJob(job);
-    else planJob(job);
+    if (render) {
+      freezing_.store(!job->sleep, std::memory_order_release);
+      renderJob(job);
+      freezing_.store(false, std::memory_order_release);
+    } else {
+      planJob(job);
+    }
   }
 }
 

@@ -84,6 +84,7 @@
 #include "pq/core/result.h"
 #include "pq/core/time.h"
 #include "pq/core/time_warp.h"
+#include "pq/dsp/tuning_table.h"
 
 namespace pq::engine {
 
@@ -165,10 +166,22 @@ struct LaneOwnerWarp {
   WarpRange range;
 };
 
+// A tuning table that goes with an image: the timeline copies *table into *slot in the block that takes the image, before
+// any unit of that block runs, so the notes' static Hz and the table the tuning nodes read change together. `slot` is
+// what the program images point at (engine::Resources::tunings): the audio thread's while an image that names it is
+// published. `keep` owns *table; it goes with the image, off the audio thread, and an image is retired only after a newer
+// one has put its own tables into the slots: an image must therefore bring the table of every slot a unit may read.
+struct TuningSwap {
+  dsp::TuningTableView* slot = nullptr;
+  const dsp::TuningTableView* table = nullptr;
+  std::shared_ptr<const void> keep;
+};
+
 struct SequenceBuildOptions {
   uint64_t seed = 0;              // chance / velocity-range seed (noteRandom)
   WarpPool warps;                 // GR.4: every warp the tracks' ranges name (copied into the image)
   std::vector<LaneOwnerWarp> laneWarps;  // GR.6: any order; an owner that is also a track of the image is ignored
+  std::vector<TuningSwap> tunings;  // every slot a unit may read (each at most once; both pointers set)
 };
 
 // Two independent uniforms in [0, 1) for (seed, note id, pass). RT-safe.
@@ -227,7 +240,7 @@ public:
   // Off the audio thread (allocates). Errors: a clip with length < 1, a note with length < 1 or a non-finite /
   // non-positive Hz, a non-finite velocity / chance, more than 2^32 − 1 notes; a curve with a non-finite value, a
   // pitch beyond ±kMaxCurveCents, a negative gain or more than kMaxCurvePoints points (T7.1); a warp range outside
-  // options.warps (GR.4).
+  // options.warps (GR.4); a TuningSwap without a slot or a table.
   static Result<std::unique_ptr<SequenceImage>> build(std::span<const TrackSequenceDesc> tracks,
                                                       const SequenceBuildOptions& options = {});
 
@@ -277,6 +290,7 @@ public:
   // The same at a fractional tick (the tick of a sample: TempoMap::samplesToTicks). RT-safe.
   static float curveValueAt(std::span<const CurvePoint> curve, double tick, float empty) noexcept;
   uint64_t seed() const noexcept { return seed_; }
+  std::span<const TuningSwap> tunings() const noexcept { return tunings_; }
 
   // GR.4 / GR.5 (see "Region warps"). Views into the image's pool (valid while the image lives). RT-safe.
   TimeWarp noteWarp(uint32_t track) const noexcept { return warps_.view(noteWarps_[track]); }
@@ -317,6 +331,7 @@ private:
   std::vector<uint64_t> curveBits_;     // bit i: note i has curves (empty when no note has)
   std::vector<uint32_t> curveRank_;     // per 64 notes: curved notes before them
   uint64_t seed_ = 0;
+  std::vector<TuningSwap> tunings_;
   WarpPool warps_;                      // GR.4 / GR.5
   std::vector<WarpRange> noteWarps_, autoWarps_;  // per track
   std::vector<WarpRange> barWarps_, beatWarps_;   // GL.1: per track

@@ -5,7 +5,8 @@
 //
 // The roll draws its content as played through the track's groove (RollState::displayFwd, roll_state.cpp); this file
 // is only what edits it: one section of the groove the track USES (GL.5: doc::trackGroove — the Master through Inherit,
-// shared by every track using it), through the op the arrangement's strip uses (doc::ops::setGrooveLayer). Cost: a
+// shared by every track using it), through the op the arrangement's strip uses (doc::ops::setGrooveLayer,
+// its automation lanes kept in step). Cost: a
 // groove gesture dispatches at most once per frame (one SetGroove replacing the gesture's
 // previous step: the ProjectLink recompiles the track warps, and the roll its display warp); painting the lane walks
 // the visible whole cycles only (forCycles), a few nodes each; finding the section is a scan of the section list.
@@ -34,13 +35,19 @@ const doc::GrooveSlot* RollState::grooveSlot() const noexcept {
   return clip_ && p ? doc::trackGroove(*p, ref_.track) : nullptr;
 }
 
-const doc::GrooveSection* RollState::grooveSection() const noexcept {
-  const doc::GrooveSlot* g = grooveSlot();
+namespace {
+// The section of `g` (may be null) under a clip at `a`.
+const doc::GrooveSection* sectionUnder(const doc::GrooveSlot* g, Ticks a, Ticks length) noexcept {
   if (g == nullptr) return nullptr;
-  const Ticks a = clip_->start, b = clip_->start + std::max<Ticks>(clip_->length, 1);
+  const Ticks b = a + std::max<Ticks>(length, 1);
   for (const doc::GrooveSection& r : g->sections)  // sorted by start: the first one in reach
     if (r.range.start < b && r.range.end > a) return &r;
   return nullptr;
+}
+}  // namespace
+
+const doc::GrooveSection* RollState::grooveSection() const noexcept {
+  return clip_ ? sectionUnder(grooveSlot(), clip_->start, clip_->length) : nullptr;
 }
 
 doc::GrooveLayer RollState::grooveLayer() const noexcept {
@@ -49,18 +56,18 @@ doc::GrooveLayer RollState::grooveLayer() const noexcept {
   return ctx.grooveLayer(g ? g->id : doc::GrooveId{}, s ? &s->groove : nullptr);
 }
 
-doc::ops::EditResult RollState::grooveEdit(const doc::Groove& groove, std::string label) const {
-  const doc::GrooveSlot* g = grooveSlot();
+doc::ops::EditResult RollState::grooveEdit(const doc::Project& p, const doc::Groove& groove, std::string label) const {
+  const doc::GrooveSlot* g = clip_ ? doc::trackGroove(p, ref_.track) : nullptr;
   if (g == nullptr) return Error{ErrorCode::InvalidArgument, "this track's groove is Off (pick one with its groove chip)", {}};
   const doc::GrooveId id = g->id;
   const std::span<const doc::GrooveId> self(&id, 1);
   doc::GrooveSection section;
-  if (const doc::GrooveSection* cur = grooveSection()) {
+  if (const doc::GrooveSection* cur = sectionUnder(g, clip_->start, clip_->length)) {
     section = *cur;
   } else {  // the draft: over the clip's extent (addGrooveSection snaps the end to whole periods)
     section.range = {clip_->start, clip_->start + std::max<Ticks>(clip_->length, 1)};
   }
-  return doc::ops::setGrooveLayer(*ctx.doc(), self, section, grooveLayer(), groove, std::move(label));
+  return doc::ops::setGrooveLayerHeard(p, ctx.store().ids(), self, section, grooveLayer(), groove, std::move(label));
 }
 
 Ticks RollState::groovePeriodTicks(GroovePeriod p) const noexcept { return groove::periodTicks(p, clip_ ? clip_->signature : TimeSignature{}); }
@@ -154,7 +161,8 @@ void RollState::flushGroove() {
   const doc::Groove g = std::move(*grooveGesture_->pending);
   grooveGesture_->pending.reset();
   if (!grooveGesture_->open && !grooveSection() && g == grooveGesture_->base) return;  // the draft, untouched: stays one
-  (void)grooveGesture_->dispatch(ctx, grooveEdit(g, grooveGesture_->label));
+  const doc::Snapshot p = grooveGesture_->base_doc ? grooveGesture_->base_doc : ctx.doc();  // (a step replaces the one before)
+  (void)grooveGesture_->dispatch(ctx, grooveEdit(*p, g, grooveGesture_->label));
 }
 
 void RollState::endGrooveGesture(bool commit) {
@@ -176,7 +184,7 @@ void RollState::endGrooveGesture(bool commit) {
 
 bool RollState::setGroove(const doc::Groove& g, std::string_view what) {
   if (!clip_) return false;
-  if (!groove::storeEdit(ctx, grooveEdit(g, std::string(what)), what)) return false;
+  if (!groove::storeEdit(ctx, grooveEdit(*ctx.doc(), g, std::string(what)), what)) return false;
   (void)refresh();
   markNotesDirty();
   if (laneHeaderView) laneHeaderView->refresh();

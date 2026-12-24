@@ -10,13 +10,19 @@
 //              where it stopped; Hold freezes it
 //   delay      08-24-47: Chorus Delay and Flanger / Doubler Time start at 0 ms; the Chorus at Delay 0 plays its input a
 //              frame late (the line's newest frame), finite
+//   followers  08-24-47, "everything should be able to start from 0ms": Attack and Release of the Compressor, the Limiter and the
+//              Envelope Follower read 0 ms at the knob's start, the defaults are what they were; at 0 a Compressor is its static curve
+//              frame by frame and a Limiter holds its ceiling, interpreter == JIT; a lane through 0 stays finite
 #include <doctest/doctest.h>
 
 #include <algorithm>
 #include <cmath>
 #include <filesystem>
+#include <memory>
 #include <numbers>
 #include <string>
+#include <string_view>
+#include <utility>
 #include <vector>
 
 #include "../golden/golden_audio.h"
@@ -390,6 +396,101 @@ TEST_CASE("BR21.A (ticket 08-19-03): a synced LFO runs while the transport is st
     r.set("Hold", 1.0);
     CHECK(spread(r.out(24000, false, jit), kSettle) == 0.0);
   }
+}
+
+namespace {
+// A lane on `name`'s value block: 100 ms, down to 0 over the first beat, there for half a beat, 50 ms at beat 2.
+void laneThroughZero(FxRig& r, std::string_view name) {
+  const DeviceId v = test_blocks::member(*r.store.current(), r.mod, name);
+  const dsp::Curve& c = curveOf(*r.store.current(), r.mod, name);
+  auto l = std::make_shared<AutomationLane>();
+  l->id = r.store.ids().lane();
+  l->param = ParamRef::device(v, kValueParam);
+  l->paramName = std::string(kValueParam);
+  const std::vector<std::pair<Ticks, double>> points = {{0, 0.1}, {kPpq, 0.0}, {kPpq + kPpq / 2, 0.0}, {2 * kPpq, 0.05}};
+  for (const auto& [tick, seconds] : points)
+    l->points.push_back(Breakpoint{tick, static_cast<float>(dsp::curvePosition(c, seconds, 0.0)), 0.0f, r.store.ids().breakpoint()});
+  REQUIRE(r.store.dispatch(AddAutomationLane{r.track, l}).ok());
+}
+
+double largestDiff(const golden::Channels& a, const golden::Channels& b) {
+  double d = 0.0;
+  for (size_t c = 0; c < a.size(); ++c)
+    for (size_t i = 0; i < a[c].size(); ++i) d = std::max(d, std::fabs(static_cast<double>(a[c][i]) - b[c][i]));
+  return d;
+}
+}  // namespace
+
+TEST_CASE("BR21.A (ticket 08-24-47): Attack and Release of the Compressor, Limiter and Envelope Follower start at 0 ms") {
+  struct Knob {
+    const char *module, *name;
+    double start;
+  };
+  for (const Knob& k : {Knob{"compressor", "Attack", 0.002}, Knob{"compressor", "Release", 0.05}, Knob{"limiter", "Release", 0.3},
+                        Knob{"envelope_follower", "Attack", 0.005}, Knob{"envelope_follower", "Release", 0.15}}) {
+    CAPTURE(std::string(k.module));
+    CAPTURE(std::string(k.name));
+    FxRig r(k.module, fixtureSource(effect_fixture::Source::Noise));
+    CHECK(dsp::evalCurve(curveOf(*r.store.current(), r.mod, k.name), 0.0) == 0.0);
+    CHECK(valueOf(*r.store.current(), r.mod, k.name) == doctest::Approx(k.start).epsilon(1e-9));
+    r.set(k.name, 0.0);
+    CHECK(valueOf(*r.store.current(), r.mod, k.name) == 0.0);
+  }
+}
+
+TEST_CASE("BR21.A (ticket 08-24-47): a Compressor at 0 / 0 ms is its static curve, frame by frame; a lane through 0 stays finite") {
+  constexpr uint32_t kFrames = 48000;
+  auto rig = [](double ratio) {
+    auto r = std::make_unique<FxRig>("compressor", fixtureSource(effect_fixture::Source::Noise));
+    r->set("Threshold", -20.0);
+    r->set("Ratio", ratio);
+    r->set("Knee", 0.0);
+    r->set("Attack", 0.0);
+    r->set("Release", 0.0);
+    return r;
+  };
+  const golden::Channels in = dynamics_fixture::render(rig(1.0)->store.current(), kFrames, false);  // (1:1: what goes in)
+  const std::unique_ptr<FxRig> r = rig(4.0);
+  const golden::Channels out = dynamics_fixture::render(r->store.current(), kFrames, false);
+  REQUIRE(peakOf(in) > 0.4);
+  double worst = 0.0;
+  for (size_t i = effect_fixture::kStart; i < kFrames; ++i) {
+    const double level = 20.0 * std::log10(std::max({static_cast<double>(std::fabs(in[0][i])), static_cast<double>(std::fabs(in[1][i])), 1e-6}));
+    const double g = std::pow(10.0, -0.75 * std::max(level + 20.0, 0.0) / 20.0);
+    for (size_t c = 0; c < 2; ++c) worst = std::max(worst, std::fabs(out[c][i] - g * in[c][i]));
+  }
+  MESSAGE("0 / 0 ms against the static curve: " << worst);
+  CHECK(worst < 1e-4);
+  CHECK(largestDiff(out, dynamics_fixture::render(r->store.current(), kFrames, true)) <= 1e-5);
+  for (const double autoRelease : {0.0, 1.0}) {
+    CAPTURE(autoRelease);
+    FxRig a("compressor", fixtureSource(effect_fixture::Source::Noise));
+    a.set("Auto", autoRelease);
+    laneThroughZero(a, "Attack");
+    laneThroughZero(a, "Release");
+    const golden::Channels moved = dynamics_fixture::render(a.store.current(), kFrames, false);
+    CHECK(peakOf(moved) > 0.05);
+    CHECK(peakOf(moved) <= peakOf(in) + 1e-5);  // (it only turns down; a value that is not finite counts as 1e30)
+    CHECK(largestDiff(moved, dynamics_fixture::render(a.store.current(), kFrames, true)) <= 1e-5);
+  }
+}
+
+TEST_CASE("BR21.A (ticket 08-24-47): a Limiter with a Release of 0 ms holds its ceiling, also with a lane through 0") {
+  for (const double autoRelease : {0.0, 1.0})
+    for (const bool moving : {false, true}) {
+      CAPTURE(autoRelease);
+      CAPTURE(moving);
+      FxRig r("limiter", fixtureSource(effect_fixture::Source::Noise));
+      r.set("Gain", 12.0);
+      r.set("Ceiling", -6.0);
+      r.set("Auto", autoRelease);
+      if (moving) laneThroughZero(r, "Release");
+      else r.set("Release", 0.0);
+      const golden::Channels out = dynamics_fixture::render(r.store.current(), 48000, false);
+      CHECK(peakOf(out) <= std::pow(10.0, -6.0 / 20.0) + 1e-6);
+      CHECK(peakOf(out) > 0.4);
+      CHECK(largestDiff(out, dynamics_fixture::render(r.store.current(), 48000, true)) <= 1e-5);
+    }
 }
 
 TEST_CASE("BR21.A (ticket 08-24-47): Chorus Delay and Flanger / Doubler Time start at 0 ms; Delay 0 plays a frame late") {

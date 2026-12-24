@@ -61,6 +61,11 @@ patch Synth {
   out out : audio global mono
   out = voice_sum(sine(transport.beat * 220) * gate_to_real(voice.gate) * g)
 }
+patch Renamed {
+  param g = 0.5 [0..1]
+  out other : audio global mono
+  other = voice_sum(sine(transport.beat * 220) * gate_to_real(voice.gate) * g)
+}
 patch Held {
   param g = 0.5 [0..1]
   out out : audio global mono
@@ -83,6 +88,7 @@ struct Notes {  // one held note, from the first block; starts again when asked
   uint32_t restarts = 0;
   bool start = true;
   uint32_t keyAt = 0;     // block of a live key (0: none)
+  uint32_t endAt = 0;     // block the note ends in (0: never); it does not start again then
   uint32_t block = 0;
   static void produce(void* self, int64_t, uint32_t, eng::EventBuffer& out) noexcept {  // RT-safe
     auto& n = *static_cast<Notes*>(self);
@@ -91,13 +97,14 @@ struct Notes {  // one held note, from the first block; starts again when asked
       if (n.id != 0) out.push(eng::noteOff(0, n.id));
       out.push(eng::noteOn(0, ++n.id, 220.0f, 1.0f));
     }
+    if (n.endAt != 0 && n.block == n.endAt) out.push(eng::noteOff(0, n.id));
     if (n.keyAt != 0 && n.block == n.keyAt) out.push(eng::noteOn(0, 0xE0000001u, 330.0f, 1.0f));
     ++n.block;
   }
   static void restart(void* self, uint32_t slot) noexcept {
     auto& n = *static_cast<Notes*>(self);
     if (slot != 0) return;
-    n.start = true;
+    n.start = n.endAt == 0 || n.block <= n.endAt;
     ++n.restarts;
   }
 };
@@ -492,6 +499,57 @@ TEST_CASE("AF.2 understudy: images, topologies and a dropped bus while the unit 
   }
   CHECK(r.violations == 0);
   CHECK(r.program->imagesAlive() == 2);
+}
+
+// The note-offs of the time a unit sleeps are dropped with its events. Put live without having been cleared, the unit held the note
+// for good.
+TEST_CASE("AF.2 understudy: a topology that takes its bus puts a sleeper live without the voices it fell asleep with") {
+  for (const bool cleared : {false, true})
+    for (const bool ends : {false, true}) {
+      CAPTURE(cleared);
+      CAPTURE(ends);
+      Rig r("Synth");
+      r.run(5);
+      r.understudy("Held");
+      REQUIRE(r.program->askSleep(r.unitA(), SleepWant::Sleep));
+      r.runTo(SleepPhase::Asleep, 2.0);
+      if (cleared) CHECK(r.program->clearSleeper(r.unitA()));
+      if (ends) r.notes->endAt = r.notes->block + 2;  // (the note ends while the unit sleeps)
+      r.run(10);
+      CHECK(r.phase() == SleepPhase::Asleep);
+      CHECK(r.program->voices(r.unitA())->liveVoices() == (cleared ? 0u : 1u));
+      graph::ProjectGraph h = r.g;
+      h.tracks[0].patch = r.patch("Renamed");
+      h.wires[0].from.port = "other";
+      const uint32_t dirty[1] = {0};
+      auto t = r.compiler->rebuild(h, dirty);
+      REQUIRE_MESSAGE(t.ok(), (t.ok() ? "" : t.error().message));
+      REQUIRE(r.program->publishTopology(t.value().layout, std::move(t.value().units)).ok());
+      float l[kBlock];
+      float* outs[1] = {l};
+      for (int k = 0; k < 40; ++k) {
+        eng::AudioBlock ab;
+        ab.out = outs;
+        ab.numOut = 1;
+        ab.frames = kBlock;
+        ab.frameTime = r.time;
+        const uint64_t before = pq::alloc_trap::violationCount();
+        {
+          pq::RtScope rt;
+          pq::DenormalGuard dg;
+          r.program->process(ab);
+        }
+        r.violations += pq::alloc_trap::violationCount() - before;
+        r.time += kBlock;
+      }
+      CHECK(r.program->stats().topologySwitches == 1);
+      CHECK(r.program->sleepInfo(r.unitA()).evicted);
+      CHECK(r.phase() == SleepPhase::Live);
+      CHECK_FALSE(r.program->clearSleeper(r.unitA()));  // (it runs: nothing to clear)
+      CHECK(r.notes->restarts == 1);
+      CHECK(r.program->voices(r.unitA())->liveVoices() == (ends ? 0u : 1u));
+      CHECK(r.violations == 0);
+    }
 }
 
 TEST_CASE("AF.2 oracle: a sleeping, a waking and a swapped unit on the pool, bit for bit") {

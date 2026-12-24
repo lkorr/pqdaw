@@ -159,6 +159,9 @@ public:
   ui::Cursor cursorAt(ui::Vec2 p) const override;
   // The right-click menu at device `at` (T3.19).
   ui::Menu* openMenu(ui::Vec2 at);
+  // AU.6: a drag at the edges scrolls in time and through the rows.
+  uint8_t dragScrolls() const noexcept override;
+  bool autoScrollDrag(ui::Vec2 pos, double dt, uint8_t ways) override;
 
 private:
   void pressNote(const ui::PointerEvent& e, const doc::Note& n, int zone);
@@ -168,6 +171,7 @@ private:
   DrawnNote cellNote(TickRange c, ui::Vec2 p, DrawPitch mode, ui::Mods mods) const;
   void paintNoteLabels(ui::PaintContext& ctx);
   RollState& s_;
+  float edgeY_ = 0.0f;  // autoScrollDrag: the fraction of a device px still to scroll
 };
 
 // The "Row Labels ▸" submenu (keys and note area menus).

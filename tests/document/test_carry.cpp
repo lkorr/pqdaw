@@ -10,9 +10,11 @@
 
 #include "pq/document/carry.h"
 #include "pq/document/edit_devices.h"
+#include "pq/document/edit_notes.h"
 #include "pq/document/edit_tracks.h"
 #include "pq/document/modules_instruments.h"
 #include "pq/document/modules_reverb.h"
+#include "pq/document/region_groove.h"
 #include "pq/document/store.h"
 
 using namespace pq::doc;
@@ -36,6 +38,22 @@ std::vector<uint32_t> samplesIn(const BlockSet& s) {
   std::vector<uint32_t> out;
   for (const DevicePtr& d : s.devices) metaSamplesOf(*d, out);
   return out;
+}
+
+// A lane of `r` with points (tick, value, curve) on the project's first track.
+void automate(DocumentStore& s, const ParamRef& r, const std::vector<Breakpoint>& points) {
+  auto l = std::make_shared<AutomationLane>();
+  l->id = s.ids().lane();
+  l->param = r;
+  l->points = points;
+  for (Breakpoint& b : l->points) b.id = s.ids().breakpoint();
+  REQUIRE(s.dispatch(AddAutomationLane{s.current()->tracks.front()->id, l}).ok());
+}
+TrackId newTrack(DocumentStore& s) {
+  const ops::EditResult e = ops::createTrack(*s.current(), s.ids(), TrackKind::Midi, {}, "Keys");
+  REQUIRE(e.ok());
+  REQUIRE(s.dispatch(e->command).ok());
+  return e->tracks.at(0);
 }
 
 }  // namespace
@@ -153,22 +171,90 @@ TEST_CASE("carry (TB.10): a tuning of another project is the one with its defini
   TuningSlot t = first;
   t.id = TuningId{77};
   t.name = "Elsewhere";
-  AdoptedTuning a = adoptTuning(*to.current(), to.ids(), t);
+  AdoptedTuning a = adoptTuning(*to.current(), to.ids(), t, {});
   CHECK(a.id == first.id);
   CHECK_FALSE(a.added);
   t.def.referenceHz = 250.0;  // the same steps from another reference sound different
   t.name = first.name;
-  a = adoptTuning(*to.current(), to.ids(), t);
+  a = adoptTuning(*to.current(), to.ids(), t, {});
   REQUIRE(a.added);
   CHECK(a.id == a.added->id);
   CHECK(a.added->name == first.name + " (2)");
   REQUIRE(to.dispatch(AddTuning{*a.added}).ok());
-  CHECK(adoptTuning(*to.current(), to.ids(), t).id == a.id);
+  CHECK(adoptTuning(*to.current(), to.ids(), t, {}).id == a.id);
   // Two with the definition: the one of its name.
   TuningSlot twin = *a.added;
   twin.id = to.ids().tuning();
   twin.name = "Twin";
   REQUIRE(to.dispatch(AddTuning{twin}).ok());
   t.name = "Twin";
-  CHECK(adoptTuning(*to.current(), to.ids(), t).id == twin.id);
+  CHECK(adoptTuning(*to.current(), to.ids(), t, {}).id == twin.id);
+}
+
+TEST_CASE("carry: a tuning comes with its own automation, and only one whose automation is the same stands for it") {
+  DocumentStore from, to;
+  (void)newTrack(from);
+  const TrackId keys = newTrack(to);
+  const TuningSlot t = *from.current()->tunings->front();
+  const ParamRef hz = ParamRef::tuning(ParamKind::TuningReference, t.id);
+  automate(from, hz, {{0, 440.0f, 0.5f, {}}, {4 * pq::kTicksPerWhole, 220.0f, 0.0f, {}}, {4 * pq::kTicksPerWhole, 330.0f, 0.0f, {}}});
+  const std::vector<LanePtr> curves = curvesOf(*from.current(), t.id);
+  REQUIRE(curves.size() == 1);
+  // The same steps, played straight here: another tuning.
+  CHECK_FALSE(playsAs(*to.current(), to.current()->defaultTuning, t, curves));
+  AdoptedTuning a = adoptTuning(*to.current(), to.ids(), t, curves);
+  REQUIRE(a.added);
+  REQUIRE(to.dispatch(AddTuning{*a.added}).ok());
+  for (const Command& c : curvesAgain(to.ids(), curves, a.id.value, keys)) REQUIRE(to.dispatch(c).ok());
+  const std::vector<LanePtr> now = curvesOf(*to.current(), a.id);
+  CHECK(equalCurves(now, curves));
+  REQUIRE(now.size() == 1);
+  CHECK(now[0]->param == ParamRef::tuning(ParamKind::TuningReference, a.id));
+  CHECK(now[0]->points.at(0).curve == 0.5f);
+  // Again: that one. Without the automation: the straight one.
+  CHECK(adoptTuning(*to.current(), to.ids(), t, curves).id == a.id);
+  CHECK(adoptTuning(*to.current(), to.ids(), t, {}).id != a.id);
+  CHECK_FALSE(adoptTuning(*to.current(), to.ids(), t, {}).added);
+}
+
+TEST_CASE("carry: a groove comes with its over-time curves; one here with the same sections and other curves is not linked") {
+  using pq::kPpq;
+  DocumentStore from, to;
+  (void)newTrack(from);
+  const TrackId keys = newTrack(to), one[1] = {keys};
+  GrooveSection sec;
+  sec.range = {0, 8 * kPpq};
+  sec.groove.beat = grooveSwing(grooveDivide(kPpq, 2), 0.2);
+  const GrooveId there = from.current()->masterGroove;
+  const ops::EditResult add = ops::addGrooveSection(*from.current(), there, sec);
+  REQUIRE(add.ok());
+  REQUIRE(from.dispatch(add->command).ok());
+  const GrooveSlot g = *findGroove(*from.current(), there);
+  automate(from, ParamRef::groove(ParamKind::GrooveSwing, there, GrooveLayer::Beat), {{0, 0.0f, -0.4f, {}}, {7 * kPpq, 0.5f, 0.0f, {}}});
+  const std::vector<LanePtr> curves = curvesOf(*from.current(), there);
+  REQUIRE(curves.size() == 1);
+
+  // The same sections, straight through, are here already.
+  const ops::EditResult plain = ops::adoptGroove(*to.current(), to.ids(), g, {}, one, true, "Paste Groove");
+  REQUIRE(plain.ok());
+  REQUIRE(to.dispatch(plain->command).ok());
+  const GrooveId flat = trackGroove(*to.current(), keys)->id;
+  const size_t undo = to.history().cursor(), n = to.current()->grooves->size();
+  const ops::EditResult e = ops::adoptGroove(*to.current(), to.ids(), g, curves, one, true, "Paste Groove");
+  REQUIRE(e.ok());
+  REQUIRE(to.dispatch(e->command).ok());
+  CHECK(to.history().cursor() == undo + 1);
+  CHECK(to.current()->grooves->size() == n + 1);
+  const GrooveId now = trackGroove(*to.current(), keys)->id;
+  CHECK(now != flat);
+  CHECK(equalCurves(curvesOf(*to.current(), now), curves));
+  CHECK(curvesOf(*to.current(), flat).empty());
+  // Linked: each to its own.
+  const ops::EditResult again = ops::adoptGroove(*to.current(), to.ids(), g, curves, one, true, "Paste Groove");
+  REQUIRE(again.ok());
+  CHECK(again->empty());
+  const ops::EditResult back = ops::adoptGroove(*to.current(), to.ids(), g, {}, one, true, "Paste Groove");
+  REQUIRE(back.ok());
+  REQUIRE(to.dispatch(back->command).ok());
+  CHECK(trackGroove(*to.current(), keys)->id == flat);
 }

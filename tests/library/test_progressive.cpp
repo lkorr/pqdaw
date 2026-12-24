@@ -180,6 +180,7 @@ TEST_CASE("library: a first scan publishes the tree before the probes; increment
   CHECK(search(done, nullptr, q).total == kFiles);
 
   // Idle again: no wakeups (the pool's threads wait without a timeout too).
+  REQUIRE(waitQuiet(ix));
   const uint64_t w = ix.stats().wakeups;
   std::this_thread::sleep_for(500ms);
   CHECK(ix.stats().wakeups == w);

@@ -328,7 +328,7 @@ const AtomSignature kAtoms[] = {
      "live frame table read by phase at a frame position 0..1; swaps crossfade over 64 samples"},
     {"wavetable_live", C::Generator, pWavetableLive, pOutR, sizeof(dsp::WavetableLiveState), kStateful | kBroadcast, 0,
      {}, "live frame table read through sync, warp (mode), phase distortion, then bias / fold / drive per sample; for an "
-         "oversample region"},
+         "oversample region", nullptr, 0, latency_rules::waveLive},
     {"wavetable_shape", C::Shaping, pWavetableShape, pOutR, sizeof(dsp::WavetableShapeState), kStateful | kBroadcast, 0,
      {}, "live frame table as a transfer curve of x in -1..1 (clamped), antiderivative anti-aliased"},
     {"noise", C::Generator, pNoise, pOutRAudio, sizeof(dsp::NoiseState), kStateful, 0, {}, "white noise in −1..1 (uint32 generator state)"},

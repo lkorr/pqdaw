@@ -24,10 +24,12 @@ struct ProjectProgram::Understudy {
   std::atomic<uint8_t> want{static_cast<uint8_t>(SleepWant::Live)};
   std::atomic<uint32_t> calmWindows{kSleepCalmWindows};  // agreement a calm wake waits for
   // Who may touch the live side's image, voices and notes while it does not run: the audio thread (Rough: as they were
-  // left; Clean: cleared) or clearSleeper (Clearing); Held: the audio thread, installing an image.
+  // left; Clean: cleared) or clearSleeper (Clearing); Held: the audio thread's, also while it runs again (a clearSleeper
+  // that saw the unit asleep and comes late finds nothing to take).
   enum : uint8_t { Rough, Clean, Clearing, Held };
   std::atomic<uint8_t> live{Rough};
   // Audio thread.
+  std::optional<uint8_t> held;                    // what `live` was when hold() took it (none: not held)
   SleepPhase phase = SleepPhase::Live;
   uint32_t pos = 0, len = 1;                      // of a fade
   uint32_t ran = 0;                               // frames in this phase
@@ -68,6 +70,15 @@ struct ProjectProgram::Understudy {
     uint8_t s = live.load(std::memory_order_acquire);
     if (s != Clearing && live.compare_exchange_strong(s, Held, std::memory_order_acq_rel)) return s;
     return std::nullopt;
+  }
+  // A topology switch takes the live sides it touches before it changes anything; give() hands one back.
+  bool hold() noexcept {  // RT-safe
+    if (!held) held = claim();
+    return held.has_value();
+  }
+  void give() noexcept {  // RT-safe
+    if (held) live.store(*held, std::memory_order_release);
+    held.reset();
   }
   bool bothRun() const noexcept { return phase != SleepPhase::Live && phase != SleepPhase::Asleep; }
 };

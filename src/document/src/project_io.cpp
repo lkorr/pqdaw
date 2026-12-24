@@ -134,6 +134,7 @@ Result<LoadedProject> loadProject(std::string_view dirUtf8, const LoadOptions& o
     done += got;
   }
   text.resize(done);
+  (void)f.close();  // before the parse: a save must be able to replace the file (freeze_cache.cpp reads it on its thread)
   LoadOptions o = options;
   if (o.fileName.empty()) o.fileName = pathUtf8;
   return parseProject(text, o);

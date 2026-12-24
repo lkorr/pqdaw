@@ -73,12 +73,14 @@ Shell::~Shell() {
     tree_.setKeyListener(nullptr);
   }
   tree_.removeObserver(&ctx_.macro());
+  tree_.setNotice({});
 }
 
 Result<std::unique_ptr<Shell>> Shell::create(UiTree& tree, ViewContext& ctx, const ShellOptions& options) {
   std::unique_ptr<Shell> s(new Shell(tree, ctx));
   Impl& m = *s->impl_;
   tree.setMenuHelp(&menuHelp);  // SW.U3: the stock menu entries' hover help
+  tree.setNotice([&ctx](std::string text) { ctx.setStatus(std::move(text)); });
 
   // T3.x-fix-look: the panels (browser, track area, info, detail) sit on the window colour with Live's gutters between
   // them (theme metric size.gutter, 6 px sampled from Live 12) instead of butting together; the splitter handles are the

@@ -341,7 +341,8 @@ GrooveSection grooveSectionWithLayer(const GrooveSection& cur, GrooveLayer layer
 EditResult assignGroove(const Project& p, std::span<const TrackId> tracks, GrooveAssignment a, std::string label = "Track Groove");
 // A new named groove ("Groove A", "Groove B", …), empty and enabled — or (`from`) an independent copy of a groove
 // (its sections; enabled; "<name> Copy", a copy of the Master gets the next free name) — assigned to `assignTo` (Main),
-// in ONE step. Edit::grooves = its id.
+// in ONE step. A copy of one of p's grooves takes its over-time curves along, on the first of `assignTo` (none: it has
+// none). Edit::grooves = its id.
 EditResult newGroove(const Project& p, IdSource& ids, const GrooveSlot* from, std::span<const TrackId> assignTo,
                      std::string label = "New Groove");
 std::string nextGrooveName(const Project& p);
@@ -377,14 +378,24 @@ double grooveParamValue(const Groove& g, ParamKind kind) noexcept;
 // range.end) become `points` (sorted by tick; ids ignored; clamped into the range and the parameter's). A lane that does not
 // exist is made (on the first track that plays the groove), and the groove's sections outside the range hold their own
 // value in it, so drawing here changes nothing there. `points` empty: the range plays its sections' value again; a lane
-// that then only repeats them is removed. One step.
+// that then only repeats them, and has no point where no section is, is removed. The sections beside the range go on as they were: a segment that crosses its edge
+// is cut there. One step.
 EditResult setGrooveAutomation(const Project& p, IdSource& ids, std::span<const GrooveId> grooves, ParamKind kind, GrooveLayer layer,
                                TickRange range, std::span<const Breakpoint> points, std::string label = "Draw Groove Automation");
-// `e` (an edit that gives the sections in `range` the groove `g` in `layer`), with the lanes of `grooves` kept in step:
-// where a lane is flat over the range, it takes g's value there (a fader set in one place would otherwise be overridden by a
-// curve drawn in another); a curve drawn in the range moves as a whole by the value's change. `p`: the project `e` was
-// made from.
+// What the lane of one parameter of `g` plays over `range`, where the section `s` plays: its points there and one at each
+// end, segments cut at the ends bent as they were (ids 0). Empty: no lane, the layer is off, or the lane only repeats what
+// `s` says. For setGrooveAutomation over a copy of `s`.
+std::vector<Breakpoint> grooveCurve(const Project& p, GrooveId g, ParamKind kind, GrooveLayer layer, const GrooveSection& s, TickRange range);
+// `e` (an edit that gives the sections in `range` the groove `g` in `layer`), with the lanes of `grooves` kept in step, so that a
+// value set is the one heard. Only the parameters whose value `e` changes: where the lane is level over the range it takes g's
+// value; a curve heard there, also a segment that only passes through, moves as a whole by the value's change. A layer that was
+// off: g's value, except where points were drawn in the range. What other sections play stays (as setGrooveAutomation). `p`: the
+// project `e` was made from.
 void holdGrooveAutomation(const Project& p, IdSource& ids, std::span<const GrooveId> grooves, GrooveLayer layer, TickRange range,
                           const Groove& g, Edit& e);
+// setGrooveLayer, then holdGrooveAutomation over the section as stored: what one section's editor stores is what is heard. `p`: in a
+// gesture whose steps replace each other, the document it began on (the lane edits name its points).
+EditResult setGrooveLayerHeard(const Project& p, IdSource& ids, std::span<const GrooveId> grooves, const GrooveSection& section, GrooveLayer layer,
+                               const Groove& groove, std::string label);
 
 }  // namespace pq::doc::ops

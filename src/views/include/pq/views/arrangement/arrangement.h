@@ -302,11 +302,13 @@ public:
   void onCaptureLost() override;
   void onInteractionCancelled() override { onCaptureLost(); }
   void onFrame(double now) override;
-  // FZ.3: a frozen track's render as the header shows it (ViewContext::freezeStatus): the snowflake badge, the
-  // progress bar while rendering, the error (also the tooltip) when it failed. frozen(): the document's flag.
+  // FZ.3: a frozen track's render as the header shows it (ViewContext::freezeStatus). frozen(): the document's flag.
+  // AF.5: the icon (common/render_mark.h) draws it, and that of a track that sleeps by itself, at one place of the title
+  // bar: left of where the lanes toggle comes.
   bool frozen() const noexcept { return frozen_; }
   const FreezeView& freezeShown() const noexcept { return freeze_; }
   ui::IRect freezeBadgeRect() const noexcept;  // empty: not frozen
+  ui::IRect renderMarkRect() const noexcept;   // the icon's place, whether it shows or not (empty: no room)
   std::string_view tooltip() const override;
   // T4.16a: ResizeNS over the bottom edge (the height drag) and while resizing; else the arrow (a click selects).
   ui::Cursor cursorAt(ui::Vec2 pos) const override;
@@ -343,7 +345,8 @@ private:
   bool chooserWanted_ = false;          // automation mode: the chooser is laid out when the row has room
   bool frozen_ = false;                 // FZ.3
   FreezeView freeze_;
-  std::string tip_;
+  ui::Widget* mark_ = nullptr;          // AF.5: a RenderMark
+  ui::Widget* reason_ = nullptr;        // ... and a RenderReason, under it
 };
 
 class ArrangementView : public ui::Widget {

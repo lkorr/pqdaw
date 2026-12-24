@@ -352,6 +352,7 @@ public:
 
   // ---- drag state (tests, the view) ----------------------------------------------------------------------------
   bool dragging() const noexcept;
+  uint8_t dragScrolls() const noexcept;  // AU.6: ui::Widget::dragScrolls of the widget the drag runs on
   void cancelDrag();
   // Esc / capture or focus lost: cancelDrag, and a time-selection drag leaves no selection (not the partial band).
   void abortDrag();
@@ -432,6 +433,7 @@ private:
     arrangement::EditSurface* surface = nullptr;  // TX.lane-edit: the surface the gesture began on
     AutomationBand band;
     ui::Vec2 press{};
+    double pressTick = 0.0;                // AU.6: `press` in time: it stays there when the view scrolls or zooms
     bool moved = false;
     std::vector<doc::Breakpoint> orig;     // the lane's points at the press (+ a created point)
     std::vector<uint32_t> moving;          // raw ids being moved (sorted)
@@ -473,6 +475,7 @@ private:
   void setHover(doc::TrackId track, const doc::ParamRef& param, bool overClips, doc::BreakpointId point, Ticks tick);
   void press(const ui::PointerEvent& e, const AutomationBand& b);
   void dragTo(const ui::PointerEvent& e);
+  void anchorDrag();  // AU.6: the band and the press where they are now (the view scrolled or zoomed since)
   void release();
   void updatePreview();
   // BR.AE: the drawn stroke as breakpoints in parameter units (thinned, or Shift's grid steps); empty: nothing to write.

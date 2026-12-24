@@ -42,6 +42,8 @@ bool skipEntry(std::wstring_view name, DWORD attrs, DWORD reparseTag) {
   return false;
 }
 
+bool isProjectFile(std::string_view fileName) { return folded(fileName) == "project.pqd"; }  // doc::kProjectFileName
+
 bool isOfflineAttr(DWORD attrs) {
   return (attrs & (FILE_ATTRIBUTE_OFFLINE | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS)) != 0;
 }
@@ -398,6 +400,9 @@ private:
       return;
     }
     ++res_.stats.dirsListed;
+    // A project's own `cache` (pq/app/freeze_service.h) is no place to take samples from: what is in it comes and goes.
+    if (std::any_of(listing.files.begin(), listing.files.end(), [](const EntryRecord& f) { return isProjectFile(f.name); }))
+      std::erase_if(listing.subdirs, [](const std::string& d) { return folded(d) == "cache"; });
     std::sort(listing.files.begin(), listing.files.end(),
               [](const EntryRecord& a, const EntryRecord& b) { return compareFolded(a.name, b.name) < 0; });
     std::sort(listing.subdirs.begin(), listing.subdirs.end(),

@@ -154,6 +154,7 @@ ExportWindow::ExportWindow(ExportPort& port, ViewContext& ctx, ExportSelection s
   {
     auto& r = row(body, "returns", "Include Return and Master Effects");
     returns_ = &r.add<Toggle>("toggle", "On", ToggleStyle::Accent, prefs.includeReturnsMaster);
+    returns_->setOffText("Off");
     returns_->setWidth(Length::fixed(40));
     returns_->setInfo("Include Return and Master Effects",
                       "Each track's file plays through the returns and the master, as if it were soloed (one render "
@@ -167,6 +168,7 @@ ExportWindow::ExportWindow(ExportPort& port, ViewContext& ctx, ExportSelection s
   {
     auto& r = row(body, "loop", "Render as Loop");
     loop_ = &r.add<Toggle>("toggle", "On", ToggleStyle::Accent, prefs.renderAsLoop);
+    loop_->setOffText("Off");
     loop_->setWidth(Length::fixed(40));
     loop_->setInfo("Render as Loop", "Renders the range twice and keeps the second time round: the start holds the "
                                      "end's reverb and delay tails, so the file loops seamlessly.");
@@ -232,6 +234,7 @@ ExportWindow::ExportWindow(ExportPort& port, ViewContext& ctx, ExportSelection s
   {
     auto& r = row(body, "normalize", "Normalize");
     normalize_ = &r.add<Toggle>("toggle", "On", ToggleStyle::Accent, prefs.normalize);
+    normalize_->setOffText("Off");
     normalize_->setWidth(Length::fixed(40));
     normalize_->setInfo("Normalize", "Each file's loudest sample is brought to −0.3 dBFS.");
     normalize_->onToggle = [this](bool on) {

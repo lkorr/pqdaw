@@ -17,6 +17,7 @@
 #include <unordered_set>
 
 #include "note_starts.h"
+#include "sleep_reasons.h"
 #include "pq/app/project_link.h"
 #include "pq/graph/song_position.h"
 #include "pq/views/view_context.h"
@@ -26,7 +27,6 @@ namespace pq::app {
 namespace {
 
 constexpr uint32_t kNone = 0xFFFFFFFFu;
-constexpr uint32_t bit(StayLive s) noexcept { return 1u << static_cast<uint32_t>(s); }
 
 StayLive reasonOf(const graph::SongObstacle& o) noexcept {
   using K = graph::SongObstacleKind;
@@ -58,6 +58,30 @@ std::string_view toText(StayLive s) noexcept {
       "sidechain to another track", "hears another track by a cable", "a display reads it", "on screen"};
   static_assert(std::size(kNames) == static_cast<size_t>(StayLive::Count));
   return s < StayLive::Count ? kNames[static_cast<size_t>(s)] : std::string_view{};
+}
+
+std::string_view whyNever(uint32_t why) noexcept {
+  using S = StayLive;
+  static constexpr std::pair<S, std::string_view> kWords[] = {  // what the user can most easily do something about first
+      {S::Plugin, "it uses a plugin, and a plugin can sound different every time"},
+      {S::LiveInput, "it plays a live input"},
+      {S::Noise, "it uses noise, which sounds different every time"},
+      {S::VoiceNoise, "it uses noise, which sounds different every time"},
+      {S::NoteChance, "some of its notes have a chance or a random velocity"},
+      {S::FreePhase, "it has an LFO or oscillator that runs freely, so it sounds different every time"},
+      {S::NoReset, "it has an LFO or oscillator that no note or bar starts again"},
+      {S::HeldState, "one of its devices goes on from what it played before"},
+      {S::Feedback, "it has feedback that may never fade out"},
+      {S::NoteModulation, "something moves the knobs of its note devices"},
+      {S::Upstream, "it gets sound from another track that has to play live"},
+      {S::Sidechain, "another track uses it as its sidechain"},
+      {S::Cable, "a cable goes from it into another track"},
+      {S::Reads, "a cable from another track goes into it"},
+      {S::Merged, "it and another track are wired into one"},
+      {S::Unknown, "one of its devices may sound different every time"}};
+  for (const auto& [reason, words] : kWords)
+    if ((why & kLastingReasons & bit(reason)) != 0) return words;
+  return {};
 }
 
 struct ProjectLink::AwakeState {

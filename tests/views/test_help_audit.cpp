@@ -6,7 +6,9 @@
 #include <doctest/doctest.h>
 
 #include <map>
+#include <functional>
 #include <memory>
+#include <regex>
 #include <set>
 #include <sstream>
 #include <string>
@@ -403,4 +405,35 @@ TEST_CASE("SW.U3: hovering a module's port in the project patch shows what it ca
   CAPTURE(info->title());
   CHECK(info->title().ends_with("input In"));
   CHECK(info->body().find(std::string(doc::portHelp("envelope_follower", "In"))) == 0);
+}
+
+TEST_CASE("help audit (audit ux-16): no help text of the main window names a milestone of the project") {
+  FakeTransport port;
+  ViewContext ctx{port};
+  TestDriver d(1600, 900);
+  REQUIRE(ctx.openProject(pq::views::test::fixtureDir("mixer")).ok());
+  auto s = Shell::create(d.tree(), ctx);
+  REQUIRE(s.ok());
+  ctx.setBrowserVisible(true);
+  ctx.setDetailVisible(true);
+  d.tree().layoutNow();
+  const std::regex milestone("\\bM[0-9]+\\b");
+  int told = 0;
+  bool arm = false, sync = false;
+  std::function<void(const Widget&)> walk = [&](const Widget& w) {
+    const InfoText t = infoFor(&w);
+    if (!t.body.empty()) {
+      ++told;
+      arm = arm || t.title == "Arm Recording";
+      sync = sync || t.title == "Raw / Sync";
+      const std::string body(t.body);
+      CAPTURE(body);
+      CHECK_FALSE(std::regex_search(body, milestone));
+    }
+    for (size_t i = 0; i < w.childCount(); ++i) walk(w.child(i));
+  };
+  walk(*d.root());
+  CHECK(told > 20);
+  CHECK(arm);
+  CHECK(sync);
 }

@@ -8,5 +8,6 @@ namespace pq::graph::latency_rules {
 
 double frames(const LatencyArgs& a) noexcept;     // latency(x, frames): frames / the region's factor
 double converter(const LatencyArgs& a) noexcept;  // oversample_up / _down: half the region's round trip
+double waveLive(const LatencyArgs& a) noexcept;   // wavetable_live: what its corrections hold back
 
 }  // namespace pq::graph::latency_rules

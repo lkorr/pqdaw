@@ -211,17 +211,22 @@ void ProjectProgram::stepUnderstudies(uint32_t n) noexcept {  // RT-safe
         break;
       case SleepPhase::Asleep:
         if (!sleep && us->live.load(std::memory_order_acquire) == Understudy::Clean) {
-          us->live.store(Understudy::Rough, std::memory_order_relaxed);  // (this thread's from here on)
+          us->live.store(Understudy::Held, std::memory_order_relaxed);  // (this thread's from here on)
           us->enter(SleepPhase::Hidden);
-          U.quietBlocks = 0;
-          U.cur->paramsMoved = true;  // (it stood still: whatever moved meanwhile counts as moved now)
-          U.dormant = U.tailsDone = false;
-          if (cfg_.restartNotes.fn != nullptr && U.cfg.eventSlot != kNoSlot) cfg_.restartNotes.fn(cfg_.restartNotes.user, U.cfg.eventSlot);
+          resumeLive(U);
         }
         break;
       default: break;
     }
   }
+}
+
+// The live side of a unit that slept runs again.
+void ProjectProgram::resumeLive(Unit& U) noexcept {  // RT-safe
+  U.quietBlocks = 0;
+  if (U.cur != nullptr) U.cur->paramsMoved = true;  // (it stood still: whatever moved meanwhile counts as moved now)
+  U.dormant = U.tailsDone = false;
+  if (cfg_.restartNotes.fn != nullptr && U.cfg.eventSlot != kNoSlot) cfg_.restartNotes.fn(cfg_.restartNotes.user, U.cfg.eventSlot);
 }
 
 // Asleep: the live side takes a new image without running it. False: it is being cleared (next block).
@@ -234,13 +239,18 @@ bool ProjectProgram::installAsleep(Unit& U, const Slot& s, Understudy& us) noexc
   return true;
 }
 
-void ProjectProgram::evictUnderstudy(Unit& U) noexcept {  // RT-safe
+// Its bus is gone, so it cannot wait for its live side to be cleared as a waking unit does: voices that are still as they
+// were when it fell asleep end first (the note-offs of the time it slept were dropped with its events).
+void ProjectProgram::evictUnderstudy(Unit& U) noexcept {  // RT-safe (its live side is held: maybeSwitchTopology)
   Understudy* us = U.understudy.load(std::memory_order_acquire);
   if (us == nullptr) return;
   if (us->phase != SleepPhase::Live) {
+    if (us->phase == SleepPhase::Asleep) U.endVoices = us->held != Understudy::Clean;
     us->enter(SleepPhase::Live);
-    if (cfg_.restartNotes.fn != nullptr && U.cfg.eventSlot != kNoSlot) cfg_.restartNotes.fn(cfg_.restartNotes.user, U.cfg.eventSlot);
+    resumeLive(U);
   }
+  us->held.reset();
+  us->live.store(Understudy::Held, std::memory_order_release);  // (it never sleeps again: nobody else's any more)
   us->pubEvicted.store(1, std::memory_order_release);
 }
 

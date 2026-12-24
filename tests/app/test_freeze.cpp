@@ -17,12 +17,15 @@
 #include <doctest/doctest.h>
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
 #include <functional>
 #include <iterator>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "playback_fixture.h"
@@ -42,6 +45,7 @@
 #include "pq/document/edit_tracks.h"
 #include "pq/document/groove.h"
 #include "pq/document/modules_eq.h"
+#include "pq/document/serialize.h"
 
 using namespace pq;
 using namespace pq::doc;
@@ -216,6 +220,39 @@ TEST_CASE("FZ.2: a frozen track plays its render (master null <= -100 dB, one cl
   fs::remove_all(dir);
 }
 
+TEST_CASE("AF.5: how far a frozen track's render is moves the generation the views poll; queued is not rendering") {
+  playback_fixture::Fixture f;
+  // A minute and more of song: the render takes long enough to be looked at.
+  REQUIRE(f.store.dispatch(AddClip{f.lead, playback_fixture::clip(f.store.ids(), 40 * kTicksPerWhole, kTicksPerWhole,
+                                                                  {playback_fixture::note(f.store.ids(), 0, kPpq, 0)}, "late")}).ok());
+  auto link = makeLink(f.snap(), freshDir("progress"));
+  const ListenerId sub = f.store.subscribe([&](const StoreEvent& e) { link->onDocumentChange(e); });
+  REQUIRE(f.store.dispatch(SetTrackFrozen{f.lead, true}).ok());
+  CHECK(link->freezeStatus(f.lead).state == app::FreezeState::Rendering);
+  CHECK(link->freezeStatus(f.lead).waiting);  // (it waits 0.25 s for the next edit)
+  uint64_t gen = link->freezeGeneration();
+  float shown = 0.0f;  // as ViewContext::pollFreeze reads it: only when the generation moved
+  int steps = 0;
+  for (int k = 0; k < 60000 && link->freezeService()->stats().finished == 0; ++k) {
+    if (const uint64_t g = link->freezeGeneration(); g != gen) {
+      gen = g;
+      const app::FreezeStatus s = link->freezeStatus(f.lead);
+      if (s.state == app::FreezeState::Rendering && !s.waiting && s.progress > shown) {
+        shown = s.progress;
+        ++steps;
+      }
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  CHECK(steps >= 3);
+  REQUIRE(link->waitForFreeze());
+  CHECK(link->freezeStatus(f.lead).state == app::FreezeState::Ready);
+  CHECK_FALSE(link->freezeStatus(f.lead).waiting);
+  gen = link->freezeGeneration();
+  CHECK(link->freezeGeneration() == gen);
+  f.store.unsubscribe(sub);
+}
+
 TEST_CASE("VS.11: a frozen track with dynamic EQ bands plays what it played live, moved by itself and by another track") {
   playback_fixture::Fixture f;
   DocumentStore& s = f.store;
@@ -310,6 +347,47 @@ TEST_CASE("FZ.2: a tempo edit re-renders while the track plays live; a load reus
     CHECK(loaded->freezeService()->stats().started == 1);
     CHECK(loaded->frozenSlot(f.lead) != app::ProjectLink::kNoSlot);
   }
+  fs::remove_all(dir);
+}
+
+TEST_CASE("FZ.2: a tuning moved to another size re-renders a frozen track, though its code stays what it was") {
+  // The size of a tuning is data behind its table slot: the patches do not change with it. The render's key is made of the
+  // document, so the render goes stale all the same.
+  playback_fixture::Fixture f;
+  const fs::path dir = freshDir("tuning_size");
+  REQUIRE(f.store.dispatch(SetTrackFrozen{f.lead, true}).ok());
+  auto link = makeLink(f.snap(), dir);
+  [[maybe_unused]] const ListenerId sub = f.store.subscribe([&](const StoreEvent& e) { link->onDocumentChange(e); });
+  REQUIRE(link->waitForFreeze());
+  REQUIRE(link->frozenSlot(f.lead) != app::ProjectLink::kNoSlot);
+  pump(*link);
+  const Ticks to = 2 * kTicksPerWhole;
+  const Channels before = master(*link, *f.snap(), to);
+  const auto keyNow = [&] {
+    auto p = app::planFreeze(*f.snap(), f.lead, 48000.0);
+    REQUIRE_MESSAGE(p.ok(), (p.ok() ? std::string() : p.error().message));
+    return p->key;
+  };
+  const app::FreezeKey k0 = keyNow();
+
+  TuningDef def = findTuning(*f.snap(), f.t31)->def;  // Lead's: 31 -> 22 steps
+  def.system = tuning::Edo::make(22).value();
+  REQUIRE(f.store.dispatch(SetTuningDef{f.t31, def}).ok());
+  CHECK_FALSE(keyNow() == k0);
+  link->flush();
+  CHECK(link->frozenSlot(f.lead) == app::ProjectLink::kNoSlot);  // live at once
+  CHECK(link->freezeStatus(f.lead).state == app::FreezeState::Rendering);
+  pump(*link);
+  REQUIRE(link->waitForFreeze());
+  REQUIRE(link->frozenSlot(f.lead) != app::ProjectLink::kNoSlot);
+  CHECK(link->freezeService()->stats().started == 2);
+  const Channels after = master(*link, *f.snap(), to);
+  auto plain = makeLink(f.snap(), dir, false);  // the same document, every track live
+  const double same = nullDb(master(*plain, *f.snap(), to), after), old = nullDb(before, after);
+  MESSAGE("re-rendered in 22-EDO vs live " << same << " dB, vs the 31-EDO render " << old << " dB");
+  CHECK(same <= -100.0);
+  CHECK(old > -20.0);
+  link.reset();
   fs::remove_all(dir);
 }
 
@@ -951,8 +1029,14 @@ TEST_CASE("AU.app M6, M5, L7: a new cache folder gets a copy of the playing rend
   fs::create_directories(ca);
   std::ofstream(ca / "99-48000-0123456789abcdef.wav") << "stray";     // no .json names it
   std::ofstream(ca / "7-48000-0123456789abcdef.wav.part") << "half";  // an interrupted render
+  // (Strays are an hour old, in a saved project: fresh ones may be another pqdaw's. tests/app/test_freeze_cache.cpp has what stays.)
+  REQUIRE(saveProject(u8(a), *f.snap()).ok());
+  for (const char* n : {"99-48000-0123456789abcdef.wav", "7-48000-0123456789abcdef.wav.part"})
+    fs::last_write_time(ca / n, fs::file_time_type::clock::now() - std::chrono::hours(2));
   app::FreezeService::Options o;
   o.jit = false;
+  o.unused.unsavedRoot = a / "Unsaved";
+  o.unused.otherInstance = [] { return false; };
   auto svc = std::make_unique<app::FreezeService>(o);
   (void)svc->sync(f.snap(), u8(a), u8(a), true);
   REQUIRE(svc->waitIdle(120.0));
@@ -1027,6 +1111,88 @@ TEST_CASE("AU.app M6, M5, L7: a new cache folder gets a copy of the playing rend
   }
   fs::remove_all(a);
   fs::remove_all(b);
+}
+
+// Audit 12-24 app-4: one thread renders for both. A held render of a sleeping track stood in it until the hold ended.
+TEST_CASE("app-4 freeze: a held render of a sleeping track lets a frozen track's go first, and is made once nothing holds it") {
+  playback_fixture::Fixture f;
+  f.store.setDeviceLibrary(&playback_fixture::unitsLibrary());
+  const fs::path dir = freshDir("held");
+  std::atomic<app::FreezeService*> hold{nullptr};
+  app::FreezeService::Options o;
+  o.jit = false;
+  // Asked on the service's thread right before a sleeping track's render: held from its first block on.
+  o.freeBytes = [&](const fs::path&) {
+    if (app::FreezeService* s = hold.exchange(nullptr)) s->holdSleepRenders(true);
+    return 100ull << 30;
+  };
+  bool loop = true;
+  SUBCASE("a loop") {}
+  SUBCASE("the whole song") { loop = false; }
+  {
+    app::FreezeService s(o);
+    const auto within = [](double seconds, const auto& done) {
+      const auto end = std::chrono::steady_clock::now() + std::chrono::duration<double>(seconds);
+      while (!done() && std::chrono::steady_clock::now() < end) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      return done();
+    };
+    app::FreezeService::SleepRequest rq;
+    rq.track = f.lead;
+    rq.document = std::make_shared<const Project>(*app::freezeDocument(*f.snap(), f.lead));
+    rq.loop = loop;
+    rq.to = loop ? kTicksPerWhole : 0;
+    rq.dir = (dir / "sleep").string();
+    hold = &s;
+    s.requestSleepRender(rq);
+    REQUIRE(within(60.0, [&] { return s.stats().started == 1 && hold.load() == nullptr; }));
+    CHECK_FALSE(s.waitIdle(0.2));  // it stands still
+    CHECK(s.stats().cancelled == 0);
+    const auto goesOn = [&] {
+      s.holdSleepRenders(false);
+      REQUIRE(s.waitIdle(60.0));
+      const auto got = s.takeSleepResults();
+      REQUIRE(got.size() == 1);
+      REQUIRE_MESSAGE(got[0].ok, got[0].error);
+      CHECK_FALSE(got[0].cached);
+      CHECK(fs::exists(got[0].file.path));
+    };
+    SUBCASE("a track is frozen while the hold is on") {
+      REQUIRE(f.store.dispatch(SetTrackFrozen{f.mos, true}).ok());
+      (void)s.sync(f.snap(), dir.string(), dir.string(), false);
+      REQUIRE(within(60.0, [&] {
+        (void)s.takeResults();
+        return s.status(f.mos).state != app::FreezeState::Rendering;
+      }));
+      CHECK_MESSAGE(s.status(f.mos).state == app::FreezeState::Ready, s.status(f.mos).error);
+      CHECK(s.stats().cancelled == 1);
+      CHECK(s.takeSleepResults().empty());  // still asked for
+      CHECK_FALSE(s.waitIdle(0.1));
+      goesOn();
+    }
+    SUBCASE("the project goes behind another") {
+      s.setBehind(true);
+      REQUIRE(within(60.0, [&] { return s.stats().cancelled == 1; }));
+      CHECK(s.takeSleepResults().empty());
+      CHECK_FALSE(s.waitIdle(0.1));
+      CHECK(s.stats().started == 1);  // (given up once, not again and again)
+      s.setBehind(false);
+      goesOn();
+    }
+    SUBCASE("the hold ends: it goes on where it was") {
+      goesOn();
+      CHECK(s.stats().started == 1);
+      CHECK(s.stats().cancelled == 0);
+    }
+    SUBCASE("it is no longer wanted") {
+      s.dropSleepRender(f.lead);
+      CHECK(s.waitIdle(60.0));
+      CHECK(s.takeSleepResults().empty());
+      CHECK(fs::is_empty(dir / "sleep"));
+    }
+    SUBCASE("the service ends") {}
+  }
+  std::error_code ec;
+  fs::remove_all(dir, ec);
 }
 
 TEST_CASE("AU.app M2: a freeze render and an export past the RIFF limit are RF64 and read back whole") {

@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "pq/graph/infer.h"
+#include "pq/graph/latency.h"
 #include "pq/graph/optimise.h"
 #include "pq/graph/parse.h"
 #include "pq/graph/schedule.h"
@@ -553,6 +554,29 @@ patch W {
   CHECK(mode("frac(x)") == 1.25);
   CHECK(mode("frac(x + z1(v) * 0.1)") == 1.0);              // a frame a call
   CHECK(mode("frac(x + delay(v, 100, 200) * 0.1)") == 1.0);  // sub-blocks
+}
+
+TEST_CASE("oversample (WV.1): a live Wavetable with corrections reports what it holds its output back by") {
+  // The latency at `out`, less the same region's without corrections (its converters).
+  auto late = [](uint32_t factor, const std::string& mode, const std::string& phase = "frac(x)") {
+    double at[2] = {};
+    for (int corr = 0; corr < 2; ++corr) {
+      Front f;
+      front(f, "patch W {\n  in x : audio\n  out y : audio\n  ph = " + phase + "\n  oversample(" + std::to_string(factor) +
+                   ", phase: ph) {\n    v = wavetable_live(ph, 0, 0.3, 0, 0, 0, 0, 0, 0, " + mode + ", " + std::to_string(corr) +
+                   ")\n  }\n  y = v\n}\n");
+      const std::vector<double> lat = pathLatency(f.typed);
+      for (NodeIndex n = 0; n < f.typed.patch.nodeCount(); ++n)
+        if (f.typed.patch.node(n).kind == NodeKind::Output) at[corr] = arrivalLatency(f.typed, lat, n);
+    }
+    return at[1] - at[0];
+  };
+  CHECK(late(2, "1") == doctest::Approx(2.0));
+  CHECK(late(4, "1.25") == doctest::Approx(1.0));  // (no strides at x4)
+  CHECK(late(8, "1") == doctest::Approx(0.5));
+  CHECK(late(8, "1.25") == doctest::Approx(1.0));
+  CHECK(late(16, "1") == doctest::Approx(0.25));
+  CHECK(late(16, "1.25") == doctest::Approx(1.0));
 }
 
 TEST_CASE("oversample (OS.1): the loop factor caps a region a feedback loop runs through") {

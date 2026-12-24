@@ -96,15 +96,18 @@ TickRange TrackGroove::createRange() const {
 
 bool TrackGroove::create() {
   if (section() != nullptr) return false;
-  doc::GrooveSection r;
+  doc::GrooveSection r;  // (straight until its edited layer comes on)
   r.range = createRange();
-  doc::grooveLayer(r.groove, layer()) = layerDefault(layer(), r.range.start);
   // GU2.1: this track's own groove (one it shares with another track, the Master or Off: a new one in the same step).
   const doc::TrackId self[1] = {track_};
   Result<doc::ops::GrooveSplit> split = doc::ops::splitGrooves(*ctx_.doc(), ctx_.store().ids(), self);
   if (!split || split->grooves.empty()) return false;
-  if (!storeEdit(ctx_, doc::ops::withGrooveSplit(ctx_.doc(), *split, [&](const doc::Project& p) { return doc::ops::addGrooveSection(p, split->grooves.front(), r); }), "Groove"))
-    return false;
+  const doc::GrooveLayer l = layer();
+  const auto add = [&](const doc::Project& p) {
+    const doc::GrooveId mine[1] = {split->grooves.front()};
+    return doc::ops::setGrooveLayerHeard(p, ctx_.store().ids(), mine, r, l, layerDefault(l, r.range.start), "Groove Section");
+  };
+  if (!storeEdit(ctx_, doc::ops::withGrooveSplit(ctx_.doc(), *split, add), "Groove")) return false;
   start_ = r.range.start;
   return true;
 }
@@ -118,10 +121,16 @@ bool TrackGroove::setMode(int32_t mode) {
 }
 
 bool TrackGroove::store(const doc::Groove& g, std::string_view label, bool gesture) {
-  const doc::GrooveSection* cur = section();
-  if (cur == nullptr) return false;
+  const doc::GrooveSection* shown = section();
+  if (shown == nullptr) return false;
   const doc::GrooveId self[1] = {grooveId()};
-  const doc::ops::EditResult e = doc::ops::setGrooveLayer(*ctx_.doc(), self, *cur, layer(), g, std::string(label));
+  // A gesture's step replaces the one before: made from the document it began on, and its section there.
+  const doc::Snapshot p = gesture && gesture_->base_doc ? gesture_->base_doc : ctx_.doc();
+  const doc::GrooveSlot* slot = doc::findGroove(*p, self[0]);
+  if (slot == nullptr) return false;
+  const auto cur = std::find_if(slot->sections.begin(), slot->sections.end(), [&](const doc::GrooveSection& s) { return s.range.start == shown->range.start; });
+  if (cur == slot->sections.end()) return false;
+  const doc::ops::EditResult e = doc::ops::setGrooveLayerHeard(*p, ctx_.store().ids(), self, *cur, layer(), g, std::string(label));
   return gesture ? gesture_->dispatch(ctx_, e) : storeEdit(ctx_, e, label);
 }
 

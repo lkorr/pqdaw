@@ -31,6 +31,7 @@
 #include "pq/document/edit_clips.h"
 #include "pq/document/edit_notes.h"
 #include "pq/document/edit_tracks.h"
+#include "pq/document/pitch_resolve.h"
 
 namespace pq::views::arrangement {
 
@@ -1024,6 +1025,7 @@ void Editor::press(const PointerEvent& e) {
   drag_.press = e.pos;
   const Hit h = hitTest(e.pos);
   drag_.pressRow = h.row;
+  if (h.row >= 0) drag_.pressTick = geo().axis(h.row).tick(e.pos.x);
   const bool toggle = (e.mods & mod::kCtrl) != 0, add = (e.mods & mod::kShift) != 0;
   detailAt_.reset();
   // SX.6: the clip popup centres on where its clip was pressed (a time in the clip, so it follows the clip).
@@ -1037,7 +1039,7 @@ void Editor::press(const PointerEvent& e) {
   }
 
   if (e.button == PointerButton::Right) {
-    if (h.clip && !selected(h.ref.clip)) setSelection(selectionOfClips({h.ref}), true);
+    pointMenu(h, e.pos);
     (void)openContextMenu(e.pos);
     return;
   }
@@ -1161,7 +1163,25 @@ void Editor::pressTime(const PointerEvent& e) {
   drag_.surface = &view_.surfaces().current();
   drag_.press = e.pos;
   drag_.pressRow = geo().rowAt(e.pos.y);
+  if (drag_.pressRow >= 0) drag_.pressTick = geo().axis(drag_.pressRow).tick(e.pos.x);
   pressLane(e, drag_.pressRow);
+}
+
+void Editor::pointMenu(const Hit& h, Vec2 pos) {
+  if (h.clip && selected(h.ref.clip) && !sel_.range) return;  // (a range selects the clips it cuts across too)
+  if (h.row < 0) return setSelection({}, false);
+  const Ticks at = tickAt(h.row, pos.x), t = std::max<Ticks>(0, snapTick(at));
+  const doc::TrackId track = geo().rows()[static_cast<size_t>(h.row)].id;
+  if (sel_.range && sel_.time && at >= sel_.time->start && at < sel_.time->end && trackSelected(track)) return;
+  Selection s;
+  if (h.clip) {
+    s = selectionOfClips({h.ref});
+    s.insert = t;
+  } else {
+    s.tracks = {track};
+    s.time = TickRange{t, t};
+  }
+  setSelection(std::move(s), h.clip != nullptr);
 }
 
 // Empty lane space (or a group lane): the insert marker / the start of a time selection.
@@ -1380,6 +1400,7 @@ void Editor::audioTrimLimits(const doc::AudioClip& c, Ticks& minStartDt, Ticks& 
 void Editor::beginAudioDrag(const Hit& h, Mods mods) {
   drag_.kind = h.zone == kZoneGain ? DragKind::Gain : DragKind::Fade;
   drag_.audio = h.clip->audio;
+  drag_.gain.press(drag_.press, static_cast<double>(drag_.audio->gainDb));
   drag_.zone = h.zone;
   drag_.curve = (mods & mod::kAlt) != 0 && h.zone != kZoneGain;
   drag_.pressed = h.ref;
@@ -1398,9 +1419,8 @@ void Editor::audioDragTo(const PointerEvent& e) {
   const doc::AudioClip& c = *now->audio;
   const float scale = view_.tree() ? view_.tree()->scale() : 1.0f;
   if (drag_.kind == DragKind::Gain) {
-    const double perPx = ((e.mods & mod::kShift) ? 0.02 : 0.2) / static_cast<double>(scale);
-    const double db = std::clamp(static_cast<double>(c0.gainDb) - static_cast<double>(e.pos.y - drag_.press.y) * perPx,
-                                 static_cast<double>(doc::kMinClipGainDb), static_cast<double>(doc::kMaxClipGainDb));
+    const double db = drag_.gain.move(e.pos, e.mods, 0.0, -0.2 / static_cast<double>(scale), static_cast<double>(doc::kMinClipGainDb),
+                                      static_cast<double>(doc::kMaxClipGainDb));
     if (static_cast<float>(db) != c.gainDb) (void)apply(doc::ops::setAudioClipGain(p, std::span<const doc::ClipRef>(&ref, 1), static_cast<float>(db)), "Clip Gain", false);
     return;
   }
@@ -1458,12 +1478,27 @@ void Editor::audioDragTo(const PointerEvent& e) {
   if (!(fo == cur->audio->fadeOut)) (void)apply(doc::ops::setAudioClipFades(*ctx_.doc(), ref, cur->audio->fadeIn, fo), "Clip Fade", false);
 }
 
+uint8_t Editor::dragScrolls() const noexcept {
+  if (!drag_.moved) return 0;
+  switch (drag_.kind) {
+    case DragKind::None: return 0;
+    case DragKind::Move:
+    case DragKind::Range: return kDragAll;
+    case DragKind::Resize: return kDragX;
+    case DragKind::Fade: return drag_.curve ? kDragFollows : kDragX;
+    default: return kDragFollows;
+  }
+}
+
 void Editor::dragTo(const PointerEvent& e) {
   const float scale = view_.tree() ? view_.tree()->scale() : 1.0f;
   if (!drag_.moved && !drag::beyondSlop(e.pos, drag_.press, scale)) return;  // shared click slop (M17)
   drag_.last = e.pos;
   const bool first = !drag_.moved;
   drag_.moved = true;
+  // AU.6: the view may have scrolled or zoomed since the press: what was grabbed stays under the pointer.
+  if (drag_.pressRow >= 0)
+    if (const float x = geo().axis(drag_.pressRow).x(drag_.pressTick); std::fabs(x - drag_.press.x) > 0.01f) drag_.press.x = x;
   if (drag_.kind == DragKind::Fade || drag_.kind == DragKind::Gain) {
     const doc::Snapshot was = ctx_.doc();
     audioDragTo(e);
@@ -1770,12 +1805,28 @@ std::vector<doc::TrackId> Editor::clipTracks() const {
   return out;
 }
 
-std::vector<int32_t> Editor::midiRows() const {
-  std::vector<int32_t> out;
-  const auto rows = geo().rows();
-  for (size_t i = 0; i < rows.size(); ++i)
-    if (!rows[i].group) out.push_back(static_cast<int32_t>(i));
+std::vector<doc::TrackId> Editor::rowClipTracks() const {
+  std::vector<doc::TrackId> out;
+  for (const ArrangementRow& r : geo().rows())
+    if (!r.group || r.folded) collectMidi(*r.track, out, true);
   return out;
+}
+
+int32_t Editor::firstClipTrack(const std::vector<doc::TrackId>& list) const {
+  const auto rows = geo().rows();
+  int32_t first = -1;
+  for (const doc::TrackId t : sel_.tracks) {
+    auto it = std::find(list.begin(), list.end(), t);
+    for (size_t i = static_cast<size_t>(std::max(0, rowOf(t))); it == list.end() && rowOf(t) >= 0 && i < rows.size(); ++i) {
+      std::vector<doc::TrackId> in;
+      collectMidi(*rows[i].track, in, true);
+      if (!in.empty()) it = std::find(list.begin(), list.end(), in.front());
+    }
+    if (it == list.end()) continue;
+    const auto at = static_cast<int32_t>(it - list.begin());
+    first = first < 0 ? at : std::min(first, at);
+  }
+  return first;
 }
 
 bool Editor::deleteSelection() {
@@ -1804,16 +1855,15 @@ bool Editor::deleteSelection() {
 }
 
 // Whole selected clips, or (a range) the parts of the selected tracks' clips inside it, cut on a scratch snapshot.
-// Row offsets count MIDI rows from the first selected one; clips of tracks that are not rows are left out.
+// Offsets count the clip tracks (rowClipTracks) from the first selected one, even if it has no clip there: pasted where they
+// were cut, the clips lie on their own tracks again.
 bool Editor::fillClipboard(Clipboard& out) const {
   out = {};
   out.document = ctx_.store().serial();
-  const std::vector<int32_t> mrows = midiRows();
-  const auto rows = geo().rows();
-  auto midiIndex = [&](doc::TrackId id) -> int32_t {
-    for (size_t i = 0; i < mrows.size(); ++i)
-      if (rows[static_cast<size_t>(mrows[i])].id == id) return static_cast<int32_t>(i);
-    return -1;
+  const std::vector<doc::TrackId> list = rowClipTracks();
+  auto trackIndex = [&](doc::TrackId id) -> int32_t {
+    const auto it = std::find(list.begin(), list.end(), id);
+    return it == list.end() ? -1 : static_cast<int32_t>(it - list.begin());
   };
   struct Src {
     int32_t index;
@@ -1829,36 +1879,31 @@ bool Editor::fillClipboard(Clipboard& out) const {
     const std::vector<doc::ClipRef> inside = cutToRange(ch, ctx_.store().ids(), tracks, s, e);
     if (!ch.error.empty()) return false;
     for (const doc::ClipRef& r : inside)
-      if (const int32_t mi = midiIndex(r.track); mi >= 0)
+      if (const int32_t mi = trackIndex(r.track); mi >= 0)
         if (const doc::ClipSlot* c = findClip(*ch.snap, r)) src.push_back({mi, *c, r.track});
     origin = s;
     out.length = e - s;
-    // Offsets from the first selected MIDI row, even if it has no clip in the range.
-    int32_t first = INT32_MAX;
-    for (doc::TrackId id : tracks)
-      if (const int32_t mi = midiIndex(id); mi >= 0) first = std::min(first, mi);
-    for (Src& x : src) x.index -= first;
   } else {
     if (sel_.clips.empty()) return false;
     const doc::Project& p = *ctx_.doc();
     Ticks lo = std::numeric_limits<Ticks>::max(), hi = std::numeric_limits<Ticks>::min();
-    int32_t first = INT32_MAX;
     for (const doc::ClipRef& r : sel_.clips) {
       const doc::Track* t = doc::findTrackPtr(p, r.track);
       const int32_t i = t ? doc::findClipIndex(*t, r.clip) : -1;
-      const int32_t mi = midiIndex(r.track);
+      const int32_t mi = trackIndex(r.track);
       if (i < 0 || mi < 0) continue;
       const doc::ClipSlot& c = t->clips[static_cast<size_t>(i)];
       src.push_back({mi, c, r.track});
       lo = std::min(lo, c.start());
       hi = std::max(hi, c.end());
-      first = std::min(first, mi);
     }
     if (src.empty()) return false;
     origin = lo;
     out.length = hi - lo;
-    for (Src& x : src) x.index -= first;
   }
+  int32_t first = std::max(0, firstClipTrack(list));
+  for (const Src& x : src) first = std::min(first, x.index);
+  for (Src& x : src) x.index -= first;
   for (const Src& x : src) {
     doc::ClipSlot c = x.clip;
     const Ticks from = c.start();
@@ -1879,7 +1924,10 @@ bool Editor::fillClipboard(Clipboard& out) const {
 bool Editor::copySelection() {
   if (tracksPicked()) return copyTracks();  // BR25.B
   Clipboard cb;
-  if (!fillClipboard(cb) || cb.clips.empty()) return false;
+  if (!fillClipboard(cb) || cb.clips.empty()) {
+    ctx_.setStatus("No clips in the selection: nothing was copied");
+    return false;
+  }
   ctx_.setClipClipboard(std::move(cb));
   return true;
 }
@@ -1889,22 +1937,21 @@ bool Editor::cutSelection() {
   return deleteSelection();
 }
 
-// Pastes `cb` at `at`, its first row on MIDI row `firstMidi` (rows beyond the last MIDI row are dropped); what lies
+// Pastes `cb` at `at`, its first track on number `firstTrack` of rowClipTracks (those beyond the last are dropped); what lies
 // under the pasted clips is overwritten. Selects the pasted clips over [at, at + length).
-bool Editor::pasteAt(const Clipboard& cb, Ticks at, int32_t firstMidi, std::string_view what, bool selectRange) {
-  const std::vector<int32_t> mrows = midiRows();
-  const auto rows = geo().rows();
+bool Editor::pasteAt(const Clipboard& cb, Ticks at, int32_t firstTrack, std::string_view what, bool selectRange) {
+  const std::vector<doc::TrackId> list = rowClipTracks();
   const bool here = cb.document == ctx_.store().serial();
   doc::IdSource& ids = ctx_.store().ids();
   Chain ch(ctx_.doc(), std::string(what));
   std::vector<doc::ClipRef> made;
   std::vector<std::pair<const ClipboardEntry*, doc::TrackId>> go;
   for (const ClipboardEntry& e : cb.clips) {
-    const size_t mi = static_cast<size_t>(firstMidi) + e.rowOffset;
-    if (firstMidi < 0 || mi >= mrows.size()) continue;
-    const ArrangementRow& row = rows[static_cast<size_t>(mrows[mi])];
+    const size_t mi = static_cast<size_t>(firstTrack) + e.rowOffset;
+    if (firstTrack < 0 || mi >= list.size()) continue;
+    const doc::Track* to = doc::findTrackPtr(*ctx_.doc(), list[mi]);
     // T5.6: a clip goes only onto a track of its kind (note clips: MIDI, audio clips: audio).
-    if ((e.clip.audio != nullptr) == (row.track->kind == doc::TrackKind::Audio)) go.emplace_back(&e, row.id);
+    if (to != nullptr && (e.clip.audio != nullptr) == (to->kind == doc::TrackKind::Audio)) go.emplace_back(&e, to->id);
   }
   const size_t dropped = cb.clips.size() - go.size();
   // TB.10: the samples those play, as this project's own.
@@ -1920,19 +1967,25 @@ bool Editor::pasteAt(const Clipboard& cb, Ticks at, int32_t firstMidi, std::stri
   }
   for (const doc::SampleRef& r : samples->added) (void)ch.run(doc::AddSample{r});
   size_t tunings = 0;  // added
+  std::unordered_set<uint32_t> covered;  // clips of a folded group that lie under a pasted one
   for (const auto& [entry, track] : go) {
     const ClipboardEntry& e = *entry;
     const Ticks start = at + e.clip.start();
     doc::ClipSlot c = cloneFresh(e.clip, ids, start, *ch.snap->timeline);
+    if (rowOf(track) < 0)
+      for (const doc::ClipSlot& there : doc::findTrackPtr(*ctx_.doc(), track)->clips)
+        if (overlaps(there, start, start + c.length())) covered.insert(there.id.value);
     if (!here) {
       // It sounds as it did: a tuning of its own stays one, the track's is written down only where this track has another.
       doc::TuningAssignment in = doc::TuningAssignment::inherit();
       const std::optional<doc::TrackPath> path = doc::findTrack(*ch.snap, track);
       const bool own = (e.clip.audio ? e.clip.audio->tuning : e.clip.clip->tuning).mode == doc::TuningMode::Main;
-      const doc::TuningDef* plays = !own && path ? doc::effectiveTuning(*ch.snap, *path) : nullptr;
-      if (e.tuning && (plays == nullptr || !(*plays == e.tuning->def))) {
-        const doc::AdoptedTuning t = doc::adoptTuning(*ch.snap, ids, *e.tuning);
+      const doc::TuningId plays = !own && path ? doc::effectiveTuningRef(*ch.snap, *path).main : doc::TuningId{};
+      if (e.tuning && !doc::playsAs(*ch.snap, plays, *e.tuning, e.tuningCurves)) {
+        const doc::AdoptedTuning t = doc::adoptTuning(*ch.snap, ids, *e.tuning, e.tuningCurves);
         if (t.added && !ch.run(doc::AddTuning{*t.added})) break;
+        if (t.added)
+          for (const doc::Command& curve : doc::curvesAgain(ids, e.tuningCurves, t.id.value, track)) (void)ch.run(curve);  // (an error stops the paste below)
         tunings += t.added ? 1 : 0;
         in = doc::TuningAssignment::mainTuning(t.id);
       }
@@ -1973,12 +2026,19 @@ bool Editor::pasteAt(const Clipboard& cb, Ticks at, int32_t firstMidi, std::stri
     if (n > 0) note += (note.empty() ? "" : "; ") + std::to_string(n) + " " + thing + (n == 1 ? "" : "s") + " added to the project";
   };
   if (!here) added(samples->added.size(), "sample"), added(tunings, "tuning");
+  if (const auto n = std::count_if(go.begin(), go.end(), [&](const auto& g) { return rowOf(g.second) < 0; }); n > 0)
+    note += (note.empty() ? "" : "; ") + std::to_string(n) + (n == 1 ? " clip" : " clips") + " in a folded group";
+  if (const size_t n = covered.size(); n > 0) note += ", over " + std::to_string(n) + (n == 1 ? " clip" : " clips") + " that lay there";
   if (!note.empty()) ctx_.setStatus(std::string(what) + ": " + note);
   if (!dispatch(std::move(ch.batch), what)) {
     ViewContext::dropPlaced(placed);
     return false;
   }
   Selection s = selectionOfClips(made);
+  // The first track pasted from stays selected without a clip of its own: the next paste starts there too.
+  if (const doc::TrackId top = !made.empty() ? list[static_cast<size_t>(firstTrack)] : doc::TrackId{};
+      top.valid() && std::find(s.tracks.begin(), s.tracks.end(), top) == s.tracks.end())
+    s.tracks.insert(s.tracks.begin(), top);
   s.time = TickRange{at, at + cb.length};
   if (selectRange) {  // a duplicated time selection: the same tracks, the range after it
     s.range = cb.length > 0;
@@ -1995,15 +2055,7 @@ bool Editor::paste() {
     ctx_.setStatus("Paste: click a track to choose where");
     return false;
   }
-  // The first MIDI row at or below the first selected track.
-  const std::vector<int32_t> mrows = midiRows();
-  const int32_t row = rowOf(sel_.tracks.front());
-  int32_t first = -1;
-  for (size_t i = 0; i < mrows.size() && row >= 0; ++i)
-    if (mrows[i] >= row) {
-      first = static_cast<int32_t>(i);
-      break;
-    }
+  const int32_t first = firstClipTrack(rowClipTracks());
   if (first < 0) {
     ctx_.setStatus("Paste: no clip track there");
     return false;
@@ -2023,16 +2075,7 @@ bool Editor::duplicateSelection() {
     // A time selection: its material on the selected tracks goes right after it, and the selection follows.
     Clipboard cb;
     if (!fillClipboard(cb)) return false;
-    const std::vector<int32_t> mrows = midiRows();
-    int32_t first = -1;
-    for (doc::TrackId t : sel_.tracks) {
-      const int32_t row = rowOf(t);
-      for (size_t i = 0; i < mrows.size() && row >= 0; ++i)
-        if (mrows[i] >= row) {
-          if (first < 0 || static_cast<int32_t>(i) < first) first = static_cast<int32_t>(i);
-          break;
-        }
-    }
+    const int32_t first = firstClipTrack(rowClipTracks());
     const Ticks start = sel_.time->start, end = sel_.time->end;
     // BR17.B: one undo step for the clips and — envelopes unlocked — the WHOLE range's automation on the selected
     // tracks (also where no clip lies: Live duplicates the time selection, not the clips in it).
@@ -2091,14 +2134,18 @@ void Editor::pickTime(const doc::ClipRef& ref, std::optional<TickRange> r, std::
 }
 
 bool Editor::splitSelection() {
-  if (!sel_.time) return false;
+  const auto nothing = [this] {
+    ctx_.setStatus("Split: click in a clip or select a time range");
+    return false;
+  };
+  if (!sel_.time) return nothing();
   std::vector<Ticks> at;
   // The clicked place first: a click in a clip's body (BR17.C) or on a groove in groove mode (BR23.A) selects a span
   // around the marker, but the cut goes where the click was. A range drag has no marker: cut at its edges.
   if (sel_.insert) at = {*sel_.insert};
   else if (sel_.range && sel_.time->end > sel_.time->start) at = {sel_.time->start, sel_.time->end};
   else if (sel_.time->end == sel_.time->start) at = {sel_.time->start};
-  else return false;  // whole clips selected: nothing to cut at (Live)
+  else return nothing();  // whole clips selected: nothing to cut at (Live)
   const doc::Project& p = *ctx_.doc();
   std::vector<doc::ClipRef> clips;
   for (doc::TrackId id : clipTracks())
@@ -2106,7 +2153,7 @@ bool Editor::splitSelection() {
       for (const doc::ClipSlot& c : t->clips)
         if (std::any_of(at.begin(), at.end(), [&](Ticks x) { return c.start() < x && c.end() > x; }))
           clips.push_back({id, c.id});
-  if (clips.empty()) return false;
+  if (clips.empty()) return nothing();
   const doc::ops::EditResult e = doc::ops::splitClips(p, ctx_.store().ids(), clips, at);
   if (!apply(e, "Split", false)) return false;
   if (sel_.insert && !sel_.range) {

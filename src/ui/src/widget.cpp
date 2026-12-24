@@ -439,6 +439,7 @@ void ScrollView::scrollTo(int32_t x, int32_t y) {
   invalidateArrange();
   markDirty();
   notifyDependents();
+  if (UiTree* t = tree()) t->contentMoved();
 }
 
 void ScrollView::arrange(LayoutPass& pass) {

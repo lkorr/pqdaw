@@ -480,7 +480,7 @@ Panel arpeggiatorPanel(DeviceId dev) {
 Panel drumSequencerPanel(DeviceId dev) {
   using D = engine::DrumSeqParamId;
   Panel p;
-  constexpr float kKnobW = 42.0f, kKnobPitchX = 46.0f, kKnobPitchY = 43.0f, kMenuX = 102.0f, kMenuW = 92.0f;
+  constexpr float kKnobW = 42.0f, kKnobH = 41.0f, kKnobPitchX = 46.0f, kKnobPitchY = kKnobH, kMenuX = 102.0f, kMenuW = 92.0f;
   // DS.3: the grid, the chevron's strip; DF.2: the values (DS.3's six columns and DS.4's five) under both, kMixH tall
   constexpr float kControlsW = kMenuX + kMenuW + 4.0f, kGridW = 456.0f, kFoldW = 12.0f, kTopH = 176.0f, kMixH = 156.0f;
   constexpr float kGridX = kControlsW + 8.0f, kFoldX = kGridX + kGridW + 2.0f, kMixY = kTopH + 2.0f;
@@ -512,10 +512,10 @@ Panel drumSequencerPanel(DeviceId dev) {
   };
   backdrop(4, 4, kMenuX - 6.0f, kTopH - 8.0f);
   backdrop(kMenuX, 4, kMenuW, kTopH - 8.0f);
-  // The knobs in two columns, the Seed in the last cell.
+  // The knobs in two columns, the Seed in the last cell (four rows from 6: they end 2 inside the plate, whose foot is at 172).
   constexpr D kKnobs[] = {D::Density, D::Ghosts, D::Open, D::Subdivide, D::Fill, D::Flam, D::Humanise};
   for (size_t i = 0; i < std::size(kKnobs); ++i)
-    ctl("knob", 8.0f + kKnobPitchX * static_cast<float>(i % 2), 6.0f + kKnobPitchY * static_cast<float>(i / 2), kKnobW, 41, kKnobs[i]);
+    ctl("knob", 8.0f + kKnobPitchX * static_cast<float>(i % 2), 6.0f + kKnobPitchY * static_cast<float>(i / 2), kKnobW, kKnobH, kKnobs[i]);
   ctl("number", 8.0f + kKnobPitchX, 6.0f + kKnobPitchY * 3.0f + 8.0f, kKnobW, 26, D::Seed);
   // The setup, stacked.
   const float mx = kMenuX + 5.0f, mw = kMenuW - 10.0f;

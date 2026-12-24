@@ -134,6 +134,9 @@ Result<std::unique_ptr<SequenceImage>> SequenceImage::build(std::span<const Trac
     for (const ClipDesc& c : t.clips) totalNotes += c.notes.size();
   }
   if (totalNotes >= 0xFFFFFFFFull || totalClips >= 0xFFFFFFFFull) return invalid("too many notes or clips");
+  for (const TuningSwap& w : options.tunings)
+    if (w.slot == nullptr || w.table == nullptr) return invalid("a tuning swap without a slot or a table");
+  img->tunings_ = options.tunings;
   // GR.4 / GR.5: the region warps (views are made from the image's own copy of the pool when asked for).
   const uint32_t warpSpans = options.warps.spanCount();
   auto validRange = [&](WarpRange r) { return r.off <= warpSpans && r.count <= warpSpans - r.off; };

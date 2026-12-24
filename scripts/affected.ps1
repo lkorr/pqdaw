@@ -14,6 +14,8 @@
       tests/*.cmake, the shared test main
     src/<module>/..., tools/<module>/...                     the tests (and pqdaw_* app tests) of every executable
                                                              that links that module, directly or transitively
+    tests/<dir>/*.h                                          the test executables that include it, also through other
+                                                             headers and from other directories (tests/support)
     tests/<dir>/... (sources, fixtures, goldens)             the test executables built from tests/<dir>
     stdlib/...                                               test executables whose test sources read stdlib/
                                                              (grep), plus the pqdaw app tests
@@ -52,7 +54,7 @@ if ($null -eq $Files) {
   try {
     $mergeBase = git merge-base $Base HEAD 2>$null
     if ($LASTEXITCODE -ne 0 -or -not $mergeBase) { throw "affected.ps1: no merge base with $Base (git fetch?)" }
-    $Files = @(git diff --name-only $mergeBase) + @(git ls-files --others --exclude-standard)
+    $Files = @(git diff --name-only --no-renames $mergeBase) + @(git ls-files --others --exclude-standard)
   } finally { Pop-Location }
 }
 $Files = @($Files | ForEach-Object { ($_ -replace '\\', '/').Trim() } | Where-Object { $_ } | Sort-Object -Unique)
@@ -93,6 +95,33 @@ function Get-Dependents([string] $module) {
   return @($runnable | Where-Object { (Get-Closure $_).Contains($module) })
 }
 
+# The test executables whose sources include the test header `file`, directly or through other test headers. By file name:
+# two headers of one name run too much, never too little.
+$includers = $null
+function Get-HeaderUsers([string] $file) {
+  if ($null -eq $script:includers) {
+    $script:includers = @{}
+    Get-ChildItem (Join-Path $root 'tests') -Recurse -File -Include *.cpp, *.h |
+      Select-String -Pattern '^\s*#\s*include\s*"(?:[^"]*/)?([^"/]+)"' | ForEach-Object {
+        $leaf = $_.Matches[0].Groups[1].Value
+        if (-not $script:includers.ContainsKey($leaf)) { $script:includers[$leaf] = [Collections.Generic.HashSet[string]]::new() }
+        [void]$script:includers[$leaf].Add($_.Path.Substring($root.Length + 1).Replace('\', '/'))
+      }
+  }
+  $seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+  $todo = [Collections.Generic.Queue[string]]::new(); $todo.Enqueue((Split-Path $file -Leaf))
+  $sources = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+  while ($todo.Count) {
+    $name = $todo.Dequeue()
+    if (-not $seen.Add($name) -or -not $script:includers.ContainsKey($name)) { continue }
+    foreach ($by in $script:includers[$name]) {
+      if ($by -like '*.h') { $todo.Enqueue((Split-Path $by -Leaf)) } else { [void]$sources.Add($by) }
+    }
+  }
+  return @($graph.Keys | Where-Object { $graph[$_].kind -eq 'test' } |
+      Where-Object { @($graph[$_].sources | Where-Object { $sources.Contains($_) }).Count -gt 0 } | Sort-Object)
+}
+
 $all = $false
 $run = [Collections.Generic.SortedSet[string]]::new()      # executables whose tests run
 $build = [Collections.Generic.SortedSet[string]]::new()    # extra targets built without running tests
@@ -105,7 +134,7 @@ foreach ($f in $Files) {
   if ($lower -match '^(src/(dsp|engine|core)/|src/jit/src/runtime\.|src/app/src/audio_output\.cpp$|scripts/lint_statics\.ps1$)') { $lint = $true }
   if ($lower -eq 'scripts/lint_statics.ps1') { Say "  $f -> the static-state lint"; continue }
   if ($lower -match '\.md$' -or $lower -match '^(docs|reference|\.claude)/' -or $lower -match '^(license|\.gitignore|\.gitattributes)' -or
-      $lower -match '^scripts/(get-sccache|clean-sccache)\.ps1$' -or $lower -match '^tools/(fixtures|fit|size|theme)/') {
+      $lower -match '^scripts/(get-sccache|clean-sccache|get-voice-model)\.ps1$' -or $lower -match '^tools/(fixtures|fit|size|theme)/') {
     Say "  $f -> nothing (not part of the build or the tests)"; continue
   }
   if ($lower -match '^(cmakelists\.txt|cmakepresets\.json|cmake/|src/cmakelists\.txt|src/core/|tests/cmakelists\.txt|tests/[^/]+\.(cpp|h)$|tests/.*\.cmake$|scripts/(build|vsenv|affected)|scripts/ninjadeps\.cs)') {
@@ -134,9 +163,10 @@ foreach ($f in $Files) {
   }
   if ($lower -match '^tools/bench/') { [void]$build.Add('pq_tools_append_results'); Say "  $f -> pq_tools_append_results"; continue }
   if ($lower -match '^tests/') {
-    # A test source file: the executables that compile it; anything else (helpers, fixtures, goldens): every
-    # executable built from that directory.
-    $owners = @($graph.Keys | Where-Object { $graph[$_].kind -eq 'test' -and @($graph[$_].sources) -contains $f })
+    # A header: the executables that include it; a test source file: those that compile it; anything else (fixtures,
+    # goldens, a header nobody includes): every executable built from that directory.
+    $owners = if ($lower -match '\.h$') { @(Get-HeaderUsers $f) }
+              else { @($graph.Keys | Where-Object { $graph[$_].kind -eq 'test' -and @($graph[$_].sources) -contains $f }) }
     if (-not $owners) { $owners = Get-Owners $f @('test') }
     if (-not $owners) { Say "  $f -> EVERYTHING (no test executable owns it)"; $all = $true; continue }
     $owners | ForEach-Object { [void]$run.Add($_) }

@@ -253,6 +253,85 @@ TEST_CASE("device view: add, reorder, remove, deactivate, copy / paste and dupli
   CHECK(u.chain(u.grp).empty());
 }
 
+TEST_CASE("device view (AU.8, real dispatch): a drag takes every selected device along, in order, as one undo step; a plain click "
+          "on one of several leaves it alone selected") {
+  Ui u;
+  DeviceChainView& v = u.view();
+  u.addFromMenu("Utility");
+  u.addFromMenu("Saturator");
+  u.addFromMenu("Utility");
+  using Ids = std::vector<doc::DeviceId>;
+  const auto path = [&] { return Ids{u.onPath(u.keys, 0), u.onPath(u.keys, 1), u.onPath(u.keys, 2), u.onPath(u.keys, 3)}; };
+  const Ids start = path();
+  const doc::DeviceId synth = start[0], a = start[1], b = start[2], c = start[3];
+  const auto title = [&](doc::DeviceId id) {
+    const IRect f = u.frame(id);
+    return Vec2{static_cast<float>(f.x + f.w / 2), static_cast<float>(f.y + 18)};
+  };
+  const auto selected = [&] { return Ids(v.selection().begin(), v.selection().end()); };
+  // Drags the title of `grip` to `to`; the path is then `now`, one undo step, there and back.
+  const auto drag = [&](doc::DeviceId grip, Vec2 to, const Ids& now) {
+    const Ids was = path();
+    const size_t h = u.history();
+    u.d.drag(title(grip), to, 8);
+    CHECK(u.history() == h + 1);
+    CHECK(path() == now);
+    CHECK(selected().size() == 2);  // still the two, for the next edit
+    REQUIRE(u.ctx.undo());
+    CHECK(path() == was);
+    REQUIRE(u.ctx.redo());
+    CHECK(path() == now);
+  };
+  // The first two behind the third, gripped by either.
+  u.d.click(title(b));
+  u.d.click(title(a), mod::kCtrl);
+  REQUIRE(selected().size() == 2);
+  const IRect fc = u.frame(c);
+  drag(a, {static_cast<float>(fc.right() - 6), static_cast<float>(fc.y + 18)}, {synth, c, a, b});
+  REQUIRE(u.ctx.undo());
+  u.d.click(title(a));
+  u.d.click(title(b), mod::kCtrl);
+  const IRect fc2 = u.frame(c);
+  drag(b, {static_cast<float>(fc2.right() - 6), static_cast<float>(fc2.y + 18)}, {synth, c, a, b});
+  REQUIRE(u.ctx.undo());
+  // Two that are not neighbours: dropped at the first one's own place, the other joins it there.
+  u.d.click(title(a));
+  u.d.click(title(c), mod::kCtrl);
+  const IRect fa = u.frame(a);
+  drag(c, {static_cast<float>(fa.x + 10), static_cast<float>(fa.y + 18)}, {synth, a, c, b});
+  REQUIRE(u.ctx.undo());
+
+  // Neighbours dropped in front of, between or behind themselves: nothing moved, nothing to undo.
+  u.d.click(title(a));
+  u.d.click(title(b), mod::kCtrl);
+  const size_t h = u.history();
+  const IRect na = u.frame(a), nb = u.frame(b);
+  for (const float x : {static_cast<float>(na.x + 10), static_cast<float>(nb.x + 10), static_cast<float>(nb.right() - 6)}) {
+    INFO(x);
+    u.d.drag(title(a), {x, static_cast<float>(na.y + 18)}, 8);
+    CHECK(path() == start);
+    CHECK(u.history() == h);
+    CHECK(selected().size() == 2);
+  }
+
+  // Esc: nothing moved, nothing to undo, both still selected.
+  u.d.move(title(a));
+  u.d.down(title(a));
+  u.d.move({title(a).x + 200.0f, title(a).y});
+  CHECK(u.d.press("Escape") == KeyResult::Widget);
+  u.d.up({title(a).x + 200.0f, title(a).y});
+  CHECK(path() == start);
+  CHECK(u.history() == h);
+  CHECK(selected().size() == 2);
+  // A click without a drag: that one alone; with Ctrl it is taken out, as before.
+  u.d.click(title(a));
+  CHECK(selected() == Ids{a});
+  u.d.click(title(b), mod::kCtrl);
+  u.d.click(title(a), mod::kCtrl);
+  CHECK(selected() == Ids{b});
+  CHECK(u.history() == h);
+}
+
 TEST_CASE("device view: a param drag is one undo step of Param changes; a const is one structural step") {
   Ui u;
   u.addFromMenu("Saturator");

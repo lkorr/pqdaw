@@ -17,6 +17,7 @@
 #include "pq/document/edit_clips.h"
 #include "pq/document/edit_notes.h"
 #include "pq/document/edit_tracks.h"
+#include "pq/document/region_groove.h"
 
 using namespace roll_fix;
 
@@ -590,3 +591,54 @@ TEST_CASE("GL.6 groove lane: a ÷7 bar over ÷3 beats is the roll's grid — maj
 }
 
 TEST_CASE("render: piano roll Groove lane (pianoroll-groove) matches the golden image") { checkGolden("pianoroll-groove"); }
+
+TEST_CASE("groove lane (real dispatch): the Swing is heard as set where a lane of the groove says another value; a curve moves along; one undo step") {
+  GrooveRoll r;
+  r.swungEighths();
+  constexpr Ticks W = kTicksPerWhole;
+  const auto automate = [&](std::vector<doc::Breakpoint> pts) {
+    auto lane = std::make_shared<doc::AutomationLane>();
+    lane->id = r.ctx.store().ids().lane();
+    lane->param = doc::ParamRef::groove(doc::ParamKind::GrooveSwing, r.grooveOf(r.ref.track), doc::GrooveLayer::Beat);
+    for (doc::Breakpoint& b : pts) b.id = r.ctx.store().ids().breakpoint();
+    lane->points = std::move(pts);
+    REQUIRE(r.ctx.store().dispatch(doc::AddAutomationLane{r.ref.track, lane}).ok());
+    r.d.step();
+  };
+  const auto heard = [&](Ticks at) {
+    return static_cast<double>(doc::grooveLayersAt(r.section()->groove, doc::grooveLanes(*r.ctx.doc(), r.grooveOf(r.ref.track)), at).beat.swing);
+  };
+  // The swing fader dragged to the left, a frame per move; the swing the section has then.
+  const auto drag = [&] {
+    r.showGroove();
+    auto* swing = dynamic_cast<Fader*>(r.d.find(path("lane-header/groove/swing")));
+    REQUIRE(swing != nullptr);
+    const Vec2 from = mid(swing->thumbRect());
+    const size_t h0 = r.history();
+    (void)r.d.down(from);
+    for (int i = 1; i <= 4; ++i) {
+      (void)r.d.move({from.x - 2.0f * static_cast<float>(i), from.y});
+      r.d.step();
+    }
+    (void)r.d.up({from.x - 8.0f, from.y});
+    r.d.step();
+    CHECK(r.history() == h0 + 1);
+    const double now = static_cast<double>(r.groove().swing);
+    REQUIRE(now < 1.0 / 3.0 - 0.01);
+    return now;
+  };
+  SUBCASE("a point left where no section is") {
+    automate({{20 * W, -0.5f, 0.0f, {}}});
+    REQUIRE(heard(W) == doctest::Approx(-0.5));
+    const double now = drag();
+    for (const Ticks t : {Ticks{0}, W, 4 * W - 1}) CHECK(heard(t) == doctest::Approx(now));
+    REQUIRE(r.ctx.store().undo());
+    CHECK(heard(W) == doctest::Approx(-0.5));
+  }
+  SUBCASE("a curve") {
+    automate({{0, 0.1f, 0.0f, {}}, {2 * W, 0.2f, 0.0f, {}}});
+    const double by = drag() - 1.0 / 3.0;
+    CHECK(heard(0) == doctest::Approx(0.1 + by));
+    CHECK(heard(2 * W) == doctest::Approx(0.2 + by));
+  }
+}

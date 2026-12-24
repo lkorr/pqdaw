@@ -26,6 +26,7 @@
 #include "pq/ui/text.h"
 #include "pq/ui/theme.h"
 #include "pq/ui/draw_list.h"
+#include "pq/ui/fine_drag.h"
 #include "pq/ui/tile_atlas.h"
 #include "pq/ui/radial_menu.h"
 #include "pq/ui/widget.h"
@@ -733,6 +734,7 @@ public:
   // --- paint queries ---
   DragKind dragKind() const noexcept { return drag_.moved ? drag_.kind : DragKind::None; }
   bool dragging() const noexcept { return drag_.kind != DragKind::None; }
+  uint8_t dragScrolls() const noexcept;  // AU.6: ui::Widget::dragScrolls of the widget it runs on
   // A gain or fade handle's drag (it edits the document live): ui::Widget::holdsMoves of the widget it runs on.
   bool holdsMoves() const noexcept { return drag_.kind == DragKind::Fade || drag_.kind == DragKind::Gain; }
   // A clip whose original is not drawn (it is being moved or resized: its preview is drawn instead).
@@ -859,6 +861,7 @@ private:
     bool copy = false;
     doc::ops::ClipEdge edge = doc::ops::ClipEdge::End;
     ui::Vec2 press{};
+    double pressTick = 0.0;  // AU.6: `press` in time: it stays there when the view scrolls or zooms
     ui::Vec2 last{};  // SW-A-23: the latest pointer position (a modifier change re-runs the drag there)
     int32_t pressRow = -1;
     Ticks origin = 0;  // snapping origin (Move: the pressed clip's start; Resize: its edge; Range: the anchor)
@@ -885,6 +888,7 @@ private:
     doc::AudioClipPtr audio;
     int zone = 0;
     bool curve = false;
+    ui::FineValue gain;  // (dB)
   };
   struct Hit {
     int32_t row = -1;
@@ -939,14 +943,20 @@ private:
   // T5.6: the same with audio tracks too (the tracks clips live on).
   std::vector<doc::TrackId> clipTracks() const;
   bool frozenTrack(doc::TrackId id) const;  // FZ.3: Track::frozen
-  // The clip rows (row indices of non-group rows: MIDI and audio tracks).
-  std::vector<int32_t> midiRows() const;
+  // AU.7: what the context menu acts on: a right press outside the selected clips and range chooses its place as a click does
+  // (the clip, or the track, and the marker there), but starts no drag and leaves alone where Play starts.
+  void pointMenu(const Hit& h, ui::Vec2 pos);
+  // Where clips are copied from and pasted to: the MIDI and audio tracks of the rows, in order, a folded group standing for
+  // its members (AU.3: they were left out, and Cut deleted what it had not copied).
+  std::vector<doc::TrackId> rowClipTracks() const;
+  // The place in `list` (rowClipTracks) of the first selected track, or of the first one below it (-1: none there).
+  int32_t firstClipTrack(const std::vector<doc::TrackId>& list) const;
   bool dispatch(doc::Batch batch, std::string_view what);
   bool apply(const doc::ops::EditResult& e, std::string_view what, bool adoptClips);
   bool adoptTracks(const doc::ops::EditResult& e, const doc::ops::TrackCopies& made, const char* what);
   bool needRange(std::string_view what) const;
   bool fillClipboard(Clipboard& out) const;
-  bool pasteAt(const Clipboard& cb, Ticks at, int32_t firstRow, std::string_view what, bool selectRange);
+  bool pasteAt(const Clipboard& cb, Ticks at, int32_t firstTrack, std::string_view what, bool selectRange);
 
   ArrangementView& view_;
   ViewContext& ctx_;
@@ -1035,6 +1045,8 @@ public:
   void onCaptureLost() override;
   void onHoverChanged(bool hovered) override;
   ui::Cursor cursorAt(ui::Vec2 p) const override;  // T4.16b: the automation-mode envelopes' parts
+  bool autoScrollDrag(ui::Vec2 pos, double dt, uint8_t ways) override;  // AU.6
+  uint8_t dragScrolls() const noexcept override { return view_.automation().dragScrolls(); }
 
 private:
   ArrangementView& view_;
@@ -1086,7 +1098,8 @@ public:
   const EditSurface* surface() const noexcept;
   const EditSurface::DropSpot& spot() const noexcept { return spot_; }
   // Horizontal auto-scroll near the lanes' left / right edges (the track scroll view does the vertical).
-  bool autoScroll(ui::Vec2 pos, double dt);
+  // AU.6: any drag at `pos` near the left or right edge of `lanes` scrolls the time axis (as ui::ScrollView::autoScrollDrag).
+  bool autoScroll(const ui::IRect& lanes, ui::Vec2 pos, double dt, uint8_t ways);
   // The drop spot under `pos` on `s` and its time snapped to the grid (nullopt: no drop there). SP.1: also where the
   // sample picker places.
   struct Spot {
@@ -1135,7 +1148,8 @@ public:
   ui::DropFeedback dragOver(const ui::DragPayload& p, ui::Vec2 pos, ui::Mods mods) override;
   void dragLeave() override;
   ui::DropEffect drop(const ui::DragPayload& p, ui::Vec2 pos, ui::Mods mods) override;
-  bool autoScrollDrag(ui::Vec2 pos, double dt) override;
+  bool autoScrollDrag(ui::Vec2 pos, double dt, uint8_t ways) override;
+  uint8_t dragScrolls() const noexcept override { return static_cast<uint8_t>(view_.editor().dragScrolls() | view_.automation().dragScrolls()); }
   void paint(ui::PaintContext& ctx) override;
   bool onPointer(const ui::PointerEvent& e) override;
   bool holdsMoves() const noexcept override { return view_.editor().holdsMoves(); }

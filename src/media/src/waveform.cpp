@@ -23,6 +23,7 @@
 #include <windows.h>
 
 #include "file_io.h"
+#include "temp_files.h"
 #include "pq/media/decoder.h"
 #include "pq/media/hash.h"
 
@@ -416,6 +417,7 @@ void trimOverviewCache(const fs::path& dir, uint64_t limitBytes) {
   uint64_t total = 0;
   std::error_code ec;
   for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
+    if (it->path().extension() == ".part") detail::removeAbandonedTemp(it->path(), L".pqwf", L".part");
     if (!it->is_regular_file(ec) || it->path().extension() != ".pqwf") continue;
     const uint64_t s = it->file_size(ec);
     if (ec) continue;

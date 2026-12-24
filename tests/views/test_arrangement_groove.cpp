@@ -1258,6 +1258,131 @@ TEST_CASE("GU3 groove window: Make All the Same plays the picked groove everywhe
   CHECK(w.detail());  // the one groove's controls
 }
 
+TEST_CASE("GU3 groove window: Make All the Same is heard on every track: lanes that say another value and curves of the others go; a curve of the picked groove comes along") {
+  Fixture f;
+  threeTracks(f);
+  const doc::TrackId drums = f.trackId("Drums"), piano = f.trackId("Piano");
+  const auto automate = [&](std::vector<doc::Breakpoint> pts) {
+    auto lane = std::make_shared<doc::AutomationLane>();
+    lane->id = f.ctx.store().ids().lane();
+    lane->param = doc::ParamRef::groove(doc::ParamKind::GrooveSwing, f.grooveOf(drums), doc::GrooveLayer::Beat);
+    for (doc::Breakpoint& b : pts) b.id = f.ctx.store().ids().breakpoint();
+    lane->points = std::move(pts);
+    REQUIRE(f.ctx.store().dispatch(doc::AddAutomationLane{drums, lane}).ok());
+    f.d.step();
+  };
+  const auto heard = [&](doc::TrackId t, Ticks at) {
+    return static_cast<double>(doc::grooveLayersAt(f.regionOf(t).groove, doc::grooveLanes(*f.ctx.doc(), f.grooveOf(t)), at).beat.swing);
+  };
+  const auto makeSame = [&](std::string_view as) {
+    f.clickChip();
+    GrooveStrip& gs = f.arr->grooveStrip();
+    bool found = false;
+    for (size_t i = 0; i < gs.groups().size() && !found; ++i)
+      if (gs.tracksOf(i) == as) {
+        gs.focus(i);
+        found = true;
+      }
+    REQUIRE(found);
+    const size_t h0 = f.history();
+    f.press("same");
+    CHECK(f.history() == h0 + 1);
+  };
+  SUBCASE("a point where no section is") {
+    automate({{40 * kBar, 0.7f, 0.0f, {}}});
+    REQUIRE(heard(drums, 2 * kBar) == doctest::Approx(0.7));
+    makeSame("Piano");
+    CHECK(f.regionOf(drums).groove.beat == swung(0.4));
+    for (Ticks t = kBar; t < 5 * kBar; t += kBar) CHECK(heard(drums, t) == doctest::Approx(0.4));
+  }
+  SUBCASE("a ramp") {
+    automate({{kBar, 0.0f, 0.0f, {}}, {4 * kBar, 0.6f, 0.0f, {}}});
+    REQUIRE(heard(drums, 4 * kBar) == doctest::Approx(0.6));
+    makeSame("Piano");
+    for (Ticks t = kBar; t < 5 * kBar; t += kBar) CHECK(heard(drums, t) == doctest::Approx(0.4));
+  }
+  SUBCASE("the picked groove has the ramp") {
+    automate({{kBar, 0.0f, 0.0f, {}}, {4 * kBar, 0.6f, 0.0f, {}}});
+    makeSame("Drums");
+    for (Ticks t = kBar; t < 5 * kBar; t += kBar) {
+      CHECK(heard(drums, t) == doctest::Approx(0.2 * static_cast<double>(t / kBar - 1)));
+      CHECK(heard(piano, t) == doctest::Approx(heard(drums, t)));
+    }
+    CHECK(f.arr->grooveStrip().groups().size() == 1);
+  }
+}
+
+TEST_CASE("GU3 groove window: Make All the Same with sections of different ranges: the picked curve inside the selection, what was heard after it") {
+  Fixture f;
+  const doc::TrackId drums = f.trackId("Drums"), piano = f.trackId("Piano");
+  const auto automate = [&](doc::TrackId t, doc::Breakpoint a, doc::Breakpoint b) {
+    auto lane = std::make_shared<doc::AutomationLane>();
+    lane->id = f.ctx.store().ids().lane();
+    lane->param = doc::ParamRef::groove(doc::ParamKind::GrooveSwing, f.grooveOf(t), doc::GrooveLayer::Beat);
+    a.id = f.ctx.store().ids().breakpoint();
+    b.id = f.ctx.store().ids().breakpoint();
+    lane->points = {a, b};
+    REQUIRE(f.ctx.store().dispatch(doc::AddAutomationLane{t, lane}).ok());
+    f.d.step();
+  };
+  const auto heard = [&](doc::TrackId t, Ticks at) {
+    for (const doc::GrooveSection& s : doc::findGroove(*f.ctx.doc(), f.grooveOf(t))->sections)
+      if (at >= s.range.start && at < s.range.end)
+        return static_cast<double>(doc::grooveLayersAt(s.groove, doc::grooveLanes(*f.ctx.doc(), f.grooveOf(t)), at).beat.swing);
+    FAIL("no section plays there");
+    return 0.0;
+  };
+  const auto makeSameAsDrums = [&](Ticks end) {
+    ArrangementView::Selection s;
+    s.tracks = {drums, piano};
+    s.time = TickRange{kBar, end};
+    s.range = true;
+    f.arr->setSelection(s);
+    f.d.step();
+    f.clickChip();
+    GrooveStrip& gs = f.arr->grooveStrip();
+    REQUIRE(gs.groups().size() >= 2);
+    REQUIRE(gs.tracksOf(0) == "Drums");
+    REQUIRE_FALSE(gs.groups()[0].straight);
+    gs.focus(0);
+    const size_t h0 = f.history();
+    f.press("same");
+    CHECK(f.history() == h0 + 1);
+  };
+  SUBCASE("the other section begins later and ends after the selection") {
+    f.add(drums, kBar, 5 * kBar, swung(0.2));
+    f.add(piano, 3 * kBar, 9 * kBar, swung(0.4));
+    automate(drums, {kBar, 0.0f, 0.0f, {}}, {4 * kBar, 0.6f, 0.0f, {}});
+    automate(piano, {3 * kBar, 0.1f, 0.0f, {}}, {8 * kBar, 0.6f, 0.0f, {}});
+    std::vector<double> before;
+    for (Ticks t = 3 * kBar; t < 9 * kBar; t += kQ) before.push_back(heard(piano, t));
+    makeSameAsDrums(5 * kBar);
+    for (Ticks t = kBar; t < 5 * kBar; t += kQ) {
+      const double want = std::min(0.6, 0.2 * static_cast<double>(t - kBar) / static_cast<double>(kBar));
+      CHECK(heard(drums, t) == doctest::Approx(want).epsilon(0.001));
+      CHECK(heard(piano, t) == doctest::Approx(want).epsilon(0.001));
+    }
+    for (Ticks t = 5 * kBar; t < 9 * kBar; t += kQ) CHECK(heard(piano, t) == doctest::Approx(before[static_cast<size_t>((t - 3 * kBar) / kQ)]).epsilon(0.001));
+    REQUIRE(f.ctx.store().undo());
+    for (Ticks t = 3 * kBar; t < 9 * kBar; t += kQ) CHECK(heard(piano, t) == doctest::Approx(before[static_cast<size_t>((t - 3 * kBar) / kQ)]));
+  }
+  SUBCASE("a long pattern's ramp goes on past the stored section") {
+    // The selection is bars 1-6: a 4-bar pattern is stored over 1-5, and the picked piece is the whole cycle 4-8.
+    const auto longSwing = [](double by) { return doc::grooveSwing(doc::grooveDivide(4 * kBar, 2), by); };
+    f.add(drums, 4 * kBar, 8 * kBar, longSwing(0.2));
+    f.add(piano, kBar, 5 * kBar, longSwing(0.4));
+    automate(drums, {4 * kBar, 0.1f, 0.0f, {}}, {8 * kBar, 0.5f, 0.0f, {}});
+    makeSameAsDrums(6 * kBar);
+    for (const doc::TrackId t : {drums, piano}) {
+      CHECK(f.regionOf(t).range == TickRange{kBar, 5 * kBar});
+      CHECK(heard(t, 2 * kBar) == doctest::Approx(0.1).epsilon(0.001));
+      CHECK(heard(t, 4 * kBar) == doctest::Approx(0.1).epsilon(0.001));
+      CHECK(heard(t, 4 * kBar + 2 * kQ) == doctest::Approx(0.15).epsilon(0.001));
+      CHECK(heard(t, 5 * kBar - 1) == doctest::Approx(0.2).epsilon(0.001));
+    }
+  }
+}
+
 TEST_CASE("GU3 groove window: on the tracks, a click on a section picks its groove in the open window and a drag of its point edits it; the selection stays") {
   Fixture f;
   threeTracks(f);
@@ -1501,6 +1626,65 @@ TEST_CASE("GU3 groove mode: a copied groove takes its over-time curve along") {
       }
   }
   CHECK(found);
+}
+
+TEST_CASE("GU3 groove mode: bars copied out of the middle of a ramp take their part of it along, bent as it was; a plain groove pasted beside a curve plays its own value") {
+  Fixture f;
+  const doc::TrackId drums = f.trackId("Drums"), bass = f.trackId("Bass"), piano = f.trackId("Piano");
+  f.add(drums, kBar, 9 * kBar, swung(0.2));
+  const doc::GrooveId ramped[1] = {f.grooveOf(drums)};
+  const std::vector<doc::Breakpoint> pts = {{kBar, 0.0f, 0.5f, {}}, {8 * kBar, 0.6f, 0.0f, {}}};
+  const auto ramp = doc::ops::setGrooveAutomation(*f.ctx.doc(), f.ctx.store().ids(), ramped, doc::ParamKind::GrooveSwing, doc::GrooveLayer::Beat,
+                                                  {kBar, 9 * kBar}, pts);
+  REQUIRE(ramp.ok());
+  REQUIRE(f.ctx.store().dispatch(ramp->command).ok());
+  f.d.step();
+  const auto swingAt = [&](doc::TrackId t, Ticks at) {
+    const doc::GrooveSlot& g = *doc::trackGroove(*f.ctx.doc(), t);
+    for (const doc::GrooveSection& s : g.sections)
+      if (at >= s.range.start && at < s.range.end) return static_cast<double>(doc::grooveLayersAt(s.groove, doc::grooveLanes(*f.ctx.doc(), g.id), at).beat.swing);
+    return -1.0;
+  };
+  const auto copyPaste = [&](doc::TrackId from, TickRange r, doc::TrackId to, Ticks at) {
+    ArrangementView::Selection s;
+    s.tracks = {from};
+    s.time = r;
+    s.range = true;
+    f.arr->setSelection(s);
+    f.d.step();
+    (void)f.d.press("Ctrl+C");
+    f.d.step();
+    s.tracks = {to};
+    s.time = TickRange{at, at + kBar};
+    f.arr->setSelection(s);
+    f.d.step();
+    const size_t h = f.history();
+    (void)f.d.press("Ctrl+V");
+    f.d.step();
+    CHECK(f.history() == h + 1);
+  };
+  f.arr->setGrooveMode(true);
+  f.d.step();
+  copyPaste(drums, {3 * kBar, 5 * kBar}, bass, 12 * kBar);
+  REQUIRE(swingAt(drums, 4 * kBar) > swingAt(drums, 3 * kBar) + 0.01);
+  for (const Ticks t : {Ticks{0}, kBar / 2, kBar, 3 * kBar / 2})
+    CHECK(swingAt(bass, 12 * kBar + t) == doctest::Approx(swingAt(drums, 3 * kBar + t)).epsilon(1e-3));
+  // A groove without a curve after that one, on the same track.
+  f.add(piano, 0, kBar, swung(0.45));
+  copyPaste(piano, {0, kBar}, bass, 16 * kBar);
+  CHECK(swingAt(bass, 16 * kBar) == doctest::Approx(0.45));
+  CHECK(swingAt(bass, 13 * kBar) == doctest::Approx(swingAt(drums, 4 * kBar)).epsilon(1e-3));
+  // Pasted after a ramp whose last point lies on its section's end: the ramp stays.
+  auto l = std::make_shared<doc::AutomationLane>();
+  l->id = f.ctx.store().ids().lane();
+  l->param = doc::ParamRef::groove(doc::ParamKind::GrooveSwing, f.grooveOf(piano), doc::GrooveLayer::Beat);
+  l->points = {{0, 0.45f, 0.0f, f.ctx.store().ids().breakpoint()}, {kBar, 0.85f, 0.0f, f.ctx.store().ids().breakpoint()}};
+  REQUIRE(f.ctx.store().dispatch(doc::AddAutomationLane{piano, l}).ok());
+  f.d.step();
+  REQUIRE(swingAt(piano, kBar / 2) == doctest::Approx(0.65));
+  copyPaste(bass, {16 * kBar, 17 * kBar}, piano, 4 * kBar);
+  CHECK(swingAt(piano, 4 * kBar) == doctest::Approx(0.45));
+  CHECK(swingAt(piano, kBar / 2) == doctest::Approx(0.65));
 }
 
 TEST_CASE("GU3 marks: the same settings have the same colour on every track, different ones on one track two; in groove mode each section is named") {

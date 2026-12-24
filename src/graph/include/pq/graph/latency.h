@@ -7,6 +7,7 @@
 //                                     reported delay; optimise() folds `time` into the frames: latencyFrames)
 //   oversample_up / oversample_down   half of dsp::os::roundTripLatency(factor) each (2× 3.62, 4× 4.74, 8× 5.17,
 //                                     16× 5.31 samples up + down at DC)
+//   wavetable_live with corrections   dsp::liveCorrDelay / the region's factor (0.25 … 2 samples: pq/dsp/wave_live.h)
 //   everything else                   0 (z1, delay lines, filters: their delay is the effect, not latency)
 // pathLatency gives every node the LONGEST such path from any source (root `in`s, voice sources, clipPlayer, track.in,
 // consts, params) to its outputs: max over its inputs' drivers, plus its own. A root `out` / `export` node's value is

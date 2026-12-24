@@ -221,6 +221,89 @@ TEST_CASE("drag: the ghost is damaged where it was and where it goes, and painte
   CHECK(r.d.tree().needsPaint());  // the ghost's last place is repainted
 }
 
+namespace {
+
+// A widget with a drag of its own (no session) in a scrolled view.
+struct Dragged final : Widget {
+  explicit Dragged(std::string name) : Widget(std::move(name)) {}
+  uint8_t ways = kDragY;
+  bool held = false, moved = false;
+  int moves = 0;
+  float grip = 0.0f;  // where in the content it is held now
+  bool onPointer(const PointerEvent& e) override {
+    if (e.type == PointerType::Down) return held = true;
+    if (e.type == PointerType::Move && held) {
+      moved = true;
+      ++moves;
+      grip = e.pos.y - static_cast<float>(rect().y);
+      return true;
+    }
+    if (e.type == PointerType::Up) held = moved = false;
+    return e.type == PointerType::Up;
+  }
+  uint8_t dragScrolls() const noexcept override { return moved ? ways : uint8_t{0}; }
+};
+
+}  // namespace
+
+TEST_CASE("drag (AU.6): a widget's own drag scrolls the view at its edge, and gets its newest move again whenever the view moved") {
+  TestDriver d(300, 200);
+  auto& root = d.setRoot<Widget>();
+  auto& sv = root.add<ScrollView>("sv", false, true);
+  auto& w = sv.add<Dragged>("content");
+  w.setSize(Length::fixed(300), Length::fixed(2000));
+  d.tree().layoutNow();
+  d.step();  // (the first frame painted: from here on needsFrame() is the drag's)
+  // A press at the edge, moved along it: the drag did not go there.
+  d.down({100, 195});
+  d.move({150, 195});
+  CHECK_FALSE(d.tree().needsFrame());
+  d.advance(0.25);
+  CHECK(sv.scrollY() == 0);
+  d.up({150, 195});
+  // From further in: it scrolls, and the drag follows the content without a move of the pointer.
+  d.down({150, 100});
+  d.move({150, 120});
+  CHECK_FALSE(d.tree().needsFrame());
+  d.move({150, 195});
+  CHECK(d.tree().needsFrame());
+  d.advance(0.25);
+  const int32_t y1 = sv.scrollY();
+  CHECK(y1 > 50);
+  CHECK(w.grip == doctest::Approx(195.0f + static_cast<float>(y1)));
+  d.move({150, 100});  // back in: no more scrolling, no more moves, nothing to do
+  d.step();
+  CHECK_FALSE(d.tree().needsFrame());
+  const int n = w.moves;
+  d.advance(0.25);
+  CHECK(sv.scrollY() == y1);
+  CHECK(w.moves == n);
+  // The wheel, then the release at once: the move comes first.
+  d.wheel({150, 100}, -1.0f);
+  const int32_t y2 = sv.scrollY();
+  REQUIRE(y2 > y1);
+  d.up({150, 100});
+  CHECK(w.moves == n + 1);
+  CHECK(w.grip == doctest::Approx(100.0f + static_cast<float>(y2)));
+  // Outside the view it scrolls to the end and then rests.
+  d.down({150, 100});
+  d.move({150, 260});
+  d.advance(4.0);
+  CHECK(sv.scrollY() == 1800);
+  CHECK_FALSE(d.tree().needsFrame());
+  d.up({150, 260});
+  d.step();
+  CHECK_FALSE(d.tree().needsFrame());
+  // One that does not ask: neither.
+  w.ways = 0;
+  sv.scrollTo(0, 0);
+  d.down({150, 100});
+  d.move({150, 195});
+  d.advance(0.25);
+  CHECK(sv.scrollY() == 0);
+  d.up({150, 195});
+}
+
 TEST_CASE("drag: resting near a ScrollView's edge scrolls it until the pointer leaves the edge") {
   TestDriver d(300, 200);
   auto& root = d.setRoot<Widget>();

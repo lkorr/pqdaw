@@ -59,4 +59,31 @@ Status writeFileAtomic(const std::filesystem::path& file, const void* bytes, std
   return Ok{};
 }
 
+Status renameFile(const std::filesystem::path& from, const std::filesystem::path& to) {
+  if (!MoveFileExW(from.c_str(), to.c_str(), 0)) return fail("cannot move", from, GetLastError());
+  return Ok{};
+}
+
+Status copyToNewFile(const std::filesystem::path& from, const std::filesystem::path& to,
+                     const std::function<bool(const std::filesystem::path& from, const std::filesystem::path& to)>& copy) {
+  if (copy ? !copy(from, to) : !CopyFileW(from.c_str(), to.c_str(), TRUE)) return fail("cannot copy", from, GetLastError());
+  DWORD code = 0;
+  WIN32_FILE_ATTRIBUTE_DATA source{};
+  LARGE_INTEGER size{};
+  if (!GetFileAttributesExW(from.c_str(), GetFileExInfoStandard, &source)) code = GetLastError();
+  HANDLE h = CreateFileW(to.c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+  if (h == INVALID_HANDLE_VALUE) {
+    if (code == 0) code = GetLastError();
+  } else {
+    if (code == 0 && (!FlushFileBuffers(h) || !GetFileSizeEx(h, &size))) code = GetLastError();
+    if (code == 0 && (static_cast<DWORD>(size.HighPart) != source.nFileSizeHigh || size.LowPart != source.nFileSizeLow)) code = ERROR_WRITE_FAULT;
+    CloseHandle(h);
+  }
+  if (code != 0) {
+    DeleteFileW(to.c_str());  // (made above: it was no other file)
+    return fail("cannot write", to, code);
+  }
+  return Ok{};
+}
+
 }  // namespace pq

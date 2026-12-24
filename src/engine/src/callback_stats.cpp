@@ -1,6 +1,9 @@
 #include "pq/engine/callback_stats.h"
 
+#include <algorithm>
 #include <array>
+#include <cstdio>
+#include <string>
 #include <thread>
 
 #include <windows.h>
@@ -51,9 +54,10 @@ void CallbackStats::reset(uint32_t bufferFrames, uint32_t sampleRate) {
   reliable_ = tscIsInvariant();
   periodUs_ = sampleRate ? 1e6 * bufferFrames / sampleRate : 0.0;
   periodTicks_ = sampleRate ? static_cast<uint64_t>(periodUs_ * ticksPerUs_) : ~0ull;
+  lateGapTicks_ = sampleRate ? static_cast<uint64_t>(kLateGapPeriods * periodUs_ * ticksPerUs_) : ~0ull;
   usPerFrame_ = sampleRate ? 1e6 / sampleRate : 0.0;
   for (auto* a : {&callbacks_, &frames_, &inputOverflows_, &outputUnderflows_, &deadlineMisses_, &totalTicks_,
-                  &maxTicks_, &maxGapTicks_, &firstStartAtomic_, &lastStartAtomic_})
+                  &maxTicks_, &maxGapTicks_, &firstStartAtomic_, &lastStartAtomic_, &lateCount_})
     a->store(0, std::memory_order_relaxed);
   for (auto* a : {&wakes_, &waitTimeouts_, &restarts_, &queueCount_}) a->store(0, std::memory_order_relaxed);
   queueSum_.store(0, std::memory_order_relaxed);
@@ -62,6 +66,17 @@ void CallbackStats::reset(uint32_t bufferFrames, uint32_t sampleRate) {
   maxQueue_.store(-1, std::memory_order_relaxed);
   roundTrip_.store(-1, std::memory_order_relaxed);  // T6.7b
   inputDrops_.store(0, std::memory_order_relaxed);
+}
+
+void CallbackStats::recordLate(uint64_t start, uint64_t duration, uint64_t gap, bool underflow) noexcept {  // RT-safe
+  const uint64_t n = lateCount_.load(std::memory_order_relaxed);
+  std::atomic_thread_fence(std::memory_order_release);  // a reader that sees what is written over an entry sees the count n too
+  LateEntry& e = late_[n % kLateRing];
+  e.start.store(start, std::memory_order_relaxed);
+  e.duration.store(duration, std::memory_order_relaxed);
+  e.gap.store(gap, std::memory_order_relaxed);
+  e.underflow.store(underflow ? 1 : 0, std::memory_order_relaxed);
+  lateCount_.store(n + 1, std::memory_order_release);
 }
 
 CallbackStats::Snapshot CallbackStats::snapshot() const {
@@ -91,7 +106,40 @@ CallbackStats::Snapshot CallbackStats::snapshot() const {
   s.restarts = restarts_.load(std::memory_order_relaxed);
   const uint64_t qn = queueCount_.load(std::memory_order_relaxed);
   if (qn) s.meanQueueFrames = static_cast<double>(queueSum_.load(std::memory_order_relaxed)) / static_cast<double>(qn);
+  s.lateCallbacks = lateCount_.load(std::memory_order_acquire);
+  const uint64_t now = readTsc();
+  for (uint64_t i = s.lateCallbacks > kLateKept ? s.lateCallbacks - kLateKept : 0; i < s.lateCallbacks; ++i) {
+    const LateEntry& e = late_[i % kLateRing];
+    const uint64_t start = e.start.load(std::memory_order_relaxed), duration = e.duration.load(std::memory_order_relaxed);
+    const uint64_t gap = e.gap.load(std::memory_order_relaxed);
+    const bool underflow = e.underflow.load(std::memory_order_relaxed) != 0;
+    std::atomic_thread_fence(std::memory_order_acquire);
+    if (lateCount_.load(std::memory_order_relaxed) - i >= kLateRing) continue;  // overwritten, or being so, while it was read
+    Late& l = s.late[s.numLate++];
+    l.secondsAgo = now > start ? static_cast<double>(now - start) / (ticksPerUs_ * 1e6) : 0.0;
+    l.durationUs = static_cast<double>(duration) / ticksPerUs_;
+    l.gapUs = static_cast<double>(gap) / ticksPerUs_;
+    l.underflow = underflow;
+  }
   return s;
+}
+
+std::string describeLateCallbacks(const CallbackStats::Snapshot& s) {
+  std::string out;
+  char b[200];
+  for (uint32_t i = 0; i < s.numLate; ++i) {
+    const CallbackStats::Late& l = s.late[i];
+    std::snprintf(b, sizeof b, "  - %+.1f s: %.2f ms inside the callback, ", -l.secondsAgo, l.durationUs / 1000.0);
+    out += b;
+    if (l.gapUs > 0.0) {
+      std::snprintf(b, sizeof b, "%.2f ms after the one before it", l.gapUs / 1000.0);
+      out += b;
+    } else {
+      out += "the stream's first";
+    }
+    out += l.underflow ? ", device underrun\n" : "\n";
+  }
+  return out;
 }
 
 }  // namespace pq::engine

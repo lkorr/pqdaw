@@ -424,6 +424,7 @@ PreferencesWindow::PreferencesWindow(AudioPrefsPort& port, ViewContext* ctx)
   {
     auto& r = row(page, "tone", "Test Tone");
     tone_ = &r.add<Toggle>("toggle", "On", ToggleStyle::Accent, port_.testTone());
+    tone_->setOffText("Off");
     tone_->setWidth(Length::fixed(40));
     tone_->setInfo("Test Tone", "Plays a sine on outputs 1/2 (at the volume and frequency to the right).");
     tone_->onToggle = [this](bool) { sendTone(); };
@@ -462,9 +463,10 @@ PreferencesWindow::PreferencesWindow(AudioPrefsPort& port, ViewContext* ctx)
   // AF.3
   section(page, "flatten-section", "CPU");
   {
-    auto& r = row(page, "flatten", "Heavy Tracks");
-    flatten_ = &r.add<Toggle>("toggle", "Flatten heavy tracks in the background");
-    flatten_->setWidth(Length::fixed(252));
+    auto& r = row(page, "flatten", "Flatten Heavy Tracks");
+    flatten_ = &r.add<Toggle>("toggle", "On");
+    flatten_->setOffText("Off");
+    flatten_->setWidth(Length::fixed(84));
     flatten_->setInfo("Flatten Heavy Tracks", "A track that needs much CPU and that you leave alone is recorded in the background "
                                               "and plays that recording instead, which costs almost nothing. It sounds the same. "
                                               "Select the track or change anything on it and it plays live again. Nothing in the "
@@ -716,6 +718,7 @@ void PreferencesWindow::buildWarpTab(Widget& body) {
   {
     auto& r = row(page, "auto-warp", "Auto-Warp Long Samples");
     autoWarp_ = &r.add<Toggle>("toggle", "On");
+    autoWarp_->setOffText("Off");
     autoWarp_->setWidth(Length::fixed(84));
     autoWarp_->setInfo("Auto-Warp Long Samples", "A dropped sample longer than 8 s is warped to the song tempo when its tempo "
                                                  "is known: from its tempo tag or file name, else detected (when the "
@@ -784,6 +787,7 @@ void PreferencesWindow::buildRecordTab(Widget& body) {
   {
     auto& a = row(page, "autosave", "Autosave");
     autosave_ = &a.add<Toggle>("toggle", "On");
+    autosave_->setOffText("Off");
     autosave_->setWidth(Length::fixed(84));
     autosave_->setInfo("Autosave", "Keeps a copy of the edited song in pqdaw's own folder (never in the project) 10 s "
                                    "after the last change, at least once a minute while editing, for recovery if pqdaw "
@@ -1154,6 +1158,7 @@ void PreferencesWindow::buildMidiTab(Widget& body) {
   {
     auto& r = row(page, "mts-master", "Master");
     mtsMaster_ = &r.add<Toggle>("toggle", "On");
+    mtsMaster_->setOffText("Off");
     mtsMaster_->setWidth(Length::fixed(84));
     mtsMaster_->setInfo("MTS-ESP Master",
                         "On: pqdaw is the session's MTS-ESP master. MTS-ESP plugins (in any host on this computer) follow "

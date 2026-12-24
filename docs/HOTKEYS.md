@@ -181,10 +181,12 @@ These keys belong to the focused control and never reach a keymap while it has f
 |---|---|---|
 | Number box (drag box), knob, fader | `Up` / `Down` (`Shift`: fine) | step the value (Live: Adjusting Values) |
 | Number box, knob, fader | `Delete` / `Backspace` | return to the default value |
-| Number box | `Enter`, double-click | type a value; `Enter` commits, `Esc` cancels, focus loss commits |
-| Number box | a digit, `.` or `-` (no modifiers) while focused | T4.16a: the type-in opens with that character (Live: click the tempo, type `128`, `Enter`); a focused box takes these keys before the keymap (`0` and `-` included) |
+| Number box | `Enter`, `Ctrl`+click | type a value; `Enter` commits, `Esc` cancels, focus loss commits |
+| Number box | double-click | return to the default value; the song tempo and a clip's BPM: type a value |
+| Number box, knob, fader | a digit, `.` or `-` (no modifiers; the keypad's too) while focused | T4.16a: the type-in opens with that character (Live: click the tempo, type `128`, `Enter`); a focused box takes these keys before the keymap (`0` and `-` included) |
 | Number box, knob, fader | mouse wheel over it (`Shift`: fine; `Ctrl` / `Alt` pass it on) | T4.16a: one key step per notch; a run of notches is one undo step (ends 0.4 s after the last notch, or when the pointer leaves); `Esc` during the run cancels it. The arrangement headers' boxes leave the wheel to the track scroll |
 | Knob, fader | double-click | T4.16a: return to the default value (one undo step) |
+| Knob, fader | `Ctrl`+click | type a value, as the number box |
 | Response display (EQ, filter band: panel element `response`) | double-click empty space; drag a node (`Shift`: fine); wheel / `Alt`+wheel over a node; double-click a node; right-click a node; click a node, then `Delete` / `Backspace` | EQ.4: add a bell there (an EQ); frequency (x) and gain (y; Q for the gainless types); Q (a run of notches is one undo step) / one Stage per notch; gain to 0 dB; Type, Stages, Bypass, Solo, Delete; select it (its strip column lights up), then remove it. The chips: SPEC (analyser), IN (input spectrum), ±dB (zoom 6 / 12 / 24 / 48) |
 | Visualizer's spectrogram (Flat, 3D, Front) | drag with the right button (`Shift`: move); drag with the middle one; double-click the middle one; wheel in 3D and Front; `Alt`+wheel, `Ctrl`+wheel, `Ctrl`+`Alt`+wheel, `Shift`+wheel there | VS.22: turn it (out of Flat too), whatever tool is in hand; move it; back to how the view opens (Flat: the whole song); zoom towards the pointer; scroll in frequency, zoom in time, zoom in frequency, go through the song. A right click without a drag is the tool's or the band's. The left button is the tool's; with Find it draws a highlight, on the land as well |
 | Phase display (panel element `phase`) | click its PHASE / DELAY chip | EQ.4: unwrapped phase ↔ group delay |
@@ -426,7 +428,7 @@ interval keys that reach each row from the anchor (the JI trainer's breadth-firs
 | Control bar, metronome | right-click, or click the ▾ beside it | Count-In None / 1 / 2 / 4 Bars, Level −18 / −12 / −6 / 0 dB, Play on Cue Output |
 | Control bar, Record (`F9`) | click while stopped / counting in / playing | count-in then play / cancel the count-in / nothing yet (T6.7) |
 | Control bar, CPU meter | hover | the info view adds the plugin delay compensation total |
-| Mixer view strip, Track Delay | drag (`Shift`: fine), double-click to type, `Delete` | ms, −1000 … 1000; 0 |
+| Mixer view strip, Track Delay | drag (`Shift`: fine), `Ctrl`+click to type, double-click or `Delete`: 0 | ms, −1000 … 1000; 0 |
 
 ## Take lanes and comping (T6.10, handled by the arrangement's take lanes, not the keymap)
 

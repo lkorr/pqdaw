@@ -425,6 +425,31 @@ TEST_CASE("VS.11 band_dynamics: when it began is forgotten: two that hear the sa
     }
 }
 
+TEST_CASE("VS.11 band_dynamics (guard: the kernel did this before the knobs reached 0): at 0 ms a step is there after one control step, and the share stays finite and between 0 and 1") {
+  Settings k;
+  k.attack = k.release = 0.0;
+  const std::vector<float> loud = sine(1000.0, -6.0, 9600), none(9600, 0.0f);
+  const auto sound = [](const std::vector<float>& s) { return std::all_of(s.begin(), s.end(), [](float v) { return v >= 0.0f && v <= 1.0f; }); };
+  Ears e({k});
+  const std::vector<float> up = e.run(loud, loud), down = e.run(none, none);
+  CHECK(sound(up));
+  CHECK(sound(down));
+  Settings slow = k;
+  slow.attack = slow.release = 0.010;
+  CHECK(up.back() == doctest::Approx(Ears({slow}).run(loud, loud).back()).epsilon(1e-3));  // the same law
+  const auto reached = static_cast<size_t>(std::find_if(up.begin(), up.end(), [&](float v) { return v > 0.95f * up.back(); }) - up.begin());
+  CHECK(reached < 96);  // (2 ms: the filter it listens through, no attack of its own)
+  CHECK(down[960] == 0.0f);  // (the level is held for two half waves, then let go at once)
+  // The times moving through 0 while it plays.
+  for (int i = 0; i < 40; ++i) {
+    Settings m = k;
+    m.attack = std::max(0.0, 0.001 * (std::abs(i - 20) - 5));
+    m.release = 2.0 * m.attack;
+    e.set(0, m);
+    CHECK(sound(e.run(std::vector<float>(loud.begin(), loud.begin() + 240), std::vector<float>(loud.begin(), loud.begin() + 240))));
+  }
+}
+
 TEST_CASE("VS.11 band_dynamics: rest is exactly nothing; silence decays and flushes; a NaN does not stay") {
   for (const uint32_t mode : {4u, 5u, 6u}) {
     CAPTURE(mode);
@@ -470,4 +495,32 @@ TEST_CASE("VS.11 band_dynamics: the kernel allocates nothing (RtScope), whatever
               }
             }) == 0);
     }
+}
+
+TEST_CASE("VS.11 band_dynamics: a band whose type is changed listens as one that was made with it") {
+  // The state outlives the edit. Off its new filter's corner by an octave, and at it, where the bell's Q would read 17 dB too much.
+  // (The last eighth of a second: the action from before the edit has been released by then.)
+  for (const uint32_t lanes : {1u, 8u})
+    for (const auto& [from, to] : {std::pair{4u, 5u}, {4u, 6u}, {5u, 4u}, {6u, 4u}, {5u, 6u}})
+      for (const double hz : {500.0, 1000.0, 2000.0}) {
+        CAPTURE(lanes);
+        CAPTURE(from);
+        CAPTURE(to);
+        CAPTURE(hz);
+        Settings k;
+        k.q = 5.0;
+        k.mode = from;
+        Settings now = k;
+        now.mode = to;
+        Ears edited(std::vector<Settings>(lanes, k)), fresh(std::vector<Settings>(lanes, now));
+        const std::vector<float> tone = sine(hz, -26.0, 48000);
+        std::vector<float> x(tone.size() * lanes);
+        for (size_t i = 0; i < x.size(); ++i) x[i] = tone[i / lanes];
+        (void)edited.run(x, x);
+        for (uint32_t v = 0; v < 8; ++v) edited.set(v, now);
+        const std::vector<float> a = edited.run(x, x), b = fresh.run(x, x);
+        double off = 0.0;
+        for (size_t i = x.size() * 7 / 8; i < x.size(); ++i) off = std::max(off, std::fabs(static_cast<double>(a[i]) - b[i]));
+        CHECK(off < 1e-3);
+      }
 }

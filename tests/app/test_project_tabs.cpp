@@ -6,6 +6,7 @@
 
 #include <SDL3/SDL.h>
 
+#include <atomic>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -13,15 +14,20 @@
 #include <memory>
 #include <optional>
 #include <random>
+#include <span>
 #include <string>
 #include <vector>
 
+#include "../support/fake_bin.h"
 #include "pq/app/audio_manager.h"
 #include "pq/app/autosave.h"
 #include "pq/app/user_settings.h"
 #include "pq/document/commands.h"
+#include "pq/document/edit_clips.h"
 #include "pq/document/edit_devices.h"
 #include "pq/document/edit_tracks.h"
+#include "pq/document/samples.h"
+#include "pq/document/serialize.h"
 #include "pq/app/sim_transport.h"
 #include "pq/ui/input.h"
 #include "pq/ui/widget.h"
@@ -69,6 +75,13 @@ struct Dialogs final : views::FileDialogs {
   std::map<std::string, views::SaveChoice> choice;  // by project name (none: Cancel)
   std::vector<std::string> asked;                   // the projects asked about
   std::vector<std::string> questions;               // confirm()
+  std::vector<size_t> takes;                        // app-8: askSaveUntitled()
+  std::vector<std::string> told;                    // tell()
+  views::SaveChoice askSaveUntitled(std::string_view name, size_t recordings) override {
+    takes.push_back(recordings);
+    return askSaveChanges(name);
+  }
+  void tell(std::string_view text) override { told.emplace_back(text); }
   std::string openPath, alsPath, savePath;
   bool yes = true;
   std::function<void()> onAsk;
@@ -91,6 +104,7 @@ struct App {
   fs::path home = freshDir("pq_tb5_");
   Env env;
   Dialogs dialogs;
+  test_support::FakeBin bin{home / "bin"};
   SDL_Window* window = nullptr;
   ui::UiTree* shown = nullptr;  // what the window would draw
   uint32_t themes = 0;          // applyTheme calls
@@ -121,6 +135,7 @@ struct App {
     h.showTree = [this](ui::UiTree* t) { shown = t; };
     h.applyTheme = [this](std::string_view, const ui::ThemeParts&) { ++themes; };
     h.dialogs = &dialogs;
+    h.recycle = bin;
     CliOptions o;
     o.scene = "shell";
     o.project = project;
@@ -711,7 +726,7 @@ TEST_CASE("TB.5 tabs: closing or quitting cancels a running export only after a 
   job.baseName = "Long";
   fs::create_directories(a.home / "export");
   REQUIRE(a.ctx().exportPort()->start(job));
-  REQUIRE(a.app->front().working());
+  REQUIRE(a.app->front().working() != nullptr);
   const uint32_t id = a.app->front().id();
   // It goes on behind another project.
   a.app->newTab();
@@ -722,12 +737,184 @@ TEST_CASE("TB.5 tabs: closing or quitting cancels a running export only after a 
   CHECK(a.dialogs.questions.size() == 1);
   REQUIRE(a.app->indexOf(id) != ShellApp::kNone);
   CHECK(a.app->front().id() == id);  // shown for the question
-  CHECK(a.app->front().working());
+  CHECK(a.app->front().working() != nullptr);
   CHECK_FALSE(a.askQuit());
   CHECK(a.dialogs.questions.size() == 2);
-  CHECK(a.app->front().working());
+  CHECK(a.app->front().working() != nullptr);
   a.dialogs.yes = true;
   a.app->closeNow(id);
   CHECK(a.app->indexOf(id) == ShellApp::kNone);
   CHECK(fs::is_empty(a.home / "export"));
+}
+
+TEST_CASE("app-8 tabs: an unchanged untitled project with a take in its folder is asked about, once; its take goes to the Recycle Bin") {
+  App a;
+  const auto put = [&](const char* name) {
+    const std::string& d = a.ctx().unsavedRecordingDir();
+    const fs::path dir(std::u8string(d.begin(), d.end()));
+    fs::create_directories((dir / name).parent_path());
+    std::ofstream(dir / name) << "take";
+    return dir / name;
+  };
+  const fs::path cache = put("cache/c.wav");
+  a.press(key::kF1 + 3, mod::kCtrl);  // Ctrl+F4 on the one empty project: a cache asks nothing
+  CHECK(a.dialogs.asked.empty());
+  const fs::path take = put("take.wav");
+  REQUIRE_FALSE(a.ctx().dirty());
+  const std::string song = a.saved("Song");
+  a.app->openTab(song);  // it does not take its place
+  a.pump();
+  REQUIRE(a.app->tabCount() == 2);
+  CHECK(fs::exists(take));
+  CHECK_FALSE(a.askQuit());  // Cancel
+  CHECK(a.dialogs.takes == std::vector<size_t>{1});
+  CHECK(fs::exists(take));
+  CHECK(a.bin->calls == 0);
+  SUBCASE("closing the tab") {
+    a.dialogs.choice["Untitled"] = views::SaveChoice::Discard;
+    a.app->closeTab(a.app->tabs()[0].id);
+    a.pump();
+    CHECK(a.app->tabCount() == 1);
+    CHECK(a.dialogs.takes.size() == 2);
+    CHECK(a.bin.named("take.wav") == 1);
+    CHECK_FALSE(fs::exists(take));
+    CHECK_FALSE(fs::exists(cache));
+    CHECK(a.askQuit());
+    CHECK(a.dialogs.takes.size() == 2);
+  }
+  SUBCASE("quitting, with a bin that refuses") {
+    a.bin->refuse = true;
+    a.dialogs.choice["Untitled"] = views::SaveChoice::Discard;
+    CHECK(a.askQuit());
+    CHECK(a.dialogs.takes.size() == 2);
+    CHECK(fs::exists(take));
+    REQUIRE(a.dialogs.told.size() == 1);
+    CHECK(a.dialogs.told[0].find("the Recycle Bin is turned off") != std::string::npos);
+  }
+  SUBCASE("saved: the take is the project's, nothing is asked again") {
+    a.dialogs.choice["Untitled"] = views::SaveChoice::Save;
+    a.dialogs.savePath = utf8(a.home / "Kept");
+    a.app->closeTab(a.app->tabs()[0].id);
+    a.pump();
+    CHECK(a.app->tabCount() == 1);
+    CHECK(a.dialogs.takes.size() == 2);
+    CHECK(fs::exists(a.home / "Kept" / "samples" / "recorded" / "take.wav"));
+    CHECK(a.bin.named("take.wav") == 0);
+  }
+}
+
+TEST_CASE("app-8 tabs: when the bin refuses the takes the autosave stays with them") {
+  App a;
+  a.app->newTab();
+  a.pump();
+  a.change(a.ctx());
+  const std::string& d = a.ctx().unsavedRecordingDir();
+  const fs::path folder(std::u8string(d.begin(), d.end()));
+  fs::create_directories(folder);
+  std::ofstream(folder / "take.wav") << "take";
+  a.bin->refuse = true;
+  a.dialogs.choice["Untitled"] = views::SaveChoice::Discard;
+  const uint32_t id = a.app->front().id();
+  a.app->closeTab(id);
+  a.pump();
+  REQUIRE(a.app->indexOf(id) == ShellApp::kNone);
+  CHECK(a.bin->calls == 1);  // the takes; the autosave was not tried
+  CHECK(fs::exists(folder / "take.wav"));
+  CHECK(doc::loadProject(utf8(folder.parent_path() / "autosave")).ok());
+  REQUIRE(a.dialogs.told.size() == 1);
+  CHECK(a.dialogs.told[0].find("what is not in the Recycle Bin is still there") != std::string::npos);
+}
+
+TEST_CASE("app-8 tabs: Don't Save of a changed untitled project puts it, as it was at the end, into the Recycle Bin") {
+  App a;
+  a.app->newTab();
+  a.pump();
+  a.change(a.ctx());
+  a.dialogs.choice["Untitled"] = views::SaveChoice::Discard;
+  const uint32_t id = a.app->front().id();
+  a.app->closeTab(id);
+  a.pump();
+  CHECK(a.app->indexOf(id) == ShellApp::kNone);
+  REQUIRE(a.bin.named("autosave") == 1);
+  CHECK(doc::loadProject(utf8(a.bin->now.back())).ok());
+}
+
+// Audit 12-24 app-3: a clean project closed at once: the window stood still until the copy had ended, and its save was dropped.
+TEST_CASE("app-3 tabs: closing or quitting cancels a running Collect All and Save only after a yes") {
+  std::atomic<bool> go{false};  // before App: its end joins the worker that reads it
+  App a;
+  const std::string song = a.saved("Song");
+  const fs::path file = a.home / "ext" / "hit.wav";
+  fs::create_directories(file.parent_path());
+  std::ofstream(file, std::ios::binary) << std::string(100000, 'x');
+  a.app->openNow(song);
+  a.pump();
+  views::ViewContext& c = a.ctx();
+  REQUIRE(c.projectDir() == song);
+  const doc::Snapshot p = c.doc();
+  auto t = doc::ops::createTrack(*p, c.store().ids(), doc::TrackKind::Audio);
+  REQUIRE(t.ok());
+  REQUIRE(c.store().dispatch(t->command).ok());
+  const auto known = doc::fileIdentity(utf8(file));
+  REQUIRE(known.ok());
+  doc::SampleRef r;
+  r.id = c.store().ids().sample();
+  r.path = utf8(file);
+  r.size = known->size;
+  r.contentHash = known->hash;
+  r.frames = 48000;
+  r.rate = 48000.0;
+  r.channels = 2;
+  r.displayName = "hit";
+  const doc::ops::NewAudioClip clip{t->tracks.at(0), 0, r.id, {}};
+  auto add = doc::ops::addAudioClips(*c.doc(), c.store().ids(), std::span<const doc::SampleRef>(&r, 1), std::span<const doc::ops::NewAudioClip>(&clip, 1));
+  REQUIRE(add.ok());
+  REQUIRE(c.store().dispatch(add->command).ok());
+  REQUIRE(c.saveProject().ok());
+  struct LetGo {  // a failed check ends the copy too
+    std::atomic<bool>& go;
+    ~LetGo() { go = true; }
+  } letGo{go};
+  doc::CollectOptions slow;
+  slow.progress = [&](uint64_t, uint64_t) {  // the copy stands still until the test lets it go on
+    while (!go.load()) SDL_Delay(1);
+  };
+  REQUIRE(c.collectAllAndSave(slow).ok());
+  REQUIRE(a.app->front().working() != nullptr);
+  REQUIRE_FALSE(c.dirty());
+  const uint32_t id = a.app->front().id();
+  a.dialogs.yes = false;
+  SUBCASE("closed") {
+    a.app->closeNow(id);
+    REQUIRE(a.app->indexOf(id) != ShellApp::kNone);
+    REQUIRE(a.dialogs.questions.size() == 1);
+    CHECK(a.dialogs.questions[0].find("still collecting its samples") != std::string::npos);
+    a.dialogs.yes = true;
+    go = true;  // (its end is an event: it does not come before the next pump)
+    a.app->closeNow(id);
+    CHECK(a.dialogs.questions.size() == 2);
+    CHECK(a.app->indexOf(id) == ShellApp::kNone);
+  }
+  SUBCASE("quit") {
+    CHECK_FALSE(a.askQuit());
+    REQUIRE(a.dialogs.questions.size() == 1);
+    CHECK(a.dialogs.questions[0].find("still collecting its samples") != std::string::npos);
+    a.dialogs.yes = true;
+    CHECK(a.askQuit());
+    CHECK(a.dialogs.questions.size() == 2);
+    go = true;
+    a.app = nullptr;
+  }
+  SUBCASE("left alone it ends, and then nothing is asked") {
+    go = true;
+    for (int k = 0; k < 5000 && c.collecting(); ++k) {
+      a.pump();
+      SDL_Delay(1);
+    }
+    REQUIRE_FALSE(c.collecting());
+    CHECK(doc::findSample(*c.doc(), r.id)->path == "samples/imported/hit.wav");
+    a.app->closeNow(id);
+    CHECK(a.dialogs.questions.empty());
+    CHECK(a.app->indexOf(id) == ShellApp::kNone);
+  }
 }

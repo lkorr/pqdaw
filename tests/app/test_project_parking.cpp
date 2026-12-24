@@ -19,10 +19,15 @@
 #include <thread>
 #include <vector>
 
+#include "../support/fake_bin.h"
 #include "playback_fixture.h"
 #include "pq/app/project_link.h"
 #include "pq/app/recording.h"
+#include "pq/document/edit_clips.h"
 #include "pq/document/edit_tracks.h"
+#include "pq/document/samples.h"
+#include "pq/media/sample_pool.h"
+#include "pq/media/wav_file.h"
 
 using namespace pq;
 using namespace pq::app;
@@ -63,13 +68,15 @@ struct Project {
   doc::ListenerId sub = 0;
   std::vector<float> l = std::vector<float>(64), r = std::vector<float>(64);
 
-  explicit Project(bool thread, float sleepMs = 50.0f, bool jit = false) {
+  explicit Project(bool thread, float sleepMs = 50.0f, bool jit = false, const media::PoolConfig& pool = {}) {
     LinkConfig c;
+    c.pool = pool;
     c.compileThread = thread;
     c.jit = jit;
     c.sleepAfterMs = sleepMs;
     c.sampleRate = 48000.0;
     c.blockFrames = 64;
+    c.recycle = test_support::FakeBin(fs::temp_directory_path() / ("pq_parking_bin_" + std::to_string(std::random_device{}())));
     auto made = ProjectLink::create(c, f.snap());
     REQUIRE_MESSAGE(made.ok(), (made.ok() ? std::string() : made.error().message));
     link = std::move(made.value());
@@ -247,6 +254,59 @@ TEST_CASE("TB.4 park: compile results wait without a single wakeup, and are publ
   CHECK(p.link->lastError() == "");
   p.link->play(0);
   CHECK(p.run(0.5) > 0.01f);
+}
+
+TEST_CASE("TB.8 unpark: a sample the shown project took from memory comes back while there is room, and its copies with it") {
+  LocalData local;
+  auto wav = [&](const char* name) {  // 6 s of stereo at 44.1 kHz: 2.1 MB
+    const fs::path p = local.dir / name;
+    std::vector<std::vector<float>> w(2, std::vector<float>(6 * 44100));
+    for (size_t i = 0; i < w[0].size(); ++i) w[0][i] = w[1][i] = 0.5f * std::sin(0.03f * static_cast<float>(i % 44100));
+    REQUIRE(media::writeWav(p, w, 44100).ok());
+    return p;
+  };
+  media::PoolConfig pc;
+  pc.budget = std::make_shared<media::PoolBudget>(9u << 20);
+  pc.headFrames = 4096;
+  pc.decodedCacheDir = local.dir / "cache";
+  Project p(false, 50.0f, false, pc);
+  auto& ids = p.f.store.ids();
+  const doc::SampleProbeFn probe = [](std::string_view) -> Result<doc::SampleProbe> { return doc::SampleProbe{6 * 44100, 44100.0, 2}; };
+  const std::u8string file = wav("a.wav").u8string(), folder = local.dir.u8string();
+  auto ref = doc::makeSampleRef(ids, std::string(file.begin(), file.end()), std::string(folder.begin(), folder.end()), probe);
+  REQUIRE(ref.ok());
+  auto tr = doc::ops::createTrack(*p.f.snap(), ids, doc::TrackKind::Audio, p.f.lead, "Loop");
+  REQUIRE(tr.ok());
+  REQUIRE(p.f.store.dispatch(tr->command).ok());
+  const doc::ops::NewAudioClip clip[] = {{tr->tracks.at(0), 0, ref->id, {}}};
+  auto add = doc::ops::addAudioClips(*p.f.snap(), ids, std::span<const doc::SampleRef>(&*ref, 1), clip);
+  REQUIRE(add.ok());
+  REQUIRE(p.f.store.dispatch(add->command).ok());
+  REQUIRE(p.link->waitForSamples(30.0));
+  REQUIRE(p.link->audioImage() != nullptr);
+  REQUIRE(p.link->audioImage()->numSamples() == 1);
+  const media::SampleRef s = p.link->audioImage()->sample(0).pooled;
+  REQUIRE(s != nullptr);
+  REQUIRE_FALSE(s->view().streamed());
+  const bool copy = s->atRate() != nullptr;
+  p.link->park({});
+  {
+    EpochReclaimer reclaimer(1);
+    pc.reclaimer = &reclaimer;
+    media::SamplePool shown(pc);  // the other project's
+    std::vector<media::SampleRef> loaded;
+    for (const char* name : {"b.wav", "c.wav", "d.wav", "e.wav"}) {
+      auto l = shown.load(wav(name));
+      REQUIRE(l.ok());
+      loaded.push_back(*l);
+    }
+    CHECK(s->view().streamed());
+  }  // (closed)
+  p.link->unpark();
+  REQUIRE(p.link->waitForSamples(30.0));
+  CHECK_FALSE(s->view().streamed());
+  CHECK((s->atRate() != nullptr) == copy);
+  CHECK(p.link->samplePool().stats().streamedSamples == 0);
 }
 
 TEST_CASE("TB.4 perf: what a parked project costs" * doctest::test_suite("perf")) {

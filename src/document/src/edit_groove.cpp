@@ -2,9 +2,12 @@
 
 #include <algorithm>
 #include <cmath>
+#include <iterator>
+#include <limits>
 #include <memory>
 
 #include "edit_common.h"
+#include "pq/document/carry.h"
 #include "pq/document/groove.h"
 #include "pq/document/edit_notes.h"
 #include "pq/document/region_groove.h"
@@ -187,6 +190,8 @@ EditResult newGroove(const Project& p, IdSource& ids, const GrooveSlot* from, st
     batchOf(e).commands.push_back(SetTrackGroove{t, GrooveAssignment::mainGroove(id)});
     e.tracks.push_back(t);
   }
+  if (from != nullptr && !assignTo.empty())
+    for (Command& c : curvesAgain(ids, curvesOf(p, from->id), id.value, assignTo.front())) batchOf(e).commands.push_back(std::move(c));
   return e;
 }
 
@@ -278,14 +283,7 @@ Result<GrooveSplit> splitGrooves(const Project& p, IdSource& ids, std::span<cons
       if (!follows) out.commands.push_back(SetTrackGroove{t, GrooveAssignment::mainGroove(id)});
     }
     if (part.from != nullptr)
-      for (const AutomationLane* l : grooveLanes(p, part.from->id)) {
-        auto lane = std::make_shared<AutomationLane>(*l);
-        lane->id = ids.lane();
-        lane->param.owner = id.value;
-        for (Breakpoint& b : lane->points) b.id = ids.breakpoint();
-        std::sort(lane->points.begin(), lane->points.end(), [](const Breakpoint& a, const Breakpoint& b) { return a.tick != b.tick ? a.tick < b.tick : a.id < b.id; });
-        out.commands.push_back(AddAutomationLane{part.tracks.front(), std::move(lane)});
-      }
+      for (Command& c : curvesAgain(ids, curvesOf(p, part.from->id), id.value, part.tracks.front())) out.commands.push_back(std::move(c));
   }
   return out;
 }
@@ -380,7 +378,47 @@ void sortPoints(std::vector<Breakpoint>& pts) {
   std::sort(pts.begin(), pts.end(), [](const Breakpoint& a, const Breakpoint& b) { return a.tick != b.tick ? a.tick < b.tick : a.id < b.id; });
 }
 
+// `old` without what lies in `r`. Where one of `sections` plays a segment that crosses an edge of `r`, a point in that section
+// keeps it as it was, whatever comes into `r`.
+std::vector<Breakpoint> outside(IdSource& ids, const std::vector<Breakpoint>& old, TickRange r, const std::vector<GrooveSection>& sections) {
+  if (old.empty()) return {};
+  auto before = [](const Breakpoint& b, Ticks t) { return b.tick < t; };
+  const auto from = std::lower_bound(old.begin(), old.end(), r.start, before), to = std::lower_bound(from, old.end(), r.end, before);
+  auto part = [](const Breakpoint& a, const Breakpoint& b, Ticks t) {
+    return static_cast<float>(static_cast<double>(t - a.tick) / static_cast<double>(b.tick - a.tick));
+  };
+  std::vector<Breakpoint> out(old.begin(), from);
+  const Ticks a = out.empty() ? std::numeric_limits<Ticks>::min() : out.back().tick, b = to == old.end() ? std::numeric_limits<Ticks>::max() : to->tick;
+  Ticks last = a, first = b;  // the last tick heard between a and r, the first one between r and b
+  for (const GrooveSection& s : sections) {
+    if (s.range.start < r.start && s.range.end > a) last = std::max(last, std::min(s.range.end, r.start) - 1);
+    if (s.range.end > r.end && s.range.start < b) first = std::min(first, std::max(s.range.start, r.end));
+  }
+  if (last > a) {
+    if (!out.empty() && from != old.end()) out.back().curve *= part(out.back(), *from, last);
+    out.push_back(pointAt(ids, last, automationValueAt(old, last)));
+  }
+  if (first < b) {
+    Breakpoint x = pointAt(ids, first, automationValueAt(old, first));
+    if (to != old.begin() && to != old.end()) x.curve = std::prev(to)->curve * (1.0f - part(*std::prev(to), *to, first));
+    out.push_back(x);
+  }
+  out.insert(out.end(), to, old.end());
+  return out;
+}
+
 }  // namespace
+
+std::vector<Breakpoint> grooveCurve(const Project& p, GrooveId g, ParamKind kind, GrooveLayer layer, const GrooveSection& s, TickRange range) {
+  const AutomationLane* lane = findLane(p, ParamRef::groove(kind, g, layer)).lane;
+  const Groove& own = grooveLayer(s.groove, layer);
+  if (lane == nullptr || own.period < 2 || range.end <= range.start) return {};
+  IdSource none;
+  std::vector<Breakpoint> out = envSlice(lane->points, range.start, range.end - 1, none, false);
+  if (std::all_of(out.begin(), out.end(), [&](const Breakpoint& b) { return static_cast<double>(b.value) == grooveParamValue(own, kind); })) return {};
+  for (Breakpoint& b : out) b.id = {};
+  return out;
+}
 
 EditResult setGrooveAutomation(const Project& p, IdSource& ids, std::span<const GrooveId> grooves, ParamKind kind, GrooveLayer layer,
                                TickRange range, std::span<const Breakpoint> points, std::string label) {
@@ -395,10 +433,7 @@ EditResult setGrooveAutomation(const Project& p, IdSource& ids, std::span<const 
     const LaneAt at = findLane(p, ref);
     if (at.lane == nullptr && points.empty()) continue;
     std::vector<Breakpoint> next;
-    if (at.lane != nullptr) {
-      for (const Breakpoint& x : at.lane->points)
-        if (x.tick < range.start || x.tick >= range.end) next.push_back(x);
-    }
+    if (at.lane != nullptr) next = outside(ids, at.lane->points, range, g->sections);
     for (const GrooveSection& s : g->sections) {
       const bool inside = s.range.start < range.end && s.range.end > range.start;
       const Groove& l = grooveLayer(s.groove, layer);
@@ -412,12 +447,26 @@ EditResult setGrooveAutomation(const Project& p, IdSource& ids, std::span<const 
       next.push_back(x);
     }
     sortPoints(next);
-    // Only what the sections say anyway: no lane.
-    const bool idle = std::all_of(next.begin(), next.end(), [&](const Breakpoint& x) {
-      const auto s = std::find_if(g->sections.begin(), g->sections.end(), [&](const GrooveSection& q) { return x.tick >= q.range.start && x.tick < q.range.end; });
-      return s == g->sections.end() || static_cast<double>(x.value) == grooveParamValue(grooveLayer(s->groove, layer), kind);
-    });
-    if (points.empty() && idle) {
+    if (points.empty() && next == at.lane->points) continue;  // (nothing of the lane was in the range, and nothing plays there)
+    // Whether the lane says more than its sections: a point of another value; a segment heard in a section whose points lie outside
+    // it; a point that was drawn where no section is. If not: no lane.
+    auto sectionAt = [&](Ticks t) {
+      return std::find_if(g->sections.begin(), g->sections.end(), [&](const GrooveSection& q) { return t >= q.range.start && t < q.range.end; });
+    };
+    auto says = [&] {
+      for (const Breakpoint& x : next)
+        if (const auto s = sectionAt(x.tick); s != g->sections.end() && static_cast<double>(x.value) != grooveParamValue(grooveLayer(s->groove, layer), kind)) return true;
+      for (const GrooveSection& s : g->sections) {
+        const Groove& l = grooveLayer(s.groove, layer);
+        if (l.period < 2) continue;
+        for (const Breakpoint& x : envSlice(next, s.range.start, s.range.end - 1, ids, false))
+          if (static_cast<double>(x.value) != grooveParamValue(l, kind)) return true;
+      }
+      return std::any_of(at.lane->points.begin(), at.lane->points.end(), [&](const Breakpoint& x) {
+        return (x.tick < range.start || x.tick >= range.end) && sectionAt(x.tick) == g->sections.end();
+      });
+    };
+    if (points.empty() && !says()) {
       b.commands.push_back(RemoveAutomationLane{at.track, at.lane->id});
       continue;
     }
@@ -439,43 +488,52 @@ EditResult setGrooveAutomation(const Project& p, IdSource& ids, std::span<const 
 }
 
 void holdGrooveAutomation(const Project& p, IdSource& ids, std::span<const GrooveId> grooves, GrooveLayer layer, TickRange range,
-                          const Groove& g, Edit& e) {
-  if (e.empty()) return;
+                          const Groove& groove, Edit& e) {
+  const Groove g = normalizeGroove(groove);
+  if (e.empty() || g.period < 2 || g.divisions < 2 || range.end <= range.start) return;  // (a layer that goes off keeps its curves)
   Batch& b = batchOf(e);
-  for (const GrooveId id : grooves)
+  for (const GrooveId id : grooves) {
+    const GrooveSlot* slot = findGroove(p, id);
+    if (slot == nullptr) continue;
+    const auto s = std::find_if(slot->sections.begin(), slot->sections.end(),
+                                [&](const GrooveSection& q) { return q.range.start <= range.start && q.range.end > range.start; });
+    const bool on = s != slot->sections.end() && grooveLayer(s->groove, layer).period >= 2;
     for (const ParamKind kind : {ParamKind::GrooveHardness, ParamKind::GrooveSwing, ParamKind::GrooveMode}) {
       const LaneAt at = findLane(p, ParamRef::groove(kind, id, layer));
-      if (at.lane == nullptr) continue;
-      const double v = grooveParamValue(g, kind);
-      std::vector<BreakpointId> gone;
-      std::vector<Breakpoint> curve;
-      const Breakpoint* first = nullptr;
-      bool flat = true;
-      for (const Breakpoint& x : at.lane->points) {
-        if (x.tick < range.start || x.tick >= range.end) continue;
-        if (first == nullptr) first = &x;
-        flat = flat && x.value == first->value;
-        gone.push_back(x.id);
-        curve.push_back(x);
-      }
-      if (!flat) {
-        const GrooveSlot* slot = findGroove(p, id);
-        const auto s = std::find_if(slot->sections.begin(), slot->sections.end(),
-                                    [&](const GrooveSection& q) { return q.range.start <= range.start && q.range.end > range.start; });
-        if (s == slot->sections.end()) continue;
-        const double by = v - grooveParamValue(grooveLayer(s->groove, layer), kind);
-        if (by == 0.0) continue;
+      if (at.lane == nullptr || at.lane->points.empty()) continue;
+      const std::vector<Breakpoint>& old = at.lane->points;
+      const double v = grooveParamValue(g, kind), by = on ? v - grooveParamValue(grooveLayer(s->groove, layer), kind) : 0.0;
+      if (on && by == 0.0) continue;  // (not the parameter that was changed)
+      const auto lo = std::find_if(old.begin(), old.end(), [&](const Breakpoint& x) { return x.tick >= range.start; });
+      const auto hi = std::find_if(lo, old.end(), [&](const Breakpoint& x) { return x.tick >= range.end; });
+      std::vector<Breakpoint> in = envSlice(old, range.start, range.end - 1, ids, false);  // with a point at each end
+      const bool flat = std::all_of(in.begin(), in.end(), [&](const Breakpoint& x) { return x.value == in.front().value; });
+      if (flat && static_cast<double>(in.front().value) == v) continue;
+      if (!flat && !on && lo != hi) continue;  // (drawn here before the section came)
+      std::vector<Breakpoint> next = outside(ids, old, range, slot->sections);
+      if (flat || !on) {
+        in.clear();
+        hold(ids, in, range, v);
+      } else {
+        if (lo != hi && std::prev(hi)->tick == range.end - 1) in.back() = *std::prev(hi);  // (its own point, not a new one)
         const ParamRange lim = paramRange(at.lane->param);
-        for (Breakpoint& x : curve) x.value = static_cast<float>(std::clamp(static_cast<double>(x.value) + by, lim.min, lim.max));
-        b.commands.push_back(UpdateBreakpoints{at.track, at.lane->id, std::move(curve)});
-        continue;
+        for (Breakpoint& x : in) x.value = static_cast<float>(std::clamp(static_cast<double>(x.value) + by, lim.min, lim.max));
+        // An end that nothing lies beyond needs no point of its own where the curve is level.
+        const bool head = next.empty() || next.front().tick >= range.end, tail = next.empty() || next.back().tick < range.start;
+        if (tail && lo != hi && std::prev(hi)->tick < range.end - 1) in.pop_back();
+        if (head && lo != hi && lo->tick > range.start) in.erase(in.begin());
       }
-      if ((first != nullptr && static_cast<double>(first->value) == v)) continue;
-      if (!gone.empty()) b.commands.push_back(RemoveBreakpoints{at.track, at.lane->id, std::move(gone)});
-      std::vector<Breakpoint> pts;
-      hold(ids, pts, range, v);
-      b.commands.push_back(AddBreakpoints{at.track, at.lane->id, std::move(pts)});
+      next.insert(next.end(), in.begin(), in.end());
+      emitLaneDiff(b, at.track, *at.lane, std::move(next));
     }
+  }
+}
+
+EditResult setGrooveLayerHeard(const Project& p, IdSource& ids, std::span<const GrooveId> grooves, const GrooveSection& section, GrooveLayer layer,
+                               const Groove& groove, std::string label) {
+  EditResult e = setGrooveLayer(p, grooves, section, layer, groove, std::move(label));
+  if (e) holdGrooveAutomation(p, ids, grooves, layer, grooveSectionWithLayer(section, layer, groove).range, groove, *e);
+  return e;
 }
 
 }  // namespace pq::doc::ops

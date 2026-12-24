@@ -238,7 +238,7 @@ TEST_CASE("VS.4 picture: a column that holds sound from before and after an edit
   // Heard flat, then from the middle of a coarse column on through a wide -20 dB, or the other way round; without the EQ now, all
   // of it is as loud.
   Lines s;
-  if (!s.d.enableGpu().ok()) return;
+  REQUIRE(s.d.enableGpu().ok());
   (void)s.band(1000.0, 0.3, -20.0);
   const auto eq = std::make_shared<const doc::PaintEq>(*doc::paintEq(*s.ctx.doc(), s.a));
   const EqShape shape(*eq, s.ctx.sampleRate());

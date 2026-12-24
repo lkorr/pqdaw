@@ -190,6 +190,22 @@ TEST_CASE("bug report dictation (DC.1): closing the panel keeps the words said, 
     REQUIRE(r.until([&] { return r.bug->dictation() == nullptr; }));
     CHECK(r.bug->draft().text.empty());
   }
+  SUBCASE("submitted, then discarded before the last words are there") {  // audit 12-24 views-1
+    r.bug->submit();
+    REQUIRE(r.bug->panelOpen());
+    r.d.tree().layoutNow();
+    r.d.click(r.d.center("overlay/bug-report/discard"));
+    CHECK_FALSE(r.bug->panelOpen());
+    CHECK(r.bug->draft().text.empty());
+    CHECK(r.bug->draft().shots.empty());
+    CHECK(r.ctx.status() == "Bug report discarded");
+    r.words.hold = false;
+    REQUIRE(r.until([&] { return r.bug->dictation() == nullptr; }));
+    r.bug->waitForWrite();
+    r.run();
+    CHECK(r.bug->lastWritten().empty());
+    CHECK(fs::is_empty(r.root));  // no folder of a report
+  }
   SUBCASE("the reporter goes while it writes") { r.bug.reset(); }
 }
 

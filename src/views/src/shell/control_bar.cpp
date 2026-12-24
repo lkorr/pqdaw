@@ -440,8 +440,9 @@ ControlBar::ControlBar(ViewContext& ctx) : Widget("control-bar"), ctx_(ctx) {
   tempo.keyStep = 1.0;
   tempo_ = &sized(add<DragBox>("tempo", tempo), 58);
   tempo_->setStyle(DragBox::Style::OnWindow);
+  tempo_->setDoubleClickTypes(true);
   tempo_->setInfo("Song Tempo", "The tempo of the song in beats per minute. Drag up or down to change it (Shift: fine), "
-                                "double-click to type a value, Delete returns it to 120.");
+                                "double-click or Ctrl+click to type a value, Delete returns it to 120.");
   bindGesture(*tempo_, "Change Tempo", [this](double v) -> doc::Command {
     std::vector<TempoPoint> pts = ctx_.doc()->timeline->tempo;
     pts.front().bpm = v;

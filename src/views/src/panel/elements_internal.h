@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "pq/views/meta/paint_probe.h"
+#include "pq/ui/fine_drag.h"
 #include "pq/views/panel/element.h"
 #include "pq/views/panel/glyphs.h"  // PU.1
 
@@ -102,12 +103,15 @@ protected:
   void endDrag(PanelTarget& t);
   // A stepped binding's position rounded to its steps.
   double quantise(const PanelTarget& t, double p, size_t slot = 0) const;
-  // The slot's position after a relative drag (dx, dy: the axis's weight; `axisPx` device px per whole range), clamped.
-  double dragged(const PanelTarget& t, const FacePointer& e, size_t slot, float dx, float dy, float axisPx) const;
-  // TX.detent (pq/dsp/curve.h "Detents"): the position `px` device px of drag from the press (`axisPx` per whole range;
-  // Shift: a tenth, no detents), held at the bound curve's detents; not clamped. detentZone: the sticky zone's half
-  // width in position. stepped: a step from → to that crosses a detent lands on it.
-  double travelled(const PanelTarget& t, const FacePointer& e, size_t slot, double px, double axisPx) const;
+  // Every move of a drag asks this before it reads drag_'s way: Shift pressed or let go starts all slots (their
+  // positions, their ranges) anew at the values reached.
+  void turned(const PanelTarget& t, const FacePointer& e);
+  // The slot's position after a relative drag (dx, dy: the axis's weight, dy up; `axisPx` device px per whole range),
+  // clamped. travelled: not clamped. TX.detent (pq/dsp/curve.h "Detents"): held at the bound curve's detents (with Shift
+  // a tenth of the way, no detents). detentZone: the sticky zone's half width in position. stepped: a step from → to
+  // that crosses a detent lands on it.
+  double dragged(const PanelTarget& t, const FacePointer& e, size_t slot, float dx, float dy, double axisPx);
+  double travelled(const PanelTarget& t, const FacePointer& e, size_t slot, float dx, float dy, double axisPx);
   static double detentZone(const FacePointer& e, double axisPx) noexcept;
   double stepped(const PanelTarget& t, double from, double to, size_t slot = 0) const;
   virtual std::string hint() const { return {}; }
@@ -185,7 +189,7 @@ protected:
   bool drag_ = false;
   bool wheel_ = false, keys_ = false;
   double wheelPos_ = 0.0;
-  ui::Vec2 startDev_{0.0f, 0.0f};
+  ui::FineDrag way_;  // the drag's (its start_, lo0_, hi0_ belong to its start)
   double start_[kSlots] = {0.0, 0.0};
 };
 

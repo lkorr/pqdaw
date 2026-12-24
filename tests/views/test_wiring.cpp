@@ -437,6 +437,56 @@ TEST_CASE("wiring: the badge sets the amount (one undo step, Param only), Delete
   CHECK(doc::findWire(*u.ctx.doc(), w) != nullptr);
 }
 
+TEST_CASE("wiring (audit ux-5): Shift in the middle of a badge's drag does not move the depth") {
+  Ui u;
+  const doc::WireVec before = all_free::drawnWires(*u.ctx.doc());
+  REQUIRE(u.ctx.store().dispatch(doc::ops::connectDepthWire(*u.ctx.doc(), u.ctx.store().ids(), u.lfoB, "y", u.control(u.util, "Width"), std::string(doc::kValueParam))->command).ok());
+  u.d.step();
+  const doc::WireId w = newWires(u, before)[0].id;
+  REQUIRE(u.cable(w) != nullptr);
+  const Vec2 b = mid(u.cable(w)->badge);
+  const auto depth = [&] { return doc::findWire(*u.ctx.doc(), w)->amount; };
+  u.d.down(b);
+  u.d.move({b.x, b.y - 30.0f});
+  const double coarse = depth();
+  u.d.move({b.x, b.y - 30.0f}, mod::kShift);
+  CHECK(depth() == coarse);
+  u.d.move({b.x, b.y - 20.0f}, mod::kShift);
+  CHECK(depth() < coarse);
+  CHECK(depth() > coarse - 0.05);
+  u.d.up({b.x, b.y - 20.0f}, PointerButton::Left, mod::kShift);
+}
+
+TEST_CASE("wiring (audit ux-12): Esc in the middle of a badge's drag puts the depth back; a click that shakes changes nothing") {
+  Ui u;
+  const doc::WireVec before = all_free::drawnWires(*u.ctx.doc());
+  REQUIRE(u.ctx.store().dispatch(doc::ops::connectDepthWire(*u.ctx.doc(), u.ctx.store().ids(), u.lfoB, "y", u.control(u.util, "Width"), std::string(doc::kValueParam))->command).ok());
+  u.d.step();
+  const doc::WireId w = newWires(u, before)[0].id;
+  REQUIRE(u.cable(w) != nullptr);
+  const Vec2 b = mid(u.cable(w)->badge);
+  const auto depth = [&] { return doc::findWire(*u.ctx.doc(), w)->amount; };
+  const double d0 = depth();
+  const size_t h0 = u.history();
+  u.d.down(b);
+  u.d.move({b.x, b.y - 1.0f});
+  u.d.move({b.x + 1.0f, b.y});
+  u.d.up({b.x + 1.0f, b.y});
+  CHECK(depth() == d0);
+  CHECK(u.history() == h0);
+  u.d.advance(1.0);  // (no double-click)
+  u.d.down(b);
+  u.d.move({b.x, b.y - 30.0f});
+  REQUIRE(depth() != d0);
+  CHECK(u.d.press("Escape") == KeyResult::Widget);
+  CHECK(depth() == d0);
+  u.d.move({b.x, b.y - 60.0f});
+  CHECK(depth() == d0);
+  u.d.up({b.x, b.y - 60.0f});
+  CHECK(depth() == d0);
+  CHECK(u.history() == h0);
+}
+
 TEST_CASE("wiring: show / fade / hide (hidden: no cables, no work); the rings show the range and the sweeps") {
   Ui u;
   // GU.11: the rings are a leaf's (a native engine's face knob in the chain): a Wavetable after the Utility.
