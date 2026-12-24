@@ -11,8 +11,8 @@
 // `minGapSeconds` after the previous one (the larger peak wins). Its position is refined in the time domain: the knee of the cumulative energy (16-frame
 // blocks) over the analysis window, where the best two-line fit breaks, at the lines' intersection; so a sharp attack
 // lands within a few ms: the knee, then the first 16-frame block within ±3 ms whose energy passes 20 % of the way
-// from the level before to the level after (tests/media: the fixture's sharp attacks within 0.3 ms median, 90 % within
-// 3.2 ms; isolated drum hits within 0.5 ms).
+// from the level before to the level after. Both on the signal's energy and on its first difference's; the one that
+// jumps more at the attack places the onset (QZ.1: a quiet hat over a kick's tail). tests/media: the numbers.
 //
 // Cache: per content hash (pq/media/hash.h) a small file `<dir>/<hash>-<frames>.pqtr` (hex; header + float64 onsets),
 // written to `.part` and renamed, and a process-wide memory cache (transientCache()). loadOrDetectTransients reads
@@ -65,8 +65,10 @@ private:
   int64_t total_ = 0;      // frames pushed
   std::vector<float> flux_;   // per analysis frame
   std::vector<float> fine_;   // energy per kFineBlock frames
+  std::vector<float> edge_;   // the same of the signal's first difference (QZ.1)
   std::vector<float> strengths_;  // SM.12: per onset (finish)
-  double fineAcc_ = 0.0;
+  double fineAcc_ = 0.0, edgeAcc_ = 0.0;
+  float last_ = 0.0f;  // the frame before
   uint32_t fineFill_ = 0;
 };
 

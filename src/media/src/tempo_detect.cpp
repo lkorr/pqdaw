@@ -19,7 +19,7 @@ namespace fs = std::filesystem;
 namespace {
 
 constexpr uint32_t kMagic = 0x50545150u;  // "PQTP"
-constexpr uint32_t kVersion = 2;  // 2: M6 review H3 (length prior, near-tie confidence)
+constexpr uint32_t kVersion = 3;  // 2: M6 review H3 (length prior, near-tie confidence); 3: QZ.1 (the onsets, kRangeEdge)
 constexpr double kBinSeconds = 0.001;     // histogram resolution
 constexpr double kSigmaBins = 2.0;        // Gaussian smoothing (2 ms)
 constexpr double kMinLagSeconds = 0.06;   // shorter intervals are flams, not rhythm
@@ -38,6 +38,7 @@ constexpr double kNoBars = 0.35;        // ... and of a fraction of a bar
 constexpr double kTieWindow = 0.015;    // a related tempo's peak is searched within ±1.5 %
 constexpr double kFinerLow = 0.04;      // finer-beat support (odd / even multiples) above which 2·bpm also fits
 constexpr double kFinerHigh = 0.5;      // ... below which bpm / 2 also fits
+constexpr double kRangeEdge = 1.0;      // BPM: a double this close to the range's end is no rival (QZ.1: a loop at 100)
 constexpr double kTieFrom = 0.6;        // a 2/3 or 3/2 tempo scoring this × the chosen one starts to lower confidence
 constexpr double kTiePenalty = 0.6;     // a full tie scales the confidence by 1 − this
 
@@ -255,7 +256,7 @@ TempoEstimate estimateTempo(std::span<const double> onsets, std::span<const floa
     const double fHi = finerSupport(bpm);
     tie = std::max(tie, std::clamp((kFinerHigh - fHi) / (0.5 * kFinerHigh), 0.0, 1.0));
   }
-  if (bpm * 2.0 <= opt.maxBpm) {  // chosen as the coarser of (bpm, 2·bpm): a tie unless nothing falls between beats
+  if (bpm * 2.0 < opt.maxBpm - kRangeEdge) {  // chosen as the coarser of (bpm, 2·bpm): a tie unless nothing falls between beats
     const double fLo = finerSupport(bpm * 2.0);
     tie = std::max(tie, std::clamp((fLo - kFinerLow) / kFinerLow, 0.0, 1.0));
   }
