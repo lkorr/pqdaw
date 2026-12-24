@@ -1564,3 +1564,6 @@ Lanes: w2 = Math (pqdaw-w2), w3 = everything else (pqdaw-w3). Ticket 2026-11-28_
 - [ ] AU1224.11 Cables inside the cream group of the theme Mandala Tiles are cream on cream (about 1.1 : 1)
 - [ ] AU1224.12 "Unused Files…": lists recordings and bounces no project uses, Recycle Bin only, never by itself (needs the user's yes)
 - [ ] AU1224.13 Known small gaps: one block of the old scale at the new generator in a tuning drag; a clip that loops inside a Tones / Texture voice claims its stream again; a circuit's lane windows, ruler and track headers do not scroll during a drag
+
+## GZ · The editing grid (user, 2026-12-24)
+- [x] GZ.1 👁 The adaptive grid can be found: the grid menu in the piano roll, the sample display and on the control bar's readout (a click); the readout names an adaptive grid's density ("1/16 Narrow"); density, fixed value and tuplet are kept between starts and across project tabs

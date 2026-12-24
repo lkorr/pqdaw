@@ -8,6 +8,7 @@
 #include <cmath>
 #include <cstdio>
 
+#include "../common/grid_menu.h"
 #include "../common/paint.h"
 #include "pq/document/commands.h"
 #include "pq/document/edit_notes.h"
@@ -652,10 +653,10 @@ ControlBar::ControlBar(ViewContext& ctx) : Widget("control-bar"), ctx_(ctx) {
   gap(*this, 4);
   cpu_ = &sized(add<CpuMeter>(ctx_), 76, 17);
   gap(*this, 4);  // (LK.1b: the right group's gaps 6 → 4 make room for the padlock)
-  grid_ = &sized(add<Label>("grid", "", FontRoleId::Small, TextTone::Secondary, TextAlign::Right), 84);
-  grid_->setInfo("Grid", "The editing grid of the arrangement and the clip view. Ctrl+1 / Ctrl+2 make it narrower / "
-                         "wider, Ctrl+3 triplet, Ctrl+4 snap, Ctrl+5 fixed or adaptive; right-click an editor for "
-                         "the grid menu.");
+  grid_ = &sized(add<GridReadout>(ctx_), 84);
+  grid_->setInfo("Grid", "The editing grid of the arrangement and the clip view. With a density beside it (1/16 Narrow) it "
+                         "is adaptive: its step follows the zoom; alone (1/16) it is fixed. Click for the grid menu. "
+                         "Ctrl+1 / Ctrl+2 make it narrower / wider, Ctrl+3 triplet, Ctrl+4 snap, Ctrl+5 fixed or adaptive.");
   // KB.1: the computer MIDI keyboard (Live keeps its switch at the top right): a click toggles it (action keyboard.toggleComputerMidi; no default key since KB.help);
   // the arrow or a right click opens its menu; while on, the readout beside it shows the equave offset and velocity.
   gap(*this, 4);
@@ -713,6 +714,19 @@ ControlBar::ControlBar(ViewContext& ctx) : Widget("control-bar"), ctx_(ctx) {
   refreshTuningChip();
   refreshKeyboard();
   grid_->setText(ctx_.gridLabel());
+}
+
+// --- the grid (GZ.1) ---
+
+GridReadout::GridReadout(ViewContext& ctx) : Label("grid", "", FontRoleId::Small, TextTone::Secondary, TextAlign::Right), ctx_(ctx) {
+  setCursor(Cursor::Pointer);
+  setKeepsFocus(true);
+}
+
+bool GridReadout::onPointer(const PointerEvent& e) {
+  if (e.type != PointerType::Down || (e.button != PointerButton::Left && e.button != PointerButton::Right)) return false;
+  (void)openContextMenu(*this, {static_cast<float>(rect().x), static_cast<float>(rect().bottom())}, gridMenuItems(ctx_));
+  return true;
 }
 
 void ControlBar::refreshTuningChip() {

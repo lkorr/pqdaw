@@ -93,6 +93,7 @@ constexpr Line kLines[] = {
     {"Hotkeys", "Lists the app's keys in a window you can keep open"},
     {"About pqdaw", "Shows which build of pqdaw this is"},
     // ---- the grid menu (arrangement lanes, clips, the editors) ----
+    {"Grid", "The editing grid: adaptive (its step follows the zoom) or fixed, tuplets, snap"},
     {"Adaptive Grid", "A grid whose step follows the zoom: pick how dense its lines are"},
     {"Straight", "The grid divides each step in two"},
     {"Triplet", "The grid divides each step in three"},

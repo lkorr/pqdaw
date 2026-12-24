@@ -12,6 +12,7 @@
 #include <limits>
 #include <span>
 
+#include "../common/grid_menu.h"
 #include "../common/paint.h"
 #include "../common/waveform_data.h"
 #include "pq/core/automation_curve.h"
@@ -1598,6 +1599,7 @@ Menu* SampleDisplay::openMenu(Vec2 at) {
     items.push_back(MenuItem::item("Show Whole Sample", [this] { resetView(), markDirty(); }));
     items.push_back(MenuItem::item("Show What Plays", [this] { fit(); }));
   }
+  items.push_back(gridSubmenu(v_.ctx_));  // GZ.1
   if (m >= 0) {
     items.push_back(MenuItem::sep());
     items.push_back(MenuItem::item("Delete Warp Marker", [this, m] { (void)v_.removeWarpMarker(static_cast<size_t>(m)); }, "Delete"));

@@ -5336,3 +5336,11 @@ stripes), and the Display tab golden with the new rows. Not checked live.
 - A display put on the first cable inside a Utility with lanes changed its sound (left and right mixed up) or stopped the track. It changes nothing now.
 - Try: 3 lanes on a Utility's Gain, a Spectrum inside it at the input; compare it with a Spectrum before the Utility.
 - As before: the gain reduction meters and small scopes show the first lane. Not tried in the live app.
+
+## GZ.1 👁 The grid menu everywhere (2026-12-24)
+- The grid was adaptive all along, but the control bar did not say so. It reads "1/16 Narrow" now while the step follows the zoom, and "1/16" alone while it is fixed.
+- Try: click that readout, choose Adaptive Grid > Narrow, zoom. The same menu is under a right-click in the piano roll and the sample display (Grid).
+- The density (or the fixed value) and the tuplet are there again at the next start; Snap is always on then.
+- Fixed on the way: after Ctrl+1 to Ctrl+5 the readout kept the old step until the next zoom.
+- Inside a groove section the grid is the groove's own divisions at every zoom, as before.
+- Not tried in the live app.

@@ -347,6 +347,16 @@ views::ViewPrefs loadViewPrefs(const std::string& path) {
     for (size_t i = 0; i < doc::kMidiExportModeNames.size(); ++i)
       if (m == doc::kMidiExportModeNames[i]) prefs.midiExportMode = static_cast<doc::MidiExportMode>(i);
   }
+  if (const auto f = it->find("grid"); f != it->end() && f->is_object()) {  // GZ.1
+    if (const auto b = f->find("adaptive"); b != f->end() && b->is_boolean()) prefs.grid.mode = b->get<bool>() ? GridMode::Adaptive : GridMode::Fixed;
+    auto value = [&](const char* key, auto& to, int lo, int hi) {
+      if (const auto n = f->find(key); n != f->end() && n->is_number_integer())
+        to = static_cast<std::remove_reference_t<decltype(to)>>(std::clamp<int64_t>(n->get<int64_t>(), lo, hi));
+    };
+    value("level", prefs.grid.level, kGridLevelMin, kGridLevelMax);
+    value("fixed", prefs.grid.fixedExp, kGridFixedExpMin, kGridFixedExpMax);
+    value("tuplet", prefs.grid.tuplet, 1, kGridMaxTuplet);
+  }
   if (const auto f = it->find("macroPreset"); f != it->end() && f->is_string() && !f->get<std::string>().empty())  // T8.1
     prefs.macroPreset = f->get<std::string>();
   return prefs;
@@ -370,6 +380,7 @@ Status saveViewPrefs(const std::string& path, const views::ViewPrefs& prefs) {
   if (prefs.samplePickerWidth > 0.0f) v["samplePickerWidth"] = prefs.samplePickerWidth;  // SP.2
   if (prefs.samplePickerHeight > 0.0f) v["samplePickerHeight"] = prefs.samplePickerHeight;
   v["midiExportMode"] = std::string(doc::kMidiExportModeNames[static_cast<size_t>(prefs.midiExportMode)]);  // MF.3
+  v["grid"] = json{{"adaptive", prefs.grid.mode == GridMode::Adaptive}, {"level", int{prefs.grid.level}}, {"fixed", int{prefs.grid.fixedExp}}, {"tuplet", int{prefs.grid.tuplet}}};  // GZ.1
   v["macroPreset"] = prefs.macroPreset;  // T8.1
   v["readoutHz"] = prefs.readoutHz;      // OP.2
   v["clipEditor"] = prefs.floatingClipEditor ? "floating" : "docked";  // PR.1
