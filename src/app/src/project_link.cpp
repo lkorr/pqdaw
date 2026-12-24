@@ -507,6 +507,7 @@ Status ProjectLink::init(const doc::Snapshot& initial) {
     fo.rate = cfg_.sampleRate;
     fo.jit = cfg_.jit;
     fo.chanceSeed = cfg_.chanceSeed;
+    fo.sleepUsers = cfg_.sleepUsers;  // TB.5
     fo.notify = [this] {  // the render thread: the results go to the UI thread (or collectIdle / waitForFreeze)
       std::function<void(std::function<void()>)> post;
       {
@@ -2013,6 +2014,7 @@ void ProjectLink::park(std::function<void()> released) {
       settleAsked_ = true;
     }
   }
+  pool_->setBehind(true);  // TB.8: its samples give way to the shown project's
   if (cfg_.compileThread) cv_.notify_all();
   else settleParked(std::move(released));
 }
@@ -2021,6 +2023,7 @@ void ProjectLink::settleParked(std::function<void()> released) {  // the compile
   if (released) released();
   if (settleStop_.load(std::memory_order_acquire)) return;
   (void)engine_->settle(kSettleSeconds, &settleStop_);
+  (void)sampleReclaimer_.collect();  // TB.8: samples demoted while the tail ran
 }
 
 void ProjectLink::stopSettle() {
@@ -2034,6 +2037,7 @@ void ProjectLink::stopSettle() {
 void ProjectLink::unpark() {
   if (!parked()) return;
   stopSettle();
+  pool_->setBehind(false);  // TB.8
   {
     std::lock_guard lock(mutex_);
     background_.store(false, std::memory_order_release);

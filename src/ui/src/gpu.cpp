@@ -72,7 +72,13 @@ bool hasDeviceExtension(VkPhysicalDevice pd, const char* name) {
 
 }  // namespace
 
+std::mutex& gpuDriverStart() noexcept {
+  static std::mutex m;
+  return m;
+}
+
 Result<std::unique_ptr<GpuContext>> GpuContext::create(const GpuOptions& options) {
+  std::lock_guard driver(gpuDriverStart());
   std::unique_ptr<GpuContext> ctx(new GpuContext());
   using Clock = std::chrono::steady_clock;
   auto lap = [t = Clock::now()]() mutable {

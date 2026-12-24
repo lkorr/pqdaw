@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <exception>
+#include <thread>
 #include <utility>
 
 #include "pq/app/project_link.h"
@@ -102,18 +103,18 @@ std::unique_ptr<MidiSource> makeWinMmSource() { return std::make_unique<WinMmSou
 MidiInputService::MidiInputService(ProjectLink& link, std::unique_ptr<MidiSource> source,
                                    std::vector<MidiPortSetting> settings,
                                    std::function<void(const std::vector<MidiPortSetting>&)> save)
-    : link_(link), source_(std::move(source)), settings_(std::move(settings)), save_(std::move(save)) {}
+    : link_(&link), source_(std::move(source)), settings_(std::move(settings)), save_(std::move(save)) {}
 
 MidiInputService::~MidiInputService() {
   for (Open& o : open_) close(o);
   open_.clear();
-  link_.setLivePorts({}, {});
+  link_->setLivePorts({}, {});
   if (anyOpen_ && onOpen_) onOpen_(false);
 }
 
 // The port's callback thread: stamp, push, tell the link (KB.3). Wait-free but for the link's one post per idle edge.
 void MidiInputService::onMessage(void* user, const uint8_t* bytes, size_t size) noexcept {
-  const auto& c = *static_cast<const Open::Ctx*>(user);
+  auto& c = *static_cast<Open::Ctx*>(user);
   const uint8_t status = bytes[0];
   if (status < 0x80 || status >= 0xF0) return;  // running status never comes from RtMidi; system messages: ignored
   engine::RawMidi m;
@@ -122,9 +123,13 @@ void MidiInputService::onMessage(void* user, const uint8_t* bytes, size_t size) 
   m.status = status;
   m.d1 = size > 1 ? static_cast<uint8_t>(bytes[1] & 0x7F) : 0;
   m.d2 = size > 2 ? static_cast<uint8_t>(bytes[2] & 0x7F) : 0;
-  (void)c.rings->push(c.index, m);  // a full ring: counted, and the engine releases this port's notes
-  c.link->signalActivity();          // KB.3: meters stopped while the engine slept poll again
-  c.link->feedMidiNote(c.index, m);  // TU.2b: the views' note feed (nothing while no view listens)
+  // TB.5: `inside` before the link is read, both seq_cst: retarget stores the new link, then waits until nobody is inside.
+  c.inside.store(true);
+  ProjectLink* link = c.link.load();
+  (void)link->livePorts()->push(c.index, m);  // a full ring: counted, and the engine releases this port's notes
+  link->signalActivity();          // KB.3: meters stopped while the engine slept poll again
+  link->feedMidiNote(c.index, m);  // TU.2b: the views' note feed (nothing while no view listens)
+  c.inside.store(false, std::memory_order_release);
 }
 
 MidiPortSetting& MidiInputService::settingFor(const std::string& name) {
@@ -147,19 +152,36 @@ void MidiInputService::close(Open& o) {
     if (const Status s = o.port->close(); !s.ok()) fail("MIDI port '" + o.name + "': " + s.error().message);
   }
   o.port.reset();  // no callback runs after this: the ring has no other producer now
-  if (!o.ctx) return;
+  if (o.ctx) letGo(o, *link_);
+}
+
+void MidiInputService::letGo(const Open& o, ProjectLink& link) {  // no other producer of its ring in `link`
   engine::RawMidi m;
   m.stamp = static_cast<int64_t>(engine::qpcNow100ns());
   m.port = static_cast<uint8_t>(o.index);
   for (uint8_t ch = 0; ch < 16; ++ch) {  // All Notes Off on every channel: nothing of this port stays held
     m.status = static_cast<uint8_t>(0xB0 | ch);
     m.d1 = 123;
-    (void)link_.livePorts()->push(o.index, m);
+    (void)link.livePorts()->push(o.index, m);
     m.d1 = 121;  // M6 review L1: and its wheel centred (a device reusing the index starts clean)
-    (void)link_.livePorts()->push(o.index, m);
+    (void)link.livePorts()->push(o.index, m);
     m.d1 = 123;  // TU.2b: the views' note feed lets go of its notes too (the port's thread is gone: this is its producer)
-    link_.feedMidiNote(o.index, m);
+    link.feedMidiNote(o.index, m);
   }
+}
+
+void MidiInputService::retarget(ProjectLink& next) {  // TB.5, UI thread
+  if (&next == link_) return;
+  ProjectLink& old = *link_;
+  link_ = &next;
+  publish();  // the next project knows the ports before one of them reaches it
+  for (const Open& o : open_) {
+    if (!o.ctx) continue;
+    o.ctx->link.store(&next);
+    while (o.ctx->inside.load()) std::this_thread::yield();  // (a message's few pushes)
+    letGo(o, old);  // the notes held at the switch end in the project they sound in
+  }
+  old.setLivePorts({}, {});
 }
 
 void MidiInputService::fail(std::string message) {
@@ -204,7 +226,7 @@ void MidiInputService::refresh() {
     o.name = name;
     o.index = index;
     o.track = s.track;
-    o.ctx = std::make_unique<Open::Ctx>(Open::Ctx{link_.livePorts().get(), static_cast<uint8_t>(index), &link_});
+    o.ctx = std::make_unique<Open::Ctx>(link_, static_cast<uint8_t>(index));
     auto port = [&]() -> Result<std::unique_ptr<MidiInPort>> {
       try {
         return source_->open(name, &MidiInputService::onMessage, o.ctx.get());
@@ -238,7 +260,7 @@ void MidiInputService::publish() {
                    : s.mpe == views::MidiMpe::On ? engine::LiveMpe::On
                                                  : engine::LiveMpe::Auto;
   }
-  link_.setLivePorts(std::move(names), std::move(bends), std::move(mpe), tracks, remote, tell);
+  link_->setLivePorts(std::move(names), std::move(bends), std::move(mpe), tracks, remote, tell);
   const bool any = !open_.empty();
   if (any != anyOpen_) {
     anyOpen_ = any;

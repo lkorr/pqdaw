@@ -39,16 +39,23 @@ PreviewService::~PreviewService() {
 void PreviewService::setOutput(AudioOutput* output) {
   attach(false);
   output_ = output;
+  // Another project's tab is shown: no disk thread kept awake for this one, and a stop that no callback took any more would
+  // count as playing for good.
+  if (engaged_ || player_->state() == engine::PreviewPlayer::State::Playing) renewPlayer();
 }
 
 void PreviewService::setSampleRate(double rate) {
   if (rate == rate_) return;
   attach(false);  // the audio thread no longer calls the old player
+  rate_ = rate;
+  renewPlayer();
+}
+
+void PreviewService::renewPlayer() {  // detached
   if (engaged_) {
     pool_.disengage();
     engaged_ = false;
   }
-  rate_ = rate;
   engine::PreviewConfig pc;
   pc.sampleRate = rate_;
   pc.streams = &pool_.streams();

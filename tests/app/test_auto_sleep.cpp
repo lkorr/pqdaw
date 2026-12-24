@@ -303,6 +303,86 @@ TEST_CASE("AF.3: what the tracks cost and what the CPU meter shows are one unit"
   CHECK(share < 1.3);
 }
 
+TEST_CASE("TB.5 folder: two open projects share it: neither's Clear or limit takes a render the other plays; one writer per file") {
+  playback_fixture::Fixture f;
+  f.store.setDeviceLibrary(&playback_fixture::unitsLibrary());
+  const fs::path dir = fs::temp_directory_path() / "pq_test_sleep_shared";
+  fs::remove_all(dir);
+  app::FreezeService::Options o;
+  o.jit = false;
+  o.sleepUsers = std::make_shared<app::SleepFolderUsers>();
+  {
+    auto a = std::make_unique<app::FreezeService>(o), b = std::make_unique<app::FreezeService>(o);
+    auto ask = [&](app::FreezeService& s, TrackId t) {
+      app::FreezeService::SleepRequest rq;
+      rq.track = t;
+      rq.document = std::make_shared<const Project>(*app::freezeDocument(*f.snap(), t));
+      rq.loop = true;
+      rq.to = kTicksPerWhole;
+      rq.dir = dir.string();
+      s.requestSleepRender(std::move(rq));
+    };
+    auto take = [&](app::FreezeService& s) {
+      REQUIRE(s.waitIdle(60.0));
+      auto got = s.takeSleepResults();
+      REQUIRE(got.size() == 1);
+      return got.front();
+    };
+    auto tidy = [&](app::FreezeService& s, bool clear) {
+      s.tidySleepRenders(dir.string(), clear);
+      REQUIRE(s.waitIdle(60.0));
+    };
+    ask(*a, f.lead);
+    const auto lead = take(*a);
+    REQUIRE_MESSAGE(lead.ok, lead.error);
+    ask(*b, f.mos);
+    const auto mos = take(*b);
+    REQUIRE(mos.ok);
+    // B's limit, then its Clear: A's stays (and the other way round).
+    b->setSleepLimit(1);
+    tidy(*b, false);
+    CHECK(fs::exists(lead.file.path));
+    tidy(*b, true);
+    CHECK(fs::exists(lead.file.path));
+    tidy(*a, true);
+    CHECK(fs::exists(mos.file.path));
+    b->setSleepLimit(app::kSleepDiskBytes);
+    // Copies of one project: B finds A's render, and it stays while either plays it.
+    ask(*b, f.lead);
+    const auto same = take(*b);
+    CHECK(same.cached);
+    CHECK(same.file.path == lead.file.path);
+    a->dropSleepRender(f.lead);
+    tidy(*a, true);
+    CHECK(fs::exists(lead.file.path));
+    // A project that closes holds nothing any more.
+    b.reset();
+    tidy(*a, true);
+    CHECK_FALSE(fs::exists(lead.file.path));
+    CHECK_FALSE(fs::exists(mos.file.path));
+    // Both ask for the same render at once: one writes it; the other has it, or is told so and finds it when it asks again.
+    b = std::make_unique<app::FreezeService>(o);
+    ask(*a, f.lead);
+    ask(*b, f.lead);
+    const auto x = take(*a), y = take(*b);
+    CHECK((x.ok || y.ok));
+    for (const auto* r : {&x, &y})
+      if (!r->ok) CHECK_MESSAGE(r->error.find("same render") != std::string::npos, r->error);
+    if (!x.ok) {
+      ask(*a, f.lead);
+      CHECK(take(*a).cached);
+    }
+    if (!y.ok) {
+      ask(*b, f.lead);
+      CHECK(take(*b).cached);
+    }
+    CHECK(o.sleepUsers->writing.empty());
+  }
+  CHECK(o.sleepUsers->services.empty());
+  std::error_code ec;
+  fs::remove_all(dir, ec);
+}
+
 TEST_CASE("AF.3 folder: the least recently used renders go, never one that plays; a full disk or a small limit makes none") {
   playback_fixture::Fixture f;
   f.store.setDeviceLibrary(&playback_fixture::unitsLibrary());

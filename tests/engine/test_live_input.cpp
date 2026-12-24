@@ -296,6 +296,65 @@ TEST_CASE("live input: a ring overflow releases the port's held notes (never a s
   CHECK(r.in->stats().overflowReleases == 1);
 }
 
+TEST_CASE("live input: a note-on left in an overflowed ring, its note-off lost, is released too") {
+  Rig r(16);
+  r.in->publish(image({track(4, 1u)}));
+  // An odd one first: the ring's last message is a note-on, its note-off is the first one lost.
+  (void)r.ports->push(0, msg(0, 0xB0, 1, 0));
+  for (int i = 0; i < 20; ++i) {
+    (void)r.ports->push(0, msg(0, 0x90, 60, 100));
+    (void)r.ports->push(0, msg(0, 0x80, 60, 0));
+  }
+  REQUIRE(r.ports->overflows(0) == 25);
+  auto sounding = [](const std::vector<e::NoteEvent>& ev) {
+    std::vector<uint32_t> on;
+    for (const e::NoteEvent& x : ev) {
+      if (x.kind == e::NoteEventKind::NoteOn) on.push_back(x.noteId);
+      if (x.kind == e::NoteEventKind::NoteOff) std::erase(on, x.noteId);
+    }
+    return on.size();
+  };
+  auto ev = r.block(64, {4});
+  CHECK(r.in->heldNotes() == 0);
+  REQUIRE(ev[4].size() == 16);  // 8 notes, each with its end
+  CHECK(sounding(ev[4]) == 0);
+  // Played again, the port is as before.
+  r.push(msg(0, 0x90, 62, 100));
+  ev = r.block(64, {4});
+  CHECK(r.in->heldNotes() == 1);
+  r.push(msg(0, 0x80, 62, 0));
+  (void)r.block(64, {4});
+  CHECK(r.in->heldNotes() == 0);
+}
+
+TEST_CASE("live input: with a latency a note-on waits: an overflow or a panic in the block after it ends the note after it began") {
+  for (const bool panic : {false, true}) {
+    CAPTURE(panic);
+    Rig q(16);
+    q.in->publish(image({track(4, 1u)}));
+    q.in->setLatency(256);
+    RawMidi on = msg(0, 0x90, 60, 100);
+    on.stamp = 1000000;
+    q.push(on);
+    std::vector<e::NoteEvent> all;
+    auto run = [&](int64_t host) {
+      auto got = q.block(64, {4}, host);
+      all.insert(all.end(), got[4].begin(), got[4].end());
+    };
+    run(1000000);
+    CHECK(q.in->heldNotes() == 1);
+    CHECK(all.empty());  // not yet
+    if (panic) q.in->requestPanic();
+    else
+      for (int i = 0; i < 17; ++i) (void)q.ports->push(0, msg(0, 0xB0, 1, static_cast<uint8_t>(i)));
+    for (int k = 1; k < 8; ++k) run(1000000 + 64 * k);
+    CHECK(q.in->heldNotes() == 0);
+    REQUIRE(all.size() == 2);
+    CHECK(all[0].kind == e::NoteEventKind::NoteOn);
+    CHECK(all[1].kind == e::NoteEventKind::NoteOff);
+  }
+}
+
 TEST_CASE("live input: stale events (rings filled while the device was stopped) release but never start notes") {
   Rig r;
   r.in->publish(image({track(0, 1u)}));

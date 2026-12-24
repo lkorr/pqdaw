@@ -171,12 +171,25 @@ fs::path bugReportRoot() {
 }
 
 BugReporter::BugReporter(views::Shell& shell, ProjectLink* link, AudioDeviceManager* audio, fs::path root)
-    : shell_(shell), ctx_(shell.context()), link_(link), audio_(audio), root_(std::move(root)),
+    : shell_(&shell), ctx_(&shell.context()), link_(link), audio_(audio), root_(std::move(root)),
       alive_(std::make_shared<BugReporter*>(this)) {
-  // The status line's recent messages (one append per change; nothing else).
-  statusSub_ = ctx_.observe([this](uint32_t bits) {
+  watchStatus();
+}
+
+void BugReporter::retarget(views::Shell& shell, ProjectLink* link) {  // TB.5
+  if (&shell == shell_) return;
+  close();
+  shell_ = &shell;
+  ctx_ = &shell.context();
+  link_ = link;
+  watchStatus();
+}
+
+// The status line's recent messages (one append per change; nothing else).
+void BugReporter::watchStatus() {
+  statusSub_ = ctx_->observe([this](uint32_t bits) {
     if (!(bits & views::view_change::kStatus)) return;
-    const std::string& s = ctx_.status();
+    const std::string& s = ctx_->status();
     if (s.empty() || (!statuses_.empty() && statuses_.back().text == s)) return;
     statuses_.push_back({now(), s});
     while (statuses_.size() > 8) statuses_.pop_front();
@@ -192,9 +205,9 @@ double BugReporter::now() const noexcept {
   return std::chrono::duration<double>(std::chrono::steady_clock::now() - start_).count();
 }
 
-void BugReporter::recordInput(const ui::InputEvent& e) noexcept { input_.record(e, shell_.tree(), now()); }
+void BugReporter::recordInput(const ui::InputEvent& e) noexcept { input_.record(e, shell_->tree(), now()); }
 
-views::bugreport::BugReportPanel* BugReporter::panel() const { return br::findBugReportPanel(shell_.overlay()); }
+views::bugreport::BugReportPanel* BugReporter::panel() const { return br::findBugReportPanel(shell_->overlay()); }
 
 bool BugReporter::panelOpen() const { return panel() != nullptr; }
 
@@ -210,7 +223,7 @@ std::string BugReporter::shotContext(const BugWindowInfo& info) {
                 static_cast<double>(info.uiScale), static_cast<double>(info.pixelDensity));
   s += b;
   s += "- build: " + buildInfoLine() + "\n";
-  s += br::describeShot(shell_, info.pointer, info.pointerInside);
+  s += br::describeShot(*shell_, info.pointer, info.pointerInside);
   if (!draft_.shots.empty()) {  // a later shot of this report: what happened since the previous one
     const std::string since = input_.format(now(), 15, inputAtLastShot_);
     s += "- input since the previous shot:" + std::string(since.empty() ? " none\n" : "\n" + indent(since, "  "));
@@ -245,14 +258,15 @@ std::string BugReporter::firstShotContext(const BugWindowInfo& info) {
          ", peak working set " + mb(static_cast<double>(pm.PeakWorkingSetSize)) + residentText(audio_) + "\n";
   std::snprintf(b, sizeof b, "- window: %ux%u device px, UI scale %.3g\n", info.width, info.height, static_cast<double>(info.uiScale));
   s += b;
-  s += br::describeProject(shell_);
+  s += br::describeProject(*shell_);
+  if (describeTabs) s += describeTabs();
   if (audio_) {
     const views::AudioSettings st = audio_->settings();
     const views::AudioStatus as = audio_->status();
     std::snprintf(b, sizeof b, "- audio: %s, \"%s\", %u Hz, %u frames (asked %u Hz / %u), %s; in/out latency %.2f / %.2f ms; control bar %s; disk underruns %llu\n",
                   driverName(st.driver), as.deviceName.empty() ? st.outputName.c_str() : as.deviceName.c_str(), as.sampleRate,
                   as.bufferFrames, st.sampleRate, st.bufferFrames, stateName(as.state), as.inputLatencyMs, as.outputLatencyMs,
-                  shell_.cpuText().empty() ? "?" : shell_.cpuText().c_str(), static_cast<unsigned long long>(audio_->diskUnderruns()));
+                  shell_->cpuText().empty() ? "?" : shell_->cpuText().c_str(), static_cast<unsigned long long>(audio_->diskUnderruns()));
     s += b;
     {  // PF.9: whether the callback itself ran long (the engine's work) or merely arrived late (a starved or blocked device
        // thread): the two look the same on the CPU meter and sound the same.
@@ -316,14 +330,14 @@ void BugReporter::onKey(bool shift, Result<ui::Image> frame, const BugWindowInfo
       draft_.trailer = firstShotContext(info);
       // The document as it is now (unsaved edits included), samples' relative paths made absolute so the copy opens
       // from the report folder with every sample where it is.
-      doc::Project copy = *ctx_.settledDoc();
+      doc::Project copy = *ctx_->settledDoc();
       if (copy.samples && !copy.samples->empty()) {
         auto list = std::make_shared<doc::SampleList>(*copy.samples);
         for (doc::SampleRef& r : *list)
-          if (!doc::isAbsoluteSamplePath(r.path)) r.path = doc::absoluteSamplePath(r.path, ctx_.projectDir());
+          if (!doc::isAbsoluteSamplePath(r.path)) r.path = doc::absoluteSamplePath(r.path, ctx_->projectDir());
         copy.samples = std::move(list);
       }
-      if (auto text = doc::serializeProject(copy, ctx_.store().view())) {
+      if (auto text = doc::serializeProject(copy, ctx_->store().view())) {
         draft_.project = std::move(*text);
         draft_.attachProject = draft_.project.size() <= br::kAttachProjectDefaultLimit;
         draft_.trailer.insert(draft_.trailer.find("\n## Recent input"),
@@ -347,25 +361,25 @@ void BugReporter::openPanel() {
   h.addAnother = [this] { addAnother(); };
   h.discard = [this] { discard(); };
   h.close = [this] { close(); };
-  h.post = ctx_.uiPoster();
-  br::BugReportPanel* p = br::openBugReportPanel(shell_.overlay(), draft_, root_, std::move(h));
+  h.post = poster();
+  br::BugReportPanel* p = br::openBugReportPanel(shell_->overlay(), draft_, root_, std::move(h));
   if (p) p->shotsChanged();
 }
 
 void BugReporter::close() {
-  if (auto* p = panel()) shell_.overlay().close(*p);
+  if (auto* p = panel()) shell_->overlay().close(*p);
 }
 
 void BugReporter::addAnother() {
   close();
-  ctx_.setStatus("Bug report: press F12 for the next shot (Shift+F12: back to the report)");
+  ctx_->setStatus("Bug report: press F12 for the next shot (Shift+F12: back to the report)");
 }
 
 void BugReporter::discard() {
   close();
   draft_ = {};
   firstInput_.clear();
-  ctx_.setStatus("Bug report discarded");
+  ctx_->setStatus("Bug report discarded");
 }
 
 void BugReporter::waitForWrite() {
@@ -392,12 +406,12 @@ void BugReporter::submit() {
   waitForWrite();
   written_ = false;
   const std::string folder = br::localStamp(true), human = br::localStamp(false);
-  const views::ViewContext::UiPoster& post = ctx_.uiPoster();
+  const views::ViewContext::UiPoster post = poster();
   if (!post) {  // tests: synchronously
     onWritten(br::writeReport(root_, d, folder, human));
     return;
   }
-  ctx_.setStatus("Bug report: writing…");
+  ctx_->setStatus("Bug report: writing…");
   std::weak_ptr<BugReporter*> alive = alive_;
   worker_ = std::thread([alive, post, d = std::move(d), root = root_, folder, human]() mutable {
     auto r = br::writeReport(root, d, folder, human);
@@ -412,14 +426,14 @@ void BugReporter::onWritten(Result<br::WriteResult> r) {
   written_ = true;
   if (!r) {
     lastError_ = r.error().message;
-    ctx_.setStatus("Bug report NOT written: " + lastError_);
+    ctx_->setStatus("Bug report NOT written: " + lastError_);
     std::fprintf(stderr, "pqdaw: bug report not written: %s\n", lastError_.c_str());
     return;
   }
   lastWritten_ = utf8Of(r->dir);
   char b[64];
   std::snprintf(b, sizeof b, " (%.0f KB)", static_cast<double>(r->bytes) / 1024.0);
-  ctx_.setStatus("Bug report written: " + lastWritten_ + b);
+  ctx_->setStatus("Bug report written: " + lastWritten_ + b);
   std::printf("pqdaw: bug report written: %s%s\n", lastWritten_.c_str(), b);
 }
 

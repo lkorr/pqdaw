@@ -8,6 +8,7 @@
 #include "pq/ui/theme.h"
 #include "pq/views/visualizer.h"
 #include "shell_widgets.h"
+#include "tab_strip.h"
 
 namespace pq::views::shell {
 
@@ -17,6 +18,7 @@ namespace {
 
 constexpr float kTitlePad = 8.0f;  // logical px each side of a title
 constexpr float kBarInset = 4.0f;  // logical px before the first title
+constexpr float kTabsGap = 16.0f;  // ... between the last one and the project tabs (TB.6)
 
 // What the Edit menu acts on: the editor holding the focus (M4 review M14: the Device view, the circuit editor and the
 // project patch view too, not only the arrangement and the piano roll).
@@ -41,6 +43,19 @@ MenuBar::MenuBar(ViewContext& ctx) : Widget("menu-bar"), ctx_(ctx), alive_(std::
   ctx_.setViewAction("view.menuBar", [alive] {  // SW.U1: F10
     if (MenuBar* bar = *alive) (void)bar->openFromKeyboard(bar->open_ >= 0 ? bar->open_ : 0);
   });
+  setLayout(LayoutKind::Custom);
+  showTabs();
+}
+
+void MenuBar::showTabs() {
+  if (tabs_ == nullptr && ctx_.projectTabs() != nullptr) tabs_ = &add<TabStrip>(ctx_);
+}
+
+void MenuBar::arrange(LayoutPass& pass) {
+  if (tabs_ == nullptr) return;
+  const IRect r = rect(), last = titleRect(kMenus - 1);
+  const int32_t x = std::min(last.right() + pass.px(kTabsGap), r.right());
+  pass.place(*tabs_, {x, r.y, r.right() - x, r.h});
 }
 
 // The open menu's callbacks reach the bar through alive_ (null from here on). The menu is not closed here: during the
@@ -217,6 +232,7 @@ std::vector<MenuItem> MenuBar::items(int32_t i) const {
       v.push_back(act("New Set", "file.new"));
       v.push_back(act("Open Set\xE2\x80\xA6", "file.open"));
       v.push_back(act("Import Ableton Set\xE2\x80\xA6", "file.importAls"));  // AL.1
+      if (ctx_.projectTabs() != nullptr) v.push_back(act("Close Tab", "file.closeTab"));  // TB.5
       v.push_back(MenuItem::sep());
       v.push_back(act("Save Set", "file.save"));
       v.push_back(act("Save Set As\xE2\x80\xA6", "file.saveAs"));

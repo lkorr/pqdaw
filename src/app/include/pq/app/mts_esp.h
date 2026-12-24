@@ -59,6 +59,9 @@ public:
   // After a refusal with canReinitialise: MTS_Reinitialize, then enable(out).
   Status reinitialise(std::shared_ptr<const engine::MtsOutput> out);
   void disable();
+  // TB.5: another project's tables from now on, the registration kept (clients see one new tuning); nothing while not
+  // registered.
+  void setOutput(std::shared_ptr<const engine::MtsOutput> out);
   // Loads the library when not loaded yet (Preferences asks before anything is enabled).
   Status status();
   bool registered() const noexcept { return registered_; }

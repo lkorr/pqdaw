@@ -261,6 +261,13 @@ std::vector<uint32_t> sampleRefs(const DataValue& data) {
   return s != 0 ? std::vector<uint32_t>{s} : std::vector<uint32_t>{};
 }
 
+DataPtr mapSamples(const DataValue& data, std::span<const std::pair<uint32_t, uint32_t>> ids) {
+  const uint32_t s = samplerSample(&data);
+  for (const auto& [from, to] : ids)
+    if (from == s && s != 0) return from != to ? samplerWith(&data, "sample", DataValue::num(to)) : nullptr;
+  return nullptr;
+}
+
 SampleBinding sampleBinding(const DataValue* data, uint32_t index) {
   if (index != 0) return {};
   SampleBinding b{samplerSample(data), samplerSlices(data), {}, {}};
@@ -288,6 +295,7 @@ Type makeType() {
   t.dataProblem = &dataProblem;
   t.voiceEnd = true;
   t.sampleRefs = &sampleRefs;
+  t.mapSamples = &mapSamples;
   t.sampleBinding = &sampleBinding;
   return t;
 }

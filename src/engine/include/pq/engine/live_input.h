@@ -27,7 +27,9 @@
 // a host time (offline, tests that do not stamp) events play at the start of the block that drains them.
 //
 // ---- Never a stuck note ---------------------------------------------------------------------------------------------
-// A port ring that overflowed (the engine did not run for a while) releases every held note of that port. The pending
+// A port ring that overflowed (the engine did not run for a while) releases every held note of that port, after what the
+// ring still held was played: a note-on in there may be the one whose note-off was lost. A release is never timed before
+// its note's note-on, which may wait for the latency to pass. The pending
 // queue keeps room for every held note's note-off (a note-on is admitted only while there is room for it, and the
 // held-note table is bounded). Events stamped more than staleSeconds before the block (rings filled while the device was
 // stopped) play their note-offs and drop their note-ons. The EventBuffer itself never loses a note-off (note_events.h).
@@ -494,6 +496,7 @@ private:
     float hz;        // the key's unbent static Hz (a bend moves the voice from it)
     CaptureRing* capture;  // T6.9: the ring its note-on went to (null: none), and its sequence number there
     uint64_t captureSeq;
+    int64_t start;  // the note-on's time: no release is queued before it (it may still be pending)
     // VP.13b, per movement kind (Pitch / Bend, Pressure, Timbre): M10 the pending_ index of its latest queued movement
     // (checked before use: pending_ is compacted every block); L17 its last captured point's time and the one held
     // back (capDirty bit k).

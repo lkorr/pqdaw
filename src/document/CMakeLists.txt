@@ -42,6 +42,7 @@ pq_add_module(pq_doc
     src/racks.cpp
     src/drum_kit.cpp  # DR.1: drum kits (pads = rack chains with a Pad Key; roles, choke groups)
     src/edit_groups.cpp
+    src/carry.cpp  # TB.9
     src/edit_blocks.cpp
     src/modules.cpp
     src/module_help.cpp

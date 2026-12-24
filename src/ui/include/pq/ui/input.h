@@ -187,6 +187,7 @@ constexpr bool passesTextField(const KeyEvent& e) noexcept {
   if (e.key == key::kEscape || e.key == key::kReturn) return true;
   if (e.key >= key::kF1 && e.key < key::kF1 + 12) return true;
   if (e.key == 's' && (m == mod::kCtrl || m == (mod::kCtrl | mod::kShift))) return true;
+  if (e.key == key::kTab && (m == mod::kCtrl || m == (mod::kCtrl | mod::kShift))) return true;  // TB.5: the project tabs
   return e.key == key::kSpace && m == (mod::kCtrl | mod::kShift);
 }
 

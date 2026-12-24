@@ -5024,6 +5024,18 @@ stripes), and the Display tab golden with the new rows. Not checked live.
   for precision), whether the marks are too strong or too weak over a full mix, and whether right = turn sits well in the hand.
   Not tried in the live app.
 
+## TB.5 / TB.6 · Project tabs · 2026-12-23 · tests/views/golden/project-tabs.png
+- The open projects are tabs right of Help. Click shows one (playback stops), the cross or a middle click closes, "+" is a new
+  project. A dot marks unsaved changes; it turns into the cross under the pointer. The tooltip is the project's folder.
+- File > Open and New use a new tab (an untouched untitled project is replaced). Ctrl+Tab / Ctrl+Shift+Tab go through them,
+  Ctrl+F4 closes the one shown. Moving the keyboard focus was on Ctrl+Tab and is on F6 / Shift+F6 now.
+- A project's folder or its project.pqd dropped on the window opens it, except on the browser, where a folder becomes a place.
+- With more than fit: the tabs shrink, then the wheel moves them and the arrow lists all.
+- Devices, racks and blocks copied in one project paste into another with their samples and recordings. Clips and notes
+  between projects are not there yet (TB.10). After a crash Recover All opens every project that was open.
+- Check: a switch on your ASIO device (listen for a click or a gap when the engine changes), a project with plugin windows open
+  in two tabs, and whether the strip is quiet enough beside the menus. Not tried on real audio hardware.
+
 ## VS.22 · The 3D view stands upright, simple mouse controls (your report of 2026-12-23 11:59)
 - Look: Visualizer, 3D. Peaks, the front wall and the edges are upright at every angle, in a wide and in a tall window. The way from Flat
   to 3D and to Front and back.

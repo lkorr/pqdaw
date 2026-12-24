@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <bit>
 #include <chrono>
+#include <optional>
 #include <cmath>
 #include <filesystem>
 #include <mutex>
@@ -272,6 +273,7 @@ void ProjectLink::loaderMain() {
       }
     }
     if (mipSample != nullptr && (mipLevels & kTransientJob) != 0) {  // T6.3: transients, then a republish
+      std::optional<media::SamplePool::Reading> reading(std::in_place, *pool_);  // TB.8
       media::TransientRequest tr;
       tr.path = mipSample->path();
       tr.contentHash = mipSample->contentHash();
@@ -285,6 +287,7 @@ void ProjectLink::loaderMain() {
         none->frames = tr.frames;
         media::transientCache().put(std::move(none));
       }
+      reading.reset();
       mipSample.reset();
       std::function<void(std::function<void()>)> post;
       {
@@ -780,6 +783,7 @@ bool ProjectLink::waitForSamples(double timeoutSeconds) {
 }
 
 void ProjectLink::publishAudio(const doc::Project& p, bool force) {
+  const media::SamplePool::Reading reading(*pool_);  // TB.8 (the samples' formats and copies are looked at below)
   (void)refreshRegionWarps(p);  // GR.9: the tracks' groove warps
   // GR.13: the clips' warps under them (doc::audioClipWarps: a groove moves only a clip's own points), in a pool of
   // their own that the image copies.
@@ -1254,6 +1258,7 @@ Result<std::vector<std::vector<float>>> renderClipAlone(const doc::Project& p, d
   if (ci < 0 || !t.clips[static_cast<size_t>(ci)].audio) return Error{ErrorCode::InvalidArgument, "renderClip: not an audio clip", {}};
   const doc::AudioClip& clip = *t.clips[static_cast<size_t>(ci)].audio;
   if (file.empty()) return Error{ErrorCode::NotFound, "the clip's sample is missing", {}};
+  const media::SamplePool::Reading reading(pool);  // TB.8: this is not the audio thread
   auto sample = pool.load(pathFromUtf8(file));
   if (!sample) return std::move(sample).error();
   // The track's lowering of this clip (its tuning resolves a Steps transpose), alone: no crossfade.
@@ -1462,6 +1467,7 @@ Status ProjectLink::renderClips(const doc::Project& p, doc::TrackId track, Ticks
     return Error{ErrorCode::InvalidArgument, "renderClips: not an audio track", {}};
   if (to <= from) return Error{ErrorCode::InvalidArgument, "renderClips: empty range", {}};
   if (pool_ == nullptr) return Error{ErrorCode::Unsupported, "renderClips: no sample pool", {}};
+  const media::SamplePool::Reading reading(*pool_);  // TB.8: this is not the audio thread
   auto pathOf = [&](doc::SampleId id) -> const std::string* {
     const auto it = paths.find(id.value);
     return it != paths.end() && !it->second.empty() ? &it->second : nullptr;

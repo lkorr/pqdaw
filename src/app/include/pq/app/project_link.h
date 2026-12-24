@@ -378,6 +378,7 @@ struct LinkConfig {
   // AF.3: where sleeping tracks' renders go (empty: `cache/sleep` of the project's folder); the app has one folder for all
   // projects. `policyClock`: the clock setAutoSleep's times are counted by (seconds; null: the steady clock; tests).
   std::string sleepDir;
+  std::shared_ptr<SleepFolderUsers> sleepUsers;  // TB.5: the same for every link with this sleepDir (null: the only one)
   double (*policyClock)() = nullptr;
   // FZ.2: the tracks whose own contribution is exported as bus "<id>:own" (doc::LowerOptions::captureOwn; the freeze
   // render's private link, makeOfflineLink). Empty: none.
@@ -964,7 +965,8 @@ public:
   std::string sleepDir();
   std::optional<uint64_t> sleepDiskBytes() const { return freeze_ != nullptr ? freeze_->sleepBytes() : std::nullopt; }
   void countSleepRenders();             // for sleepDiskBytes, in the background
-  void clearSleepRenders();             // every render no track plays; what plays one wakes first, then its render goes too
+  // Every render no track plays, of this project or another open one; what plays one here wakes first, then its render goes.
+  void clearSleepRenders();
   // The wires as the last lowering placed them (doc::wireStates; UI thread, after a structural change).
   std::span<const doc::WireState> wireStates() const noexcept { return wireStates_; }
   // WI.2 (docs/plans/RB.md D1, ARCHITECTURE "Cut wires"): why wire `w` is cut from the compile — the type error the
@@ -1387,7 +1389,7 @@ private:
   std::unique_ptr<CostState, CostStateDeleter> cost_{newCostState()};
   // T5.4: the sample pool and the reclaimer its demotions retire through (the timeline is a reader). Declared before
   // the engine: they outlive every image and voice that reads a sample.
-  EpochReclaimer sampleReclaimer_{4};
+  EpochReclaimer sampleReclaimer_{16};  // the engine(s), and who else reads frames (SamplePool::Reading: loader, renders)
   std::unique_ptr<media::SamplePool> pool_;
   struct LoadedSample {
     media::SampleRef ref;

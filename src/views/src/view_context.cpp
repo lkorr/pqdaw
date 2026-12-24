@@ -1,4 +1,5 @@
 #include "pq/core/file_io.h"
+#include "pq/views/project_tabs.h"
 #include "pq/views/view_context.h"
 
 #include "pq/views/depth_arcs.h"
@@ -487,20 +488,81 @@ void ViewContext::pluginStateChanged() {
 }
 
 void ViewContext::setBlockClipboard(doc::DeviceSet blocks) {
-  blockClipboard_ = std::move(blocks);
-  blockClipboardDoc_ = store_.serial();
-  blockClipboardPlugins_.clear();
-  for (const doc::DevicePtr& d : blockClipboard_.blocks.devices)
+  BlockClipboard c;
+  c.set = std::move(blocks);
+  c.document = store_.serial();
+  std::vector<uint32_t> samples;
+  const auto& nudges = store_.view().patchNudges;
+  for (const doc::DevicePtr& d : c.set.blocks.devices) {
     if (d->plugin)
-      if (std::vector<uint8_t> s = pluginStateOf(d->id); !s.empty()) blockClipboardPlugins_.emplace_back(d->id, std::move(s));
+      if (std::vector<uint8_t> s = pluginStateOf(d->id); !s.empty()) c.plugins.emplace_back(d->id, std::move(s));
+    doc::metaSamplesOf(*d, samples);
+    if (const auto it = nudges.find(d->id.value); it != nudges.end() && it->second.scale != 1.0f)
+      c.scales.emplace_back(d->id.value, it->second.scale);
+  }
+  c.samples = doc::carrySamples(*doc(), samples, sampleRes_, projectDir_);
+  clipboards_->keepTakes(c.samples, unsaved_.root);
+  clipboards_->blocks = std::move(c);
+  clipboards_->sweep();
 }
 
-std::string ViewContext::blockPasteProblem() const {
-  if (blockClipboardHere()) return {};
-  std::vector<uint32_t> samples;
-  for (const doc::DevicePtr& d : blockClipboard_.blocks.devices) doc::metaSamplesOf(*d, samples);
-  if (samples.empty()) return {};
-  return "Paste: copied in another project, whose samples these blocks play (samples cannot be pasted between projects yet)";
+Result<std::string> ViewContext::placeTake(const std::string& path) const {
+  const std::string dir = projectDir_.empty() ? unsavedRecordingDir_ : projectDir_ + "/samples/recorded";
+  if (dir.empty()) return Error{ErrorCode::NotFound, "this project has no folder for the recording these blocks play", {}};
+  return linkOrCopy(path, dir);
+}
+
+doc::ops::EditResult ViewContext::pasteBlockClipboard(const PasteBlocksFn& make, std::string* note) {
+  const BlockClipboard& c = clipboards_->blocks;
+  std::vector<std::string> placed;  // recordings put into this project for it
+  const auto place = [&](const std::string& path) {
+    Result<std::string> to = placeTake(path);
+    if (to) placed.push_back(*to);
+    return to;
+  };
+  const auto pasteOnto = [&](const std::vector<doc::SampleRef>& added, const doc::DeviceSet& set) -> doc::ops::EditResult {
+    const Result<doc::Snapshot> with = doc::withSamples(doc(), added);
+    if (!with) return with.error();
+    doc::ops::EditResult made = make(**with, set);
+    if (!made) return made;
+    return doc::ops::withSamplesFirst(std::move(*made), added);
+  };
+  doc::ops::EditResult e = [&]() -> doc::ops::EditResult {
+    if (blockClipboardHere()) {
+      std::vector<doc::SampleRef> gone;  // their entries went since the copy (what added them was undone): back, as they were
+      for (const doc::CarriedSample& s : c.samples) {
+        if (doc::findSample(*doc(), s.ref.id) != nullptr) continue;
+        doc::SampleRef r = s.ref;
+        if (s.take) {
+          Result<std::string> to = place(r.path);
+          if (!to) return std::move(to).error();
+          r.path = std::move(*to);
+        }
+        r.path = doc::storedSamplePath(r.path, projectDir_);
+        gone.push_back(std::move(r));
+      }
+      return gone.empty() ? make(*doc(), c.set) : pasteOnto(gone, c.set);
+    }
+    const Result<doc::AdoptedSamples> samples = doc::adoptSamples(*doc(), store_.ids(), c.samples, sampleRes_, projectDir_, place);
+    if (!samples) return samples.error();
+    uint32_t unbound = 0;
+    doc::DeviceSet set = c.set;
+    set.blocks = doc::rehomeBlocks(c.set.blocks, samples->ids, &unbound);
+    doc::ops::EditResult made = pasteOnto(samples->added, set);
+    if (!made) return made;
+    if (note != nullptr) {
+      if (!samples->added.empty())
+        *note = std::to_string(samples->added.size()) + (samples->added.size() == 1 ? " sample" : " samples") + " added to the project";
+      if (unbound > 0)
+        *note += (note->empty() ? "" : "; ") + std::string(unbound == 1 ? "a Send / Return block has" : "Send / Return blocks have") + " no return track yet";
+    }
+    return made;
+  }();
+  if (e) seedPastedPlugins(*e);
+  std::error_code ec;
+  if (!e)
+    for (const std::string& path : placed) std::filesystem::remove(pathFromUtf8(path), ec);  // (links or copies made just now)
+  return e;
 }
 
 void ViewContext::seedPluginCopies(const doc::ops::Edit& e) const {
@@ -509,7 +571,7 @@ void ViewContext::seedPluginCopies(const doc::ops::Edit& e) const {
 }
 
 void ViewContext::seedPastedPlugins(const doc::ops::Edit& e) const {
-  for (const auto& [id, state] : blockClipboardPlugins_)
+  for (const auto& [id, state] : clipboards_->blocks.plugins)
     for (const auto& [from, to] : e.copies)
       if (from == id) seedPluginState(to, state);
 }
@@ -612,6 +674,17 @@ bool pathInside(std::string_view p, std::string_view root, bool orEqual) {
 
 }  // namespace
 
+bool sameFolder(std::string_view a, std::string_view b) {
+  if (a.empty() || b.empty()) return false;
+  if (pathKey(a) == pathKey(b)) return true;
+  std::error_code ec;  // a mapped drive and its share, a junction, letters the C locale does not fold
+  return std::filesystem::equivalent(pathFromUtf8(a), pathFromUtf8(b), ec) && !ec;
+}
+
+bool ViewContext::usesSession(std::string_view dirUtf8) const {
+  return (held_ && pathKey(held_->dir) == pathKey(dirUtf8)) || unsavedFolderInUse(dirUtf8, true);
+}
+
 void ViewContext::setUnsavedRecordings(UnsavedRecordings u) {
   unsaved_ = std::move(u);
   unsavedRecordingDir_ = projectDir_.empty() ? unsaved_.current : std::string();
@@ -636,7 +709,7 @@ bool ViewContext::unsavedFolderInUse(std::string_view dirUtf8, bool includeStore
 
 void ViewContext::discardUnsaved(const std::string& dir, bool includeStore) {
   if (dir.empty() || !unsaved_.discard) return;
-  if (unsavedFolderInUse(dir, includeStore)) {  // the last line of defence: a reference survives, the folder stays
+  if (unsavedFolderInUse(dir, includeStore) || (usedElsewhere_ && usedElsewhere_(dir))) {  // the last line of defence: a reference survives, the folder stays
     setStatus("Kept the unsaved recordings folder " + dir + ": a project still uses a file in it");
     return;
   }
@@ -648,6 +721,7 @@ void ViewContext::discardUnsaved(const std::string& dir, bool includeStore) {
 std::vector<ViewContext::StaleRecordings> ViewContext::staleRecordings() const {
   std::vector<StaleRecordings> v = unsaved_.findStale ? unsaved_.findStale() : std::vector<StaleRecordings>{};
   if (held_) std::erase_if(v, [&](const StaleRecordings& s) { return pathKey(s.dir) == pathKey(held_->dir); });  // H1
+  if (usedElsewhere_) std::erase_if(v, [&](const StaleRecordings& s) { return usedElsewhere_(s.dir); });  // TB.7
   return v;
 }
 
@@ -677,6 +751,25 @@ std::vector<std::pair<std::string, std::string>> ViewContext::moveStaleTakes(con
     if (!mec) moved.emplace_back(f, genericUtf8Of(dest));
   }
   return moved;
+}
+
+size_t ViewContext::returnUnplacedTakes(const std::vector<std::pair<std::string, std::string>>& moved) {
+  namespace fs = std::filesystem;
+  size_t n = 0;
+  for (const auto& [from, to] : moved) {
+    const std::wstring key = pathKey(to);
+    const doc::SampleList& refs = doc::samplesOf(*store_.current());
+    if (std::any_of(refs.begin(), refs.end(), [&](const doc::SampleRef& r) { return doc::isAbsoluteSamplePath(r.path) && pathKey(r.path) == key; }))
+      continue;
+    std::error_code ec;
+    fs::rename(pathFromUtf8(to), pathFromUtf8(from), ec);
+    if (ec) {
+      ec.clear();
+      fs::copy_file(pathFromUtf8(to), pathFromUtf8(from), ec);  // (still open: it was being read)
+    }
+    if (!ec) ++n;
+  }
+  return n;
 }
 
 size_t ViewContext::placeRecoveredTakes(const std::vector<std::string>& files) {
@@ -736,19 +829,23 @@ bool ViewContext::recoverStaleRecordings(const StaleRecordings& s) {
     setStatus("Recover recordings: only into a new, untitled project");
     return false;
   }
-  std::vector<std::string> moved;
-  for (auto& [from, to] : moveStaleTakes(s.files, unsavedRecordingDir_)) moved.push_back(std::move(to));
+  const std::vector<std::pair<std::string, std::string>> moved = moveStaleTakes(s.files, unsavedRecordingDir_);
   if (moved.empty()) {
     setStatus("Recover recordings: no take could be moved out of " + s.dir);
     return false;
   }
-  const size_t n = placeRecoveredTakes(moved);
+  std::vector<std::string> files;
+  for (const auto& [from, to] : moved) files.push_back(to);
+  const size_t n = placeRecoveredTakes(files);
+  // Those that could not be read go back: this project's folder goes with it when it is closed without saving.
+  const size_t back = returnUnplacedTakes(moved);
   // The folder without its takes: gone when nothing else is left in it (nothing of the user's is deleted).
   StaleRecordings takesOnly = s;
   takesOnly.autosave.reset();
   dropStaleSession(takesOnly);
-  setStatus(n > 0 ? "Recovered " + std::to_string(n) + " recording(s) from an earlier session"
-                  : "Recover recordings: the takes were moved to " + unsavedRecordingDir_ + " but could not be read");
+  setStatus(n > 0 ? "Recovered " + std::to_string(n) + " recording(s) from an earlier session" +
+                        (back > 0 ? "; " + std::to_string(back) + " could not be read and stay in " + s.dir : std::string())
+                  : "Recover recordings: the takes could not be read; they stay in " + s.dir);
   return n > 0;
 }
 
@@ -771,11 +868,12 @@ bool ViewContext::recoverAutosave(const StaleRecordings& s) {
   store_.reset(loaded->project);  // D6: the history is not kept
   if (wasUntitled) discardUnsaved(oldUnsaved, true);  // T6.7b: the document it replaces
   std::vector<std::string> unreferenced;
+  std::vector<std::pair<std::string, std::string>> moved;
   if (projectDir_.empty()) {
     // Untitled: its recordings (absolute paths into the dead session) move into the new document's own folder.
     unsavedRecordingDir_ = unsaved_.fresh ? unsaved_.fresh() : std::string();
     if (!unsavedRecordingDir_.empty() && !s.files.empty()) {
-      const auto moved = moveStaleTakes(s.files, unsavedRecordingDir_);
+      moved = moveStaleTakes(s.files, unsavedRecordingDir_);
       const doc::SampleList& refs = doc::samplesOf(*store_.current());  // alive until the relocation below
       std::vector<doc::SampleRef> updated;
       for (const auto& [from, to] : moved) {
@@ -799,6 +897,7 @@ bool ViewContext::recoverAutosave(const StaleRecordings& s) {
   lastDirty_ = true;
   notify(view_change::kProject);
   const size_t placed = placeRecoveredTakes(unreferenced);  // takes recorded after the last autosave
+  const size_t back = returnUnplacedTakes(moved);           // those that could not be read stay with the session
   // H1: the session's autosave is the only copy on disk of what was recovered until this session writes its own
   // autosave or saves: it stays (offered again after another crash), and goes with the session's leftovers then.
   releaseRecovery(heldRecovery());  // (an earlier recovery's: replaced through guardUnsaved)
@@ -809,13 +908,14 @@ bool ViewContext::recoverAutosave(const StaleRecordings& s) {
   if (std::tm tm{}; localtime_s(&tm, &t) == 0) std::strftime(when, sizeof when, "%H:%M", &tm);
   setStatus("Recovered " + a.name + " (autosaved " + when + ")" +
             (placed > 0 ? ", " + std::to_string(placed) + " more recording(s) on the track Recovered" : std::string()) +
+            (back > 0 ? ", " + std::to_string(back) + " could not be read and stay in " + s.dir : std::string()) +
             (repairs.empty() ? std::string() : " without " + doc::repairSummary(repairs)));  // AQ.4
   return true;
 }
 
 bool ViewContext::discardStaleRecordings(const StaleRecordings& s) {
   if (!unsaved_.discardStale) return false;
-  if (unsavedFolderInUse(s.dir, true)) {  // C1's last line of defence: a project of this run uses a file in it
+  if (unsavedFolderInUse(s.dir, true) || (usedElsewhere_ && usedElsewhere_(s.dir))) {  // C1's last line of defence: a project of this run uses a file in it
     setStatus("Kept " + s.dir + ": a project uses a file in it");
     return false;
   }
@@ -898,6 +998,11 @@ Status ViewContext::saveProjectAs(std::string_view dirUtf8) {
     setStatus("Could not save " + std::string(dirUtf8) + ": that folder holds unsaved recordings and may be deleted");
     return Error{ErrorCode::InvalidArgument, "save: a project cannot be saved inside the unsaved recordings folder", {}};
   }
+  if (tabs_ != nullptr && projectDir_ != dirUtf8)  // TB.5: they would overwrite each other's file and plugin states
+    if (const std::string other = tabs_->projectOpenIn(dirUtf8, *this); !other.empty()) {
+      setStatus("Could not save " + std::string(dirUtf8) + ": " + other + " is open from that folder in another tab");
+      return Error{ErrorCode::InvalidArgument, "save: the folder's project is open in another tab", {}};
+    }
   if (projectDir_ != dirUtf8 && !projectDir_.empty()) {
     // T5.8: a project-relative sample stays where it is: saved elsewhere, the project references it by its absolute path
     // (Collect All and Save copies it into the new project).
@@ -1095,6 +1200,10 @@ void ViewContext::guardUnsaved(std::function<void()> proceed) {
 }
 
 void ViewContext::requestNew() {
+  if (tabs_ != nullptr) {  // TB.5
+    tabs_->newTab();
+    return;
+  }
   guardUnsaved([this] {
     newProject();
     fitTimeWindow();  // BR22.L: (the default zoom)
@@ -1106,16 +1215,23 @@ void ViewContext::requestOpen() {
     setStatus("Open: no file dialog available");
     return;
   }
-  guardUnsaved([this] {
+  const auto ask = [this] {
     dialogs_->chooseProjectToOpen([this](std::string picked) {
       if (picked.empty()) return;
+      if (tabs_ != nullptr) {  // TB.5
+        if (isAlsPath(picked)) tabs_->importTab(std::move(picked));
+        else tabs_->openTab(projectDirFromPickedPath(picked));
+        return;
+      }
       if (isAlsPath(picked)) {  // AL.1: a Live Set opens as a new project holding it
         if (importAbletonSetFile(picked, true)) fitTimeWindow();
         return;
       }
       if (openProject(projectDirFromPickedPath(picked)).ok()) fitTimeWindow();  // BR22.L
     });
-  });
+  };
+  if (tabs_ != nullptr) ask();
+  else guardUnsaved(ask);
 }
 
 void ViewContext::requestImportAls() {
@@ -1123,11 +1239,15 @@ void ViewContext::requestImportAls() {
     setStatus("Import Ableton Set: no file dialog available");
     return;
   }
-  guardUnsaved([this] {
+  const auto ask = [this] {
     dialogs_->chooseAbletonSet([this](std::string picked) {
-      if (!picked.empty() && importAbletonSetFile(picked, true)) fitTimeWindow();
+      if (picked.empty()) return;
+      if (tabs_ != nullptr) tabs_->importTab(std::move(picked));  // TB.5
+      else if (importAbletonSetFile(picked, true)) fitTimeWindow();
     });
-  });
+  };
+  if (tabs_ != nullptr) ask();
+  else guardUnsaved(ask);
 }
 
 bool ViewContext::importAbletonSetFile(const std::string& pathUtf8, bool asNewProject, doc::TrackId after) {
@@ -1165,20 +1285,26 @@ void ViewContext::requestSaveAs(std::function<void()> then) {
 }
 
 bool ViewContext::confirmQuit(std::function<void()> quitAfterSave) {
-  auto leave = [this] {  // T6.7b: an untitled project left behind takes its recordings with it
-    if (projectDir_.empty()) discardUnsaved(unsavedRecordingDir_, false);  // the store still holds that document
-    return true;
-  };
-  if (!dirty() || !dialogs_) return leave();
+  if (askToLeave(std::move(quitAfterSave)) == Leave::Stay) return false;
+  leave();
+  return true;
+}
+
+ViewContext::Leave ViewContext::askToLeave(std::function<void()> again) {
+  if (!dirty() || !dialogs_) return Leave::Saved;
   switch (dialogs_->askSaveChanges(projectName())) {
-    case SaveChoice::Cancel: return false;
-    case SaveChoice::Discard: return leave();
+    case SaveChoice::Cancel: return Leave::Stay;
+    case SaveChoice::Discard: return Leave::Unsaved;
     case SaveChoice::Save:
-      if (!projectDir_.empty()) return saveProject().ok();
-      requestSaveAs(std::move(quitAfterSave));
-      return false;
+      if (!projectDir_.empty()) return saveProject().ok() ? Leave::Saved : Leave::Stay;
+      requestSaveAs(std::move(again));
+      return Leave::Stay;
   }
-  return false;
+  return Leave::Stay;
+}
+
+void ViewContext::leave() {  // T6.7b: an untitled project left behind takes its recordings with it
+  if (projectDir_.empty()) discardUnsaved(unsavedRecordingDir_, false);  // the store still holds that document
 }
 
 // --- undo -----------------------------------------------------------------------------------------------
@@ -2204,6 +2330,10 @@ void ViewContext::registerGlobalActions() {
   add("file.open", [this] { requestOpen(); }, [this] { return dialogs_ != nullptr; });
   add("file.save", [this] { requestSave(); }, [this] { return dialogs_ != nullptr || !projectDir_.empty(); });
   add("file.saveAs", [this] { requestSaveAs(); }, [this] { return dialogs_ != nullptr; });
+  // TB.5: the project tabs (disabled without them: the chords fall through).
+  add("file.closeTab", [this] { tabs_->closeTab(0); }, [this] { return tabs_ != nullptr; });
+  add("file.nextTab", [this] { tabs_->stepTab(1); }, [this] { return tabs_ != nullptr && tabs_->tabCount() > 1; });
+  add("file.previousTab", [this] { tabs_->stepTab(-1); }, [this] { return tabs_ != nullptr && tabs_->tabCount() > 1; });
   add("view.toggleClipDevice", [this] { toggleClipDevice(); });
   add("view.toggleDetail", [this] { setDetailVisible(!detailVisible_); });
   add("edit.toggleDrawMode", [this] { setDrawMode(!drawMode_); });

@@ -273,6 +273,8 @@ void Indexer::setPlaces(std::vector<PlaceSpec> places) {
       config_.places = std::move(places);
       return;
     }
+    if (places == config_.places) return;  // TB.5: (every open project's library says so; a new list re-lists all of it)
+    config_.places = places;
     impl_->newPlaces = std::move(places);
     stats_.idle = false;
   }

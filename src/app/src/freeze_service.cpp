@@ -1125,7 +1125,11 @@ Result<OwnRender> renderTrackAsHeard(const OwnRenderRequest& rq, bool loop, bool
 
 // ---- The service -------------------------------------------------------------------------------------------------
 
-FreezeService::FreezeService(Options o) : opt_(std::move(o)) {}
+FreezeService::FreezeService(Options o) : opt_(std::move(o)) {
+  if (!opt_.sleepUsers) opt_.sleepUsers = std::make_shared<SleepFolderUsers>();
+  std::lock_guard lock(opt_.sleepUsers->folder);
+  opt_.sleepUsers->services.push_back(this);
+}
 
 FreezeService::~FreezeService() {
   {
@@ -1139,6 +1143,17 @@ FreezeService::~FreezeService() {
   if (worker_.joinable() && opt_.pluginMainThread != nullptr && opt_.pluginMainThread->onOwnerThread())
     opt_.pluginMainThread->drainWhile([&] { return !workerDone_.load(std::memory_order_acquire); });
   if (worker_.joinable()) worker_.join();
+  std::lock_guard lock(opt_.sleepUsers->folder);  // TB.5
+  std::erase(opt_.sleepUsers->services, this);
+}
+
+bool FreezeService::usedByAny(const std::string& path) const {
+  if (opt_.sleepUsers->writing.count(path) != 0) return true;
+  for (const FreezeService* s : opt_.sleepUsers->services) {
+    std::lock_guard lock(s->mutex_);
+    if (s->fileInUse(path)) return true;
+  }
+  return false;
 }
 
 bool FreezeService::fileInUse(const std::string& path) const {  // mutex_ held
@@ -1432,10 +1447,8 @@ uint64_t FreezeService::trimSleep(const fs::path& dir, uint64_t limit, bool clea
   std::sort(files.begin(), files.end(), [](const File& a, const File& b) { return a.used < b.used; });
   for (const File& f : files) {
     if (!clear && total <= limit) break;
-    {
-      std::lock_guard lock(mutex_);
-      if (fileInUse(utf8Of(f.wav))) continue;
-    }
+    std::lock_guard folder(opt_.sleepUsers->folder);
+    if (usedByAny(utf8Of(f.wav))) continue;
     std::error_code rec;
     if (fs::remove(f.wav, rec) && !rec) {
       total -= f.bytes;
@@ -1588,10 +1601,8 @@ void FreezeService::sweep(const fs::path& dir, bool shared) {
       const auto at = fs::last_write_time(f, tec);
       if (tec || fs::file_time_type::clock::now() - at < std::chrono::hours(1)) continue;
     }
-    {
-      std::lock_guard lock(mutex_);
-      if (fileInUse(utf8Of(f))) continue;
-    }
+    std::lock_guard folder(opt_.sleepUsers->folder);
+    if (usedByAny(utf8Of(f))) continue;
     std::error_code rec;
     if (fs::remove(f, rec)) ++n;
   }
@@ -1675,6 +1686,8 @@ void FreezeService::planJob(const std::shared_ptr<Job>& job) {
       }
     }
   }
+  std::unique_lock folder(opt_.sleepUsers->folder, std::defer_lock);
+  if (job->sleep) folder.lock();  // TB.5: until finish() below
   if (!found) found = lookupCache(job->dir, job->track, job->plan.key, job->sleep);
   if (found && job->sleep) {  // AF.3: used now
     std::error_code ec;
@@ -1696,6 +1709,7 @@ void FreezeService::planJob(const std::shared_ptr<Job>& job) {
     }
   }
   if (!found) {
+    if (folder.owns_lock()) folder.unlock();
     if (stale && opt_.notify) opt_.notify();
     return;
   }
@@ -1713,6 +1727,7 @@ void FreezeService::planJob(const std::shared_ptr<Job>& job) {
     ++stats_.cacheHits;
     finish(job);
   }
+  if (folder.owns_lock()) folder.unlock();
   cv_.notify_all();
   bump();
   if (opt_.notify) opt_.notify();
@@ -1744,7 +1759,22 @@ void FreezeService::renderJob(const std::shared_ptr<Job>& job) {
     rq.from = job->from;
     rq.to = job->to;
   }
-  const Status room = !ec && job->sleep ? roomForSleep(*job) : Status(Ok{});  // AF.3
+  Status room = !ec && job->sleep ? roomForSleep(*job) : Status(Ok{});  // AF.3
+  struct Claim {  // TB.5: until the file counts as used (or is gone)
+    SleepFolderUsers& users;
+    std::string file;
+    ~Claim() { release(); }
+    void release() {
+      if (file.empty()) return;
+      std::lock_guard lock(users.folder);
+      users.writing.erase(std::exchange(file, {}));
+    }
+  } claim{*opt_.sleepUsers, {}};
+  if (!ec && room.ok() && job->sleep) {
+    std::lock_guard folder(opt_.sleepUsers->folder);
+    if (usedByAny(utf8Of(wav))) room = freezeError("another open project has the same render");  // (found when asked again)
+    else opt_.sleepUsers->writing.insert(claim.file = utf8Of(wav));
+  }
   Result<OwnRender> r = ec ? Result<OwnRender>(freezeError("cannot create " + utf8Of(job->dir) + ": " + ec.message()))
                         : !room.ok() ? Result<OwnRender>(room.error())
                         : job->sleep ? renderTrackAsHeard(rq, job->loop, job->unheard, &job->sleepStats, &holdSleep_)
@@ -1781,6 +1811,7 @@ void FreezeService::renderJob(const std::shared_ptr<Job>& job) {
       deliver(job);
     }
   }
+  claim.release();
   if (ended && job->ok && job->sleep) (void)trimSleep(job->dir, sleepLimit_.load(std::memory_order_relaxed));  // AF.3 (it counts)
   cv_.notify_all();
   bump();

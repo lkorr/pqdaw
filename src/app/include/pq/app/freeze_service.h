@@ -71,6 +71,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <string>
 #include <thread>
 #include <unordered_map>
@@ -212,6 +213,16 @@ struct FreezeStatus {
   std::string error;      // Failed
 };
 
+// TB.5: the services of the open projects, whose sleep renders are in one folder. `folder` is taken before any service's own
+// mutex. It is held from a cache look-up until the file found counts as used, and from the question whether a file is used
+// to its removal.
+class FreezeService;
+struct SleepFolderUsers {
+  std::mutex folder;
+  std::vector<const FreezeService*> services;  // under `folder`
+  std::set<std::string> writing;               // under `folder`: the files being rendered (one writer each)
+};
+
 class FreezeService {
 public:
   struct Options {
@@ -229,6 +240,8 @@ public:
     std::function<PluginStates(const std::vector<doc::DeviceId>&)> capturePlugins;
     // AF.3: the free bytes of the disk a folder is on (null: the file system's answer; tests).
     std::function<uint64_t(const std::filesystem::path&)> freeBytes;
+    // TB.5: shared by the services that share a folder of sleep renders (the open projects). Null: this one alone.
+    std::shared_ptr<SleepFolderUsers> sleepUsers;
   };
   // A render the link publishes: the file of the track's newest finished render (current or stale).
   struct Render {
@@ -355,6 +368,7 @@ private:
   void queue(Entry& e, doc::TrackId id, const std::string& projectDir, double delay);
   void dropJob(Entry& e);
   bool fileInUse(const std::string& path) const;  // a track's file (never deleted)
+  bool usedByAny(const std::string& path) const;  // TB.5: ... or one of another open project (sleepUsers->folder held, mutex_ not)
   void workerMain();
   void planJob(const std::shared_ptr<Job>& job);    // service thread, mutex_ not held
   void renderJob(const std::shared_ptr<Job>& job);  // service thread, mutex_ not held

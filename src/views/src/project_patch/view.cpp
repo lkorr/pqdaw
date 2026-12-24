@@ -2692,10 +2692,6 @@ bool ProjectPatchView::pasteAt(graph::Point2 at, bool loose) {
     ctx_.setStatus("Paste: nothing copied (Ctrl+C copies the selected blocks)");
     return false;
   }
-  if (const std::string no = ctx_.blockPasteProblem(); !no.empty()) {
-    ctx_.setStatus(no);
-    return false;
-  }
   doc::TrackId track;
   doc::DeviceId group;
   uint32_t band = kNone;
@@ -2703,7 +2699,9 @@ bool ProjectPatchView::pasteAt(graph::Point2 at, bool loose) {
     ctx_.setStatus("Paste: there is no track to place it on");
     return false;
   }
-  doc::ops::EditResult e = doc::ops::pasteBlocks(*ctx_.doc(), ctx_.store().ids(), track, clip, group);
+  std::string note;  // TB.9
+  doc::ops::EditResult e = ctx_.pasteBlockClipboard(
+      [&](const doc::Project& p, const doc::DeviceSet& set) { return doc::ops::pasteBlocks(p, ctx_.store().ids(), track, set.blocks, group); }, &note);
   if (!e) {
     ctx_.setStatus(e.error().message);
     return false;
@@ -2718,13 +2716,10 @@ bool ProjectPatchView::pasteAt(graph::Point2 at, bool loose) {
   const std::vector<doc::DeviceId> top(e->devices.begin(), e->devices.begin() + static_cast<std::ptrdiff_t>(std::min(count, e->devices.size())));
   // bug-spawn-resize: a paste keeps the copied blocks' sizes (not the zoom's), and the blocks already there their places.
   auto& nudges = ctx_.store().view().patchNudges;
-  for (size_t i = 0; i < top.size() && i < copied.size() && ctx_.blockClipboardHere(); ++i)
-    if (const auto it = nudges.find(copied[i]); it != nudges.end() && it->second.scale != 1.0f) {
-      const float k = it->second.scale;  // (the insertion below may rehash)
-      nudges[top[i].value].scale = k;
-    }
+  for (size_t i = 0; i < top.size() && i < copied.size(); ++i)
+    for (const auto& [id, k] : ctx_.clipboards().blocks.scales)
+      if (id == copied[i]) nudges[top[i].value].scale = k;
   const std::vector<Place> before = places();
-  ctx_.seedPastedPlugins(*e);
   StoreGesture gesture(ctx_.store(), "Paste");
   settleHeld_ = true;
   if (!apply(e, "Paste")) {
@@ -2743,7 +2738,7 @@ bool ProjectPatchView::pasteAt(graph::Point2 at, bool loose) {
   else (void)settleOverlaps();
   canvas_->clearSelection();
   if (top.size() == 1 && doc::isGroupDevice(*ctx_.findDevice(top.front()).device)) selectGroup(top.front());
-  ctx_.setStatus("Pasted " + std::to_string(e->devices.size()) + (e->devices.size() == 1 ? " block" : " blocks"));
+  ctx_.setStatus("Pasted " + std::to_string(e->devices.size()) + (e->devices.size() == 1 ? " block" : " blocks") + (note.empty() ? "" : ": " + note));
   return true;
 }
 

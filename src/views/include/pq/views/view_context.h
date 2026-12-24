@@ -46,6 +46,7 @@
 #include "pq/ui/actions.h"
 #include "pq/ui/keymap_file.h"
 #include "pq/ui/theme_parts.h"
+#include "pq/views/clipboards.h"
 #include "pq/views/computer_keyboard.h"
 #include "pq/views/export/export_port.h"
 #include "pq/views/transport_port.h"
@@ -65,6 +66,7 @@ class PluginEditors;  // VP.6 (pq/views/plugin_editors.h)
 class AudioPrefsPort;  // pq/views/prefs/audio_prefs.h
 class PluginScanPort;  // pq/views/prefs/plugin_prefs.h (VP.7)
 class MacroMode;       // pq/views/macro/macro_mode.h (T8.1)
+class ProjectTabs;     // pq/views/project_tabs.h (TB.5)
 class RenderEditPort;  // pq/views/render_edit_port.h (FZ.4)
 struct RenderEditJob;
 class Waveforms;       // pq/views/waveforms.h (T5.5)
@@ -208,6 +210,8 @@ public:
   virtual void chooseProjectToSave(std::string_view suggestedName, PathCallback done) = 0;
   // Unsaved changes in `projectName`: save them first, discard them, or cancel the operation. Synchronous.
   virtual SaveChoice askSaveChanges(std::string_view projectName) = 0;
+  // TB.5: a question with one way on, the button `yes` (true), or Cancel. Synchronous. The default goes on.
+  virtual bool confirm(std::string_view /*question*/, std::string_view /*yes*/) { return true; }
   // AL.1: an Ableton Live Set (.als) to import as a new project. The default implementation cancels (no dialogs).
   virtual void chooseAbletonSet(PathCallback done) { done(std::string()); }
   // AL.1: a read-only text report (the import's skipped items). The default does nothing (tests, scenes).
@@ -233,6 +237,8 @@ public:
 // dialog with a .pqd filter appends the extension to a new name); anything else is the directory itself. Trailing
 // separators are dropped. Pure string work, '/' and '\\' both accepted.
 std::string projectDirFromPickedPath(std::string_view picked);
+// TB.5: whether two paths name one folder (absolute, case and separators ignored).
+bool sameFolder(std::string_view a, std::string_view b);
 // The display name of a project directory: its last path component ("Untitled" for an empty path).
 std::string projectNameOf(std::string_view dirUtf8);
 
@@ -576,6 +582,10 @@ public:
   // longer holds the discarded document) when the store's current snapshot, its undo / redo history or the last saved
   // snapshot references one.
   bool unsavedFolderInUse(std::string_view dirUtf8, bool includeStore) const;
+  // TB.7: ... or it holds that session until it is saved (heldRecovery). With several projects open the app asks the others:
+  // what one of them needs is neither offered nor deleted by this one (unset: there are no others).
+  bool usesSession(std::string_view dirUtf8) const;
+  void setUsedElsewhere(std::function<bool(const std::string& dir)> f) { usedElsewhere_ = std::move(f); }
   const std::string& projectDir() const noexcept { return projectDir_; }
   std::string projectName() const { return projectNameOf(projectDir_); }
   // The document differs from the last saved/loaded one (pointer comparison: undoing back to it is clean again), or
@@ -631,13 +641,20 @@ public:
   // AQ.7: one clipboard for the circuit and the Device view: the blocks, and which of them stand in series
   // (deviceClipboard: what the Device view pastes on a path).
   // TB.1: taken with it: the document it came from, and what its plugins were set to (their live states).
+  // TB.9: ... and the samples it plays. One for all open projects (pq/views/clipboards.h): setClipboards, before the
+  // first copy; without it a context has its own.
   void setBlockClipboard(doc::DeviceSet blocks);
-  const doc::BlockSet& blockClipboard() const noexcept { return blockClipboard_.blocks; }
-  const doc::DeviceSet& deviceClipboard() const noexcept { return blockClipboard_; }
-  bool blockClipboardHere() const noexcept { return blockClipboardDoc_ == store_.serial(); }  // copied in the open document
-  // TB.1: why it cannot be pasted into the open document ("": it can): copied in another one, and it plays samples,
-  // which it names by an id of that document's table.
-  std::string blockPasteProblem() const;
+  const doc::BlockSet& blockClipboard() const noexcept { return clipboards_->blocks.set.blocks; }
+  const doc::DeviceSet& deviceClipboard() const noexcept { return clipboards_->blocks.set; }
+  bool blockClipboardHere() const noexcept { return clipboards_->blocks.document == store_.serial(); }  // copied in the open document
+  // TB.9: `make`'s edit pasting the clipboard's blocks into the open document. Copied in another project, they come with
+  // the samples they play (found in this project's table or added to it, in the same undo step; a recording of an unsaved
+  // project goes into this one's recordings), a Send X / Return X naming no return. `note`: what the status line adds
+  // about that ("": nothing). The plugins' states are seeded: dispatch the edit next.
+  using PasteBlocksFn = std::function<doc::ops::EditResult(const doc::Project&, const doc::DeviceSet&)>;
+  doc::ops::EditResult pasteBlockClipboard(const PasteBlocksFn& make, std::string* note = nullptr);
+  void setClipboards(std::shared_ptr<Clipboards> c) { clipboards_ = std::move(c); }
+  Clipboards& clipboards() noexcept { return *clipboards_; }
   // KB.help2: the piano roll's help window, per session (RollHelpView).
   RollHelpView& rollHelpView() noexcept { return rollHelp_; }
   const RollHelpView& rollHelpView() const noexcept { return rollHelp_; }
@@ -866,6 +883,19 @@ public:
   // Before quitting: true = go ahead (saved, discarded or nothing to save). With unsaved changes in an untitled
   // project and "Save", the save-as dialog runs and `quitAfterSave` is called once it succeeds; returns false.
   bool confirmQuit(std::function<void()> quitAfterSave);
+  // TB.5: confirmQuit in two steps, for a window with several projects: nothing of any of them is thrown away before the
+  // last one was answered. askToLeave asks about unsaved changes and saves when told to (Stay: cancelled, not saved, or
+  // the save-as dialog is open — `again` runs once that saved; Unsaved: "Don't Save"); leave() then deletes an untitled
+  // project's recordings.
+  enum class Leave : uint8_t { Stay, Saved, Unsaved };
+  Leave askToLeave(std::function<void()> again);
+  void leave();
+  // TB.5: an untitled project nobody has touched (New / Open take its place instead of making another tab).
+  bool untouched() const noexcept { return projectDir_.empty() && !dirty() && !store_.history().canUndo() && !store_.history().canRedo(); }
+  // TB.5: the window's project tabs (null: the one project; tests, scenes). With them New, Open and Import make a tab
+  // (and ask about nothing), and Save As refuses a folder another tab has open.
+  void setProjectTabs(ProjectTabs* tabs) noexcept { tabs_ = tabs; }
+  ProjectTabs* projectTabs() const noexcept { return tabs_; }
 
   // --- undo ---
   bool undo();  // store().undo(); false when there is nothing to undo or a gesture is running
@@ -1339,7 +1369,7 @@ public:
   // Ids of the global actions this context registers (also in docs/HOTKEYS.md).
   static constexpr std::string_view kGlobalActions[] = {
       "transport.playStop", "transport.continue", "transport.record", "transport.captureMidi", "transport.panic", "edit.undo", "edit.redo", "file.new",
-      "file.open",          "file.save",          "file.saveAs", "view.toggleClipDevice", "view.toggleDetail",
+      "file.open",          "file.save",          "file.saveAs", "file.closeTab", "file.nextTab", "file.previousTab", "view.toggleClipDevice", "view.toggleDetail",
       "edit.toggleDrawMode", "grid.narrow",        "grid.widen",  "grid.toggleTriplet", "grid.toggleSnap",
       "grid.toggleFixed",   "view.toggleTunings", "file.collectAllAndSave", "file.relinkSamples",
       "view.toggleBrowser", "macro.toggle", "view.toggleFollow", "mapping.toggleMidiMap", "mapping.cancel"};
@@ -1360,6 +1390,9 @@ private:
   // L13 / AS.2: moves `files` into `toDir` (renamed on a name clash; never copied); (old, new) UTF-8 per file moved.
   static std::vector<std::pair<std::string, std::string>> moveStaleTakes(const std::vector<std::string>& files,
                                                                          std::string_view toDir);
+  std::function<bool(const std::string&)> usedElsewhere_;          // TB.7
+  // The moved (from, to) takes no sample of this project names, back where they were; how many.
+  size_t returnUnplacedTakes(const std::vector<std::pair<std::string, std::string>>& moved);
   size_t placeRecoveredTakes(const std::vector<std::string>& files);  // L13: on a new "Recovered" track; takes placed
   void dropStaleSession(const StaleRecordings& s);  // AS.2: its autosave folder, and itself when nothing else is left
 
@@ -1403,15 +1436,15 @@ private:
   doc::ListenerId storeListener_ = 0;
 
   FileDialogs* dialogs_ = nullptr;
+  ProjectTabs* tabs_ = nullptr;  // TB.5
   AudioPrefsPort* audioPrefs_ = nullptr;
   int audioState_ = -1;  // SW.U4: the AudioStatus::State noteAudioStatus saw last (-1: none yet)
   PluginScanPort* pluginScan_ = nullptr;  // VP.7
   ExportPort* exportPort_ = nullptr;  // EX.2
   RenderEditPort* renderEdits_ = nullptr;  // FZ.4
   const doc::DeviceLibrary* devices_ = nullptr;
-  doc::DeviceSet blockClipboard_;  // GU.2, AQ.7
-  uint64_t blockClipboardDoc_ = 0;  // TB.1: DocumentStore::serial
-  std::vector<std::pair<doc::DeviceId, std::vector<uint8_t>>> blockClipboardPlugins_;  // TB.1: by the ids it has there
+  std::shared_ptr<Clipboards> clipboards_ = std::make_shared<Clipboards>();  // GU.2, AQ.7, TB.9
+  Result<std::string> placeTake(const std::string& path) const;  // TB.9: a carried recording into this project's own
   RollHelpView rollHelp_;         // KB.help2
   ClipEditorOpener clipEditorOpener_;    // PR.1
   SampleZoom* sampleZoom_ = nullptr;     // ZW.1

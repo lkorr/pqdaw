@@ -26,6 +26,7 @@
 #include <chrono>
 #include <deque>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <string>
 #include <thread>
@@ -76,6 +77,13 @@ public:
   BugReporter(const BugReporter&) = delete;
   BugReporter& operator=(const BugReporter&) = delete;
 
+  // TB.5: the window shows another project: the next shot and its context are that one's. An open panel closes; the draft
+  // stays.
+  void retarget(views::Shell& shell, ProjectLink* link);
+  // TB.5: posts to the UI thread whichever project is shown or closed meanwhile (unset: the context's own poster).
+  void setPoster(views::ViewContext::UiPoster post) { post_ = std::move(post); }
+  std::function<std::string()> describeTabs;  // TB.5: a line about the other open projects ("" none)
+
   // Whether F12 (shift: Shift+F12) should read the frame back now.
   bool wantsShot(bool shift) const;
   // The key: `frame` is the read-back frame when wantsShot said so (an error otherwise).
@@ -107,10 +115,13 @@ public:
 
 private:
   void openPanel();
+  void watchStatus();
+  views::ViewContext::UiPoster poster() const { return post_ ? post_ : ctx_->uiPoster(); }
   void onWritten(Result<views::bugreport::WriteResult> r);
 
-  views::Shell& shell_;
-  views::ViewContext& ctx_;
+  views::Shell* shell_;
+  views::ViewContext* ctx_;
+  views::ViewContext::UiPoster post_;
   ProjectLink* link_;
   AudioDeviceManager* audio_;
   std::filesystem::path root_;
