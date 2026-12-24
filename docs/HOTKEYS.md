@@ -27,6 +27,7 @@ The "Live 12 manual section" column names the subsection of the Live Reference M
 | `file.relinkSamples` | — | global | — | T5.8: File menu (enabled while samples are missing): pick a folder, every missing sample found in it (by name; size and hash checked) is relinked |
 | `file.exportAudio` | `Ctrl+Shift+R` | global | Accessing Menus (File) | implemented (EX.2: the Export Audio window; also File > Export Audio…) |
 | `view.toggleClipDevice` | `Shift+Tab` | global | Showing and Hiding Views | implemented (T3.7) |
+| `view.toggleClipWindow` | `Ctrl+Alt+E` | global | — (pqdaw; ZW.6) | implemented (ZW.6: closes the clip editors' window, the sample window or the floating piano roll, and keeps it closed; again: opens it for the clip selected last. Open, it stays up whatever is selected or dragged; also View > Clip Editor Window, a double-click on a clip opens it. Disabled while both editors are Docked) |
 | `view.toggleDetail` | `Ctrl+Alt+L` | global | Showing and Hiding Views | implemented (T3.7) |
 | `view.toggleBrowser` | `Ctrl+Alt+B` | global | Showing and Hiding Views | implemented (T5.10; also View > Browser) |
 | `browser.search` | `Ctrl+F` | global | Browser | implemented (T5.10; shows the browser and puts the cursor in its search field) |

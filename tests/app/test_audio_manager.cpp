@@ -366,6 +366,7 @@ TEST_CASE("settings: the view prefs section (T4.15) round-trips next to the audi
   v.clipWindowX = 120.0f, v.clipWindowY = 300.0f, v.clipWindowW = 880.0f, v.clipWindowH = 410.0f;
   v.sampleWindow = true;                                                          // ZW.1
   v.clipWindowPlaced = true;                                                      // ZW.4
+  v.clipWindowOpen = false;                                                       // ZW.6
   v.circuitMode = views::CircuitMode::TrackRow;  // CW.1, CI.1
   v.circuitPinMixers = true;  // CI.3
   v.circuitWindowX = 400.0f, v.circuitWindowY = 90.0f, v.circuitWindowW = 760.0f, v.circuitWindowH = 520.0f;

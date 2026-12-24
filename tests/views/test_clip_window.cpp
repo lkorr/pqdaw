@@ -258,9 +258,14 @@ TEST_CASE("clip window: Floating opens the same ClipView in a window; edit, keys
   CHECK(f.d.find(kDocked) == f.docked);
   CHECK_FALSE(f.docked->target().has_value());
   CHECK(f.ctx.clipViews().size() == 1);
-  // A click on the clip shown last opens the window again.
+  // ZW.6: closed, it stays closed whichever clip is clicked; Ctrl+Alt+E opens it on the last one.
+  f.clickClip(f.b);
   f.clickClip(f.a);
-  CHECK(f.windows().windows().size() == 1);
+  CHECK(f.windows().windows().empty());
+  CHECK(f.d.press("Ctrl+Alt+E") == KeyResult::Action);
+  f.d.step();
+  REQUIRE(f.windows().windows().size() == 1);
+  CHECK(f.windows().windows()[0]->clip().clip == f.a.clip);
 }
 
 TEST_CASE("clip window: Esc on its title closes it; switching back to Docked closes the windows; a deleted clip's window closes") {
@@ -276,6 +281,8 @@ TEST_CASE("clip window: Esc on its title closes it; switching back to Docked clo
   f.d.step();
   CHECK(f.windows().windows().empty());
   CHECK(f.d.find(kDocked) == f.docked);
+  CHECK_FALSE(f.ctx.viewPrefs().clipWindowOpen);
+  f.ctx.setClipWindowOpen(true);
 
   // The setting back to Docked through the preferences window: the windows close, the detail view shows the clip.
   f.clickClip(f.b);

@@ -66,6 +66,7 @@ constexpr Line kLines[] = {
     {"Full Screen", "Makes the window cover the whole display, without a title bar; again (F11) goes back to the window"},
     {"Detail View", "Shows or hides the clip / device view at the bottom"},
     {"Clip / Device View", "Switches the detail view between the clip and the track's devices"},
+    {"Clip Editor Window", "The floating sample window or piano roll: open, it stays up; closed, it stays closed until this or a double-click on a clip"},
     {"Browser", "Shows or hides the browser on the left"},
     {"Tunings", "Shows or hides the tunings panel"},
     {"MOS Wheel", "Opens the MOS wheel to explore and pick scales"},

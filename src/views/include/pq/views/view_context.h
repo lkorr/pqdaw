@@ -317,6 +317,10 @@ struct ViewPrefs {
   bool floatingClipEditor = false;
   float clipWindowX = 0.0f, clipWindowY = 0.0f, clipWindowW = 0.0f, clipWindowH = 0.0f;
   bool clipWindowPlaced = false;
+  // ZW.6: that window is wanted (the piano roll's, the sample window): it comes with the first clip clicked and stays up from
+  // then on, whatever is selected or dragged. Off (its ×, view.toggleClipWindow): no click opens it; the same key, View >
+  // Clip Editor Window or a double-click on a clip does.
+  bool clipWindowOpen = true;
   // ZW.1 (Preferences → Display → Windows → Sample Editor): the audio clip panel Docked in the detail view (the default,
   // with the popup around the clip) or as a Zoom window that opens under the selected clip, joined to it by a lens
   // (pq/views/audio_clip/sample_window.h). ZW.4: its place and size are the clip editor's (clipWindow*).
@@ -360,7 +364,7 @@ struct ViewPrefs {
 class SampleZoom {
 public:
   struct Target {
-    std::span<const doc::ClipRef> clips;  // the selected audio clips (never empty), the one pressed last first
+    std::span<const doc::ClipRef> clips;  // the selected audio clips, the one pressed last first (empty: none yet, or gone)
     std::optional<TickRange> highlight;   // a time selection's range (none: whole clips)
     ui::IRect region{};    // the clips' selected part as drawn, inside their surface's viewport (device px); empty: out of view
     ui::IRect clear{};     // everything highlighted there (`region` and the rest of a time selection): never covered
@@ -368,12 +372,15 @@ public:
     float pressX = 0.0f;   // where it was pressed (device px; NaN: nowhere, the region's centre)
     std::optional<TickRange> group;  // ZW.5: the clips are all the audio clips of one track in this stretch
     uint64_t serial = 0;   // a new one for every press in the lanes: a window closed by its × opens again
-    bool pressed = false;  // the button is still down: the window for a new selection waits for the release
-    bool hidden = false;   // a drag runs in the arrangement: the window is out of the way until it ends
+    // The button is still down, a drag runs in the arrangement: a window on show goes on with what it shows (the editor sends
+    // the new selection at the end, ZW.6), one that is not waits.
+    bool pressed = false, hidden = false;
+    bool kept = false;     // ZW.6: no audio clip is selected: the clips it showed last, for a window on show; none opens
   };
   virtual ~SampleZoom() = default;
   virtual void show(const Target& t) = 0;  // cheap when nothing changed (it runs after every layout)
-  virtual void hide() = 0;                 // no audio clip is selected
+  virtual void hide() = 0;                 // the sample window is switched off (Docked)
+  virtual void want() = 0;                 // ZW.6: asked for by name: the next show() opens it, with nothing to show too
   // The keyboard goes to the window (a double-click on the clip): now, or once it is placed.
   virtual void focus() = 0;
 };
@@ -857,11 +864,21 @@ public:
   // PR.1: the floating clip editor (ViewPrefs::floatingClipEditor; pq/views/piano_roll/clip_window.h). installClipView
   // sets the opener: it shows `clip` (a note clip) in the floating window — the unpinned one retargets, else a new one
   // opens — and with `focus` gives its notes the keys. setDetailClip calls it (focus false) for every note clip set in
-  // Floating mode, also the one already shown (a click on it after × reopens it). openFloatingClip: false (nothing
+  // Floating mode, also the one already shown (ZW.6: not while clipWindowOpen is off). openFloatingClip: false (nothing
   // done) in Docked mode, for an audio clip or without an opener: the caller shows the clip in the detail view.
   using ClipEditorOpener = std::function<bool(const doc::ClipRef& clip, bool focus)>;
   void setClipEditorOpener(ClipEditorOpener f) { clipEditorOpener_ = std::move(f); }
   bool openFloatingClip(const doc::ClipRef& clip, bool focus);
+  // ZW.6: the clip editors' window (the piano roll's or the sample window, whichever is up) as one thing to open and close:
+  // floats: one of the two is chosen in the preferences; shown: one is up (a pinned piano roll does not count). setOpen:
+  // ViewPrefs::clipWindowOpen. toggle (view.toggleClipWindow): closes the one that is up, else opens the one of the clip
+  // selected last (nothing selected yet: the sample window, empty).
+  bool clipWindowFloats() const noexcept { return viewPrefs_.floatingClipEditor || sampleZooms(); }
+  bool clipWindowShown() const;
+  void setClipWindowOpen(bool on);
+  void toggleClipWindow();
+  // The arrangement gives the sample window its target again (installed by it).
+  void setSampleSync(std::function<void()> f) { sampleSync_ = std::move(f); }
   // Whether `clip` is shown by a floating editor rather than the detail view: a note clip in Floating mode, an audio
   // clip with the sample window on (ZW.1; not while the panel is docked for want of room: setSampleDocked).
   bool clipFloats(const doc::ClipRef& clip) const;
@@ -878,13 +895,17 @@ public:
     return true;
   }
   // ZW.4: the piano roll's window and the sample window are one place on the screen: the one that opens takes the other's
-  // (its rect and what its lens was joined to, device px), which closes. Each registers how it gives its place up.
+  // (its rect and what its lens was joined to, device px), which closes. Each registers how it gives its place up and
+  // whether it is up.
   enum class EditorSlot : uint8_t { Notes, Audio };
   struct EditorPlace {
     ui::IRect window{}, from{};
   };
   using EditorYield = std::function<std::optional<EditorPlace>()>;
-  void setEditorYield(EditorSlot s, EditorYield f) { editorYield_[static_cast<size_t>(s)] = std::move(f); }
+  void setEditorYield(EditorSlot s, EditorYield f, std::function<bool()> shown = {}) {
+    editorYield_[static_cast<size_t>(s)] = std::move(f);
+    editorShown_[static_cast<size_t>(s)] = std::move(shown);
+  }
   std::optional<EditorPlace> takeEditorPlace(EditorSlot from) {
     const EditorYield& f = editorYield_[static_cast<size_t>(from)];
     return f ? f() : std::nullopt;
@@ -1442,7 +1463,7 @@ public:
   // Ids of the global actions this context registers (also in docs/HOTKEYS.md).
   static constexpr std::string_view kGlobalActions[] = {
       "transport.playStop", "transport.continue", "transport.record", "transport.captureMidi", "transport.panic", "edit.undo", "edit.redo", "file.new",
-      "file.open",          "file.save",          "file.saveAs", "file.closeTab", "file.nextTab", "file.previousTab", "view.toggleClipDevice", "view.toggleDetail",
+      "file.open",          "file.save",          "file.saveAs", "file.closeTab", "file.nextTab", "file.previousTab", "view.toggleClipDevice", "view.toggleClipWindow", "view.toggleDetail",
       "edit.toggleDrawMode", "grid.narrow",        "grid.widen",  "grid.toggleTriplet", "grid.toggleSnap",
       "grid.toggleFixed",   "view.toggleTunings", "file.collectAllAndSave", "file.relinkSamples",
       "view.toggleBrowser", "macro.toggle", "view.toggleFollow", "mapping.toggleMidiMap", "mapping.cancel"};
@@ -1522,6 +1543,8 @@ private:
   ClipEditorOpener clipEditorOpener_;    // PR.1
   ClipTimePicker clipTimePicker_;        // ZW.4
   EditorYield editorYield_[2];           // ZW.4
+  std::function<bool()> editorShown_[2]; // ZW.6
+  std::function<void()> sampleSync_;     // ZW.6
   SampleZoom* sampleZoom_ = nullptr;     // ZW.1
   bool sampleDocked_ = false;            // ZW.1
   doc::ClipRef floatingClip_{};          // PR.1

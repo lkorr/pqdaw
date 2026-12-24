@@ -364,6 +364,7 @@ std::vector<MenuItem> MenuBar::items(int32_t i) const {
       v.push_back(act("Track Circuit", "view.trackCircuit"));  // T5.x-circuit-chain
       v.push_back(check(act("Detail View", "view.toggleDetail"), ctx_.detailVisible()));
       v.push_back(act("Clip / Device View", "view.toggleClipDevice"));
+      v.push_back(check(act("Clip Editor Window", "view.toggleClipWindow"), ctx_.clipWindowShown()));  // ZW.6
       v.push_back(check(act("Browser", "view.toggleBrowser"), ctx_.browserVisible()));  // T5.10
       v.push_back(check(act("Tunings", "view.toggleTunings"), ctx_.tuningsVisible()));
       v.push_back(act("MOS Wheel", "tuning.openMosWheel"));

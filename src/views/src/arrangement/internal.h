@@ -960,8 +960,13 @@ private:
   // ZW.1: the sample window instead of the popup (ViewContext::sampleZooms): the same syncs drive it.
   void syncSampleZoom();
   void hookLayout(ui::UiTree* tr);
-  ui::IRect highlightRect(const EditSurface& s) const;  // the selection's rows × its time, inside the viewport
-  std::vector<doc::ClipRef> zoomClips_;  // the selected audio clips, the one pressed last first
+  static ui::IRect highlightRect(const EditSurface& s, const ArrangementView::Selection& sel);  // its rows × its time, inside the viewport
+  // ZW.6: what the window shows. It follows the selection, but only between gestures (while a button is down it goes on with
+  // what it has and changes over once, at the end) and only to audio clips: without one selected it keeps what it had.
+  std::vector<doc::ClipRef> zoomClips_;  // the audio clips, the one pressed last first
+  ArrangementView::Selection zoomSel_;                    // the selection they are from (its highlight)
+  bool zoomKept_ = false;                // no audio clip is selected now
+  bool zoomPress_ = false;               // inside a press's dispatch (drag_ is not set yet when it selects)
   bool zoomStale_ = true;                // the selection or the document changed since zoomClips_ was made
   bool zoomShown_ = false;               // the window was given a target
   bool zoomPressed_ = false;             // a button was down at the last sync

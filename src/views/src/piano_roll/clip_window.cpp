@@ -42,7 +42,8 @@ public:
 
 ClipWindow::ClipWindow(std::string name, ClipWindows& owner, std::unique_ptr<ClipView> view, bool docked)
     : FloatingWindow(std::move(name), "Clip", kMinW, kMinH), owner_(owner), docked_(docked) {
-  closeButton().setTooltip("Close the clip editor (Esc on its title closes it too)");
+  closeButton().setTooltip("Close: it stays closed until Ctrl+Alt+E or a double-click on a clip opens it");
+  closeButton().onClick = [this] { owner_.dismiss(*this); };  // ZW.6
   pin_ = &add<Toggle>("pin", "Pin", ToggleStyle::Accent);
   pin_->setFocusable(false);
   pin_->setTooltip("Pin: keep this window on its clip (the next clip opens another window)");
@@ -66,13 +67,17 @@ void ClipWindow::setPinned(bool on) {
 // focus): only with the focus on the window itself does it close.
 bool ClipWindow::onKey(const KeyEvent& e) {
   if (e.down && e.key == key::kEscape && tree() && tree()->focus() && view_->isAncestorOf(*tree()->focus())) return false;
+  if (e.down && e.key == key::kEscape) {
+    owner_.dismiss(*this);
+    return true;
+  }
   return FloatingWindow::onKey(e);
 }
 
 InfoText ClipWindow::info() const {
   return {"Clip Editor", "The MIDI clip's note editor in a window (Preferences \xE2\x86\x92 Display \xE2\x86\x92 Clip Editor: "
                          "Floating); it works as the docked one. Drag the title to move it, an edge or corner to resize "
-                         "it. Pin keeps it on its clip; \xC3\x97 closes it."};
+                         "it. Pin keeps it on its clip; \xC3\x97 or Ctrl+Alt+E closes it, Ctrl+Alt+E opens it again."};
 }
 
 void ClipWindow::setColour(Rgba c) {
@@ -110,7 +115,7 @@ ClipWindows::ClipWindows(Shell& shell, ClipView& docked)
       close(*w);
     }
     return at;
-  });
+  }, [this] { return unpinned() != nullptr; });
   ctx_.setClipEditorOpener([this](const doc::ClipRef& clip, bool focus) { return show(clip, focus) != nullptr; });
   docSub_ = ctx_.subscribe([this](const doc::StoreEvent&) { onDocument(); });
   viewSub_ = ctx_.observe([this](uint32_t bits) { onView(bits); });
@@ -179,6 +184,7 @@ void ClipWindows::retitle(ClipWindow& w) const {
 
 ClipWindow* ClipWindows::show(const doc::ClipRef& clip, bool focus) {
   if (!ctx_.viewPrefs().floatingClipEditor || !ctx_.clipFloats(clip)) return nullptr;
+  if (!ctx_.viewPrefs().clipWindowOpen) return nullptr;  // ZW.6: kept closed
   if (const doc::Track* t = doc::findTrackPtr(*ctx_.doc(), clip.track);  // ZW.1: an audio clip floats in the sample window
       t->clips[static_cast<size_t>(doc::findClipIndex(*t, clip.clip))].isAudio())
     return nullptr;
@@ -233,6 +239,22 @@ ClipWindow* ClipWindows::show(const doc::ClipRef& clip, bool focus) {
 
 void ClipWindows::close(ClipWindow& w) { overlay_.close(w); }
 
+void ClipWindows::dismiss(ClipWindow& w) {
+  if (w.pinned()) return close(w);  // (its own window)
+  if (!ctx_.viewPrefs().clipWindowOpen) return putAway();
+  ctx_.setClipWindowOpen(false);  // onView puts it away
+}
+
+// The keyboard goes back to the arrangement when it was in the window.
+void ClipWindows::putAway() {
+  bool keys = false;
+  while (ClipWindow* w = unpinned()) {
+    keys = keys || (tree_.focus() != nullptr && (w == tree_.focus() || w->isAncestorOf(*tree_.focus())));
+    close(*w);
+  }
+  if (keys) focusArrangement(tree_);
+}
+
 void ClipWindows::closeAll() {
   while (!open_.empty()) close(*open_.back());
 }
@@ -281,6 +303,7 @@ void ClipWindows::onDocument() {
 
 void ClipWindows::onView(uint32_t bits) {
   if (bits & view_change::kPrefs) {
+    if (!ctx_.viewPrefs().clipWindowOpen) putAway();  // ZW.6
     const bool f = ctx_.viewPrefs().floatingClipEditor;
     if (f != floating_) {
       floating_ = f;
@@ -291,7 +314,10 @@ void ClipWindows::onView(uint32_t bits) {
   if (bits & view_change::kLayout) {
     // Shift+Tab, the status bar's Clip selector: the clip view asked for while it floats opens its window.
     const bool shown = ctx_.detailVisible() && ctx_.detailMode() == DetailMode::Clip;
-    if (shown && !clipShown_ && floating_) (void)show(ctx_.detailClip(), false);
+    if (shown && !clipShown_ && floating_ && ctx_.clipFloats(ctx_.detailClip())) {
+      ctx_.setClipWindowOpen(true);
+      (void)show(ctx_.detailClip(), false);
+    }
     clipShown_ = shown;
   }
 }

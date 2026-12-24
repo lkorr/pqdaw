@@ -2,9 +2,9 @@
 // dispatch: with the preference on, a click on an audio clip opens the panel in a window under it (no popup, the detail
 // view on the devices), clear of the clip and joined to it by the lens; a drag over part of a clip shows that part, the
 // rest dimmed, and edits the whole clip; several clips: the cards alone, a turned knob shifts each, its end and a typed
-// value make them equal, one undo step each. It follows (stays put, unless the clip comes under it), hides while a drag
-// runs, × closes it until the next press, a selection without audio closes it, the preference off brings the popup and
-// the docked panel back. Nowhere to go: docked for that selection. The placement and the lens's faces on their own.
+// value make them equal, one undo step each. It follows (stays put, unless the clip comes under it). ZW.6: it stays up while
+// anything is pressed, dragged or selected; × or Ctrl+Alt+E closes it and keeps it closed until the key or a double-click. The
+// preference off brings the popup and the docked panel back. Nowhere to go: docked for that selection. The placement and the lens's faces on their own.
 // Goldens: one clip, part of one, several.
 
 #include <doctest/doctest.h>
@@ -96,6 +96,12 @@ struct Fixture {
   Vec2 body(const doc::ClipRef& r, Ticks dt) {
     const IRect box = arr->clipRect(r);
     return {arr->xOfTick(static_cast<double>(get(r).start + dt)) + 0.5f, static_cast<float>(box.y + box.h * 2 / 3)};
+  }
+  void park() {  // the window where the user put it, below the rows
+    ViewPrefs p = ctx.viewPrefs();
+    p.clipWindowPlaced = true;
+    p.clipWindowX = 40.0f, p.clipWindowY = 560.0f, p.clipWindowW = 800.0f, p.clipWindowH = 400.0f;
+    ctx.setViewPrefs(p);
   }
   void settle() {
     d.tree().layoutNow();
@@ -236,12 +242,13 @@ TEST_CASE("sample window (real dispatch): a click on an audio clip opens the pan
   CHECK(f.window().view().clipRef().clip == vox.clip);
   CHECK(f.clear(f.arr->clipRect(vox)));
   CHECK(f.d.tree().root() != nullptr);
-  // A MIDI clip: no audio selected, it closes and the panel is home.
+  // ZW.6: a MIDI clip (its editor docked): no audio selected, the window stays on the sample it had.
   f.d.click({f.arr->xOfTick(static_cast<double>(kBar / 2)), static_cast<float>(f.arr->clipRect(keys).y + 7)});
   f.settle();
-  CHECK(f.win->window() == nullptr);
-  CHECK(f.win->lens().to().empty());
-  CHECK(f.panel->parent() == &f.shell->slot(ShellSlot::ClipDetail));
+  CHECK(f.window().view().clipRef().clip == vox.clip);
+  CHECK(f.win->lens().to() == f.window().rect());
+  CHECK(f.clear(f.arr->clipRect(vox)));
+  CHECK(f.clear(f.arr->clipRect(keys)));  // (what is highlighted stays in view)
 }
 
 TEST_CASE("sample window (real dispatch): its controls edit the clip, one undo step each") {
@@ -410,8 +417,7 @@ TEST_CASE("sample window: a transpose moved with the first clip's keeps each cli
   CHECK(clip_edits::movedTranspose(none, steps(0), steps(20), none, AudioTranspose::inCents(4000)).steps == 48);  // the limit
 }
 
-TEST_CASE("sample window (real dispatch): it stays put, gets out of a clip's way and of a drag's, and × closes it until the "
-          "next press") {
+TEST_CASE("sample window (real dispatch): it stays put, gets out of a clip's way, and × closes it for good") {
   Fixture f;
   const doc::ClipRef beat = f.clip("Drums", 0);
   f.click(beat);
@@ -430,14 +436,14 @@ TEST_CASE("sample window (real dispatch): it stays put, gets out of a clip's way
   CHECK(f.win->lens().from().empty());
   f.arr->setTimeView(-0.05 * static_cast<double>(kBar), kPxPerBar / static_cast<double>(kBar));
   f.settle();
-  // A clip move: hidden while it runs, back after it, clear of the clip.
+  // A clip move: it stays up while that runs (ZW.6), clear of the clip after it.
   const Vec2 a = f.title(beat, kBar / 2);
   CHECK(f.d.down(a));
   f.d.move({a.x + 30.0f, a.y});
   f.d.move({a.x + 60.0f, a.y});
   f.d.step();
-  CHECK_FALSE(f.win->shown());
-  CHECK(f.win->lens().from().empty());
+  CHECK(f.win->shown());
+  CHECK(f.win->lens().from() == intersect(f.arr->clipRect(beat), f.arr->lanesViewport()));
   f.d.press("Escape");
   f.d.up({a.x + 60.0f, a.y});
   f.settle();
@@ -459,7 +465,7 @@ TEST_CASE("sample window (real dispatch): it stays put, gets out of a clip's way
   CHECK(f.window().rect().w == r2.w - 60);
   CHECK(f.ctx.viewPrefs().clipWindowW == static_cast<float>(r2.w - 60));
   CHECK(f.ctx.viewPrefs().clipWindowH == static_cast<float>(r2.h - 20));
-  // Esc does not close it; × does, for good until the clip is pressed again.
+  // Esc does not close it; × does, for good (ZW.6): a click does not bring it back, a double-click does.
   f.d.press("Escape");
   f.d.step();
   const doc::ClipRef vox = f.clip("Vox", 0);
@@ -471,7 +477,14 @@ TEST_CASE("sample window (real dispatch): it stays put, gets out of a clip's way
   f.settle();
   CHECK(f.win->window() == nullptr);
   f.click(vox);
-  CHECK(f.win->shown());
+  f.click(beat);
+  CHECK(f.win->window() == nullptr);
+  CHECK(f.arr->clipMenu() == nullptr);
+  CHECK_FALSE(f.ctx.viewPrefs().clipWindowOpen);
+  f.d.doubleClick(f.title(vox, kBar / 2));
+  f.settle();
+  CHECK(f.window().view().clipRef().clip == vox.clip);
+  CHECK(f.ctx.viewPrefs().clipWindowOpen);
 }
 
 TEST_CASE("sample window (real dispatch): no room for it: the docked panel for that selection; the preference off: the popup") {
@@ -504,19 +517,145 @@ TEST_CASE("sample window (real dispatch): no room for it: the docked panel for t
   CHECK(g.arr->clipMenu() == nullptr);
 }
 
-TEST_CASE("sample window: undoing the clip away and closing the project close it") {
+TEST_CASE("sample window (ZW.6): its clip deleted, it stays up and says what to do; the next sample shows in it") {
   Fixture f;
   const doc::ClipRef beat = f.clip("Drums", 0);
   f.click(beat);
-  REQUIRE(f.win->shown());
+  const IRect at = f.window().rect();
   f.d.press("Delete");
   f.settle();
   CHECK(clip_edits::findAudioClip(*f.ctx.doc(), beat) == nullptr);
-  CHECK(f.win->window() == nullptr);
+  CHECK(f.window().rect() == at);
+  CHECK(f.window().title() == "Sample");
+  CHECK_FALSE(f.window().view().visible());
+  CHECK(f.win->lens().to().empty());
+  CHECK_FALSE(f.d.step());  // idle
   REQUIRE(f.ctx.store().undo());
   f.settle();
   f.click(beat);
-  REQUIRE(f.win->shown());
+  CHECK(f.window().view().visible());
+  CHECK(f.window().view().clipRef().clip == beat.clip);
+}
+
+TEST_CASE("sample window (ZW.6, real dispatch): open, it stays up through every press, highlight and drag, and changes over once, "
+          "at the release") {
+  Fixture f;
+  const doc::ClipRef beat = f.clip("Drums", 0), vox = f.clip("Vox", 0);
+  f.park();
+  f.click(beat);
+  SampleWindow* const w = &f.window();
+  REQUIRE(f.clear(f.arr->clipRect(vox)));
+  // Up in every frame of a gesture, the same window, on the clip it had until the button goes up.
+  auto gesture = [&](Vec2 from, Vec2 to, const doc::ClipRef& had) {
+    auto up = [&] {
+      f.d.tree().layoutNow();
+      f.d.step();
+      CHECK(f.win->window() == w);
+      CHECK(f.win->shown());
+    };
+    auto same = [&] {
+      up();
+      CHECK(w->view().clipRef().clip == had.clip);
+      CHECK_FALSE(f.win->lens().from().empty());
+    };
+    f.d.down(from);
+    same();
+    for (int i = 1; i <= 4; ++i) {
+      f.d.move({from.x + (to.x - from.x) * 0.25f * static_cast<float>(i), from.y + (to.y - from.y) * 0.25f * static_cast<float>(i)});
+      same();
+    }
+    f.d.up(to);
+    up();
+    f.settle();
+    up();
+  };
+  const IRect lanes = f.arr->lanesViewport();
+  const float empty = f.arr->xOfTick(static_cast<double>(4 * kBar)) + 20.0f;
+  REQUIRE(empty < static_cast<float>(lanes.right()));
+  const float voxY = f.body(vox, kBar / 4).y;
+  // A highlight from empty lane space over the other clip: it goes on with its clip, then shows that one.
+  gesture({empty, voxY}, f.body(vox, kBar / 4), beat);
+  CHECK(w->view().clipRef().clip == vox.clip);
+  // A click on empty lane space: nothing selected, the window stays on the clip.
+  f.d.click({empty, voxY});
+  f.settle();
+  CHECK(f.arr->selection().clips.empty());
+  CHECK(f.window().view().clipRef().clip == vox.clip);
+  // A highlight over empty space alone.
+  gesture({empty, voxY}, {empty + 60.0f, voxY}, vox);
+  CHECK(w->view().clipRef().clip == vox.clip);
+  // A highlight over part of another clip: that part, the rest dimmed.
+  gesture(f.body(beat, kBar / 4), f.body(beat, kBar / 2), vox);
+  CHECK(w->view().clipRef().clip == beat.clip);
+  // A clip moved, and moved back.
+  const Vec2 t = f.title(vox, kBar / 4);
+  gesture(t, {t.x + static_cast<float>(kPxPerBar), t.y}, beat);
+  CHECK(w->view().clipRef().clip == vox.clip);
+  CHECK(f.win->lens().from() == intersect(f.arr->clipRect(vox), lanes));
+  // Esc drops the selection, not the window.
+  f.d.press("Escape");
+  f.settle();
+  CHECK(f.arr->selection().clips.empty());
+  CHECK(f.win->shown());
+}
+
+TEST_CASE("sample window (ZW.6, real dispatch): Ctrl+Alt+E closes it and keeps it closed, and opens it again; the piano roll's "
+          "window too") {
+  Fixture f;
+  const doc::ClipRef beat = f.clip("Drums", 0), vox = f.clip("Vox", 0), keys = f.clip("Keys", 0);
+  auto toggle = [&] {
+    CHECK(f.d.press("Ctrl+Alt+E") == KeyResult::Action);
+    f.settle();
+  };
+  auto clickKeys = [&] {
+    f.d.click({f.arr->xOfTick(static_cast<double>(kBar / 2)), static_cast<float>(f.arr->clipRect(keys).y + 7)});
+    f.settle();
+  };
+  f.park();
+  // Nothing selected yet: it opens empty, and takes the first sample clicked.
+  toggle();
+  CHECK(f.window().title() == "Sample");
+  f.click(beat);
+  CHECK(f.window().view().clipRef().clip == beat.clip);
+  const IRect at = f.window().rect();
+  // Closed, clicks and highlights leave it closed; the keys stay with the arrangement.
+  toggle();
+  CHECK(f.win->window() == nullptr);
+  CHECK(f.win->lens().to().empty());
+  f.click(vox);
+  f.d.drag(f.body(beat, kBar / 4), f.body(beat, kBar / 2));
+  f.settle();
+  CHECK(f.win->window() == nullptr);
+  // Again: the one selected last.
+  f.click(beat);
+  toggle();
+  CHECK(f.window().view().clipRef().clip == beat.clip);
+  CHECK(f.window().rect() == at);
+  // Pressed while the keyboard is in the window: it goes back to the arrangement.
+  f.d.tree().setFocus(f.window().view().find("sample"));
+  toggle();
+  CHECK(f.win->window() == nullptr);
+  CHECK(f.d.tree().focus() == f.d.find(kArr));
+  // With the piano roll floating it is the same window: a MIDI clip clicked does not open it either, the key does.
+  ViewPrefs p = f.ctx.viewPrefs();
+  p.floatingClipEditor = true;
+  f.ctx.setViewPrefs(p);
+  f.settle();
+  ClipWindows& notes = *clipWindows(*f.shell);
+  clickKeys();
+  CHECK(notes.windows().empty());
+  toggle();
+  REQUIRE(notes.windows().size() == 1);
+  CHECK(f.win->window() == nullptr);
+  toggle();
+  CHECK(notes.windows().empty());
+  CHECK(f.win->window() == nullptr);
+  // Both docked: the key has nothing to do.
+  p = f.ctx.viewPrefs();
+  p.floatingClipEditor = p.sampleWindow = false;
+  f.ctx.setViewPrefs(p);
+  f.settle();
+  CHECK(f.d.press("Ctrl+Alt+E") != KeyResult::Action);
 }
 
 TEST_CASE("sample window (ZW.4, real dispatch): dragged over its clip it stays there, and the next clip opens there; a "
@@ -541,11 +680,13 @@ TEST_CASE("sample window (ZW.4, real dispatch): dragged over its clip it stays t
   const IRect put = f.window().rect();
   CHECK(put.y == box.y);
   CHECK_FALSE(f.clear(box));
-  // Closed, another clip (reached past the window): it opens there, though that covers things.
+  // Closed, another clip (reached past the window), opened again: it opens there, though that covers things.
   f.d.click(f.centre(f.window().closeButton()));
   f.settle();
   REQUIRE(f.win->window() == nullptr);
   f.click(vox);
+  f.d.press("Ctrl+Alt+E");
+  f.settle();
   CHECK(f.window().rect() == put);
   // The title double-clicked: by the clip again.
   f.d.doubleClick({static_cast<float>(put.x + 80), static_cast<float>(put.y + 12)});
@@ -718,4 +859,5 @@ TEST_CASE("sample window (ZW.4, real dispatch): a click in the sample puts the m
 TEST_CASE("render: sample-window (one clip, joined by the lens) matches the golden image") { checkGolden("sample-window"); }
 TEST_CASE("render: sample-window-part (part of a clip: the rest dimmed) matches the golden image") { checkGolden("sample-window-part"); }
 TEST_CASE("render: sample-window-group (two clips of a track, the second one edited) matches the golden image") { checkGolden("sample-window-group"); }
+TEST_CASE("render: sample-window-empty (open with nothing selected) matches the golden image") { checkGolden("sample-window-empty"); }
 TEST_CASE("render: sample-window-several (the cards of three clips) matches the golden image") { checkGolden("sample-window-several"); }

@@ -16,10 +16,13 @@
 // beside it; never over it), and it stays there, for the next clip too, unless what is highlighted comes under it. Its
 // size is the setting ViewPrefs::clipWindowW / H. The piano roll's window has the same place and size: one or the other is
 // open, and the one that opens takes over where the other was, the lens gliding (ViewContext::takeEditorPlace).
-// Another clip selected while it is open (ticket 18-17-12): the window stays on show and changes over, the lens gliding
-// from the one clip to the other; it opens (the frame grows) only when it was not there. Nowhere to go without covering the highlight: the panel shows docked for this
-// selection. It is out of the way while the button is down and while a drag runs in the arrangement. × closes it; a
-// press on the clip opens it again.
+// ZW.6 (user 2026-12-23): once open it stays up, whatever is pressed, dragged or selected. While a button is down or a drag
+// runs in the arrangement it goes on with what it shows; then it changes over once, in place, the lens gliding from the one
+// clip to the other. Without an audio clip selected it keeps the clips it had; they are gone: it says so and waits, empty.
+// It opens (the frame grows) only when it was not there. Nowhere to open without covering the highlight: the panel shows
+// docked for this selection (one that is open stays where it is). × or Ctrl+Alt+E (view.toggleClipWindow) closes it and keeps
+// it closed (ViewPrefs::clipWindowOpen, the piano roll's window too); the key, View > Clip Editor Window or a double-click
+// on a clip opens it again.
 //
 // The panel in the window is the SAME widget as the docked one (as the floating clip editor's: clip_window.h).
 //
@@ -133,6 +136,7 @@ public:
   void setNote(std::string note);
   const std::string& note() const noexcept { return note_; }
   void setColour(ui::Rgba c);  // the clip's: the window's edge, as the lens
+  void setEmpty(bool on);      // ZW.6: nothing to show: a line in the panel's place says what to do
 
   std::function<void()> onHome;  // ZW.4: a double-click on the title: back to opening under the clip
 
@@ -149,6 +153,7 @@ private:
   AudioClipView* view_ = nullptr;
   std::string note_;
   ui::Rgba colour_{};
+  bool empty_ = false;
 };
 
 class SampleWindows final : public SampleZoom {
@@ -162,9 +167,11 @@ public:
   void show(const Target& t) override;
   void hide() override;
   void focus() override;
+  void want() override { wanted_ = true; }
 
   SampleWindow* window() const noexcept { return win_; }  // open (shown or out of the way); null: none
   bool shown() const noexcept { return win_ != nullptr && win_->visible(); }
+  bool up() const noexcept { return shown() || (win_ != nullptr && lens_.growing()); }  // on show, or opening
   SampleLens& lens() const noexcept { return lens_; }
 
 private:
@@ -189,7 +196,8 @@ private:
   std::vector<doc::ClipRef> clips_;
   std::optional<TickRange> highlight_;
   uint64_t serial_ = 0;
-  bool closed_ = false;    // × : until the next press
+  bool closed_ = false;    // the piano roll's window took its place: until the next press on an audio clip
+  bool wanted_ = false;    // ZW.6: want(): open it with whatever there is
   bool closing_ = false;   // close() rather than ×
   bool placed_ = false;    // for this selection
   bool moved_ = false;     // the user put it where it is, or sized it, for this selection
@@ -202,6 +210,9 @@ private:
   ui::FloatingWindow::Geometry placedAt_{};  // as placed or left by the user (a move and a resize are told apart by it)
   std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
 };
+
+// ZW.6: the keyboard goes to the arrangement (from an editor's window that closed with it).
+void focusArrangement(ui::UiTree& tree);
 
 // The shell's sample window (installAudioClipView creates it; null before).
 SampleWindows* sampleWindows(const Shell& shell);

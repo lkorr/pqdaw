@@ -5200,3 +5200,12 @@ stripes), and the Display tab golden with the new rows. Not checked live.
 - Not a step: the solo in the highlight's card, the tools and their settings, the page that follows the playhead.
 - Tell me: whether the glide back (a third of a second) is right, and whether the wheel alone, without a click in the window first,
   should count as having it in hand. Not tried in the live app.
+
+## 2026-12-23 · ZW.6 👁 The clip editors' window stays up; Ctrl+Alt+E opens and closes it
+- Open, the sample window is there all the time: while you highlight, drag, click empty space or select something else. It changes to the
+  new sample when you let the button go. Nothing audio selected: it keeps the last sample.
+- Ctrl+Alt+E (View > Clip Editor Window) or × closes it, and it stays closed whatever you click, also after a restart. Ctrl+Alt+E
+  again, or a double-click on a clip, opens it. The floating piano roll's window has the same key and the same rule.
+- New: × used to last only until the next click on a clip.
+- A window you never dragged anywhere still steps aside when it would cover what you highlighted, after you let go.
+- Picture: `tests/views/golden/sample-window-empty.png`. Not tried in the live app.

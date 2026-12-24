@@ -217,13 +217,19 @@ void SampleLens::paint(PaintContext& ctx) {
 // --- SampleWindow ----------------------------------------------------------------------------------------------------
 
 SampleWindow::SampleWindow(std::string name, std::unique_ptr<AudioClipView> view) : FloatingWindow(std::move(name), "Sample", kMinW, kMinH) {
-  closeButton().setTooltip("Close (click the clip to open it again)");
+  closeButton().setTooltip("Close: it stays closed until Ctrl+Alt+E or a double-click on a clip opens it");
   view_ = &static_cast<AudioClipView&>(addChild(std::move(view)));
 }
 
 void SampleWindow::setNote(std::string note) {
   if (note == note_) return;
   note_ = std::move(note);
+  markDirty();
+}
+
+void SampleWindow::setEmpty(bool on) {
+  if (on == empty_) return;
+  empty_ = on;
   markDirty();
 }
 
@@ -250,7 +256,8 @@ bool SampleWindow::onKey(const KeyEvent& e) {
 InfoText SampleWindow::info() const {
   return {"Sample Editor", "The selected audio clip, magnified: transpose, warp, fades, loop and warp markers. Drag the title "
                            "to move it: it then always opens there (double-click the title: under the clip again). Drag an "
-                           "edge to resize it. Several clips selected: the settings of all of them at once. "
+                           "edge to resize it. Several clips selected: the settings of all of them at once. It stays "
+                           "open until you close it: \xC3\x97 or Ctrl+Alt+E, which opens it again too. "
                            "Preferences \xE2\x86\x92 Display \xE2\x86\x92 Sample Editor: Docked puts it back at the bottom."};
 }
 
@@ -263,8 +270,10 @@ void SampleWindow::arrangeBody(LayoutPass& pass, const IRect& body) {
 void SampleWindow::paint(PaintContext& ctx) {
   FloatingWindow::paint(ctx);
   const Theme* th = ctx.res.theme;
-  if (th == nullptr || ctx.res.uiFonts == nullptr || note_.empty()) return;
+  if (th == nullptr || ctx.res.uiFonts == nullptr) return;
   const IRect r = rect();
+  if (empty_) paint::text(ctx, ctx.res.uiFonts->body, body(), "Click a sample to edit it here", th->text.secondary, TextAlign::Center, 0, 0);
+  if (note_.empty()) return;
   const int32_t right = closeButton().rect().x - ctx.scale.px(10.0f), left = r.x + r.w * 2 / 5;
   if (right > left)
     paint::text(ctx, ctx.res.uiFonts->small, {left, r.y, right - left, ctx.scale.px(kTitleH)}, note_, th->text.secondary, TextAlign::Right, 0, 0);
@@ -302,7 +311,7 @@ SampleWindows::SampleWindows(Shell& shell, AudioClipView& docked)
     close();
     closed_ = true;
     return at;
-  });
+  }, [this] { return up(); });
 }
 
 SampleWindows::~SampleWindows() {
@@ -312,16 +321,23 @@ SampleWindows::~SampleWindows() {
 }
 
 void SampleWindows::show(const Target& t) {
+  if (!ctx_.viewPrefs().clipWindowOpen) {  // ZW.6: kept closed
+    const Widget* keys = win_ != nullptr ? tree_.focus() : nullptr;
+    const bool ours = keys != nullptr && (keys == win_ || win_->isAncestorOf(*keys));
+    hide();
+    if (ours) focusArrangement(tree_);
+    return;
+  }
   const bool same = sameClips(t.clips, clips_) && t.highlight == highlight_ && t.group == group_;
   const bool pressed = t.serial != serial_;
   serial_ = t.serial;
-  if (!same && win_ != nullptr && placed_ && win_->view().picking()) {  // pressed in the window itself: it stays as it is
+  if (!same && win_ != nullptr && placed_ && !t.clips.empty() && win_->view().picking()) {  // pressed in the window itself: it stays as it is
     clips_.assign(t.clips.begin(), t.clips.end());
     highlight_ = t.highlight;
     group_ = t.group;
     win_->view().showClips(clips_, highlight_, group_);
   } else if (!same) {
-    glide_ = shown() && !sameClips(t.clips, clips_);  // on show: it changes over
+    glide_ = up();  // on show: it changes over
     clips_.assign(t.clips.begin(), t.clips.end());
     highlight_ = t.highlight;
     group_ = t.group;
@@ -330,29 +346,37 @@ void SampleWindows::show(const Target& t) {
   } else if (pressed) {
     closed_ = false;
   }
-  if (closed_ || ctx_.sampleDocked()) return;
-  if (t.hidden) wasHidden_ = true;
-  if (t.hidden) return conceal();
-  if (t.pressed && !placed_) return shown() ? void() : conceal();  // (on show for another clip: until the release)
-  if (t.region.empty()) {  // out of view: a window not placed yet waits, one that is stays
-    if (!placed_) return conceal();
-    lens_.clear();
-    reveal();
-    return;
+  const bool wanted = wanted_;
+  if (wanted) {
+    closed_ = false;
+    ctx_.setSampleDocked(false);
   }
-  const bool dragged = std::exchange(wasHidden_, false);
+  if (closed_ || ctx_.sampleDocked()) return;
+  if (win_ == nullptr && t.kept && !wanted) return;  // nothing audio is selected: only one that is up stays
+  const bool held = t.pressed || t.hidden;
+  if (t.hidden) wasHidden_ = true;
+  if (held && (!up() || !placed_)) return up() ? void() : conceal();  // it opens at the release
+  wanted_ = false;  // (once: no room for it docks the panel)
+  if (t.region.empty() && !placed_ && !up() && !wanted) return conceal();  // out of view: a window not there yet waits
+  const bool dragged = !held && std::exchange(wasHidden_, false);
   if (!placed_ || win_ == nullptr) place(t, true);
-  else if (!moved_ && !ctx_.viewPrefs().clipWindowPlaced && !win_->moving() && !win_->resizing() && (dragged || overlap(win_->rect(), t.clear))) place(t, false);
+  else if (!held && !moved_ && !ctx_.viewPrefs().clipWindowPlaced && !win_->moving() && !win_->resizing() && (dragged || overlap(win_->rect(), t.clear))) place(t, false);
   if (win_ == nullptr) return;
   const Rgba c = colour();
-  win_->setColour(c);
+  if (!clips_.empty()) win_->setColour(c);
+  win_->setEmpty(clips_.empty());
   retitle();
+  if (t.region.empty()) {
+    lens_.clear();
+    glide_ = false;
+    return reveal();
+  }
   // (A window just opened or moved has its rect after the next layout, which brings us here again.)
   const FloatingWindow::Geometry& g = win_->geometry();
   const float sc = tree_.scale();
   const IRect asked{static_cast<int32_t>(std::lround(g.x * sc)), static_cast<int32_t>(std::lround(g.y * sc)),
                     static_cast<int32_t>(std::lround(g.w * sc)), static_cast<int32_t>(std::lround(g.h * sc))};
-  lens_.join(t.region, win_->rect().empty() ? asked : win_->rect(), c, std::exchange(glide_, false));
+  lens_.join(t.region, win_->rect().empty() ? asked : win_->rect(), c, std::exchange(glide_, false) || dragged);
   if (!lens_.growing()) reveal();
 }
 
@@ -362,7 +386,7 @@ void SampleWindows::hide() {
   highlight_.reset();
   group_.reset();
   serial_ = 0;
-  closed_ = placed_ = moved_ = wasHidden_ = filled_ = focusNext_ = glide_ = false;
+  closed_ = placed_ = moved_ = wasHidden_ = filled_ = focusNext_ = glide_ = wanted_ = false;
   close();
   ctx_.setSampleDocked(false);
 }
@@ -393,6 +417,11 @@ Rgba SampleWindows::colour() const {
 }
 
 void SampleWindows::retitle() {
+  if (clips_.empty()) {
+    win_->setTitle("Sample");
+    win_->setNote({});
+    return;
+  }
   if (group_ && !win_->view().groupClips().empty()) {
     const AudioClipView& v = win_->view();
     const doc::Track* t = doc::findTrackPtr(*ctx_.doc(), v.groupClips().front().track);
@@ -419,7 +448,7 @@ void SampleWindows::retitle() {
 }
 
 void SampleWindows::place(const Target& t, bool grow) {
-  const bool compact = clips_.size() > 1 && !group_, live = shown();  // live: it changes over, in place where it can
+  const bool compact = clips_.size() > 1 && !group_, live = up();  // live: it changes over, in place where it can
   std::optional<IRect> current;
   if (live && !rehome_) current = win_->rect();
   std::optional<ViewContext::EditorPlace> notes;  // the piano roll's window was there: this one takes its place
@@ -445,7 +474,16 @@ void SampleWindows::place(const Target& t, bool grow) {
     q.size = {dev(win_->view().cardsWidth() + 2.0f * FloatingWindow::kEdge), dev(SampleWindow::kCompactH)};
     q.least.h = q.size.h;
   }
-  const std::optional<IRect> at = placeEditor(ctx_.viewPrefs(), q);
+  std::optional<IRect> at = placeEditor(ctx_.viewPrefs(), q);
+  if (!at && live && current) {  // nowhere clear of it: it stays up where it is
+    at = IRect{current->x, current->y, compact ? q.size.w : std::max(current->w, q.least.w), compact ? q.size.h : std::max(current->h, q.least.h)};
+  } else if (!at && q.clear.empty()) {  // ZW.6: nothing in view to be by: over the lower part of the panels
+    const ViewPrefs& p = ctx_.viewPrefs();
+    const int32_t m = dev(kMargin);
+    if (!compact) q.size = {std::max(q.least.w, dev(p.clipWindowW > 0.0f ? p.clipWindowW : kEditorWidth)), std::max(q.least.h, dev(p.clipWindowH > 0.0f ? p.clipWindowH : kEditorHeight))};
+    const int32_t w = std::min(q.size.w, q.area.w - 2 * m), h = std::min(q.size.h, q.area.h - 2 * m);
+    at = IRect{q.area.x + (q.area.w - w) / 2, q.area.bottom() - m - h, w, h};
+  }
   if (!at) return dock();
   win_->setMinHeight(compact ? SampleWindow::kCompactH : SampleWindow::kMinH);
   win_->setGeometry({static_cast<float>(at->x) / sc, static_cast<float>(at->y) / sc, static_cast<float>(at->w) / sc, static_cast<float>(at->h) / sc});
@@ -473,6 +511,10 @@ void SampleWindows::open() {
   win_ = win.get();
   win_->setVisible(false);
   win_->onGeometry = [this](FloatingWindow& w) { geometryChanged(w); };
+  win_->closeButton().onClick = [this] {  // ZW.6: the arrangement's next sync, at once, closes it
+    ctx_.setClipWindowOpen(false);
+    hide();
+  };
   win_->onHome = [this] {
     ViewPrefs p = ctx_.viewPrefs();
     p.clipWindowPlaced = moved_ = placed_ = false;
@@ -516,6 +558,10 @@ void SampleWindows::geometryChanged(const FloatingWindow& w) {
   moved_ = true;
   const FloatingWindow::Geometry was = std::exchange(placedAt_, w.geometry());
   keepEditorGeometry(ctx_, was, w.geometry(), clips_.size() > 1 && !group_);
+}
+
+void focusArrangement(UiTree& tree) {
+  if (Widget* w = tree.find("main/body/top/track-area/arrangement")) tree.setFocus(w);
 }
 
 SampleWindows* sampleWindows(const Shell& shell) {

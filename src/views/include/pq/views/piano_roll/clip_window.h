@@ -13,7 +13,8 @@
 // Esc deselects), the transport keys and the focus work as docked. One window follows the clips the user opens
 // (another clip retargets it); its pin (title bar) keeps it on its clip, and the next clip then opens a second window
 // with a ClipView of its own. The pianoroll actions act on the clip view last pressed in (ViewContext::activeClipView).
-// × or Esc (with the focus on the window, not in the roll, where Esc deselects) closes a window; a window whose clip
+// × or Esc (with the focus on the window, not in the roll, where Esc deselects) closes a window, and the following one
+// stays closed (ZW.6: ViewPrefs::clipWindowOpen; Ctrl+Alt+E does both ways, a double-click opens it); a window whose clip
 // is deleted closes. Pinned windows open offset from the following one.
 // ZW.4: the following window and the sample window are ONE place on the screen (placeEditor, audio_clip/sample_window.h):
 // by the clip until the user drags it somewhere, then there (ViewPrefs::clipWindow*); opening one closes the other.
@@ -99,6 +100,7 @@ public:
   ClipWindow* unpinned() const;
   void close(ClipWindow& w);
   void closeAll();
+  void dismiss(ClipWindow& w);  // ZW.6: closed by the user: the following window stays closed (ViewPrefs::clipWindowOpen)
   ClipView& docked() const noexcept { return docked_; }
   // PR.2: runs after a window opened, retargeted or closed (the tethers follow); a token that dies with this object.
   std::function<void()> onChanged;
@@ -114,6 +116,7 @@ private:
   friend class ClipWindow;
   void onPointerDown(ui::Vec2 pos) override;
   void onClosed(ClipWindow* w);
+  void putAway();  // the following window, while it is kept closed
   void onDocument();
   void onView(uint32_t bits);
   void retitle(ClipWindow& w) const;

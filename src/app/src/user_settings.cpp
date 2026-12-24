@@ -257,6 +257,7 @@ views::ViewPrefs loadViewPrefs(const std::string& path) {
     for (size_t i = 0; i < 4; ++i) ok = ok && (*f)[i].is_number() && ((g[i] = std::clamp((*f)[i].get<float>(), 0.0f, 16000.0f)), true);
     if (ok) prefs.clipWindowX = g[0], prefs.clipWindowY = g[1], prefs.clipWindowW = g[2], prefs.clipWindowH = g[3];
   }
+  if (const auto f = it->find("clipWindowOpen"); f != it->end() && f->is_boolean()) prefs.clipWindowOpen = f->get<bool>();  // ZW.6
   if (const auto f = it->find("clipWindowPlaced"); f != it->end() && f->is_boolean()) prefs.clipWindowPlaced = f->get<bool>();  // ZW.4
   // ZW.1: Preferences → Display → Sample Editor.
   if (const auto f = it->find("sampleEditor"); f != it->end() && f->is_string()) prefs.sampleWindow = f->get<std::string>() == "zoom";
@@ -382,6 +383,7 @@ Status saveViewPrefs(const std::string& path, const views::ViewPrefs& prefs) {
     v["clipWindow"] = json::array({prefs.clipWindowX, prefs.clipWindowY, prefs.clipWindowW, prefs.clipWindowH});
   v["sampleEditor"] = prefs.sampleWindow ? "zoom" : "docked";  // ZW.1
   v["clipWindowPlaced"] = prefs.clipWindowPlaced;  // ZW.4
+  v["clipWindowOpen"] = prefs.clipWindowOpen;      // ZW.6
   v["circuit"] = views::kCircuitModeIds[static_cast<size_t>(prefs.circuitMode)];  // CW.1, CI.1
   v["circuitPinMixers"] = prefs.circuitPinMixers;  // CI.3
   if (prefs.circuitWindowW > 0.0f && prefs.circuitWindowH > 0.0f)
