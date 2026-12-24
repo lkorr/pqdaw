@@ -1717,6 +1717,12 @@ private:
   // TMM.5: submits a build for every frame-table slot whose job key changed (metaDoc_; takes mutex_).
   void refreshMetaTables();
   void deliverMetaTable(uint32_t id, uint64_t key, std::shared_ptr<const dsp::FrameTable> table);  // builder thread
+  // Publishes into a frame-table slot and remembers it until collect() has trimmed what a drag left on its chain
+  // (FrameTableSlot::trim). Any non-RT thread.
+  void publishTable(const std::shared_ptr<dsp::FrameTableSlot>& slot, std::shared_ptr<const dsp::FrameTable> table);
+  void trimTables();
+  std::mutex tableTrimMutex_;
+  std::vector<std::weak_ptr<dsp::FrameTableSlot>> tableTrim_;  // tableTrimMutex_
   doc::Snapshot metaDoc_;  // the newest snapshot the link was given (mutex_): what tables are built from
   std::map<MetaKey, uint32_t, std::less<>> metaIds_;
   std::vector<MetaSlot> metaSlots_ = std::vector<MetaSlot>(kMetaSlots);

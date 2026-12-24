@@ -65,6 +65,31 @@ void FrameTableSlot::publish(std::shared_ptr<const FrameTable> table, EpochRecla
   }
 }
 
+bool FrameTableSlot::trim(EpochReclaimer& reclaimer, uint32_t maxRetired, std::chrono::steady_clock::time_point now) {
+  std::lock_guard lock(writeMutex_);
+  const auto keep = std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+      std::chrono::duration<double>(kFrameTableKeepSeconds));
+  auto prevOf = [](const Entry* e) { return const_cast<Entry*>(e->prev.load(std::memory_order_relaxed)); };
+  auto* const newest = const_cast<Entry*>(entry_.load(std::memory_order_relaxed));
+  // Newest first, so the ages only grow along the chain: the entries to cut are its tail.
+  uint32_t total = 0, old = 0;
+  for (Entry* e = newest; e != nullptr; e = prevOf(e), ++total)
+    if (total >= 2 && now - e->superseded >= keep) ++old;
+  const uint32_t cut = old < maxRetired ? old : maxRetired;
+  if (cut > 0) {
+    Entry* last = newest;  // the oldest entry that stays
+    for (uint32_t i = 1; i < total - cut; ++i) last = prevOf(last);
+    Entry* x = prevOf(last);
+    last->prev.store(nullptr, std::memory_order_release);  // as in publish(): unreachable for every later search
+    while (x != nullptr) {
+      Entry* const older = prevOf(x);
+      reclaimer.retire(x, deleter_);
+      x = older;
+    }
+  }
+  return total - cut <= 2;
+}
+
 std::shared_ptr<const FrameTable> FrameTableSlot::table() const {
   std::lock_guard lock(writeMutex_);
   return entry_.load(std::memory_order_relaxed)->table;

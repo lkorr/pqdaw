@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <atomic>
 #include <bit>
+#include <chrono>
 #include <cmath>
 #include <cstring>
 #include <limits>
@@ -317,6 +318,56 @@ TEST_CASE("wavetable_pos: generations — a fresh state does not fade, a state b
   CHECK(fresh.st().generation == slot.generation());
   CHECK(fresh.st().fadeLeft == 0);
   rec.collect();
+}
+
+TEST_CASE("frame-table slot: trim frees the tables a drag left, a few per call, without another publish") {
+  using namespace std::chrono_literals;
+  pq::EpochReclaimer rec;
+  std::vector<std::weak_ptr<const FrameTable>> drag;
+  auto alive = [&] { return std::count_if(drag.begin(), drag.end(), [](const auto& w) { return !w.expired(); }); };
+  std::vector<TablePtr> made;  // built first: only the publishes have to be faster than the keep time
+  for (uint32_t i = 0; i < 27; ++i) made.push_back(makeTable({ftfix::basic(BasicCycle::Saw)}, 48000, 1));
+  auto one = [&] {
+    TablePtr t = std::move(made[drag.size()]);
+    drag.push_back(t);
+    return t;
+  };
+  FrameTableSlot slot(one());
+  // The drag, faster than kFrameTableKeepSeconds (the clock is passed to trim, so a slow machine only cuts more here).
+  for (uint32_t i = 0; i < 20; ++i) slot.publish(one(), rec);
+  const auto end = std::chrono::steady_clock::now();
+  const auto before = alive();
+  REQUIRE(before > 6);
+  Wp playing(1, 2);  // plays the newest table
+  std::vector<float> phase(16, 0.25f), pos(8, 0.0f), out(16);
+  playing.run(slot, phase.data(), pos.data(), 16, out.data());
+  const uint64_t gen = playing.st().generation;
+  // Later than the keep time: at most kTrimEntries go per call, and the newest two stay.
+  const auto later = end + 1s;
+  CHECK_FALSE(slot.trim(rec, FrameTableSlot::kTrimEntries, later));
+  rec.collect();
+  CHECK(alive() == before - static_cast<ptrdiff_t>(FrameTableSlot::kTrimEntries));
+  uint32_t calls = 1;
+  while (!slot.trim(rec, FrameTableSlot::kTrimEntries, later) && calls < 100) ++calls;
+  CHECK(calls < 100);
+  rec.collect();
+  CHECK(alive() == 2);
+  CHECK(slot.table() == drag.back().lock());
+  CHECK(FrameTableSlot::find(slot.acquire(), gen - 1) != nullptr);  // a state one publish behind still fades
+  CHECK(slot.trim(rec, FrameTableSlot::kTrimEntries, later));       // nothing more to do
+  CHECK(alive() == 2);
+  // The next edit fades from the table that plays, as without the trim.
+  slot.publish(one(), rec);
+  playing.run(slot, phase.data(), pos.data(), 16, out.data());
+  CHECK(playing.st().fromGen == gen);
+  CHECK(playing.st().fadeLeft == kF - 16);
+  // Entries younger than the keep time stay.
+  for (uint32_t i = 0; i < 5; ++i) slot.publish(one(), rec);
+  rec.collect();
+  const auto young = alive();
+  CHECK_FALSE(slot.trim(rec, FrameTableSlot::kTrimEntries, end));
+  rec.collect();
+  CHECK(alive() == young);
 }
 
 TEST_CASE("wavetable_pos: publishes faster than the fade (a knob drag) give one continuous crossfade: never a jump") {
@@ -814,6 +865,8 @@ void stress(uint32_t swaps, bool freshTables) {
     std::mt19937 rng(17);
     for (uint32_t i = 0; i < swaps; ++i) {
       slot.publish(freshTables ? fresh() : base[rng() & 1u], rec);
+      if ((i & 127u) == 100u)  // (as if all but the newest two were old: also those the reader fades from now)
+        (void)slot.trim(rec, pq::dsp::kFrameTableMaxEntries, std::chrono::steady_clock::now() + std::chrono::hours(1));
       if ((i & 63u) == 0) rec.collect();
       if ((rng() & 7u) == 0) std::this_thread::yield();
     }

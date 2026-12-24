@@ -21,6 +21,8 @@
 // to the EpochReclaimer only entries at least two publishes back AND superseded at least kFrameTableKeepSeconds ago
 // (wall clock, ≫ a fade plus an audio buffer), keeping at most kFrameTableMaxEntries; a retired entry is freed after
 // the audio thread's next quiescent state (QSBR: a kernel that found it in the block running now may still read it).
+//   publish() cuts only when it is called, so the tables of a drag's last kFrameTableKeepSeconds (tens of them, 7 MiB
+// each at 64 frames) would stay until the next edit: the owner calls trim() now and then after a publish.
 // A kernel whose generation is no longer on the chain (it was idle for a long time) reads the newest table at once;
 // a fresh state (generation 0) does not fade.
 //
@@ -79,6 +81,12 @@ public:
   // Non-RT. Makes `table` (not null) current; unlinks and retires to `reclaimer` the entries that are old enough
   // ("Publication").
   void publish(std::shared_ptr<const FrameTable> table, EpochReclaimer& reclaimer);
+  // Non-RT, any thread: what publish() would cut `now`, without a new table (the newest entry and the one it replaced
+  // always stay). Retires at most `maxRetired` entries, the oldest first, so that freeing a drag's tables is spread over
+  // several calls. True when nothing is left to cut before the next publish.
+  static constexpr uint32_t kTrimEntries = 4;
+  bool trim(EpochReclaimer& reclaimer, uint32_t maxRetired = kTrimEntries,
+            std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now());
   // Non-RT: the newest table and its generation.
   std::shared_ptr<const FrameTable> table() const;
   uint64_t generation() const noexcept { return entry_.load(std::memory_order_acquire)->generation; }

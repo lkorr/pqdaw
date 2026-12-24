@@ -11,10 +11,12 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <complex>
 #include <cmath>
 #include <memory>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "../meta/meta_test_type.h"
@@ -440,6 +442,39 @@ TEST_CASE("meta link: frame-table and voice-tap slots — stable ids, taps per v
   CHECK(link->metaSlot(wt, "", 0) == 0);
   d.run(20);
   CHECK(slot->generation() == 2);  // our reference still works
+}
+
+TEST_CASE("meta link: the tables a drag replaced are freed after it, without another edit") {
+  registerWtType();
+  Keys k;
+  auto link = makeLink(k.store.current());
+  [[maybe_unused]] const ListenerId sub = k.store.subscribe([&](const StoreEvent& e) { link->onDocumentChange(e); });
+  Driver d{*link};
+  link->play(0);
+  d.run(20);
+  const DeviceId g = instrumentRun(k.store, k.track, {"tmm2_wt"});
+  DeviceId wt;
+  for (const DevicePtr& x : findTrackPtr(*k.store.current(), k.track)->devices)
+    if (x->group == g) wt = x->id;
+  REQUIRE(wt.valid());
+  link->flush();
+  std::vector<std::weak_ptr<const dsp::FrameTable>> drag;
+  for (int i = 0; i < 12; ++i) {
+    auto t = sawTable(48000.0);
+    drag.push_back(t);
+    REQUIRE(link->publishFrameTable(wt, "", 0, std::move(t)).ok());
+    d.run(1);
+  }
+  auto alive = [&] { return std::count_if(drag.begin(), drag.end(), [](const auto& w) { return !w.expired(); }); };
+  // Only blocks and the UI's collect() from here (kFrameTableKeepSeconds of wall time; 20 s is a timeout).
+  const auto t0 = std::chrono::steady_clock::now();
+  while (alive() > 2 && std::chrono::steady_clock::now() - t0 < std::chrono::seconds(20)) {
+    d.run(1);
+    link->collect();
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  }
+  CHECK(alive() == 2);  // the one that plays and the one it replaced
+  CHECK_FALSE(drag.back().expired());
 }
 
 // ---- TMM.10: meta devices in a chain — voice continuity ---------------------------------------------------------------

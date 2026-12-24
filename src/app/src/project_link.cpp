@@ -2125,6 +2125,7 @@ std::string ProjectLink::lastError() const {
 
 void ProjectLink::collect() {
   engine_->collect();
+  trimTables();
   sampleReclaimer_.collect();  // T5.4: residencies a demotion replaced
   for (const PublishedNotes& n : noteChains_)  // AP.8a (review M1): the degree tables / DR.3 drum images the stages retired
     for (const NoteStageBoxes& box : n.boxes) {
@@ -2566,9 +2567,24 @@ Status ProjectLink::publishFrameTable(doc::DeviceId device, std::string_view pat
   if (slot == nullptr) return linkError(ErrorCode::NotFound, "publishFrameTable: no frame-table slot for that instance");
   if (table->layout().sampleRate != cfg_.sampleRate)
     return linkError(ErrorCode::InvalidArgument, "publishFrameTable: the table was built for another sample rate");
+  publishTable(slot, std::move(table));
+  return Ok{};
+}
+
+void ProjectLink::publishTable(const std::shared_ptr<dsp::FrameTableSlot>& slot, std::shared_ptr<const dsp::FrameTable> table) {
   slot->publish(std::move(table), sampleReclaimer_);
   sampleReclaimer_.collect();
-  return Ok{};
+  std::lock_guard lock(tableTrimMutex_);
+  if (std::none_of(tableTrim_.begin(), tableTrim_.end(), [&](const auto& w) { return w.lock() == slot; }))
+    tableTrim_.push_back(slot);
+}
+
+void ProjectLink::trimTables() {
+  std::lock_guard lock(tableTrimMutex_);  // (empty but for the seconds after a table edit)
+  std::erase_if(tableTrim_, [&](const std::weak_ptr<dsp::FrameTableSlot>& w) {
+    const std::shared_ptr<dsp::FrameTableSlot> slot = w.lock();
+    return slot == nullptr || slot->trim(sampleReclaimer_);
+  });
 }
 
 void ProjectLink::refreshMetaTables() {
@@ -2656,8 +2672,7 @@ void ProjectLink::deliverMetaTable(uint32_t id, uint64_t key, std::shared_ptr<co
     if (key != m.wanted && std::find(m.recent.begin(), m.recent.end(), key) == m.recent.end()) return;
     slot = m.table;
   }
-  slot->publish(std::move(table), sampleReclaimer_);
-  sampleReclaimer_.collect();
+  publishTable(slot, std::move(table));
 }
 
 bool ProjectLink::waitForMetaTables(double timeoutSeconds) { return tables_ == nullptr || tables_->waitIdle(timeoutSeconds); }
