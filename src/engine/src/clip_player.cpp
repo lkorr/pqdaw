@@ -1473,8 +1473,10 @@ bool ClipPlayer::source(Voice& v, Reader& r, const media::SampleView& view, int6
   const int64_t G = media::kSampleGuardFrames;
   const int64_t limit = view.streamed() ? view.residentFrames : view.frames + G;
   if (first >= -G && last <= limit) return true;
+  // (Below the file's first frame, but not past the resident head, a streamed sample is gathered too: a grain at the start of a
+  // clip reaches below frame 0, where its reader was not claimed, and moving the reader there would claim its stream anew.)
   const ClipSample& cs = v.img->sample(v.clip->sample);
-  if (view.streamed() && cs.pooled != nullptr && cfg_.streams != nullptr)
+  if (view.streamed() && last > limit && cs.pooled != nullptr && cfg_.streams != nullptr)
     return ensure(v, r, view, first, last, forward, keep, base, baseFrame);
   // Gather what the file has into the scratch buffer, zeros around it.
   if (last - first > static_cast<int64_t>(cfg_.historyFrames)) return false;

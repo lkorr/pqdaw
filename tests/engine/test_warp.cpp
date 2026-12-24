@@ -1168,6 +1168,8 @@ TEST_CASE("warp: streamed samples render bit-identically to resident ones (offli
 
 // The grains of Tones and Texture and the loops of a Beats slice read back. Where the first read that ended past the resident head
 // was not the one that began lowest, the next one fell below the history: the stream was claimed anew, a hole until the disk came.
+// The same clips begin at the file's: their first grains reach below frame 0 (Tones' search by up to 864 frames less k * 90), which
+// must not move the reader either (it claimed its stream anew there, and threw away what had been read ahead).
 TEST_CASE("warp: a streamed clip crosses the end of its resident head on the stream it claimed, wherever its grains fall") {
   const fs::path wav = writeWav("warp_head.wav", 120000, 2, busy);
   auto renderWith = [&](bool streamed, const e::AudioClipDesc& c) {
