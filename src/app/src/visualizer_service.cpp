@@ -265,6 +265,9 @@ public:
       store_.clear(slot);
     });
   }
+  void shrink(size_t bytes) {
+    post([this, bytes] { store_.shrink(bytes); });
+  }
   void state(uint32_t slot, const State& next) {
     post([this, slot, next] {
       const auto put = [&](Source& s) {
@@ -1500,6 +1503,11 @@ void VisualizerService::look(bool on) {
   looking_ = true;
   open();
   pump();
+}
+
+void VisualizerService::park() {
+  look(false);
+  worker_->shrink(opt_.parkedBytes);
 }
 
 std::span<const views::VisualizerSource> VisualizerService::sources() {

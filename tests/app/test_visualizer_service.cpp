@@ -359,6 +359,46 @@ TEST_CASE("VS.1 service: closed and opened while it plays, another sample rate, 
   for (int64_t c = 0; c < 48 * 12; ++c) REQUIRE(v.revision(old, c) == 0);
 }
 
+TEST_CASE("VS.1 service: while another project is shown, the prints take less room, none of the song is lost, and it goes on after it") {
+  Rig x;
+  const TrackId a = x.tone(0, "A"), b = x.tone(2, "B");
+  constexpr size_t kParked = 700000;
+  x.options = [](VisualizerService::Options& o) { o.parkedBytes = kParked; };
+  x.start();
+  x.svc->look(true);
+  x.beats(0.5);
+  x.link->play(0);
+  x.beats(16.0);
+  x.link->stop();
+  x.beats(1.0);
+  x.rest();
+  const auto rights = [&](double epsilon) {
+    CHECK(x.count(a, 0, 4 * kBar - kPpq / 4) == 16 * 48 - 12);
+    CHECK(x.count(b, 0, 4 * kBar - kPpq / 4) == 16 * 48 - 12);
+    CHECK(x.at(a, 0, kPpq, 15 * kPpq) == doctest::Approx(1.0).epsilon(epsilon));
+    CHECK(x.at(b, 2, kPpq, 15 * kPpq) == doctest::Approx(1.0).epsilon(epsilon));
+  };
+  rights(0.08);
+  for (int i = 0; i < 4; ++i) (void)x.svc->prints().view();  // (looked at, at nothing: what is there was seen long ago)
+  REQUIRE(x.svc->prints().bytes() > 2 * kParked);
+  x.svc->park();
+  CHECK_FALSE(x.svc->looking());
+  (void)x.svc->work();
+  CHECK(x.svc->prints().bytes() <= kParked);
+  rights(0.15);
+  // Shown again: it prints as before, beside what there is.
+  x.svc->look(true);
+  x.beats(0.5);
+  x.link->play(4 * kBar);
+  x.beats(4.0);
+  x.link->stop();
+  x.beats(1.0);
+  x.rest();
+  x.holds(a, 0, 4 * kBar + kPpq / 2, 5 * kBar - kPpq / 2);
+  CHECK(x.svc->prints().bytes() > kParked);
+  rights(0.15);
+}
+
 TEST_CASE("VS.1 service: closed while it plays, what was printed there before stays whole") {
   Rig x;
   const TrackId a = x.tone(0, "A");

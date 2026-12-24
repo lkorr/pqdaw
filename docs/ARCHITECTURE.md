@@ -905,7 +905,8 @@ SPEC §15 (2026-10-21, M1 review H6): the compile unit is the track, not the pro
   held keys, transport, a recording's take into its document), the new one `follow`s its preferences and library stores
   and `unpark`s, `AudioDeviceManager::retarget` (engine swap, MTS-ESP, inputs: the most any open project uses, so a switch
   does not reopen the driver), `MidiInput::retarget`, then the old one parks. A parked tab's plugin windows are hidden
-  and its node captures pause (`EditorHost::setFront`). **A link is destroyed only after `waitSwapped()`** (`destroyTab`):
+  and its node captures pause (`EditorHost::setFront`); its Visualizer's prints go down to 64 MB (`VisualizerService::park`:
+  the longest unseen bars get coarser, none is forgotten; it is not undone when the tab is shown again). **A link is destroyed only after `waitSwapped()`** (`destroyTab`):
   its worker may not have come to its own wait. Open reuses an untouched untitled tab; a folder is open once (Save As
   into another tab's folder is refused). Quitting asks about every changed tab and throws away unsaved recordings only
   after the last answer. The browser's places have every open project's folder, the same list in every tab, so a switch

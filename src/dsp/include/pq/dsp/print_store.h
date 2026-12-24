@@ -19,7 +19,8 @@
 //             fine columns, then those of level 1 (of 74 KB 19 are left, then 5), and draws and sums with what it has: first what
 //             nobody has seen lately, then what is on screen, never the chunk a source is writing. Only when none has any of these
 //             left whole chunks go, so a long song with many tracks stays known from its first bar to its last. (A chunk's 0.7 kB
-//             of revisions are never freed: 64 prints of an hour at 120 BPM are 256 MB of them.)
+//             of revisions are never freed: 64 prints of an hour at 120 BPM are 256 MB of them.) shrink() asks for the same earlier,
+//             of a project that is not shown.
 //   revision  each column carries the revision of its track's edit it was printed at (≥ 1, rising; 0: never printed). It is
 //             outdated where that is below the track's current one. A coarse column carries its oldest part's.
 //             0 with a stamp: it was printed, and given up for the memory (View::gaveUp).
@@ -147,6 +148,10 @@ public:
   void show(uint32_t source, uint32_t id, uint32_t revision);
   // Forgets a source (its track is gone, its number is free again).
   void clear(uint32_t source);
+  // Now, and only once: down to `bytes`, as far as that goes without forgetting anything. The longest unseen chunks give up their fine
+  // columns, then those of level 1; what was on screen last stays as it is, and so do the coarse columns of all (5 KB a chunk) and what is
+  // hidden. What is written afterwards has all of Config::maxBytes again.
+  void shrink(size_t bytes);
 
   // ---- Either thread ----------------------------------------------------------------------------------------------------------
   uint32_t stamp() const noexcept { return stamp_.load(std::memory_order_acquire); }  // rises with every change
@@ -320,6 +325,8 @@ private:
   void build(Chunk& c, uint32_t node) noexcept;   // one coarse column from its four parts
   void touch(Chunk& c, uint32_t node, uint32_t revision) noexcept;
   void makeRoom(size_t bytes, const Chunk* keep);
+  // Down to `most` with `bytes` more. `gently`: only what shrink() may take.
+  void giveUp(size_t bytes, size_t most, const Chunk* keep, bool gently);
   template <class T>
   void drop(Chunk& c, std::atomic<T*>& part);  // the levels over it take over
   void freeCells(Chunk& c);   // it is silent now: the revisions stay

@@ -629,14 +629,23 @@ void PrintStore::forget(Chunk& c) {
 }
 
 void PrintStore::makeRoom(size_t bytes, const Chunk* keep) {
-  const auto over = [&](size_t limit) { return bytes_.load(std::memory_order_relaxed) + bytes > limit; };
-  if (!over(cfg_.maxBytes)) {
+  if (bytes_.load(std::memory_order_relaxed) + bytes <= cfg_.maxBytes) {
     gate_.collect();
     return;
   }
   // A pass goes over all chunks (over ten thousand at the default limit, once most have only their coarse columns left), and
   // at the limit every chunk that gets cells needs room: so one makes some ahead, for the next few dozen.
-  const size_t most = cfg_.maxBytes - cfg_.maxBytes / 64;
+  giveUp(bytes, cfg_.maxBytes - cfg_.maxBytes / 64, keep, false);
+  gate_.collect();
+}
+
+void PrintStore::shrink(size_t bytes) {
+  giveUp(0, bytes, nullptr, true);
+  gate_.collect();
+}
+
+void PrintStore::giveUp(size_t bytes, size_t most, const Chunk* keep, bool gently) {
+  const auto over = [&] { return bytes_.load(std::memory_order_relaxed) + bytes > most; };
   struct Victim {
     uint64_t key;
     Chunk* chunk;
@@ -644,7 +653,7 @@ void PrintStore::makeRoom(size_t bytes, const Chunk* keep) {
     bool operator<(const Victim& o) const noexcept { return key < o.key; }
   };
   std::array<Victim, 128> next;  // the first to go, as a heap: the last of them on top
-  while (over(most)) {
+  while (over()) {
     // In this order: what is hidden, whole chunks of it; fine columns nobody has looked at lately, then those of level 1, the same two of
     // what is on screen; and only when nobody has any of them left the chunks themselves, so that a song stays known as a whole: those nobody has looked
     // at, those on screen. The longest unseen (or unwritten) of a kind first. Never what is being written: it would be made again
@@ -654,6 +663,7 @@ void PrintStore::makeRoom(size_t bytes, const Chunk* keep) {
     auto offer = [&](Chunk& c, bool shelf) {
       const uint32_t part = shelf ? 2 : Parts(c).finest(), seen = (part == 0 ? c.fineSeen : part == 1 ? c.midSeen : c.coarseSeen).load(std::memory_order_relaxed);
       const bool lately = now - seen <= 2;
+      if (gently && (shelf || part == 2 || lately)) return;
       const uint32_t kind = shelf ? 0u : 1u + (part == 2 ? (lately ? 5u : 4u) : part + (lately ? 2u : 0u));
       const Victim v{uint64_t{kind} << 61 | uint64_t{seen & 0x1FFFFFFFu} << 32 | c.stamp.load(std::memory_order_relaxed), &c, part};
       if (n == next.size()) {
@@ -682,14 +692,13 @@ void PrintStore::makeRoom(size_t bytes, const Chunk* keep) {
     }
     if (n == 0) break;
     std::sort_heap(next.begin(), next.begin() + static_cast<ptrdiff_t>(n));
-    for (size_t i = 0; i < n && over(most); ++i) {
+    for (size_t i = 0; i < n && over(); ++i) {
       Chunk& c = *next[i].chunk;
       if (next[i].part == 0) drop(c, c.fine);
       else if (next[i].part == 1) drop(c, c.mid);
       else forget(c);
     }
   }
-  gate_.collect();
 }
 
 // ---- The reader ----------------------------------------------------------------------------------------------------------

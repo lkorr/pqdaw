@@ -85,6 +85,7 @@ public:
     bool thread = true;  // false: the caller runs the worker's turns (work()); tests
     double landSeconds = 3.0;  // an edit that has not landed is asked after at every turn for so long, then twice a second
     dsp::PrintStore::Config store;
+    size_t parkedBytes = size_t{64} << 20;  // what the prints of a project that is not shown are brought down to (park())
   };
   // Not owned; the link outlives this. `p`: what the link plays now.
   VisualizerService(ProjectLink& link, doc::Snapshot p, Options options);
@@ -92,6 +93,8 @@ public:
 
   void look(bool on) override;
   bool looking() const noexcept { return looking_; }  // UI thread
+  // Another project is shown now: look(false), and older parts of the prints grow coarser (PrintStore::shrink). look(true) goes on.
+  void park();
   std::span<const views::VisualizerSource> sources() override;
   dsp::PrintStore& prints() override { return store_; }
   const dsp::SourceColumn* newest(uint32_t source) override;

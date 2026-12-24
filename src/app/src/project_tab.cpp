@@ -486,7 +486,10 @@ void ProjectTab::park(std::function<void()> released) {
     browserPreview_->stop();
     browserPreview_->setOutput(nullptr);  // (the one cue source is the shown tab's)
   }
-  if (visualizer_ && (visualizerLooked_ = visualizer_->looking())) visualizer_->look(false);
+  if (visualizer_) {
+    visualizerLooked_ = visualizer_->looking();
+    visualizer_->park();
+  }
   if (views::devices::AnalysisHub* hub = ctx_->analysisHub()) hub->setPaused(true);
   if (link_) link_->park(std::move(released));
 }

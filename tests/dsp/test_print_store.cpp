@@ -697,6 +697,52 @@ TEST_CASE("print store: the memory limit drops fine columns nobody looks at firs
   CHECK(v.revision(1, 1199 * 64) == 1);
 }
 
+TEST_CASE("print store: shrunk, it is as small as it gets without forgetting anything, and what was seen last is as it was") {
+  PrintStore s;
+  constexpr int kChunks = 100;
+  constexpr uint32_t kSources = 2;
+  for (uint32_t k = 0; k < kSources; ++k) {
+    s.write(k, 0, kChunks * 64 * kCol, 1, flat(0.01f, 0.3f));
+    s.flush(k);
+  }
+  const PrintStore::Gone gone{.id = 7, .uncovered = 7, .place0 = 6272, .place1 = 6336, .early = 6272, .c0 = 6272, .c1 = 6336, .until = 6336, .below = 2};
+  REQUIRE(s.hide(1, gone));  // (a clip that was deleted: chunk 98)
+  const auto levels = [&](uint32_t k, int64_t a, int64_t b) {
+    std::vector<uint32_t> out;
+    s.view(false).blocks(k, a, b, 0, [&](const PrintStore::Block& x) { out.push_back(x.cells ? x.level : 9); });
+    return out;
+  };
+  const auto look = [&] { s.view().blocks(0, 640, 1280, 0, [](const PrintStore::Block&) {}); };  // chunks 10 to 19 are on screen
+  for (int i = 0; i < 4; ++i) look();
+  const size_t full = s.bytes();
+  REQUIRE(full > size_t{12} << 20);
+  s.shrink(full);  // (it is no larger)
+  CHECK(s.bytes() == full);
+
+  s.shrink(size_t{8} << 20);
+  CHECK(s.bytes() <= size_t{8} << 20);
+  CHECK(s.bytes() + 100000 > size_t{8} << 20);
+  s.shrink(0);  // as far as it goes
+  CHECK(s.bytes() < size_t{2200000});  // (10 chunks in full and the hidden one, 5 KB of each of the others)
+  const auto now = levels(0, 0, kChunks * 64);
+  REQUIRE(now.size() == static_cast<size_t>(kChunks));
+  for (int c = 0; c < kChunks; ++c) {
+    CAPTURE(c);
+    CHECK(now[static_cast<size_t>(c)] == (c >= 10 && c < 20 ? 0u : 2u));
+  }
+  for (uint32_t k = 0; k < kSources; ++k) {
+    CHECK(s.view(false).printed(k, 0, 98 * 64 * PrintStore::kColumnTicks, 1));
+    CHECK(std::fabs(db(mean(s, k, 0, 98 * 64) / 384.0) - db(0.01)) < 0.5);
+  }
+  s.show(1, 7, 3);  // the delete is undone
+  CHECK(levels(1, 6272, 6336) == std::vector<uint32_t>{0u});
+  CHECK(s.view(false).printed(1, 0, kChunks * 64 * PrintStore::kColumnTicks, 1));
+  // It is played on: there is room again.
+  s.write(0, 0, 64 * kCol, 1, flat(0.1f, 0.3f));
+  s.flush(0);
+  CHECK(levels(0, 0, 64) == std::vector<uint32_t>{0u});
+}
+
 TEST_CASE("print store: at the limit it is full to within a few chunks, the oldest go first, and what is left is what was printed") {
   PrintStore::Config cfg;
   cfg.maxBytes = size_t{8} << 20;  // about 110 chunks in full
