@@ -7,7 +7,8 @@
 //   switch   round the tabs, one at a time: ShellApp::activate (the projects park and unpark, the output takes the other
 //            engine), the first frame's layout and paint, its drawing on the GPU, waited for
 // Usage: pq_bench_tabs [--no-device] [--switches N] [--idle SECONDS] [--jit-cache FOLDER] [--regions] [--pictures FOLDER]
-//                      [--edits N] [--session SECONDS] [--wavetables] [--regions-drag N] <project folder | new> ...
+//                      [--edits N] [--session SECONDS] [--wavetables] [--regions-drag N] [--windows]
+//                      [--song transpose|swing|duplicate] <project folder | new> ...
 // --jit-cache: compiled code is kept there. A second run with the same folder is the usual case in the app: projects whose
 // code is known. Without it (or the first time) every unit is compiled while its tab opens, which costs memory of its own.
 // --edits: afterwards, in the first project: what a fresh load holds, then N rounds that switch one track after the other off
@@ -19,6 +20,10 @@
 // the memory 4 s after each drag; then moved once more each, and the memory after that.
 // --regions-drag: afterwards, in the first project: the tuning most tracks play (a MOS; else it is made one) moved N times to
 // another MOS region (5 to 18 notes), 0.1 s apart, in one gesture: units compiled and JIT images wanted by it, and the memory.
+// --windows: afterwards, in the first project: every window opened (the memory then), closed, opened and closed five times more; the
+// circuit of one track after the other; the Visualizer in 3D, playing, and strokes of the EQ brush in it.
+// --song: afterwards, in the first project, one of these twice, undone each time: the longest warped clip transposed 20 times; the
+// swing of the first groove dragged (60 steps, 20 ms apart); the active track with the most devices duplicated five times.
 // --regions: the private memory by allocation size; --pictures: what was drawn after each switch, as PNG files.
 // The projects are read where they are; settings, sessions and autosaves go to a temporary folder. Ship build.
 
@@ -45,6 +50,8 @@
 #include "pq/app/jit_cache.h"
 #include "pq/app/project_link.h"
 #include "pq/document/commands.h"
+#include "pq/document/edit_clips.h"
+#include "pq/document/edit_track_copy.h"
 #include "pq/document/model.h"
 #include "pq/document/pitch_resolve.h"
 #include "pq/document/store.h"
@@ -391,6 +398,202 @@ void sessionSteps(Bench& b, double seconds, bool regions) {
   report("opened and closed five times more");
 }
 
+// The first shown widget of that name below `w`.
+ui::Widget* named(ui::Widget& w, std::string_view name) {
+  if (!w.visible()) return nullptr;
+  if (w.name() == name) return &w;
+  for (size_t i = 0; i < w.childCount(); ++i)
+    if (ui::Widget* f = named(w.child(i), name)) return f;
+  return nullptr;
+}
+
+// --windows (see the head of the file).
+void openWindows(Bench& b, bool regions) {
+  b.app->activate(0);
+  views::ViewContext& ctx = b.app->context();
+  auto report = [&](const std::string& what) {
+    const Memory m = memoryNow();
+    std::printf("%s: memory %.0f MB, %.0f in RAM; %zu undo steps; %zu vertices drawn\n", what.c_str(), m.committed, m.resident, ctx.store().history().entries().size(),
+                b.dl.vertices().size());
+    if (regions) printRegions();
+    std::fflush(stdout);
+  };
+  auto act = [&](const char* id) {
+    const ui::ActionIndex a = ctx.actions().find(id);
+    const bool ran = a != ui::kNoAction && ctx.actions().invoke(a);
+    b.run(0.6);
+    return ran;
+  };
+  auto pointer = [&](ui::PointerType type, ui::Vec2 at) {
+    ui::PointerEvent e;
+    e.type = type;
+    e.button = type == ui::PointerType::Move ? ui::PointerButton::None : ui::PointerButton::Left;
+    e.clickCount = type == ui::PointerType::Move ? 0 : 1;
+    e.pos = at;
+    (void)b.shown->dispatchPointer(e);
+  };
+  auto middle = [](const ui::Widget& w) { return ui::Vec2{static_cast<float>(w.rect().x) + 0.5f * static_cast<float>(w.rect().w), static_cast<float>(w.rect().y) + 0.5f * static_cast<float>(w.rect().h)}; };
+  auto click = [&](const char* name) {
+    ui::Widget* w = named(*b.shown->root(), name);
+    if (w == nullptr) die(std::string("--windows: no button ") + name);
+    const ui::Vec2 at = middle(*w);
+    pointer(ui::PointerType::Move, at);
+    pointer(ui::PointerType::Down, at);
+    pointer(ui::PointerType::Up, at);
+    b.run(1.0);
+  };
+  std::vector<doc::TrackId> tracks;
+  doc::ClipRef clip{};
+  doc::forEachTrack(*ctx.store().current(), [&](const doc::Track& t, const doc::Track*) {
+    if (t.kind == doc::TrackKind::Master) return;
+    tracks.push_back(t.id);
+    for (const doc::ClipSlot& s : t.clips)
+      if (s.isAudio() && !clip.track.valid()) clip = {t.id, s.id};
+  });
+  if (tracks.empty()) die("--windows: the first project has no track");
+  views::ViewPrefs prefs = ctx.viewPrefs();  // both clip editors and the circuit in their windows
+  prefs.floatingClipEditor = prefs.sampleWindow = true;
+  prefs.circuitMode = views::CircuitMode::Floating;
+  ctx.setViewPrefs(prefs);
+  ctx.setSelectedTrack(tracks.front());
+  if (clip.track.valid()) ctx.setDetailClip(clip);
+  b.run(1.0);
+  report("no window");
+  for (const char* id : {"view.trackCircuit", "view.togglePatch", "view.toggleClipWindow", "view.toggleTunings", "view.toggleMixer", "view.hotkeys"}) {
+    if (!act(id)) {
+      std::printf("%s: not to be had here\n", id);
+      continue;
+    }
+    report(std::string(id) + " once");
+    (void)act(id);
+    report(std::string(id) + " twice");
+    for (int i = 0; i < 10; ++i) (void)act(id);
+    report(std::string(id) + " ten times more");
+  }
+  (void)act("view.trackCircuit");
+  for (int round = 1; round <= 2; ++round) {
+    for (const doc::TrackId t : tracks) {
+      ctx.setSelectedTrack(t);
+      b.run(0.5);
+    }
+    report("the circuit of " + std::to_string(tracks.size()) + " tracks, round " + std::to_string(round));
+  }
+  (void)act("view.trackCircuit");
+  (void)act("view.toggleVisualizer");
+  report("the Visualizer");
+  click("turned");
+  report("in 3D");
+  for (int round = 1; round <= 2; ++round) {
+    ctx.setStartMarker(8 * 4 * kPpq);
+    ctx.play();
+    b.run(10.0);
+    ctx.stopButton();
+    b.run(1.0);
+    report("in 3D, played 10 s, round " + std::to_string(round));
+  }
+  click("flat");
+  click("eq-brush");
+  const ui::Widget* strip = named(*b.shown->root(), "eq-brush");
+  const ui::Widget* window = strip;
+  while (window->parent() != nullptr && window->rect().h < 300) window = window->parent();
+  const ui::Vec2 mid = middle(*window);
+  const float wide = 0.2f * static_cast<float>(window->rect().w);
+  for (int stroke = 1; stroke <= 10; ++stroke) {
+    const float y = mid.y + 12.0f * static_cast<float>(stroke - 5);
+    pointer(ui::PointerType::Move, {mid.x - wide, y});
+    pointer(ui::PointerType::Down, {mid.x - wide, y});
+    for (int k = 1; k <= 40; ++k) {
+      pointer(ui::PointerType::Move, {mid.x - wide + 2.0f * wide * static_cast<float>(k) / 40.0f, y});
+      b.run(0.02);
+    }
+    pointer(ui::PointerType::Up, {mid.x + wide, y});
+    b.run(1.0);
+    if (stroke == 1 || stroke % 5 == 0) report("strokes of the EQ brush: " + std::to_string(stroke));
+  }
+  (void)act("view.toggleVisualizer");
+  b.run(3.0);
+  report("the Visualizer closed");
+}
+
+// --song (see the head of the file).
+void songSteps(Bench& b, const std::string& what, bool regions) {
+  b.app->activate(0);
+  doc::DocumentStore& store = b.app->context().store();
+  auto report = [&](const std::string& now) {
+    const Memory m = memoryNow();
+    const JitStats j = b.app->front().link() != nullptr ? b.app->front().link()->jitStats() : JitStats{};
+    std::printf("%s: memory %.0f MB, %.0f in RAM; %zu undo steps; JIT images wanted %llu\n", now.c_str(), m.committed, m.resident, store.history().entries().size(),
+                static_cast<unsigned long long>(j.wanted));
+    if (regions) printRegions();
+    std::fflush(stdout);
+  };
+  auto edit = [&](const doc::ops::EditResult& e) {
+    if (!e.ok()) die(e.error().message);
+    if (Status s = store.dispatch(e->command); !s) die(s.error().message);
+  };
+  auto undoTo = [&](size_t steps, const char* done) {
+    while (store.history().entries().size() > steps && store.undo()) b.run(0.2);
+    (void)b.quiet();
+    report(done);
+  };
+  doc::ClipRef warped{};
+  Ticks longest = 0;
+  doc::TrackId big{};
+  size_t most = 0;
+  std::map<uint64_t, size_t> devices;
+  doc::forEachDevice(*store.current(), [&](const doc::Device&, const doc::Track& t) { ++devices[t.id.value]; });
+  doc::forEachTrack(*store.current(), [&](const doc::Track& t, const doc::Track*) {
+    if (!t.active || t.kind == doc::TrackKind::Master) return;
+    if (t.kind != doc::TrackKind::Group && devices[t.id.value] > most) most = devices[t.id.value], big = t.id;
+    for (const doc::ClipSlot& s : t.clips)
+      if (s.isAudio() && s.audio->warp != doc::AudioWarp::Off && s.length() > longest) longest = s.length(), warped = {t.id, s.id};
+  });
+  (void)b.quiet();
+  report("before the song's edits");
+  for (int round = 1; round <= 2; ++round) {
+    const std::string n = ", round " + std::to_string(round);
+    if (what == "transpose" && longest > 0) {
+      const size_t steps = store.history().entries().size();
+      for (int k = 1; k <= 20; ++k) {
+        doc::AudioTranspose t;
+        t.steps = k - 10;
+        edit(doc::ops::setAudioClipTranspose(*store.current(), std::span(&warped, 1), t));
+        b.run(0.5);
+        if (k % 10 == 0) report("a warped clip transposed " + std::to_string(k) + " times" + n);
+      }
+      undoTo(steps, "... undone");
+    }
+    const std::shared_ptr<const doc::GrooveList> grooves = store.current()->grooves;
+    for (const auto& g : *grooves) {
+      if (what != "swing" || g->sections.empty()) continue;
+      const size_t steps = store.history().entries().size();
+      if (Status s = store.beginGesture("Swing"); !s) die(s.error().message);
+      for (int k = 1; k <= 60; ++k) {
+        doc::GrooveSlot slot = *g;
+        slot.sections.front().groove.beat.swing = -0.5f + 0.01f * static_cast<float>(k);
+        if (Status s = store.dispatch(doc::SetGroove{slot}); !s) die(s.error().message);
+        b.run(0.02);
+      }
+      if (Status s = store.commitGesture(); !s) die(s.error().message);
+      report("a groove's swing dragged" + n);
+      b.run(4.0);
+      report("... 4 s later");
+      undoTo(steps, "... undone");
+      break;
+    }
+    if (what == "duplicate" && most > 0) {
+      const size_t steps = store.history().entries().size();
+      for (int k = 1; k <= 5; ++k) {
+        edit(doc::ops::duplicateTracks(*store.current(), store.ids(), std::span(&big, 1)));
+        b.run(1.0);
+      }
+      (void)b.quiet();
+      report("a track of " + std::to_string(most) + " devices duplicated five times" + n);
+      undoTo(steps, "... undone");
+    }
+  }
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -402,7 +605,8 @@ int main(int argc, char** argv) {
   bool regions = false;
   int edits = 0, regionsDrag = 0;
   double session = 0.0;
-  bool wavetables = false;
+  bool wavetables = false, windows = false;
+  std::string song;
   for (int i = 1; i < argc; ++i) {
     const std::string a = argv[i];
     if (a == "--no-device") device = false;
@@ -412,6 +616,8 @@ int main(int argc, char** argv) {
     else if (a == "--jit-cache" && i + 1 < argc) jitCache = argv[++i];
     else if (a == "--regions") regions = true;
     else if (a == "--wavetables") wavetables = true;
+    else if (a == "--windows") windows = true;
+    else if (a == "--song" && i + 1 < argc) song = argv[++i];
     else if (a == "--session" && i + 1 < argc) session = std::max(0.0, std::atof(argv[++i]));
     else if (a == "--regions-drag" && i + 1 < argc) regionsDrag = std::max(0, std::atoi(argv[++i]));
     else if (a == "--edits" && i + 1 < argc) edits = std::max(0, std::atoi(argv[++i]));
@@ -487,6 +693,8 @@ int main(int argc, char** argv) {
     std::fflush(stdout);
   }
   if (session > 0.0) sessionSteps(b, session, regions);
+  if (windows) openWindows(b, regions);
+  if (!song.empty()) songSteps(b, song, regions);
   if (wavetables) dragWavetables(b, regions);
   if (regionsDrag > 0) dragRegions(b, regionsDrag, regions);
   if (edits > 0) editRounds(b, edits, regions);
