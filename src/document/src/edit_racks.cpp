@@ -300,8 +300,8 @@ Status detail::intoChain(Steps& k, IdSource& ids, DeviceId chain, const std::vec
   bool fi = !devs.empty() && instrumentFirst(k.doc(), *to, tc) && !moving(tc.devices.front()->id);
   if (instrument) {  // it takes the notes: the chain's instrument (Live: a new one replaces it) goes
     if (fi) {
-      for (const DeviceId d : stagesOf(k.doc(), *findDevice(k.doc(), chain).track, {devs.front()}).front())
-        PQ_DOC_TRY(k.add(RemoveDevice{d}));
+      const std::vector<Stage> gone = stagesOf(k.doc(), *findDevice(k.doc(), chain).track, {devs.front()});
+      for (const DeviceId d : gone.front()) PQ_DOC_TRY(k.add(RemoveDevice{d}));
       devs.erase(devs.begin());
     }
     devs.insert(devs.begin(), stage.front());

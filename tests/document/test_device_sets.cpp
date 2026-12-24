@@ -742,6 +742,61 @@ TEST_CASE("racks (AU.8b): the instrument leaves a chain: the effects behind it w
   waiting();
 }
 
+TEST_CASE("racks: an instrument moved or pasted into a chain that has one takes its place, also when a stage is several blocks side by side") {
+  TwoChains r;
+  const DeviceId op = r.add(r.rack, "module:operator", DeviceKind::Instrument);
+  const DeviceId second = r.add(r.other, "module:operator", DeviceKind::Instrument);
+  // `came`, from chain `from`, takes the place of `gone` in chain `to` (two: the chains of a rack).
+  DeviceId from = r.other, to = r.rack;
+  std::vector<DeviceId> gone{op}, came{second};
+  bool pasted = false;
+  // Both chains go into the chain `outer` of a rack around them; in the chain `beside` it a third instrument.
+  DeviceId outer, beside, third;
+  const auto nest = [&] {
+    outer = r.edit(ops::groupDevices(r.doc(), r.store.ids(), std::vector<DeviceId>{r.rack})).devices.at(0);
+    beside = r.edit(ops::addChain(r.doc(), r.store.ids(), outer)).devices.at(0);
+    third = r.add(beside, "module:operator", DeviceKind::Instrument);
+    REQUIRE(r.cabled(outer, kGroupInPort, r.rack));
+    REQUIRE(r.cabled(outer, kGroupInPort, r.other));
+  };
+  SUBCASE("moved") {}
+  SUBCASE("pasted") { pasted = true; }
+  SUBCASE("moved in the place of two") {
+    nest();
+    from = beside, to = outer;
+    came = {third}, gone = {r.rack, r.other};
+  }
+  SUBCASE("two moved in") {
+    nest();
+    from = outer, to = beside;
+    came = {r.rack, r.other}, gone = {third};
+  }
+  const DeviceId util = r.add(to, "module:utility");
+  const std::string before = r.in(to), left = r.in(from);
+  REQUIRE(before == r.text({gone.front(), util}));
+  if (pasted) came = r.edit(ops::pasteDevices(r.doc(), r.store.ids(), r.midi, r.copy({second}), kAppend, to)).devices;
+  else r.edit(ops::moveIntoChain(r.doc(), r.store.ids(), came.front(), kAppend, to));
+  const auto after = [&] {
+    for (const DeviceId d : gone) CHECK(findDevice(r.doc(), d).device == nullptr);
+    CHECK(r.in(to) == r.text({came.front(), util}));
+    for (const DeviceId d : came) {
+      CHECK(r.cabled(to, kGroupInPort, d));
+      CHECK(r.cabled(d, kMainPort, util));
+    }
+    CHECK(r.in(from) == (pasted ? left : std::string()));
+  };
+  after();
+  REQUIRE(r.store.undo());
+  CHECK(r.in(to) == before);
+  CHECK(r.in(from) == left);
+  for (const DeviceId d : gone) {
+    CHECK(r.cabled(to, kGroupInPort, d));
+    CHECK(r.cabled(d, kMainPort, util));
+  }
+  REQUIRE(r.store.redo());
+  after();
+}
+
 TEST_CASE("racks (AU.8b): a synth cabled by hand in a chain keeps its pitch when an Envelope before it goes") {
   TwoChains r;
   const DeviceId op = r.add(r.rack, "module:operator", DeviceKind::Instrument);

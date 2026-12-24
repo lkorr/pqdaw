@@ -246,6 +246,25 @@ TEST_CASE("racks are parallel groups: an Instrument Rack's chains are instrument
   CHECK(againstReference(*s.current(), t, "instrument_rack.wav") == d1);
 }
 
+TEST_CASE("racks are parallel groups: an instrument moved into a chain that has one is the only one that plays there") {
+  DocumentStore s;
+  const TrackId t = run(s, ops::createTrack(*s.current(), s.ids(), TrackKind::Midi)).tracks.at(0);
+  const DeviceId a = run(s, ops::addRack(*s.current(), s.ids(), t, true, 0)).devices.at(0);
+  const DeviceId b = run(s, ops::addChain(*s.current(), s.ids(), a)).devices.at(0);
+  const DeviceId in = run(s, ops::addToChain(*s.current(), s.ids(), b, "module:operator", DeviceKind::Instrument)).devices.at(0);
+  const golden::Channels one = render(*s.current(), t);
+  CHECK(peak(one) > 1e-3f);
+  const DeviceId old = run(s, ops::addToChain(*s.current(), s.ids(), a, "module:operator", DeviceKind::Instrument)).devices.at(0);
+  const golden::Channels two = render(*s.current(), t);
+  CHECK(maxDiff(two, one) > 1e-3);
+  run(s, ops::moveIntoChain(*s.current(), s.ids(), in, kAppend, a));
+  CHECK(findDevice(*s.current(), old).device == nullptr);
+  CHECK(maxDiff(render(*s.current(), t), one) <= 1e-6);
+  REQUIRE(s.undo());
+  CHECK(findDevice(*s.current(), old).device != nullptr);
+  CHECK(maxDiff(render(*s.current(), t), two) <= 1e-6);
+}
+
 TEST_CASE("racks are parallel groups: wiring two groups in parallel by hand makes a rack; mute, solo and the chain "
           "selector are blocks") {
   DocumentStore s;
