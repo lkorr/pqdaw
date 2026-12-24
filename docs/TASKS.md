@@ -1455,14 +1455,23 @@ Lanes: w2 = Math (pqdaw-w2), w3 = everything else (pqdaw-w3). Ticket 2026-11-28_
 - [x] **VS.33 👁 The Visualizer follows the track selected in the arrangement** (user 2026-12-23): a track alone, a group as its members, several as those, the Master as everything; a name clicked in the window selects in the arrangement; a "Follow" button, on at first.
 - [ ] **VS.34 👁 The Visualizer's names become a small mixer at the bottom** (part 1 done: the strips; open: volume and mute seen at once in the picture, draggable height; user 2026-12-23): the names leave the top; along the bottom a strip per shown track or group, joined to the mixer (volume, meter, pan, mute, solo: the same params, undo and automation). Part 2: a volume change shows in what is printed at once. Plan: VS.md "VS.34".
 - [x] **VS.35 👁 High-pass and low-pass from the spectrogram's edges** (user 2026-12-23): with any tool in hand, a filter is pulled in from the picture's bottom (high-pass) or top (low-pass), or put there with a click; into the EQ that the box names. Wheel: slope. Back to the edge: gone. Flat first, then Front, 3D.
-- [ ] **VS.36 EQ cuts are seen as well over blue tracks as over others**: with the tracks' own colours (VS.34) a cut over the faint part of a blue track
+- [x] **VS.36 EQ cuts are seen as well over blue tracks as over others**: with the tracks' own colours (VS.34) a cut over the faint part of a blue track
   shows less (2.66 of 3.0, test_visualizer_land.cpp has the exception); bring the limit back to 3.0.
 - [x] **VS.37 👁 Marks off hides every EQ line; a Lines switch** (user 2026-12-23, ticket 21-06-05): with Marks off the EQ tools still drew a line along
   every stroke. Off: only the one pointed at, selected or held is seen. In the Marks menu "Lines": a line along each, with every look; default off.
-- [ ] **VS.38 👁 Flat ↔ 3D without a dark moment** (user 2026-12-23, ticket 21-02-16): with a loop on, the land leaves its place in the dark on the way
+- [x] **VS.38 👁 Flat ↔ 3D without a dark moment** (user 2026-12-23, ticket 21-02-16): with a loop on, the land leaves its place in the dark on the way
   (TurnView::lay, `dip_`). What both pictures show stays seen and only moves, the rest comes and goes beside it.
-- [ ] **VS.39 👁 Find is a brush by default** (user 2026-12-23, ticket 20-56-36): a drag paints the highlight, with a size of its own; Region (today's loop
+- [x] **VS.39 👁 Find is a brush by default** (user 2026-12-23, ticket 20-56-36): a drag paints the highlight, with a size of its own; Region (today's loop
   and box) is the other choice, both saved; Shift + drag adds.
+- [ ] **VS.40 The EQ's automation costs a fraction** (user 2026-12-24, ticket 00-01-36: 10 % CPU, "shoot for 3 %" over bars 9 to 10 of that song): cheap moving bands, nothing for a band at 0 dB, a still curve costs what a static band costs. Takes over VS.5b
+- [ ] **VS.41 👁 Eraser** (user 2026-12-23, ticket 23-51-44): the EQ Brush also erases: what is painted under it goes back to 0 dB, over all bands at once; a click removes a whole line
+- [ ] **VS.42 👁 Filters and shelves that are drawn** (tickets 22-57-59, 23-01-20): Bell, Low Cut, High Cut, Low Shelf, High Shelf, Band Pass for EQ Line and EQ Brush; with the brush the path is the movement of the cutoff
+- [ ] **VS.43 👁 Tilt** (ticket 23-05-32): the highs stand lower in 3D and Front, dB per octave as a setting; Front's numbers checked
+- [ ] **VS.44 👁 The EQ plane goes higher than +24 dB** (ticket 12-24 00-00-26)
+- [ ] **VS.45 👁 An EQ with many bands stays small** (ticket 22-40-51): the bands' controls fold away
+- [ ] **VS.46 One EQ, also across linear devices** (ticket 23-11-04): painting goes into the EQ that is there when only linear devices follow it, and EQs that painting made are merged
+- [ ] View tests crash now and then on an NVIDIA driver thread (610.88), mostly in cases that make many Vulkan devices: one device per test program instead of one per picture, then 18 load rounds again
+- [ ] An edit in an overfull song takes 100 to 310 ms (seen with VS.16's strokes); VS.27 lands most of it, measure again after that
 - [ ] **TD.gpu One GPU context per test program** (from VS.19): TestDriver makes and destroys a Vulkan device per case; about 1 case run in 20 to 50 of the Visualizer's 3D tests ends with a fault in a driver thread while ~GpuContext runs (never with the overlay programs' layers off, 0 of 45). Not proven whose fault. Keep one context per program, reset between cases; then hunt again.
 - [ ] **PDC.loop A latent device inside a feedback loop, output taken behind it**: the track reports 0 latency, so it plays late by the device's latency and knobs behind the device move early; some loops across two tracks are off too (found 2026-12-23 by the review of VS.15; rare, low priority).
 - [x] **FZ.5 Freeze misses sound that does not come by a cable** (found 2026-12-22 by the review of Print Song; the first two reproduced in small programs, the third by reading): (a) a Return X block in a frozen track: the return is not rendered with it: silent part, or the render fails ("leaves a channel of a bus it produces unwritten") when it is the only sound; (b) an Audio In that hears another track's mixer output or a record input: silence (`FreezeIndex::sourceOf` / `targetOf` know neither); (c) a Send X block in a frozen track is dropped (`frozenKeep`, lower.cpp), so the return loses it. Moving the source's fader does not make the freeze stale either. Auto-flatten (AF) builds on this.
@@ -1510,3 +1519,9 @@ Lanes: w2 = Math (pqdaw-w2), w3 = everything else (pqdaw-w3). Ticket 2026-11-28_
 ## DC · Dictation (user 2026-12-23)
 - [x] DC.1 👁 Speak a bug report instead of typing it: Dictate / Ctrl+D in the F12 panel, recognised on this computer (whisper.cpp)
 - [x] DC.2 👁 A pause for thought no longer ends the sentence: it is recognised again as a whole and replaces its first half
+
+## BR25 · Tickets of the live stream (user 2026-12-23, 22:36 to 00:01; the Visualizer's are VS.40 to VS.46)
+- [ ] BR25.A Mono lanes go into any stereo device (ticket 23-39-19)
+- [ ] BR25.B 👁 Tracks: Ctrl+D on a clicked track, a clear highlight, Shift+click selects the range, groups get their own colours, Delete Time is Ctrl+Shift+X (tickets 22-55-08, 23-17-48, 23-18-56, 23-26-17)
+- [ ] BR25.C 👁 Groove does nothing for the user (ticket 23-26-54)
+- [ ] BR25.D 👁 A click on a clip always puts the marker at the nearest division; Live's keys slide a clip's content; waveforms without the RMS shape (tickets 23-31-30, 23-33-20, 22-36-58)
