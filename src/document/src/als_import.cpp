@@ -299,6 +299,7 @@ AlsDevice deviceOf(pugi::xml_node n, const Envelopes& envs, int depth) {
       d.pluginFormat = "au";
       d.pluginName = valStr(au, "Name");
     }
+    d.pluginUsesTuning = valBool(n, "MpePitchBendUsesTuning", true);
     for (pugi::xml_node fp : n.child("ParameterList").children("PluginFloatParameter")) {
       const int64_t id = static_cast<int64_t>(val(fp, "ParameterId", -1));
       if (id < 0) continue;
@@ -399,7 +400,45 @@ AlsTrack trackOf(pugi::xml_node t, AlsTrack::Kind kind) {
   return a;
 }
 
+// The set's tuning system; nullopt: it has none (or one no pitch can be read from).
+std::optional<AlsTuning> tuningOf(pugi::xml_node live) {
+  const pugi::xml_node n = live.child("TuningSystems").child("TuningSystem");
+  if (!n) return std::nullopt;
+  auto ratioOf = [](pugi::xml_node holder) -> std::optional<tuning::Rational> {
+    const pugi::xml_node r = holder.child("Value").child("TuningRatio");
+    if (!r) return std::nullopt;
+    const std::optional<tuning::Rational> q = tuning::Rational::tryMake(r.child("Numerator").attribute("Value").as_llong(),
+                                                                        r.child("Denominator").attribute("Value").as_llong());
+    return q && q->isPositive() ? q : std::nullopt;
+  };
+  AlsTuning t;
+  t.name = valStr(n, "TuningSystemName");
+  for (pugi::xml_node k : n.child("NoteTunings").children("NoteTuning")) {
+    t.cents.push_back(val(k, "Cents"));
+    t.ratios.push_back(ratioOf(k.child("TuningRatio")));
+  }
+  t.octaveCents = val(n, "PseudoOctaveInCents", 1200.0);
+  t.octaveRatio = ratioOf(n.child("PseudoOctaveAsRatio"));
+  const auto notes = static_cast<int32_t>(std::min<size_t>(t.cents.size(), 1024));
+  if (notes < 1 || t.cents.size() > 1024 || !(t.octaveCents > 0.0) || !std::isfinite(t.octaveCents)) return std::nullopt;
+  if (!std::all_of(t.cents.begin(), t.cents.end(), [](double c) { return std::isfinite(c); })) return std::nullopt;
+  const pugi::xml_node ref = n.child("ReferencePitch"), range = n.child("AllowedNoteRange");
+  t.referenceHz = val(ref, "FrequencyInHz");
+  if (!ref || !range || !(t.referenceHz > 0.0) || !std::isfinite(t.referenceHz)) return std::nullopt;
+  auto whole = [](pugi::xml_node of, const char* name) { return static_cast<int32_t>(std::clamp(std::lround(val(of, name)), -1024L, 1024L)); };
+  t.referenceIndex = std::clamp(whole(ref, "NoteIndexWithinOctave"), 0, notes - 1);
+  t.firstKey = notes * (whole(ref, "Octave") - whole(range, "MinOctave")) - whole(range, "MinNoteIndexWithinOctave");
+  return t;
+}
+
 }  // namespace
+
+double AlsTuning::keyHz(int32_t key) const noexcept {
+  const auto n = static_cast<int32_t>(cents.size());
+  const int32_t d = key - firstKey, octave = d >= 0 ? d / n : -((n - 1 - d) / n);
+  const double up = octave * octaveCents + cents[static_cast<size_t>(d - octave * n)] - cents[static_cast<size_t>(referenceIndex)];
+  return referenceHz * std::exp2(up / 1200.0);
+}
 
 double AlsDevice::param(std::string_view path, double fallback) const {
   const auto it = params.find(std::string(path));
@@ -443,6 +482,7 @@ Result<AlsSet> parseAls(std::span<const uint8_t> bytes) {
   }
   for (pugi::xml_node l : live.child("Locators").child("Locators").children("Locator"))
     s.locators.push_back({val(l, "Time"), valStr(l, "Name")});
+  s.tuning = tuningOf(live);
   const pugi::xml_node tr = live.child("Transport");
   s.loopOn = valBool(tr, "LoopOn");
   s.loopStart = val(tr, "LoopStart");
@@ -466,6 +506,39 @@ namespace ops {
 using namespace detail;
 
 namespace {
+
+// Live's tuning as ours, its keys where Live has them. Equal steps: an EDO whose degree 0 is key 60 (ours count from there);
+// anything else: a scale on Live's note 0, with the keyboard mapping that puts it on Live's key.
+Result<TuningDef> tuningDefOf(const AlsTuning& t) {
+  constexpr double kSameCents = 1e-3;
+  const size_t n = t.cents.size();
+  const double step = t.octaveCents / static_cast<double>(n);
+  bool equal = true;
+  for (size_t i = 0; i < n; ++i) equal = equal && std::abs(t.cents[i] - t.cents[0] - static_cast<double>(i) * step) < kSameCents;
+  const bool ratio = t.octaveRatio && std::abs(tuning::ScalaPitch::fromRatio(*t.octaveRatio).cents - t.octaveCents) < kSameCents;
+  if (equal) {
+    Result<tuning::Edo> edo = ratio ? tuning::Edo::make(static_cast<uint32_t>(n), *t.octaveRatio)
+                                     : tuning::Edo::makeCents(static_cast<uint32_t>(n), t.octaveCents);
+    if (!edo) return std::move(edo).error();
+    TuningDef d;
+    d.system = *edo;
+    d.referenceHz = t.keyHz(60);
+    if (Result<tuning::Tuning> built = buildTuning(d); !built) return std::move(built).error();
+    return d;
+  }
+  tuning::ScalaScale s;
+  s.description = t.name;
+  for (size_t i = 1; i < n; ++i) {
+    const std::optional<tuning::Rational>& r = t.ratios[i];
+    const double c = t.cents[i] - t.cents[0];
+    const bool exact = r && std::abs(tuning::ScalaPitch::fromRatio(*r).cents - c) < kSameCents;
+    s.pitches.push_back(exact ? tuning::ScalaPitch::fromRatio(*r) : tuning::ScalaPitch::fromCents(c));
+  }
+  s.pitches.push_back(ratio ? tuning::ScalaPitch::fromRatio(*t.octaveRatio) : tuning::ScalaPitch::fromCents(t.octaveCents));
+  // (The mapping's reference key is one of the 128.)
+  const int32_t live = t.firstKey + t.referenceIndex, key = live >= 0 && live <= 127 ? live : 60;
+  return makeScaleDef(std::move(s), tuning::KeyboardMapping::linear(t.firstKey, key, t.keyHz(key)));
+}
 
 Ticks beatTicks(double beats) { return static_cast<Ticks>(std::llround(beats * static_cast<double>(kPpq))); }
 
@@ -584,6 +657,7 @@ std::vector<std::string> AlsImportReport::lines() const {
               count(audioClips, "audio clip", "audio clips") + ", " + count(automationLanes, "automation lane", "automation lanes"));
   v.push_back(timingImported ? "Tempo, time signatures, locators and loop imported"
                              : "The set's tempo, time signatures, locators and loop were not applied (the project has clips)");
+  if (!tuning.empty()) v.push_back("Tuning: " + tuning);
   if (sessionClips)
     v.push_back("Skipped " + count(sessionClips, "Session View clip", "Session View clips") + " (pqdaw has no Session View)");
   if (devices) v.push_back(count(devices, "device", "devices") + " imported (Live's devices as their pqdaw counterparts)");
@@ -675,6 +749,29 @@ EditResult importAls(const Project& p, IdSource& ids, const AlsSet& set, const A
     PQ_DOC_TRY(take(SetLoop{lr}));
   }
 
+  // The tuning, before the notes: they take their degrees from it.
+  const AlsTuning* tuned = nullptr;
+  TuningId ownTuning;  // !replaceProject: what the imported tracks play in
+  if (set.tuning) {
+    Result<TuningDef> def = tuningDefOf(*set.tuning);
+    if (!def) {
+      rep.notes_.push_back("The set's tuning was not imported: " + def.error().message);
+    } else {
+      rep.tuning = set.tuning->name.empty() ? std::string("Live tuning") : set.tuning->name;
+      const TuningId before = sc.snap->defaultTuning;
+      EditResult add = addMainTuning(*sc.snap, ids, rep.tuning, std::move(*def), Colour{0x5E9BD6});
+      PQ_DOC_TRY(takeAll(add));
+      ownTuning = add->tunings.at(0);
+      tuned = &*set.tuning;
+      if (opt.replaceProject) {
+        EditResult old = removeMainTuning(*sc.snap, before, ownTuning);
+        PQ_DOC_TRY(takeAll(old));
+      }
+    }
+  }
+  // What Live's MIDI key sounds at.
+  auto keyHz = [tuned](int32_t key) { return tuned != nullptr ? tuned->keyHz(key) : 440.0 * std::exp2((key - 69) / 12.0); };
+
   // 2. The tracks, in the set's order: groups first in their place, members moved into them; returns at the end.
   std::map<int32_t, TrackId> byLiveId;
   std::vector<std::pair<const AlsTrack*, TrackId>> made;
@@ -701,6 +798,8 @@ EditResult importAls(const Project& p, IdSource& ids, const AlsSet& set, const A
         if (!d->group.valid()) defaults.push_back(d->id);
     if (nested) PQ_DOC_TRY(take(MoveTrack{id, parent->second, kAppend}));
     else if (kind != TrackKind::Return) after = id;
+    if (tuned != nullptr && !opt.replaceProject && !nested && kind != TrackKind::Return)  // (members have their group's)
+      PQ_DOC_TRY(take(SetTrackTuning{id, TuningAssignment::mainTuning(ownTuning)}));
     byLiveId[t.id] = id;
     made.emplace_back(&t, id);
     if (kind == TrackKind::Return) {
@@ -802,7 +901,7 @@ EditResult importAls(const Project& p, IdSource& ids, const AlsSet& set, const A
           n.start = beatTicks(an.time);
           n.length = std::max<Ticks>(1, beatTicks(an.duration));
           const InputPitch& k = map->at(static_cast<uint8_t>(std::clamp(an.key, 0, 127)));
-          n.pitch = k.mapped ? k.id : map->atHz(440.0 * std::exp2((an.key - 69) / 12.0), 0.5).id;
+          n.pitch = k.mapped ? k.id : map->atHz(keyHz(an.key), 0.5).id;
           n.velocity = std::clamp(an.velocity, 1.0f, 127.0f);
           n.releaseVelocity = std::clamp(an.offVelocity, 0.0f, 127.0f);
           n.chance = std::clamp(an.probability, 0.0f, 1.0f);
@@ -1118,7 +1217,7 @@ EditResult importAls(const Project& p, IdSource& ids, const AlsSet& set, const A
     // (keys as Hz: our Hz key zones); the whole range: none.
     auto zones = [&](DeviceId chain, int32_t kLo, int32_t kHi, int32_t kFadeLo, int32_t kFadeHi, int32_t vLo, int32_t vHi,
                      int32_t vFadeLo, int32_t vFadeHi) -> Status {
-      auto hz = [](int32_t key) { return std::clamp(440.0 * std::exp2((key - 69) / 12.0), 1.0, 100000.0); };
+      auto hz = [&](int32_t key) { return std::clamp(keyHz(key), 1.0, 100000.0); };
       if (kLo > 0 || kHi < 127) {
         Zone z{hz(kLo), hz(std::clamp(kFadeLo, kLo, kHi)), hz(std::clamp(kFadeHi, kLo, kHi)), hz(kHi)};
         if (zoneValid(z, ZoneKind::Key, KeyZoneUnit::Hz)) {
@@ -1175,7 +1274,7 @@ EditResult importAls(const Project& p, IdSource& ids, const AlsSet& set, const A
           if (mode == 2)
             for (const double t : part->slices) slices.push_back(static_cast<float>(t * rate));
           // The root: the key the sample plays unchanged at; a part's Detune raises the playback, so the root lowers.
-          const double root = noteHz(part->rootKey) * std::exp2(-part->detune / 1200.0);
+          const double root = keyHz(part->rootKey) * std::exp2(-part->detune / 1200.0);
           EditResult r = setSamplerSample(*sc.snap, s, *sid, std::clamp(root, 8.0, 20000.0), std::move(slices));
           PQ_DOC_TRY(takeAll(r));
         }
@@ -1727,6 +1826,9 @@ EditResult importAls(const Project& p, IdSource& ids, const AlsSet& set, const A
           EditResult mv = moveIntoChain(*sc.snap, ids, m, kAppend, t.chain);
           PQ_DOC_TRY(takeAll(mv));
         }
+        // Not on the tuning in Live: the keys alone (Raw), which are Live's own whatever the tuning (tuningDefOf). On it: ours.
+        if (instrument && !d.pluginUsesTuning)
+          PQ_DOC_TRY(take(SetDeviceSetting{m, std::string(kPluginPitchOutSetting), static_cast<double>(PluginPitchOut::Raw)}));
         if (!d.processorState.empty())
           rep.pluginStates.emplace_back(m, vst3StateBlob(d.pluginUid, d.processorState, d.controllerState));
         for (const auto& [id, pts] : d.pluginAutomation)

@@ -27,6 +27,8 @@
 #include "pq/document/drum_kit.h"
 #include "pq/document/lower.h"
 #include "pq/document/meta.h"
+#include "pq/document/midi_key.h"
+#include "pq/document/pitch_resolve.h"
 #include "pq/document/edit_meta.h"
 #include "pq/document/modules_effects.h"
 #include "pq/document/modules_eq.h"
@@ -724,6 +726,163 @@ TEST_CASE("als: a MIDI track has the instrument of the set or none, never a new 
   const OneTrack two({vst}, AlsTrack::Kind::Midi);
   CHECK(two.tops().empty());
   CHECK(two.rep.missingInstruments == std::vector<std::string>{"T (Old Synth)"});
+}
+
+// ---- the set's tuning ----------------------------------------------------------------------------------------------
+
+namespace {
+
+// A Live 12 set of one MIDI track "T" (in group "G") with a note of each of `keys`, a beat apart; `tuning`: its
+// <TuningSystems>; `devices`: the track's.
+std::vector<uint8_t> tunedSet(const std::string& tuning, const std::vector<int>& keys, const std::string& devices = "") {
+  std::string x = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Ableton Creator=\"Ableton Live 12.2.7\"><LiveSet><Tracks>"
+                  "<GroupTrack Id=\"1\"><Name><EffectiveName Value=\"G\" /></Name><TrackGroupId Value=\"-1\" /></GroupTrack>"
+                  "<MidiTrack Id=\"2\"><Name><EffectiveName Value=\"T\" /></Name><TrackGroupId Value=\"1\" /><DeviceChain><MainSequencer>"
+                  "<ClipTimeable><ArrangerAutomation><Events><MidiClip Id=\"0\" Time=\"0\"><CurrentStart Value=\"0\" /><CurrentEnd Value=\"16\" />"
+                  "<Loop><LoopStart Value=\"0\" /><LoopEnd Value=\"16\" /><StartRelative Value=\"0\" /><LoopOn Value=\"false\" /></Loop>"
+                  "<Notes><KeyTracks>";
+  for (size_t i = 0; i < keys.size(); ++i)
+    x += "<KeyTrack Id=\"" + std::to_string(i) + "\"><Notes><MidiNoteEvent Time=\"" + std::to_string(i) +
+         "\" Duration=\"1\" Velocity=\"100\" /></Notes><MidiKey Value=\"" + std::to_string(keys[i]) + "\" /></KeyTrack>";
+  x += "</KeyTracks></Notes></MidiClip></Events></ArrangerAutomation></ClipTimeable></MainSequencer><DeviceChain><Devices>" +
+       devices + "</Devices></DeviceChain></DeviceChain></MidiTrack></Tracks>" + tuning + "</LiveSet></Ableton>";
+  return {x.begin(), x.end()};
+}
+std::string tuningXml(const std::vector<std::pair<double, std::string>>& notes, int refIndex, double refHz, int minIndex) {
+  auto ratio = [](const std::string& r) {
+    const size_t s = r.find('/');
+    return s == std::string::npos ? std::string("<Value />")
+                                  : "<Value><TuningRatio Id=\"0\"><Numerator Value=\"" + r.substr(0, s) + "\" /><Denominator Value=\"" + r.substr(s + 1) +
+                                        "\" /></TuningRatio></Value>";
+  };
+  std::string x = "<TuningSystems><TuningSystem Id=\"1\"><NoteTunings>";
+  for (const auto& [cents, r] : notes)
+    x += "<NoteTuning><Cents Value=\"" + std::to_string(cents) + "\" /><TuningRatio>" + ratio(r) + "</TuningRatio></NoteTuning>";
+  return x + "</NoteTunings><PseudoOctaveInCents Value=\"1200\" /><PseudoOctaveAsRatio>" + ratio("2/1") +
+         "</PseudoOctaveAsRatio><ReferencePitch><Octave Value=\"4\" /><NoteIndexWithinOctave Value=\"" + std::to_string(refIndex) +
+         "\" /><FrequencyInHz Value=\"" + std::to_string(refHz) + "\" /></ReferencePitch><AllowedNoteRange><MinOctave Value=\"-1\" />"
+         "<MinNoteIndexWithinOctave Value=\"" + std::to_string(minIndex) +
+         "\" /></AllowedNoteRange><TuningSystemName Value=\"The Tuning\" /></TuningSystem></TuningSystems>";
+}
+// 15 equal steps of the octave, note 0 of octave 4 at 698.22058 Hz, the lowest note 11 of octave −1.
+std::string fifteen() {
+  std::vector<std::pair<double, std::string>> n;
+  for (int i = 0; i < 15; ++i) n.emplace_back(80.0 * i, i == 0 ? "1/1" : "");
+  return tuningXml(n, 0, 698.220581, 11);
+}
+
+struct Tuned {
+  Fixture f;
+  ops::AlsImportReport rep;
+  Tuned(const std::string& tuning, const std::vector<int>& keys, bool replace, const std::string& devices = "") {
+    const pq::Result<AlsSet> set = parseAls(tunedSet(tuning, keys, devices));
+    REQUIRE_MESSAGE(set.ok(), (set.ok() ? "" : set.error().message));
+    ops::AlsImportOptions opt;
+    opt.replaceProject = replace;
+    auto e = ops::importAls(f.doc(), f.store.ids(), *set, opt, &rep);
+    REQUIRE_MESSAGE(e.ok(), (e.ok() ? "" : e.error().message));
+    commit(f.store, e);
+    for (const std::string& n : rep.notes_) MESSAGE(n);
+  }
+  const TuningDef& def() const { return *effectiveTuningRef(f.doc(), *findTrack(f.doc(), named(f.doc(), "T")->id)).def; }
+  // Each note's Hz and its MIDI key, in time order.
+  std::vector<std::pair<double, int>> notes() const {
+    const auto r = resolveTrackPitches(f.doc(), named(f.doc(), "T")->id);
+    REQUIRE(r.ok());
+    REQUIRE(r->clips.size() == 1);
+    const DegreeKeyMap keys(&def());
+    std::vector<std::pair<double, int>> v;
+    size_t i = 0;
+    for (const Note& n : named(f.doc(), "T")->clips.at(0).clip->notes) {
+      const NotePitch& p = r->clips[0].notes.at(i++);
+      REQUIRE(p.hz.has_value());
+      v.emplace_back(*p.hz, midiKeyOf(n.pitch, p.keyDegree, *p.hz, keys));
+    }
+    return v;
+  }
+};
+
+}  // namespace
+
+TEST_CASE("als: a set in 15 equal steps plays at Live's pitches — a replaced project has it as its only new tuning, tracks added to "
+          "a project have it for themselves; every note keeps its MIDI key") {
+  const std::vector<int> keys{14, 53, 59, 63, 64, 79};
+  // (Live's own recordings of keys 14, 53, 59 and 63 of such a set: 69.2, 418.9, 553.1 and 665.5 Hz.)
+  const std::vector<double> hz{69.28, 420.0, 554.2, 666.7, 698.2206, 1396.441};
+  for (const bool replace : {true, false}) {
+    CAPTURE(replace);
+    const Tuned t(fifteen(), keys, replace);
+    REQUIRE(t.def().edo() != nullptr);
+    CHECK(t.def().edo()->n() == 15);
+    CHECK(t.def().edo()->equaveRatio().has_value());
+    const auto got = t.notes();
+    REQUIRE(got.size() == keys.size());
+    for (size_t i = 0; i < keys.size(); ++i) {
+      CAPTURE(keys[i]);
+      CHECK(got[i].first == doctest::Approx(hz[i]).epsilon(1e-3));
+      CHECK(got[i].second == keys[i]);
+    }
+    CHECK(got[4].first == doctest::Approx(698.220581).epsilon(1e-7));
+    CHECK(t.rep.tuning == "The Tuning");
+    const Project& p = t.f.doc();
+    const TuningSlot* def = defaultTuningOf(p);
+    REQUIRE(def != nullptr);
+    CHECK((def->name == "The Tuning") == replace);
+    CHECK(named(p, "G")->tuning.mode == (replace ? TuningMode::Inherit : TuningMode::Main));
+    CHECK(named(p, "T")->tuning.mode == TuningMode::Inherit);
+    if (!replace) CHECK(named(p, "Lead") != nullptr);
+  }
+}
+
+TEST_CASE("als: an instrument plug-in that is not on the set's tuning (MpePitchBendUsesTuning false) gets the raw keys; true or absent, "
+          "and an effect: its own pitch out") {
+  for (const char* flag : {"false", "true", ""}) {
+    CAPTURE(std::string(flag));
+    const std::string uses = *flag ? "<MpePitchBendUsesTuning Value=\"" + std::string(flag) + "\" />" : std::string();
+    auto plugin = [&](int uid, int type) {
+      return "<PluginDevice><On><Manual Value=\"true\" /></On>" + uses +
+             "<PluginDesc><Vst3PluginInfo><Name Value=\"P\" /><Uid><Fields.0 Value=\"" + std::to_string(uid) +
+             "\" /><Fields.1 Value=\"2\" /><Fields.2 Value=\"3\" /><Fields.3 Value=\"4\" /></Uid><DeviceType Value=\"" + std::to_string(type) +
+             "\" /></Vst3PluginInfo></PluginDesc></PluginDevice>";
+    };
+    const Tuned t(fifteen(), {67}, true, plugin(1, 1) + plugin(9, 2));
+    std::vector<const Device*> plugins;
+    for (const DevicePtr& d : named(t.f.doc(), "T")->devices)
+      if (isPluginDevice(*d)) plugins.push_back(d.get());
+    REQUIRE(plugins.size() == 2);
+    REQUIRE(plugins[0]->kind == DeviceKind::Instrument);
+    CHECK((pluginPitchOut(*plugins[0]) == PluginPitchOut::Raw) == (std::string(flag) == "false"));
+    CHECK((plugins[0]->setting(kPluginPitchOutSetting) != nullptr) == (std::string(flag) == "false"));
+    CHECK(plugins[1]->setting(kPluginPitchOutSetting) == nullptr);
+  }
+}
+
+TEST_CASE("als: an unequal tuning comes in as a scale on Live's note 0, ratios exact, on Live's keys; no tuning: the project's own") {
+  // Five notes; the reference is note 2 (3/2) of octave 4 at 660 Hz: note 0 there is 440 Hz. The lowest note is 0 of octave
+  // −1, so note 0 of octave 4 is key 25.
+  const std::string xml = tuningXml({{0.0, "1/1"}, {203.910002, "9/8"}, {701.955001, "3/2"}, {800.0, ""}, {1000.0, ""}}, 2, 660.0, 0);
+  const Tuned t(xml, {25, 27, 30, 28, 24, 0, 45}, true);
+  const ScaleDef* s = t.def().scale();
+  REQUIRE(s != nullptr);
+  REQUIRE(s->scale.pitches.size() == 5);
+  CHECK(t.def().referenceHz == doctest::Approx(440.0).epsilon(1e-5));
+  CHECK(s->scale.pitches[1].kind == pq::tuning::ScalaPitch::Kind::Ratio);
+  CHECK(s->scale.pitches[2].kind == pq::tuning::ScalaPitch::Kind::Cents);
+  const auto got = t.notes();
+  const std::vector<std::pair<double, int>> want{{440.0, 25}, {660.0, 27}, {880.0, 30}, {440.0 * std::exp2(800.0 / 1200.0), 28},
+                                                 {220.0 * std::exp2(1000.0 / 1200.0), 24}, {440.0 / 32.0, 0}, {440.0 * 16.0, 45}};
+  REQUIRE(got.size() == want.size());
+  for (size_t i = 0; i < want.size(); ++i) {
+    CAPTURE(want[i].second);
+    CHECK(got[i].first == doctest::Approx(want[i].first).epsilon(1e-5));
+    CHECK(got[i].second == want[i].second);
+  }
+
+  const Tuned none("<TuningSystems />", {57, 60}, true);
+  CHECK(none.rep.tuning.empty());
+  REQUIRE(none.def().edo() != nullptr);
+  CHECK(none.def().edo()->n() == 12);
+  CHECK(none.notes()[0].first == doctest::Approx(220.0).epsilon(1e-4));
 }
 
 // ---- AL.3: instruments, racks, plug-ins, device automation (tests/document/fixtures/als/instruments_set.xml) --------

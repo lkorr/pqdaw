@@ -3,6 +3,7 @@
 //                Mid, and leaves a centred note alone in the Side
 //   switched off an Audio Effect Rack of one and of several chains, one inside a chain, a Delay: the input once
 //   instruments  one that was not imported leaves its track silent
+//   pitch out    in a set tuned to 15 equal steps a plug-in off Live's tuning gets the keys of the set, one on it the pitches
 //   VST3 state   vst3StateBlob's bytes taken by the loader they are for (PluginInstance::loadState)
 #include <doctest/doctest.h>
 
@@ -16,7 +17,11 @@
 #include "../plugins/plugin_test_util.h"
 #include "../support/blocks.h"
 #include "dynamics_fixture.h"
+#include "pq/app/export_render.h"
+#include "pq/app/plugin_pool.h"
+#include "pq/app/project_link.h"
 #include "pq/document/als_import.h"
+#include "pq/engine/offline_render.h"
 #include "pq/plugins/instance.h"
 
 using namespace pq;
@@ -113,6 +118,86 @@ TEST_CASE("als playback: a rack or a Delay that is switched off in Live passes i
 TEST_CASE("als playback: an instrument that was not imported leaves silence, with effects behind it and without") {
   CHECK(db(peak(play({device("Operator")}, false))) < -100.0);
   CHECK(db(peak(play({device("Operator"), device("StereoGain"), cut('A', 0.0)}, false))) < -100.0);
+}
+
+TEST_CASE("als playback: a set in 15 equal steps — a plug-in off the tuning gets Live's key numbers and no pitch, one on it the "
+          "tuned pitches") {
+  using pq::plugins::PluginFormat;
+  const std::string path = pqt::synthPath(PluginFormat::Vst3);
+  const pq::plugins::PluginDescriptor desc = pqt::describeOne(path);
+  REQUIRE_FALSE(desc.uid.empty());
+  // The plug-in's binary stays loaded: its log lives in it.
+  struct Loaded {
+    HMODULE m;
+    ~Loaded() { FreeLibrary(m); }
+  } keep{LoadLibraryW(pqt::binaryPath(path).wstring().c_str())};
+  REQUIRE(keep.m != nullptr);
+  const std::vector<int32_t> keys{67, 70, 77, 14};
+  for (const bool onTuning : {false, true}) {
+    CAPTURE(onTuning);
+    AlsSet set;
+    AlsTuning fifteen;
+    for (int i = 0; i < 15; ++i) fifteen.cents.push_back(80.0 * i);
+    fifteen.ratios.resize(15);
+    fifteen.octaveRatio = tuning::Rational{2};
+    fifteen.referenceHz = 698.2205810546875;
+    fifteen.firstKey = 64;
+    set.tuning = fifteen;
+    AlsTrack t;
+    t.kind = AlsTrack::Kind::Midi;
+    t.id = 1;
+    t.name = "T";
+    AlsClip c;
+    for (size_t i = 0; i < keys.size(); ++i) {
+      AlsNote n;
+      n.key = keys[i];
+      n.time = 0.25 * static_cast<double>(i);
+      n.duration = 0.25;
+      c.notes.push_back(n);
+    }
+    t.clips.push_back(std::move(c));
+    AlsDevice d = device("PluginDevice");
+    d.pluginFormat = "vst3";
+    d.pluginUid = desc.uid;
+    d.pluginInstrument = true;
+    d.pluginUsesTuning = onTuning;
+    t.devices.push_back(std::move(d));
+    set.tracks.push_back(std::move(t));
+    DocumentStore store;
+    store.setDeviceLibrary(&library());
+    ops::AlsImportOptions opt;
+    opt.replaceProject = true;
+    opt.findPlugin = [&](std::string_view, std::string_view) { return std::optional<PluginRef>(app::pluginRefOf(desc)); };
+    test_blocks::dispatchEdit(store, ops::importAls(*store.current(), store.ids(), set, opt));
+
+    (void)pqt::drainLog(path);
+    auto link = app::makeOfflineLink(store.current(), kRate, "", 0, false);
+    REQUIRE_MESSAGE(link.ok(), (link.ok() ? std::string() : link.error().message));
+    REQUIRE((*link)->settleOffline(0, app::kSettleMinSeconds, app::kSettleMaxSeconds).ok());
+    engine::BufferSink sink;
+    REQUIRE((*link)->renderOffline(0, 48000, sink).ok());
+    link->reset();
+    const std::vector<PqTestLogEntry> log = pqt::drainLog(path);
+    std::vector<PqTestLogEntry> ons;
+    std::vector<double> pitch;  // what each note-on plays, as a fractional key: its key + its tuning expression
+    size_t moved = 0;
+    for (size_t i = 0; i < log.size(); ++i) {
+      if (log[i].kind == kPqLogBend || log[i].kind == kPqLogExpression) ++moved;
+      if (log[i].kind != kPqLogNoteOn) continue;
+      ons.push_back(log[i]);
+      pitch.push_back(log[i].key);
+      for (size_t j = i + 1; j < log.size() && log[j].block == log[i].block && log[j].offset == log[i].offset; ++j)
+        if (log[j].kind == kPqLogExpression && log[j].expr == 2 && log[j].noteId == log[i].noteId) pitch.back() = log[i].key + log[j].value;
+    }
+    REQUIRE(ons.size() == keys.size());
+    for (size_t i = 0; i < keys.size(); ++i) {
+      CAPTURE(keys[i]);
+      if (onTuning) CHECK(pitch[i] == doctest::Approx(69.0 + 12.0 * std::log2(fifteen.keyHz(keys[i]) / 440.0)).epsilon(1e-5));
+      else CHECK(ons[i].key == keys[i]);
+    }
+    if (onTuning) CHECK(ons[0].key != keys[0]);
+    else CHECK(moved == 0);
+  }
 }
 
 TEST_CASE("als playback: the state blob of an imported VST3 is one its loader takes") {
