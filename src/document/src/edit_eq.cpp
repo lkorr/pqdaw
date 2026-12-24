@@ -8,10 +8,13 @@
 
 #include "edit_common.h"
 #include "edit_paths.h"
+#include "pq/core/automation_curve.h"
 #include "pq/document/lanes.h"
 #include "pq/document/edit_devices.h"
+#include "pq/document/edit_eq_brush.h"
 #include "pq/document/edit_modules.h"
 #include "pq/document/modules_eq.h"
+#include "pq/document/paint_eq.h"
 
 namespace pq::doc::ops {
 
@@ -261,13 +264,14 @@ EditResult removeBand(const Project& p, IdSource& ids, DeviceId band) {
 namespace {
 // Band `band` of `e` again, for its own chain or another one (`chain`), which it is in but not on the way of yet (relaySeries): its blocks,
 // the cables into it from outside, but for the series' (what it hears, what moves it; into another chain not that from its own chain's In:
-// layListening lays the other one's), and its lanes. `whole`: those of its Frequency, Q, Gain and Threshold too.
-Result<DeviceId> bandAgain(Steps& k, IdSource& ids, const EqInfo& e, DeviceId band, DeviceId chain, bool whole, bool renamed) {
-  const Track& track = *findDevice(k.doc(), band).track;
+// layListening lays the other one's), and its lanes. `whole`: those of its Frequency, Q, Gain and Threshold too. `from`: the document the
+// band is in, k's or the one before k's steps.
+Result<DeviceId> bandAgain(Steps& k, const Project& from, IdSource& ids, const EqInfo& e, DeviceId band, DeviceId chain, bool whole, bool renamed) {
+  const Track& track = *findDevice(from, band).track;
   const TrackId on = track.id;
-  const DeviceId home = findDevice(k.doc(), band).device->group;
+  const DeviceId home = findDevice(from, band).device->group;
   const DeviceId one[] = {band};
-  const Result<BlockSet> set = copyBlocks(k.doc(), one);
+  const Result<BlockSet> set = copyBlocks(from, one);
   if (!set) return set.error();
   std::vector<std::pair<DeviceId, DeviceId>> blocks;
   BlockSet fresh = remapBlocks(*set, ids, &blocks);
@@ -277,9 +281,9 @@ Result<DeviceId> bandAgain(Steps& k, IdSource& ids, const EqInfo& e, DeviceId ba
   };
   std::vector<std::pair<WireId, WireId>> cables;
   for (size_t i = 0; i < fresh.wires.size(); ++i) cables.emplace_back(set->wires[i].id, fresh.wires[i].id);  // (remapBlocks keeps the order)
-  for (const Wire& w : wiresOf(k.doc())) {
+  for (const Wire& w : wiresOf(from)) {
     if (w.toMixer() || w.toRecordInput() || (w.to == band && w.param == kMainPort) || !copied(blocks, w.to).valid() || copied(blocks, w.from).valid()) continue;
-    if (chain != home && w.from == home) continue;
+    if ((chain != home && w.from == home) || (w.from.valid() && findDevice(k.doc(), w.from).device == nullptr)) continue;
     Wire x = w;
     x.id = ids.wire();
     x.to = copied(blocks, w.to);
@@ -288,20 +292,15 @@ Result<DeviceId> bandAgain(Steps& k, IdSource& ids, const EqInfo& e, DeviceId ba
     cables.emplace_back(w.id, x.id);
     fresh.wires.push_back(std::move(x));
   }
-  const BandInfo own = *bandInfo(k.doc(), band);
-  std::vector<LanePtr> lanes;
+  const BandInfo own = *bandInfo(from, band);
+  fresh.lanes.clear();  // (which ones is decided here: the user's too, and not always the strokes)
   for (const LanePtr& l : track.lanes) {
     if (!isDeviceParamKind(l->param.kind) || l->points.empty()) continue;
     const bool cable = l->param.kind == ParamKind::WireAmount;
     const DeviceId of = cable ? DeviceId{} : DeviceId{l->param.owner};
     if (!whole && of.valid() && (of == own.frequency || of == own.q || of == own.gain || of == own.threshold)) continue;
     const uint32_t to = cable ? copied(cables, WireId{l->param.owner}).value : copied(blocks, of).value;
-    if (to == 0) continue;
-    auto lane = std::make_shared<AutomationLane>(*l);
-    lane->id = ids.lane();
-    lane->param.owner = to;
-    for (Breakpoint& b : lane->points) b.id = ids.breakpoint();
-    lanes.push_back(std::move(lane));
+    if (to != 0) fresh.lanes.push_back(laneAgain(*l, ids, to));
   }
   auto top = std::make_shared<Device>(*fresh.devices.front());
   top->group = chain;
@@ -309,7 +308,6 @@ Result<DeviceId> bandAgain(Steps& k, IdSource& ids, const EqInfo& e, DeviceId ba
   const DeviceId copy = top->id;
   fresh.devices.front() = std::move(top);
   PQ_DOC_TRY(k.addBlocks(on, fresh));
-  for (LanePtr& l : lanes) PQ_DOC_TRY(k.add(AddAutomationLane{on, std::move(l)}));
   return copy;
 }
 }  // namespace
@@ -319,13 +317,233 @@ Result<DeviceId> detail::copyBand(Steps& k, IdSource& ids, DeviceId band) {
   if (!at) return at.error();
   const auto& [e, c] = *at;
   if (e.bands[c].size() >= kMaxBandsPerChain) return invalid("A chain holds at most 32 bands");
-  const Result<DeviceId> copy = bandAgain(k, ids, e, band, e.chain[c], false, true);
+  const Result<DeviceId> copy = bandAgain(k, k.doc(), ids, e, band, e.chain[c], false, true);
   if (!copy) return copy.error();
   std::vector<DeviceId> order = groupsOf(e.bands[c]);
   order.insert(std::find(order.begin(), order.end(), band) + 1, *copy);
   PQ_DOC_TRY(relaySeries(k, ids, e.chain[c], order));
   PQ_DOC_TRY(relayPanel(k, e.group));
   return copy;
+}
+
+namespace {
+EqMode modeOf(const Project& p, const EqInfo& e) {
+  const Device* mode = findDevice(p, e.mode).device;
+  return mode != nullptr ? static_cast<EqMode>(std::clamp(std::lround(valueBlockUnits(*mode)), 0l, 2l)) : EqMode::Stereo;
+}
+// Both sides of `eq` do the same: the bands an EQ brush painted, or (`all`) all of them. A band that a cable moves, or that was rebuilt
+// inside, is not looked into: no.
+bool sidesAlike(const Project& p, DeviceId eq, bool all) {
+  PaintEq bands[2];
+  for (uint32_t c = 0; c < 2; ++c) {
+    const std::optional<PaintEq> side = paintEqSide(p, eq, c);
+    if (!side) return false;
+    for (const PaintBand& b : side->bands) {
+      if (!all && !b.strokes) continue;
+      if (b.moved) return false;
+      bands[c].bands.push_back(b);
+    }
+  }
+  return bands[0] == bands[1];
+}
+}  // namespace
+
+EditResult detail::withStrokes(const Project& p, IdSource& ids, DeviceId eq, EditResult e, std::string* also) {
+  const std::optional<EqInfo> was = eqInfo(p, eq);
+  if (!e || !was) return e;
+  std::vector<DeviceId> painted[2];
+  for (uint32_t c = 0; c < 2; ++c)
+    for (const BandInfo& b : was->bands[c])
+      if (findDevice(p, b.group).device->setting(kBandStrokesSetting) != nullptr) painted[c].push_back(b.group);
+  if (painted[0].empty() && painted[1].empty()) return e;
+  Steps k(p);
+  PQ_DOC_TRY(k.add(e));
+  std::optional<EqInfo> now = eqInfo(k.doc(), eq);
+  if (!now) return e;
+  constexpr const char* kModes[] = {"Stereo", "L/R", "M/S"};
+  constexpr const char* kSides[][2] = {{"", ""}, {"L", "R"}, {"M", "S"}};
+  const EqMode had = modeOf(p, *was);
+  EqMode has = modeOf(k.doc(), *now);
+  uint32_t of[2] = {0, 0};  // whose strokes each side gets (edit_paths.h)
+  if (had != EqMode::Stereo && !sidesAlike(p, eq, false)) {
+    if (has != had && (has == EqMode::Stereo || sidesAlike(k.doc(), eq, true))) {
+      if (has == EqMode::Stereo)
+        for (const BandInfo& b : now->bands[1]) PQ_DOC_TRY(k.add(removeBand(k.doc(), ids, b.group)));  // (nobody hears them in the preset)
+      PQ_DOC_TRY(k.add(setEqMode(k.doc(), ids, eq, had)));
+      now = eqInfo(k.doc(), eq);
+      has = had;
+      if (also != nullptr) *also = std::string("The EQ stays in ") + kModes[static_cast<size_t>(had)] + ", with the preset on both sides: the painted strokes differ between them.";
+    }
+    if (has == had) {
+      of[1] = 1;
+    } else {
+      const auto strokes = [&](uint32_t c) {
+        const std::optional<PaintEq> side = paintEqSide(p, eq, c);
+        return side ? paintedStrokes(*side).size() : painted[c].size();
+      };
+      const uint32_t first = strokes(0) != 0 ? 0u : 1u;
+      const char* const* sides = kSides[static_cast<size_t>(had)];
+      of[0] = of[1] = first;
+      if (also != nullptr && strokes(first) != 0) {
+        *also = std::string("The EQ is in ") + kModes[static_cast<size_t>(has)] + " now, its strokes were painted in " + kModes[static_cast<size_t>(had)] + ": those of " + sides[first] + " act on both sides";
+        if (const size_t lost = strokes(1 - first); lost != 0) *also += ", " + std::to_string(lost) + " of " + sides[1 - first] + (lost == 1 ? " was left out" : " were left out");
+        *also += ".";
+      }
+    }
+  }
+  for (uint32_t c = 0; c < (has != EqMode::Stereo ? 2u : 1u); ++c) {
+    const std::vector<DeviceId>& from = painted[of[c]];
+    if (from.empty()) continue;
+    if (now->bands[c].size() + from.size() > kMaxBandsPerChain) return invalid("Hot-Swap: with the painted strokes this EQ would have more than 32 bands");
+    std::vector<DeviceId> order = groupsOf(now->bands[c]);
+    std::vector<BandInfo> back;
+    for (const DeviceId band : from) {
+      const Result<DeviceId> copy = bandAgain(k, p, ids, *eqInfo(k.doc(), eq), band, now->chain[c], true, true);
+      if (!copy) return copy.error();
+      order.push_back(*copy);
+      back.push_back(*bandInfo(k.doc(), *copy));
+    }
+    PQ_DOC_TRY(releaseSolo(k, back));
+    PQ_DOC_TRY(relaySeries(k, ids, now->chain[c], order));
+  }
+  PQ_DOC_TRY(layListening(k, ids, eq));
+  PQ_DOC_TRY(declareInput(k, eq));
+  PQ_DOC_TRY(relayPanel(k, eq));
+  batchOf(*e).commands = std::move(k.commands);
+  return e;
+}
+
+Result<PresetBlocks> presetBlocks(const Project& p, std::span<const DeviceId> devices) {
+  Result<BlockSet> all = copyBlocks(p, devices);
+  if (!all) return all.error();
+  PresetBlocks out;
+  std::vector<DeviceId> marked;
+  for (const DevicePtr& d : all->devices)
+    if (d->setting(kBandStrokesSetting) != nullptr) marked.push_back(d->id);
+  if (marked.empty()) {
+    out.blocks = std::move(*all);
+    return out;
+  }
+  // Taken out of a copy of the document, as the user would delete them: the chains close, the strip is laid out again.
+  IdSource ids;
+  ids.reserveThrough(maxEntityId(p));
+  Steps k(p);
+  const Track& track = *findDevice(p, marked.front()).track;
+  if (track.frozen) PQ_DOC_TRY(k.add(SetTrackFrozen{track.id, false}));
+  for (const DeviceId band : marked) {
+    const std::optional<BandInfo> b = bandInfo(k.doc(), band);
+    const Device* gain = b ? findDevice(k.doc(), b->gain).device : nullptr;
+    const auto plays = [&](const LanePtr& l) { return b && l->param == ParamRef::device(b->gain, kValueParam) && !l->points.empty(); };
+    const bool strokes = std::any_of(track.lanes.begin(), track.lanes.end(), plays);
+    out.strokes = out.strokes || strokes;
+    // (edit_eq_brush.h: without its lane and turned up it is the user's. One by itself, in no EQ, stays as a band.)
+    const bool own = !strokes && gain != nullptr && std::fabs(valueBlockUnits(*gain)) > 0.01;
+    const bool asked = std::find(devices.begin(), devices.end(), band) != devices.end();  // (the band is what is saved: without its strokes)
+    if (!own && !asked && eqOfBand(k.doc(), band)) PQ_DOC_TRY(k.add(removeBand(k.doc(), ids, band)));
+    else PQ_DOC_TRY(k.add(SetDeviceSetting{band, std::string(kBandStrokesSetting), std::nullopt}));
+  }
+  Result<BlockSet> rest = copyBlocks(k.doc(), devices);
+  if (!rest) return rest.error();
+  out.blocks = std::move(*rest);
+  return out;
+}
+
+namespace {
+// The lane on control `block` of a painted band, and where the band does the most.
+struct StrokesLane {
+  TrackId track;
+  const AutomationLane* lane;
+  const Device* block;
+  BandRole role;
+  double tick;
+  bool before;  // a step follows at `tick`: it is what comes before it that does the most (Delete Time leaves such, and the hand)
+
+  // What the lane says there, `pts` being its points, or those turned.
+  double value(const std::vector<Breakpoint>& pts) const noexcept {
+    if (before)
+      if (const auto at = std::find_if(pts.begin(), pts.end(), [&](const Breakpoint& b) { return static_cast<double>(b.tick) >= tick; });
+          at != pts.end() && static_cast<double>(at->tick) == tick)
+        return at->value;
+    return evalAutomation(std::span<const Breakpoint>(pts), tick);
+  }
+};
+std::optional<StrokesLane> strokesLane(const Project& p, DeviceId block) {
+  const DeviceLoc l = findDevice(p, block);
+  if (l.device == nullptr || !l.device->group.valid() || l.device->curve(kValueParam) == nullptr) return std::nullopt;
+  const BandRole role = bandRole(*l.device);
+  if (role != BandRole::Frequency && role != BandRole::Q && role != BandRole::Gain && role != BandRole::Threshold) return std::nullopt;
+  const Device* g = findDevice(p, l.device->group).device;
+  if (g == nullptr || g->setting(kBandStrokesSetting) == nullptr) return std::nullopt;
+  const std::optional<BandInfo> band = bandInfo(p, g->id);
+  if (!band) return std::nullopt;
+  const auto on = [&](DeviceId knob) -> const AutomationLane* {
+    for (const LanePtr& x : l.track->lanes)
+      if (x->param == ParamRef::device(knob, kValueParam) && !x->points.empty()) return x.get();
+    return nullptr;
+  };
+  const AutomationLane *own = on(block), *gain = on(band->gain);
+  if (own == nullptr || gain == nullptr) return std::nullopt;
+  const auto away = [](const Breakpoint& b) { return std::fabs(b.value - 0.5f); };  // (0 dB is the middle)
+  const std::vector<Breakpoint>& pts = gain->points;
+  size_t most = 0;
+  for (size_t i = 1; i < pts.size(); ++i) {
+    if (i + 1 < pts.size() && pts[i - 1].tick == pts[i + 1].tick) continue;  // (within a step: nothing of it is heard)
+    if (away(pts[i]) > away(pts[most])) most = i;
+  }
+  if (away(pts[most]) * 48.0 <= 0.01) return std::nullopt;  // (edit_eq_brush.h kBrushZeroDb: no strokes)
+  return StrokesLane{l.track->id, own, l.device, role, static_cast<double>(pts[most].tick), most + 1 < pts.size() && pts[most + 1].tick == pts[most].tick};
+}
+}  // namespace
+
+std::optional<double> strokesPosition(const Project& p, DeviceId block) {
+  const std::optional<StrokesLane> s = strokesLane(p, block);
+  if (!s) return std::nullopt;
+  return s->value(s->lane->points);
+}
+
+EditResult turnStrokes(const Project& p, DeviceId block, double position) {
+  const std::optional<StrokesLane> s = strokesLane(p, block);
+  if (!s) return invalid("no painted strokes on this control");
+  if (!std::isfinite(position)) return invalid("a position is finite");
+  Edit out = makeEdit("Painted Strokes");
+  out.devices.push_back(s->block->group);
+  const std::vector<Breakpoint>& pts = s->lane->points;
+  const dsp::Curve& c = *s->block->curve(kValueParam);
+  const auto units = [&](double at) { return dsp::evalCurveUnits(c, std::clamp(at, 0.0, 1.0)); };
+  const auto [low, high] = std::minmax_element(pts.begin(), pts.end(), [](const Breakpoint& a, const Breakpoint& b) { return a.value < b.value; });
+  const double was = s->value(pts), from = units(was), lo = units(low->value), hi = units(high->value);
+  double to = units(position), by = 1.0;
+  const bool same = std::fabs(position - was) < 1e-6;  // (a drag back to where it began: exactly as it was)
+  if (s->role == BandRole::Threshold) {
+    by = same ? 0.0 : std::clamp(to - from, units(0.0) - lo, units(1.0) - hi);
+  } else if (s->role == BandRole::Gain) {
+    if (std::fabs(to) < kStrokesLeastDb) to = std::copysign(kStrokesLeastDb, to != 0.0 ? to : from);
+    by = same ? 1.0 : to / from;  // (its largest is `from`: the others stay inside too)
+  }
+  // (a lane that goes beyond what can be heard already may stay there)
+  const bool factor = (s->role == BandRole::Frequency || s->role == BandRole::Q) && from > 0.0 && lo > 0.0;
+  const double least = !factor ? 1.0 : (s->role == BandRole::Frequency ? std::min(20.0, lo) : units(0.0)) / lo;
+  const double most = !factor ? 1.0 : (s->role == BandRole::Frequency ? std::max(20000.0, hi) : units(1.0)) / hi;
+  if (factor && !same) by = std::clamp(to / from, least, most);
+  UpdateBreakpoints turned{s->track, s->lane->id, {}};
+  turned.points.reserve(pts.size());
+  for (int pass = 0; pass < 3; ++pass) {
+    turned.points.clear();
+    for (const Breakpoint& b : pts) {
+      if (s->role == BandRole::Gain && b.value == 0.5f) continue;  // (0 dB stays)
+      turned.points.push_back(b);
+      if (same) continue;
+      const double v = units(b.value), x = s->role == BandRole::Threshold ? v + by : v * by;
+      turned.points.back().value = static_cast<float>(std::clamp(dsp::curvePosition(c, dsp::curveOutput(c, x), b.value), 0.0, 1.0));
+    }
+    if (!factor || same) break;
+    // Between two points a lane goes along the knob's travel, which is no pure logarithm: a factor of both is not quite one in between.
+    const double got = units(s->value(turned.points)), next = std::clamp(by * to / got, least, most);
+    if (std::fabs(next / by - 1.0) < 1e-6) break;
+    by = next;
+  }
+  batchOf(out).commands.push_back(std::move(turned));
+  return out;
 }
 
 EditResult setBandType(const Project& p, DeviceId band, uint32_t type) {
@@ -362,7 +580,7 @@ EditResult setEqMode(const Project& p, IdSource& ids, DeviceId eq, EqMode mode) 
     // The first split: chain B starts as a copy of chain A, with its automation (what the brush drew too) and what its bands hear.
     std::vector<DeviceId> copies;
     for (const BandInfo& b : e->bands[0]) {
-      const Result<DeviceId> copy = bandAgain(k, ids, *e, b.group, e->chain[1], true, false);
+      const Result<DeviceId> copy = bandAgain(k, k.doc(), ids, *e, b.group, e->chain[1], true, false);
       if (!copy) return copy.error();
       copies.push_back(*copy);
       out.devices.push_back(*copy);

@@ -37,7 +37,7 @@ public:
   // "runs": blocks appended, cables between blocks and blocks removed go in one pass each; what follows a command runs
   // once, after the last). A module's inside is thousands of steps: this, not a loop of add().
   Status addAll(std::span<const Command> steps);
-  Status addBlocks(TrackId track, const BlockSet& set);  // its devices appended to `track`, then its wires
+  Status addBlocks(TrackId track, const BlockSet& set);  // its devices appended to `track`, then its wires and its lanes
   Status removeAll(std::span<const DeviceId> devices);   // RemoveDevice of each
   std::vector<Command> commands;
 
@@ -89,5 +89,14 @@ Status setUnits(Steps& k, DeviceId block, double value);
 // VS.13: EQ band `band` (no band of its chain soloed) once more, right after it: its blocks, the cables into them and their automation,
 // all but that of its Frequency, Q, Gain and Threshold, which a brush stroke brings itself. The copy. edit_eq.cpp.
 Result<DeviceId> copyBand(Steps& k, IdSource& ids, DeviceId band);
+// `e`, which makes EQ `eq` one of its presets, with the bands an EQ brush painted in it again: a preset has none (edit_modules.h
+// presetBlocks), and the strokes belong to the song. Any other module, or an EQ nobody painted on: `e` as it is. edit_eq.cpp.
+// Strokes that differ between the sides of an EQ in L/R or M/S stay on theirs. A preset that does the same on both sides, as every one in
+// Stereo does, is laid into both, and the EQ keeps its mode: it sounds as the preset does (but for its dynamic bands, each of which hears
+// its own side then). Between L/R and M/S with a preset whose sides differ too there is no such EQ: the strokes of the first side that has
+// some act on both, the others are left out. `also` (when given) says so.
+EditResult withStrokes(const Project& p, IdSource& ids, DeviceId eq, EditResult e, std::string* also);
+// `l` once more, with fresh ids, on the same control of block (or cable) `owner`. edit_blocks.cpp.
+LanePtr laneAgain(const AutomationLane& l, IdSource& ids, uint32_t owner);
 
 }  // namespace pq::doc::ops::detail

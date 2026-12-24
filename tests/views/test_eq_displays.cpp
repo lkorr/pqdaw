@@ -7,6 +7,8 @@
 //              step), Alt + wheel steps Stages, double-click a node resets its gain, right-click: Type / Bypass / Solo /
 //              Delete, a click selects, Delete removes the selected band, the Mode menu splits through setEqMode (A
 //              copied into B) — each one undo step
+//   painted    a band an EQ brush made: a small node where its strokes do the most, under the user's own; a drag, the wheel and the
+//              strip's knobs change all of its strokes together (one undo step) and switch no automation off
 //   reuse      (EQ.4b) a lone EQ Band's own panel: its response, phase and analyser
 //   EQ.4b      the curve after the circuit view opens and closes the EQ (real dispatch); the phase area wrapped by
 //              default, unwrapped by its chip; the strip's "Q 0.71" / "×16"; with the app's lowering a structural edit
@@ -31,11 +33,13 @@
 #include <vector>
 
 #include "../support/blocks.h"
+#include "../support/late_edits.h"
 #include "../ui/golden_check.h"
 #include "../ui/thread_cpu.h"
 #include "pq/document/devices.h"
 #include "pq/dsp/svf_design.h"
 #include "pq/document/edit_devices.h"
+#include "pq/document/edit_eq_brush.h"
 #include "pq/document/edit_modules.h"
 #include "pq/document/edit_panels.h"
 #include "pq/document/edit_tracks.h"
@@ -724,6 +728,160 @@ TEST_CASE("EQ.4 response: a node drags frequency and gain (one undo step); Shift
   CHECK(u.history() == h1 + 1);
   CHECK(units(u.doc(), low.q) > q0 * 1.2);
   CHECK(units(u.doc(), low.gain) == doctest::Approx(lg0));
+}
+
+namespace {
+// Two strokes in one band of the EQ on track `t`: one that glides from 300 to 600 Hz (-9 dB), one at 500 Hz (-3 dB).
+doc::DeviceId paintTwo(doc::DocumentStore& st, doc::TrackId t, doc::DeviceId eq) {
+  constexpr double kBeat = static_cast<double>(kPpq);
+  const auto stroke = [&](double beat, double from, double to, double db) {
+    doc::BrushMask m(doc::EqBrush{kBeat, 1.0, 1.0, db});
+    for (int k = 0; k <= 12; ++k) m.moveTo((beat + k / 3.0) * kBeat, from * std::pow(to / from, k / 12.0));
+    run(st, doc::ops::paintStroke(*st.current(), st.ids(), doc::PaintTarget{t, eq}, doc::fitBrush(m)));
+  };
+  stroke(8.0, 300.0, 600.0, -9.0);
+  stroke(24.0, 500.0, 500.0, -3.0);
+  const std::vector<doc::PaintedStroke> all = doc::paintedStrokes(*doc::paintEq(*st.current(), {t, eq}));
+  REQUIRE(all.size() == 2);
+  REQUIRE(all[0].parts.size() == 1);
+  REQUIRE(all[1].parts.size() == 1);
+  REQUIRE(all[0].parts[0].band == all[1].parts[0].band);
+  return all[0].parts[0].band;
+}
+// (the band and the numbers of every part, too)
+bool alike(const std::vector<doc::PaintedStroke>& a, const std::vector<doc::PaintedStroke>& b) {
+  return std::equal(a.begin(), a.end(), b.begin(), b.end(), [](const doc::PaintedStroke& x, const doc::PaintedStroke& y) { return x.same(y) && x.parts == y.parts; });
+}
+}  // namespace
+
+TEST_CASE("EQ panel: a painted band's node stands where its strokes do the most; dragged, all of them change together") {
+  EqUi u;
+  const doc::DeviceId band = paintTwo(u.st(), u.track, u.eq);
+  const auto strokes = [&] { return doc::paintedStrokes(*doc::paintEq(u.doc(), {u.track, u.eq})); };
+  const std::vector<doc::PaintedStroke> before = strokes();
+  const Vec2 n = u.node(band), want = u.point(before[0].parts[0].hz, before[0].parts[0].db);
+  CHECK(std::fabs(n.x - want.x) < 1.0f);
+  CHECK(std::fabs(n.y - want.y) < 1.0f);
+  // Right and down: every stroke higher and deeper by the same, where it was in the song; one step, nothing switched off.
+  const size_t h0 = u.history();
+  u.d.drag(n, {n.x + 40.0f, n.y + 15.0f}, 6);
+  u.d.step();
+  CHECK(u.history() == h0 + 1);
+  CHECK(u.st().undoLabel() == "Move Band");
+  CHECK(u.ctx.automationOverrides().empty());
+  CHECK(u.ctx.status() == doc::ops::kStrokesTurned);
+  const std::vector<doc::PaintedStroke> after = strokes();
+  REQUIRE(after.size() == before.size());
+  const double higher = after[0].parts[0].hz / before[0].parts[0].hz, deeper = after[0].parts[0].db / before[0].parts[0].db;
+  CHECK(higher > 1.05);
+  CHECK(deeper > 1.05);
+  for (size_t i = 0; i < after.size(); ++i) {
+    CHECK(after[i].same(before[i]));
+    CHECK(after[i].parts[0].hz / before[i].parts[0].hz == doctest::Approx(higher).epsilon(1e-3));
+    CHECK(after[i].parts[0].db / before[i].parts[0].db == doctest::Approx(deeper).epsilon(1e-3));
+  }
+  const Vec2 there = u.node(band);
+  CHECK(std::fabs(there.x - n.x - 40.0f) < 1.5f);
+  CHECK(std::fabs(there.y - n.y - 15.0f) < 1.5f);
+  REQUIRE(u.ctx.undo());
+  CHECK(alike(strokes(), before));
+  // Up through 0 dB and back to where it was in one drag: as it was, exactly.
+  const doc::Snapshot start = u.ctx.doc();
+  u.d.move(n);
+  u.d.down(n);
+  u.d.move({n.x, n.y - 200.0f});
+  u.d.step();
+  CHECK(strokes()[0].parts[0].db > 0.0);
+  u.d.move(n);
+  u.d.up(n);
+  u.d.step();
+  CHECK(alike(strokes(), before));
+  // The wheel: their Q. A double click changes nothing (0 dB would remove them) and says so.
+  const double q = strokes()[1].parts[0].q;
+  u.d.move(n);
+  u.d.wheel(n, 1.0f);
+  u.d.advance(panel::PanelHost::kWheelRunSeconds + 0.1);
+  CHECK(strokes()[1].parts[0].q > q);
+  const doc::Snapshot now = u.ctx.doc();
+  u.d.doubleClick(u.node(band));
+  u.d.step();
+  CHECK(u.ctx.doc() == now);
+  CHECK(u.ctx.status().find("no default") != std::string::npos);
+  CHECK(u.ctx.automationOverrides().empty());
+  // One of the user's own at the same place is taken first.
+  const doc::BandInfo own = u.info().bands[0][1];
+  setUnits(u.st(), own.frequency, strokes()[0].parts[0].hz);
+  setUnits(u.st(), own.gain, strokes()[0].parts[0].db);
+  u.d.step();
+  u.d.click(u.node(own.group));
+  CHECK(u.target().selectedGroup() == own.group);
+}
+
+TEST_CASE("EQ panel: the strip's knobs of a painted band turn all of its strokes; switched off, they are knobs again") {
+  EqUi u;
+  const doc::DeviceId band = paintTwo(u.st(), u.track, u.eq);
+  const doc::BandInfo b = *doc::bandInfo(u.doc(), band);
+  const auto strokes = [&] { return doc::paintedStrokes(*doc::paintEq(u.doc(), {u.track, u.eq})); };
+  panel::PanelTarget& t = u.target();
+  const doc::Binding gain = doc::controlBinding(b.gain, std::string(doc::kValueParam)), hz = doc::controlBinding(b.frequency, std::string(doc::kValueParam));
+  const dsp::Curve& db = *dev(u.doc(), b.gain).curve(doc::kValueParam);
+  CHECK(dsp::evalCurveUnits(db, t.position(gain)) == doctest::Approx(strokes()[0].parts[0].db).epsilon(1e-4));
+  // … whatever the playhead is at: nothing of it is drawn again while the song plays.
+  CHECK_FALSE(t.showPosition(gain, 0.5));
+  CHECK(dsp::evalCurveUnits(db, t.position(gain)) == doctest::Approx(strokes()[0].parts[0].db).epsilon(1e-4));
+  const double first = strokes()[0].parts[0].db, second = strokes()[1].parts[0].db;
+  t.begin(gain, "Panel Slider");
+  for (const double to : {0.45, 0.55, 0.5 - 6.0 / 48.0}) t.setPosition(gain, to);
+  t.end();
+  CHECK(strokes()[0].parts[0].db == doctest::Approx(-6.0).epsilon(1e-3));
+  CHECK(strokes()[1].parts[0].db == doctest::Approx(second * -6.0 / first).epsilon(0.02));
+  CHECK(u.st().undoLabel() == "Change Gain");
+  t.setOnce(hz, t.position(hz) + 0.05, "Panel Key");
+  CHECK(u.st().undoLabel() == "Change Frequency");
+  CHECK(u.ctx.automationOverrides().empty());
+  // Its automation switched off (a change that came from elsewhere): the knobs are heard, so the knobs turn.
+  run(u.st(), doc::ops::setDeviceParam(u.doc(), b.gain, std::string(doc::kValueParam), 0.6));
+  REQUIRE(u.ctx.automationOverrides().size() == 1);
+  CHECK(t.position(gain) == doctest::Approx(0.6));
+  const std::vector<doc::PaintedStroke> kept = strokes();
+  t.setOnce(gain, 0.7, "Panel Key");
+  CHECK(alike(strokes(), kept));
+  CHECK(dev(u.doc(), b.gain).param(doc::kValueParam)->value == doctest::Approx(0.7));
+  u.ctx.reenableAutomation();
+  CHECK(dsp::evalCurveUnits(db, t.position(gain)) == doctest::Approx(-6.0).epsilon(1e-3));
+}
+
+TEST_CASE("EQ panel: a stroke that is still being worked out turns with the others") {
+  EqUi u;
+  const doc::DeviceId band = paintTwo(u.st(), u.track, u.eq);
+  const doc::BandInfo b = *doc::bandInfo(u.doc(), band);
+  const auto strokes = [&] { return doc::paintedStrokes(*doc::paintEq(u.doc(), {u.track, u.eq})); };
+  panel::PanelTarget& t = u.target();
+  const doc::Binding gain = doc::controlBinding(b.gain, std::string(doc::kValueParam));
+  test_support::FakeLateEdits late(u.st());
+  const auto paintLate = [&](double beat, double db) {  // (never the deepest: that is what the controls say)
+    doc::BrushMask m(doc::EqBrush{static_cast<double>(kPpq), 1.0, 1.0, db});
+    for (int k = 0; k <= 12; ++k) m.moveTo((beat + k / 3.0) * kPpq, 500.0);
+    auto e = doc::ops::paintStroke(u.doc(), u.st().ids(), doc::PaintTarget{u.track, u.eq}, doc::fitBrush(m));
+    REQUIRE(e.ok());
+    late.add(e->command);
+  };
+  // Half of what they were, by the wheel (a gesture) and by a key (none): no press has brought the late one in before.
+  const auto last = [&](size_t count) {
+    const std::vector<doc::PaintedStroke> is = strokes();
+    REQUIRE(is.size() == count);
+    for (const doc::PaintedStroke& x : is) CHECK(x.parts.at(0).band == band);
+    return is.back().parts.at(0).db;
+  };
+  const double to = 0.5 + 0.5 * (t.position(gain) - 0.5);
+  paintLate(40.0, -6.0);
+  t.begin(gain, "Panel Wheel");
+  t.setPosition(gain, to);
+  t.end();
+  CHECK(last(3) == doctest::Approx(-3.0).epsilon(0.03));
+  paintLate(56.0, -3.0);
+  t.setOnce(gain, 0.5 + 0.5 * (t.position(gain) - 0.5), "Panel Key");
+  CHECK(last(4) == doctest::Approx(-1.5).epsilon(0.03));
 }
 
 TEST_CASE("BR.G device view: at the Shell's default height the EQ's panel shows 1:1 (was ~0.4); a node drags (real dispatch)") {

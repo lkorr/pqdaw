@@ -18,6 +18,9 @@
 //             controls are indexed once per snapshot (a scan of the wires; racks resolved for macro wires only).
 //   shown     (GU.13) the host's per-control overrides: a live modulation ring, a position shown instead of the stored
 //             one (an automated control at the playhead).
+//   strokes   a painted EQ band's controls stand for all of its strokes (edit_modules.h strokesPosition): what they are where the
+//             band does the most, whatever the playhead is at, and turned, the lane turns as a whole. A param write would switch
+//             the lane off, and every stroke with it. Once it is off (overridden), they are knobs like any other.
 //   ghost     (bug-mod-ghost) where live modulation has a control now (ViewContext::liveModulation: the tap of its param
 //             through its curve), for every host the panel is drawn in; the responses' driven controls read it.
 
@@ -152,9 +155,10 @@ public:
   double position(const doc::Binding& b) const override {
     for (const Pending& p : pending_)
       if (p.b == b) return p.position;
+    const Resolved& r = resolved(b);
+    if (const std::optional<double> s = strokes(b, r)) return *s;
     for (const auto& [k, v] : shown_)
       if (k == b) return v;
-    const Resolved& r = resolved(b);
     if (!r.info.valid || r.device == nullptr) return 0.0;
     const doc::Device& d = *r.device;
     switch (r.how) {
@@ -273,7 +277,8 @@ public:
     // A setting: a preview until end() — but SI.2: a DATA KNOB is written (and heard) while it is dragged, inside the
     // store gesture (a data write never recompiles; the link's prep job is latest-wins).
     if (r.info.setting && r.how != How::MetaData) return;
-    if (!storeGesture_ && !ctx_.store().inGesture()) storeGesture_ = ctx_.store().beginGesture(label).ok();
+    if (!storeGesture_ && !ctx_.store().inGesture()) storeGesture_ = ctx_.store().beginGesture(said(label, r)).ok();
+    if (!strokesFrom_) strokesFrom_ = ctx_.doc();  // (after it: a gesture first brings in the strokes that are still being worked out)
   }
 
   void setPosition(const doc::Binding& b, double position) override {
@@ -313,6 +318,7 @@ public:
 
   void end() override {
     inGesture_ = false;
+    strokesFrom_.reset();
     if (!pending_.empty()) {
       // The settings previewed: one step (inside the store gesture when controls joined it).
       doc::Batch batch{"Panel Setting", {}};
@@ -338,6 +344,7 @@ public:
 
   void cancel() override {
     inGesture_ = false;
+    strokesFrom_.reset();
     mixDrag_ = false;
     pending_.clear();
     if (storeGesture_) {
@@ -346,17 +353,23 @@ public:
     }
   }
 
-  void setOnce(const doc::Binding& b, double position, const char* /*label*/) override {
+  void setOnce(const doc::Binding& b, double position, const char* label) override {
     const Resolved& r = resolved(b);
     if (!r.info.valid) return;
     position = std::clamp(position, 0.0, 1.0);
-    dispatch(r.info.setting ? settingEdit(b, r, position) : paramEdit(b, r, position));
+    if (r.info.setting) return dispatch(settingEdit(b, r, position));
+    const doc::ops::EditResult e = paramEdit(b, r, position);
+    if (!e || e->empty() || (e->batch().label != "Device Parameter" && e->batch().label != "Painted Strokes")) return dispatch(e);  // (an op that has its own words)
+    doc::Batch named = e->batch();
+    named.label = said(label, r);
+    if (Status s = ctx_.store().dispatch(doc::Command(std::move(named))); !s) notice(s.error().message);
   }
 
   void reset(const doc::Binding& b) override {
     const Resolved& r = resolved(b);
     if (!r.info.valid) return;
     const doc::Project& p = *ctx_.doc();
+    if (strokes(b, r)) return notice("Painted band: its strokes have no default to go back to. Delete removes the band with all of them.");
     switch (r.how) {
       case How::Param:
         if (lane_ && lanes(b, *r.device)) {  // FD.11: the lane's offset goes: it is All again
@@ -498,16 +511,17 @@ public:
       if (e.device == b.device && e.meta == b.meta)
         if (const int32_t i = e.face->type().paramIndex(b.name); i >= 0)
           engine = e.face->target().showPosition(static_cast<size_t>(i), position) || engine;
+    const bool seen = !strokes(b, resolved(b));  // (a painted band's controls stand still while it plays: nothing to draw)
     for (auto it = shown_.begin(); it != shown_.end(); ++it)
       if (it->first == b) {
         if (position && it->second == *position) return engine;
         if (position) it->second = *position;
         else shown_.erase(it);
-        return true;
+        return seen || engine;
       }
     if (!position) return engine;
     shown_.emplace_back(b, *position);
-    return true;
+    return seen || engine;
   }
   uint64_t revision() const override {
     sync();
@@ -755,6 +769,8 @@ private:
     doc::DevicePtr seenDevice, seenGroup;  // what it was resolved from (held: compared by identity)
     mutable double metaPos = 0.0;  // SW.P2: How::MetaParam's position, read once per resolution (curves per read were a
     mutable bool metaPosValid = false;  // fifth of a 64-track fitted frame)
+    mutable uint64_t strokesRev = 0;  // strokes()' answer for rev_ strokesRev
+    mutable std::optional<double> strokesAt;
     mutable uint64_t drivenGen = 0;  // SW.P2: driven()'s answer for ViewContext::wireEnds() drivenGen
     mutable bool drivenNow = false;
   };
@@ -1087,8 +1103,27 @@ private:
     return list_ != nullptr ? *list_ : kEmpty;
   }
 
+  // A gesture's words in the history: the ones that only say which kind of element it was ("Panel Knob") name the control instead.
+  static std::string said(const char* label, const Resolved& r) {
+    return std::string_view(label).starts_with("Panel ") && !r.info.label.empty() ? "Change " + r.info.label : std::string(label);
+  }
+  // Where a painted band's control stands ("strokes" above); none: not one, or its lane is off.
+  std::optional<double> strokes(const doc::Binding& b, const Resolved& r) const {
+    if (r.how != How::Param || lane_ || r.device == nullptr || !r.device->group.valid() || b.name != doc::kValueParam) return std::nullopt;
+    if (r.strokesRev != rev_) {
+      r.strokesRev = rev_;
+      const doc::Device* band = doc::bandRole(*r.device) != doc::BandRole::None ? device(r.device->group) : nullptr;
+      r.strokesAt = band != nullptr && band->setting(doc::kBandStrokesSetting) != nullptr ? doc::ops::strokesPosition(*ctx_.doc(), b.device) : std::nullopt;
+    }
+    if (!r.strokesAt || ctx_.automationOverridden(doc::ParamRef::device(b.device, doc::kValueParam))) return std::nullopt;
+    return r.strokesAt;
+  }
   doc::ops::EditResult paramEdit(const doc::Binding& b, const Resolved& r, double position) const {
     const doc::Project& p = *ctx_.doc();
+    if (strokes(b, r)) {
+      ctx_.setStatus(std::string(doc::ops::kStrokesTurned));
+      return doc::ops::turnStrokes(strokesFrom_ ? *strokesFrom_ : *ctx_.settledDoc(), b.device, position);
+    }
     if (r.how == How::MetaParam) return doc::ops::setMetaParam(p, b.device, b.meta, r.type->id, b.name, position);
     if (r.how == How::GroupMix) return doc::ops::setGroupMix(p, ctx_.store().ids(), b.device, position);
     // FD.11: a lane page: the lane's offset from All (made by the first edit). A control that chooses what the module
@@ -1190,6 +1225,7 @@ private:
   mutable Resolved* lastEntry_ = nullptr;
   std::vector<Pending> pending_;
   bool inGesture_ = false, storeGesture_ = false;
+  doc::Snapshot strokesFrom_;  // the document a gesture began on: a drag turns the strokes from there, not from its last step
   std::unordered_map<std::string, std::shared_ptr<MetaFace>> faces_;  // GU.7: engine faces by binding and type
   struct Engine {  // TL.6: the engine faces of Data bindings (held by faces_), by device and meta path
     doc::DeviceId device;

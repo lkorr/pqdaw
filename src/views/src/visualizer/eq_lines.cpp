@@ -111,9 +111,9 @@ const doc::PaintBand* EqLines::hit(float y, const PlotMap& map) const noexcept {
 }
 
 void EqLines::select(doc::DeviceId id) {
-  if (id != selected_) redraw(), drawn_ = {};
   const doc::PaintBand* b = band(id);
-  selected_ = b != nullptr ? id : doc::DeviceId{};
+  if (b != nullptr && !b->still()) b = nullptr;  // (VS.24: a stroke has gone into it, or somebody's automation: no line any more)
+  if (const doc::DeviceId now = b != nullptr ? id : doc::DeviceId{}; std::exchange(selected_, now) != now) redraw(), drawn_ = {};
   const bool gains = b == nullptr || doc::bandTypeHasGain(b->type);
   if (strip_.mode() == PlotMode::EqBrush) return;  // (a band taken in the turned view's front edge: the strip is the brush's)
   strip_.setHasGain(gains);
@@ -156,6 +156,11 @@ void EqLines::moved() {
 }
 
 bool EqLines::edit(const doc::ops::PaintBandEdit& e, const char* label, uint64_t key) {
+  // VS.24: held as a line while a stroke that was let go before went into it: its knobs would switch the stroke off.
+  if (const doc::PaintBand* b = band(e.band); b != nullptr && !b->still() && !e.remove) {
+    ctx_.setStatus(std::string(label) + ": this band has automation now, its knobs are not what plays.");
+    return false;
+  }
   const ViewContext::NoTouch still(ctx_);
   const doc::ops::EditResult r = doc::ops::paintBands(*ctx_.doc(), ctx_.store().ids(), target_, std::span(&e, 1), label);
   if (!r.ok()) {

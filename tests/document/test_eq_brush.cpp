@@ -661,19 +661,19 @@ TEST_CASE("VS.5 eq strokes: the brush's bands are known again after undo, copies
     return PaintBand{};
   };
   // (Doc::step undoes and redoes everything already.)
-  // The EQ copied (Ctrl+C, Ctrl+V; automation does not go with it): its marked band is free for the brush there.
+  // The EQ copied (Ctrl+C, Ctrl+V; test_eq_copies.cpp): its stroke is on the copy too, and its marked band is the brush's there.
   {
     const DeviceId from = d.eq().id;
     const pq::Result<DeviceSet> set = ops::copyDevices(d.doc(), std::span(&from, 1));
     REQUIRE(set.ok());
     const TrackId u = d.step(ops::createTrack(d.doc(), d.store.ids(), TrackKind::Audio, {}, "B")).tracks.at(0);
     d.step(ops::pasteDevices(d.doc(), d.store.ids(), u, *set));
-    CHECK(paintedStrokes(*paintEq(d.doc(), u)).empty());
+    CHECK(paintedStrokes(*paintEq(d.doc(), u)).size() == 1);
     BrushMask m(kSoft);
-    m.moveTo(kAt, 900.0);
+    m.moveTo(kAt + 12.0 * kBeat, 900.0);
     d.step(ops::paintStroke(d.doc(), d.store.ids(), u, fitBrush(m)));
     CHECK(paintEq(d.doc(), u)->bands.size() == 5);
-    CHECK(paintedStrokes(*paintEq(d.doc(), u)).size() == 1);
+    CHECK(paintedStrokes(*paintEq(d.doc(), u)).size() == 2);
   }
   // Its Frequency turned: the stroke goes with it.
   edit([](ops::PaintBandEdit& e) { e.hz = 450.0; });

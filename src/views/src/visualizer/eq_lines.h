@@ -20,7 +20,7 @@
 // Drawn: a band as high as it is wide (between the places where half its dB are left; a shelf or a cut to the picture's
 // edge), blue where it takes away and amber where it adds, the stronger the more; a dynamic one with a dashed line, as strong
 // as what it does at the moment (nowDb). Bands with automation are the brush's
-// (VS.5) and are neither drawn nor taken; nor is one that does nothing, at 0 dB (a new EQ from the menus has four) or switched off,
+// (VS.5) and are neither drawn, taken nor edited here (a knob turned by hand switches its automation off); nor is one that does nothing, at 0 dB (a new EQ from the menus has four) or switched off,
 // unless it is the selected one: a click there draws a new line. The bands of the EQ's own panel are the same bands: what is done there is seen here.
 //
 // Other views of the same bands (the turned picture's handles, VS.10) go through select / begin / edit / end / remove: the

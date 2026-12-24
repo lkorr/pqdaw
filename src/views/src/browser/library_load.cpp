@@ -11,6 +11,7 @@
 #include "pq/document/devices.h"
 #include "pq/document/edit_devices.h"
 #include "pq/document/edit_meta.h"
+#include "pq/document/edit_modules.h"
 #include "pq/document/edit_panels.h"
 #include "pq/document/edit_tracks.h"
 #include "pq/document/modules.h"
@@ -306,7 +307,7 @@ Result<doc::DeviceId> loadDeviceItem(ViewContext& ctx, std::string_view path, De
   return id;
 }
 
-Status hotSwapDevice(ViewContext& ctx, doc::DeviceId target, std::string_view path) {
+Status hotSwapDevice(ViewContext& ctx, doc::DeviceId target, std::string_view path, std::string* also) {
   if (const doc::Device* cur = ctx.findDevice(target).device; cur != nullptr && doc::isGroupDevice(*cur)) {  // AQ.7: a module
     const std::string item = presetItemOf(ctx, target);
     if (!item.starts_with(doc::kModuleItemPrefix))
@@ -324,7 +325,7 @@ Status hotSwapDevice(ViewContext& ctx, doc::DeviceId target, std::string_view pa
       name = stemOf(path);
     }
     if (with.empty()) return Error{ErrorCode::InvalidArgument, "a preset of another device cannot replace this device", {}};
-    Status s = dispatchEdit(ctx, doc::ops::swapModule(*ctx.doc(), ctx.store().ids(), target, std::move(with)));
+    Status s = dispatchEdit(ctx, doc::ops::swapModule(*ctx.doc(), ctx.store().ids(), target, std::move(with), also));
     if (s) ctx.library().setPresetName(target, std::move(name));
     return s;
   }
@@ -474,7 +475,7 @@ Result<doc::ClipRef> loadClipItem(ViewContext& ctx, std::string_view path, doc::
   return placed->clips.at(0);
 }
 
-Result<std::string> saveDevicePreset(ViewContext& ctx, doc::DeviceId device, bool asDefault) {
+Result<std::string> saveDevicePreset(ViewContext& ctx, doc::DeviceId device, bool asDefault, std::string* also) {
   const doc::Device* d = ctx.findDevice(device).device;
   if (d == nullptr) return Error{ErrorCode::NotFound, "the device is gone", {}};
   Library& lib = ctx.library();
@@ -482,13 +483,15 @@ Result<std::string> saveDevicePreset(ViewContext& ctx, doc::DeviceId device, boo
     // AQ.7: a module, a rack or a user's group: everything in it (the device alone is an empty shell).
     const std::string item = presetItemOf(ctx, device);
     if (asDefault && !hasDefaultPreset(ctx, device)) return Error{ErrorCode::InvalidArgument, "it has no default preset", {}};
-    Result<doc::BlockSet> blocks = doc::ops::copyBlocks(
+    Result<doc::ops::PresetBlocks> kept = doc::ops::presetBlocks(
         *ctx.doc(), rack ? doc::ops::rackBlocks(*rack) : std::vector<doc::DeviceId>{device});
-    if (!blocks) return std::move(blocks).error();
+    if (!kept) return std::move(kept).error();
+    if (kept->strokes && also != nullptr) *also = doc::ops::kNoStrokesInPreset;
+    doc::BlockSet& blocks = kept->blocks;
     const std::string name = rack ? deviceDisplayName(ctx, item) : std::string(moduleNameOf(d->module));
-    if (asDefault) return lib.saveDefaultPreset(*blocks, item, name);
-    auto path = item.empty() || name.empty() ? lib.saveGroupPreset(*blocks, d->name.empty() ? std::string_view("Group") : d->name)
-                                             : lib.savePreset(std::move(*blocks), item, name);
+    if (asDefault) return lib.saveDefaultPreset(blocks, item, name);
+    auto path = item.empty() || name.empty() ? lib.saveGroupPreset(blocks, d->name.empty() ? std::string_view("Group") : d->name)
+                                             : lib.savePreset(std::move(blocks), item, name);
     if (path) lib.pendingRename = *path;
     return path;
   }

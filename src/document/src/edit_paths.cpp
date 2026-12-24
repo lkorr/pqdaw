@@ -57,9 +57,10 @@ Status Steps::addAll(std::span<const Command> steps) { return steps.empty() ? ok
 
 Status Steps::addBlocks(TrackId track, const BlockSet& set) {
   std::vector<Command> steps;
-  steps.reserve(set.devices.size() + set.wires.size());
+  steps.reserve(set.devices.size() + set.wires.size() + set.lanes.size());
   for (const DevicePtr& d : set.devices) steps.push_back(AddDevice{track, d, kAppend});
   for (const Wire& w : set.wires) steps.push_back(AddWire{w});
+  for (const LanePtr& l : set.lanes) steps.push_back(AddAutomationLane{track, l});
   return addAll(steps);
 }
 

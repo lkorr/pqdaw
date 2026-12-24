@@ -136,6 +136,9 @@ void playKnobs(std::vector<PaintEq>& eqs, std::span<const ParamRef> overridden);
 // The one that is painted on (invalid: none yet, the next line makes it).
 DeviceId paintEqOf(const Project& p, const PaintTarget& target);
 std::optional<PaintEq> paintEq(const Project& p, const PaintTarget& target);
+// One side of EQ `eq` alone (`chain` 0: stereo, left or mid; 1: right or side), its bands as paintEq has them. nullopt: no EQ, or there is
+// something else than bands in series in it.
+std::optional<PaintEq> paintEqSide(const Project& p, DeviceId eq, uint32_t chain);
 // Why nothing can be painted there ("": it can): the track is gone, frozen, or a MIDI track without an instrument (there is no
 // sound yet, and an EQ would take the notes); the chosen EQ is no plain one.
 std::string paintRefusal(const Project& p, const PaintTarget& target);

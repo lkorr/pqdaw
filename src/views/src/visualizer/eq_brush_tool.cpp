@@ -108,15 +108,19 @@ bool EqBrushTool::dispatch(const doc::ops::EditResult& r, const char* label, boo
   return true;
 }
 
-// A control of the EQ that was moved by hand stands still until its automation is let on again: the stroke would not be heard.
-void EqBrushTool::warnIfOverridden() {
-  if (!eq_ || !ctx_.anyAutomationOverridden()) return;
-  for (const doc::PaintBand& b : eq_->bands)
-    for (const doc::PaintParam* p : {&b.gain, &b.frequency, &b.q, &b.threshold})
-      if (p->lane && ctx_.automationOverridden(p->lane->param)) {
-        ctx_.setStatus("EQ Brush: a control of this EQ was moved by hand, its automation is off", {"Re-enable Automation", [c = &ctx_] { c->reenableAutomation(); }});
-        return;
-      }
+// VS.24: who paints a stroke, or moves or changes one, is to hear it: where a control of a painted band was moved by hand (in the circuit,
+// by a mapped controller) its strokes are off, and are on again now. All of this EQ's, as which band a stroke is in is nobody's business;
+// the user's own bands and automation stay as they are.
+void EqBrushTool::letStrokesOn(const doc::PaintTarget& t) {
+  if (!ctx_.anyAutomationOverridden()) return;
+  const std::optional<doc::PaintEq> eq = doc::paintEq(*ctx_.doc(), t);
+  if (!eq) return;
+  std::vector<doc::ParamRef> lanes;
+  for (const doc::PaintBand& b : eq->bands)
+    if (b.strokes)
+      for (const doc::PaintParam* p : {&b.gain, &b.frequency, &b.q, &b.threshold})
+        if (p->lane) lanes.push_back(p->lane->param);
+  if (ctx_.reenableAutomation(lanes)) ctx_.setStatus("EQ Brush: the strokes of this EQ are on again. They were off since a control of theirs was moved by hand.");
 }
 
 const doc::PaintedStroke* EqBrushTool::strokeUnder(Vec2 p, const PlotMap& map) const noexcept {
@@ -219,7 +223,7 @@ void EqBrushTool::settingsTurned(ToolStrip::Phase p) {
     if (!selected_) return;
   }
   if (strength) {
-    (void)dispatch(doc::ops::setStrokeDb(*ctx_.doc(), ctx_.store().ids(), target_, *selected_, db), "EQ Stroke Strength");
+    if (dispatch(doc::ops::setStrokeDb(*ctx_.doc(), ctx_.store().ids(), target_, *selected_, db), "EQ Stroke Strength")) letStrokesOn(target_);
     return;
   }
   const doc::PaintedStroke was = *selected_;
@@ -235,7 +239,7 @@ void EqBrushTool::settingsTurned(ToolStrip::Phase p) {
     }
     if (kind) to = thresholdsOf(target_, fit);
   }
-  if (dispatch(doc::ops::setStrokeThreshold(*ctx_.doc(), ctx_.store().ids(), target_, was, to), "EQ Stroke Threshold")) selectNear(was, 0, 0.0, now.dynamic);
+  if (dispatch(doc::ops::setStrokeThreshold(*ctx_.doc(), ctx_.store().ids(), target_, was, to), "EQ Stroke Threshold")) selectNear(was, 0, 0.0, now.dynamic), letStrokesOn(target_);
 }
 
 // ---- the brush ---------------------------------------------------------------------------------------------------------------
@@ -365,7 +369,7 @@ void EqBrushTool::land() {
       }
       if (onEq) onEq(w.target);
     }
-    if (w.target == target_) warnIfOverridden();
+    letStrokesOn(w.target);
   }
   // The EQ does it now; no frame was drawn in between.
   if (state_ == State::Moving) {
@@ -439,7 +443,7 @@ void EqBrushTool::finishMove() {
     const bool done = dispatch(doc::ops::moveStroke(*ctx_.settledDoc(), ctx_.store().ids(), target_, was, by, oct), "Move EQ Stroke");
     if (done) {
       selectNear(was, by, oct, was.threshold().has_value());  // (the one that ends up nearest to where it was put)
-      warnIfOverridden();
+      letStrokesOn(target_);
     }
   }
   showPaint();

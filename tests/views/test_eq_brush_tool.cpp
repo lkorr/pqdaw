@@ -12,6 +12,8 @@
 //                press says so and paints nothing, with one free a stroke makes do with it; one new EQ for all that wait for one
 //   late         behind a Track Delay (VS.15): written on the sound that is under the brush; drawn, predicted, found and moved where that
 //                is heard; it stays on its sound when the delay is changed
+//   heard        a stroke never switches off its own automation (VS.24: a band's knob and its lane in one step); where a hand has
+//                switched off strokes the next stroke, or a change of one, lets all of them on again, and nothing of the user's
 //   the gain     what the preview says is the mask, and while a stroke is moved what the document will be
 //   "eq brush perf" (perf) prints what a pointer move, the preview, the turns of a fit and the drawing cost; "eq brush pictures" leaves
 //   eq_brush_*.png in the working directory for a person to look at
@@ -37,6 +39,7 @@
 #include "pq/core/aligned_buffer.h"
 #include "pq/document/commands.h"
 #include "pq/document/edit_eq_brush.h"
+#include "pq/document/edit_modules.h"
 #include "pq/document/paint_eq.h"
 #include "pq/document/serialize.h"
 #include "pq/ui/actions.h"
@@ -652,6 +655,114 @@ TEST_CASE("VS.5 brush tool: on the user's own EQ beside their bands, and on the 
   REQUIRE(doc::paintEqs(*s.ctx.doc(), master).size() == 1);
   CHECK(s.brush().strokes().size() == 2);
   CHECK(s.strokes().size() == 1);
+}
+
+TEST_CASE("VS.24 brush tool: a stroke does not switch its own automation off: its width changes, it is moved into a copy of its band") {
+  Stage s;
+  s.settings(9.0, 40.0, 1.0);
+  const auto laned = [&](auto&& member) {
+    const auto e = doc::paintEq(*s.ctx.doc(), s.a);
+    return e && std::any_of(e->bands.begin(), e->bands.end(), [&](const doc::PaintBand& b) { return (b.*member).lane != nullptr; });
+  };
+  // Up and down on the spot, then on: tall, then thin.
+  s.d.down(s.at(3, 200));
+  for (int i = 1; i <= 8; ++i) s.d.move(s.at(3, 200 * std::exp2(0.4 * i)));
+  for (int i = 1; i <= 12; ++i) s.d.move(s.at(3 + 0.4 * i, 200 * std::exp2(3.2 - 0.1 * i)));
+  s.d.up(s.at(7.8, 200 * std::exp2(2.0)));
+  REQUIRE(s.strokes().size() == 1);
+  REQUIRE(laned(&doc::PaintBand::q));
+  CHECK_FALSE(s.ctx.anyAutomationOverridden());
+  // One that goes up; its band is set by hand (Stages: no other one is like it); moved over another stroke in it: a copy.
+  while (s.steps() > 0 && !s.strokes().empty()) REQUIRE(s.ctx.store().undo());
+  const auto rising = [&](double beat, double hz) {
+    s.d.down(s.at(beat, hz));
+    for (int i = 1; i <= 6; ++i) s.d.move(s.at(beat + 0.4 * i, hz * std::exp2(0.25 * i)));
+    s.d.up(s.at(beat + 2.4, hz * std::exp2(1.5)));
+  };
+  rising(2, 200), rising(10, 200);
+  std::vector<doc::PaintedStroke> two = s.strokes();
+  REQUIRE(two.size() == 2);
+  REQUIRE(two[0].parts.size() == 1);
+  REQUIRE(two[0].parts[0].band == two[1].parts[0].band);
+  const auto stages = doc::ops::setBandStages(*s.ctx.doc(), two[0].parts[0].band, 2);
+  REQUIRE(stages.ok());
+  REQUIRE(s.ctx.store().dispatch(stages->command).ok());
+  const Vec2 from = s.at(3, 283);
+  REQUIRE(s.brush().strokes().size() == 2);
+  s.d.down(from, PointerButton::Left, mod::kCtrl);
+  REQUIRE(s.brush().selected() != nullptr);
+  const Vec2 to{from.x + s.at(7, 1000).x - s.at(0, 1000).x, from.y + s.at(0, 2000).y - s.at(0, 200).y};
+  for (int i = 1; i <= 6; ++i) s.d.move({from.x + (to.x - from.x) * static_cast<float>(i) / 6.0f, from.y + (to.y - from.y) * static_cast<float>(i) / 6.0f}, mod::kCtrl);
+  s.d.up(to, PointerButton::Left, mod::kCtrl);
+  two = s.strokes();
+  REQUIRE(two.size() == 2);
+  CHECK(two[0].parts[0].band != two[1].parts[0].band);
+  CHECK(laned(&doc::PaintBand::frequency));
+  CHECK_FALSE(s.ctx.anyAutomationOverridden());
+}
+
+TEST_CASE("VS.24 brush tool: strokes that a hand switched off are on again with the next stroke, or a change of one; the user's own stay as they are") {
+  Stage s;
+  (void)test_blocks::addModule(s.ctx.store(), s.a, "eq");
+  s.d.advance(0.1);
+  // The user's own band, automated and then turned by hand.
+  const doc::ParamRef own = doc::ParamRef::device(doc::paintEq(*s.ctx.doc(), s.a)->bands[0].gain.block, std::string(doc::kValueParam));
+  auto lane = std::make_shared<doc::AutomationLane>();
+  lane->id = s.ctx.store().ids().lane();
+  lane->param = own;
+  lane->paramName = std::string(doc::kValueParam);
+  lane->points = {doc::Breakpoint{0, 0.4f, 0.0f, s.ctx.store().ids().breakpoint()}, doc::Breakpoint{kPpq, 0.6f, 0.0f, s.ctx.store().ids().breakpoint()}};
+  REQUIRE(s.ctx.store().dispatch(doc::AddAutomationLane{s.a, lane}).ok());
+  const auto turn = [&](const doc::ParamRef& r, double v) { REQUIRE(s.ctx.store().dispatch(doc::SetDeviceParam{doc::DeviceId{r.owner}, std::string(doc::kValueParam), v}).ok()); };
+  turn(own, 0.7);
+  REQUIRE(s.ctx.automationOverridden(own));
+  s.settings(9.0, 30.0, 1.0);
+  s.d.click(s.at(4, 300));
+  REQUIRE(s.strokes().size() == 1);
+  CHECK(s.ctx.automationOverrides().size() == 1);
+  // Its Gain, in the circuit: the stroke is off, as any automation.
+  const auto painted = [&] {
+    const auto e = doc::paintEq(*s.ctx.doc(), s.a);
+    for (const doc::PaintBand& b : e->bands)
+      if (b.strokes) return doc::ParamRef::device(b.gain.block, std::string(doc::kValueParam));
+    FAIL("no painted band");
+    return doc::ParamRef{};
+  };
+  const doc::ParamRef gain = painted();
+  double by = 0.55;
+  const auto off = [&] {
+    turn(gain, by += 0.01);
+    s.ctx.setStatus("");
+    REQUIRE(s.ctx.automationOverridden(gain));
+  };
+  const auto on = [&] {
+    CHECK_FALSE(s.ctx.automationOverridden(gain));
+    CHECK(s.ctx.automationOverridden(own));
+    CHECK(s.ctx.status().find("on again") != std::string::npos);
+  };
+  off();
+  s.d.click(s.at(11, 2000));  // painted
+  REQUIRE(s.strokes().size() == 2);
+  on();
+  off();
+  s.d.down(s.at(4, 300), PointerButton::Left, mod::kCtrl);  // moved
+  s.d.move(s.at(5, 400), mod::kCtrl), s.d.move(s.at(6, 500), mod::kCtrl);
+  s.d.up(s.at(6, 500), PointerButton::Left, mod::kCtrl);
+  REQUIRE(s.brush().selected() != nullptr);
+  on();
+  off();
+  ToolStrip& strip = s.w->tools();  // made stronger
+  strip.onSettings(ToolStrip::Phase::Begin);
+  s.settings(14.0, 30.0, 1.0);
+  strip.onSettings(ToolStrip::Phase::Change), strip.onSettings(ToolStrip::Phase::End);
+  on();
+  // Undone: they stay on. Taken away: nothing is said, nothing let on.
+  REQUIRE(s.ctx.store().undo());
+  CHECK_FALSE(s.ctx.automationOverridden(gain));
+  off();
+  s.d.click(s.at(11, 2000), mod::kNone, PointerButton::Right);
+  CHECK(s.strokes().size() == 1);
+  CHECK(s.ctx.status().empty());
 }
 
 TEST_CASE("VS.5 brush tool: strokes that wait for a new EQ make one between them, also after an undo and beside a line") {
