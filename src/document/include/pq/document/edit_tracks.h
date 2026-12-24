@@ -51,8 +51,9 @@ EditResult toggleTracksMute(const Project& p, std::span<const TrackId> tracks);
 // only this track. The master is refused. What solo does to the sound is pq/document/audibility.h.
 EditResult soloTrack(const Project& p, TrackId track, bool additive);
 // BR22.A: the S key: solos exactly `tracks` (every other track unsoloed, as a click), or, when all of them are soloed,
-// unsolos them. The master is skipped; refused when nothing else is selected.
-EditResult toggleTracksSolo(const Project& p, std::span<const TrackId> tracks);
+// unsolos them. The master is skipped; refused when nothing else is selected. VS.19: `additive` as for a click, and with `soloed` as
+// if these were soloed instead (ViewContext::listening): the project then has what is heard.
+EditResult toggleTracksSolo(const Project& p, std::span<const TrackId> tracks, bool additive = false, const std::vector<TrackId>* soloed = nullptr);
 // The arm button, same exclusive / additive rule over the MIDI and audio tracks (Live's Exclusive Arm).
 EditResult armTrack(const Project& p, TrackId track, bool additive);
 // A return's Pre/Post switch (Live): every other track's send to `ret` taps before or after its fader (Structural:

@@ -55,8 +55,9 @@ bool goesInto(const doc::Project& p, const doc::Track& t, const doc::Track* pare
 
 // ---- Solo ------------------------------------------------------------------------------------------------------------------
 
-std::vector<uint32_t> tracksChangedBySolo(const doc::Project& p) {
-  const doc::AudibilityMap heard = doc::computeAudibility(p, {.ignoreMute = true});
+std::vector<uint32_t> tracksChangedBySolo(const doc::Project& p, const std::vector<doc::TrackId>* soloed) {
+  const doc::AudibilityOptions how{.ignoreMute = true, .soloed = soloed};
+  const doc::AudibilityMap heard = doc::computeAudibility(p, how);
   std::vector<uint32_t> out;
   if (!heard.anySolo()) return out;
   // Every track: whether the solo leaves its own gate as it was (`open`), and whether what reaches its mixer is whole.
@@ -74,10 +75,10 @@ std::vector<uint32_t> tracksChangedBySolo(const doc::Project& p) {
     if (t.kind == doc::TrackKind::Master) {
       whole = false;
     } else if (t.kind == doc::TrackKind::Return) {
-      open = !heard.anyReturnSolo() || t.mixer.solo;
+      open = !heard.anyReturnSolo() || how.solo(t);
       whole = !heard.anyMainSolo();  // the silenced tracks' sends are closed
     } else {
-      open = heard.anyMainSolo() && ((t.mixer.solo && t.active) || (up != engine::kNoSourceSlot && nodes[up].open));
+      open = heard.anyMainSolo() && ((how.solo(t) && t.active) || (up != engine::kNoSourceSlot && nodes[up].open));
     }
     nodes.push_back({&t, up, open, whole});
     at.emplace(t.id.value, i);
@@ -1468,7 +1469,7 @@ void VisualizerService::onEngine() {
 }
 
 void VisualizerService::solo(uint64_t frame) {
-  const std::vector<uint32_t> altered = tracksChangedBySolo(*doc_);
+  const std::vector<uint32_t> altered = tracksChangedBySolo(*doc_, link_.listening());
   for (const auto& s : sums_) {
     s->whole = std::none_of(s->view.members.begin(), s->view.members.end(), [&](uint32_t slot) {
       const auto r = std::find_if(rows_.begin(), rows_.end(), [&](const Row& x) { return x.slot == slot; });

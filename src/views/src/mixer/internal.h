@@ -98,6 +98,7 @@ public:
   enum class Kind : uint8_t { Activator, Solo, Arm, Post };
   LiveToggle(std::string name, Kind kind);
   void setLabel(std::string_view s);
+  void setSolo(bool heard, bool own);  // VS.19
   ui::Mods pressMods() const noexcept { return mods_; }
   void paint(ui::PaintContext& ctx) override;
   // T4.17 (Live): a press flips the toggle; dragging on across other tracks' toggles of the same kind (activator, solo,
@@ -109,6 +110,7 @@ private:
   std::string label_;
   ui::Mods mods_ = 0;
   bool target_ = false;  // the state a drag-across sets
+  bool apart_ = false;   // VS.19: what is heard is not what the project has soloed: lit as an outline, or the project's own that waits, faint
 };
 
 // A Live number box: the value as a bar (volume and sends from the left, pan from the centre) under the number.

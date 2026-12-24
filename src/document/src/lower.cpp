@@ -6020,10 +6020,10 @@ out.wires = withLinks(wp.states, *cables, pl);
 namespace {
 
 // `p` the project as lowered (Cables::q), `lib` with its cables.
-std::vector<LoweredParam> paramsWith(const Project& p, bool tuningNodes, const Callees* lib) {
+std::vector<LoweredParam> paramsWith(const Project& p, bool tuningNodes, const Callees* lib, const std::vector<TrackId>* soloed = nullptr) {
   const TableOf anyTable = [](TuningId, const TuningDef&) { return 0u; };  // the index does not change a param
   const Plan pl = plan(p, tuningNodes ? &anyTable : nullptr, lib);
-  const AudibilityMap aud = computeAudibility(p, AudibilityOptions{true});
+  const AudibilityMap aud = computeAudibility(p, AudibilityOptions{true, soloed});
   const std::vector<TrackDevs> devs = allDevices(pl, lib, nullptr);
   WirePlan wp;
   if (lib != nullptr && !wiresOf(p).empty()) {
@@ -6060,10 +6060,10 @@ std::vector<LoweredParam> lowerParams(const Project& p, bool tuningNodes, const 
   return out;
 }
 
-std::vector<LoweredParam> lowerParams(const Project& p, bool tuningNodes, const DeviceLibrary& devices) {
+std::vector<LoweredParam> lowerParams(const Project& p, bool tuningNodes, const DeviceLibrary& devices, const std::vector<TrackId>* soloed) {
   std::shared_ptr<const Cables> c = cablesOf(p, &devices.library(), &devices);
   const UserCallees uc = makeCallees(c->q, c, &devices.library(), !wiresOf(c->q).empty());
-  std::vector<LoweredParam> out = paramsWith(c->q, tuningNodes, &uc.callees);
+  std::vector<LoweredParam> out = paramsWith(c->q, tuningNodes, &uc.callees, soloed);
   if (c->notes.any) noteDeviceParams(p, out);  // AP.2
   return out;
 }

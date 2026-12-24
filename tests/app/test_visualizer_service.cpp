@@ -13,6 +13,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 #include <vector>
@@ -30,6 +31,7 @@
 #include "pq/document/edit_panels.h"
 #include "pq/document/edit_tracks.h"
 #include "pq/engine/source_taps.h"
+#include "pq/views/view_context.h"
 
 using namespace pq;
 using namespace pq::doc;
@@ -430,13 +432,18 @@ TEST_CASE("VS.1 service: solo changes no other print; a mute prints silence") {
   const auto revs = revisions();
   // The inputs are half as loud now: whatever is printed shows.
   x.level = [](uint32_t, int64_t) { return 0.5; };
+  std::unique_ptr<views::ViewContext> ctx;  // VS.19: with one the track is only listened to
   auto soloed = [&](TrackId t, const std::vector<TrackId>& expected) {
     CAPTURE(t.value);
-    x.dispatch(SetTrackSolo{t, true});
+    const auto solo = [&](bool on) {
+      if (ctx != nullptr) ctx->listen(on ? std::optional(std::vector<TrackId>{t}) : std::nullopt);
+      else x.dispatch(SetTrackSolo{t, on});
+    };
+    solo(true);
     x.beats(0.5);
     x.link->play(0);
     x.beats(2.0);
-    x.dispatch(SetTrackSolo{t, false});  // while it plays
+    solo(false);  // while it plays
     x.link->stop();
     x.beats(1.0);
     x.rest();
@@ -461,6 +468,15 @@ TEST_CASE("VS.1 service: solo changes no other print; a mute prints silence") {
   SUBCASE("a member of a group") { soloed(b, {b}); }
   SUBCASE("a group") { soloed(g, {g, b, c}); }
   SUBCASE("a return") { soloed(ret, {ret}); }
+  const auto listened = [&](TrackId t, const std::vector<TrackId>& expected) {
+    ctx = std::make_unique<views::ViewContext>(*x.link);
+    ctx->store().reset(x.store.current());
+    x.link->attach(*ctx);
+    soloed(t, expected);
+    x.link->detach();
+  };
+  SUBCASE("a track that is only listened to") { listened(a, {a}); }
+  SUBCASE("a group that is only listened to") { listened(g, {g, b, c}); }
   SUBCASE("toggled while it plays: a few columns less, none of them silent") {
     x.level = [](uint32_t, int64_t) { return 1.0; };
     x.link->play(8 * kPpq);

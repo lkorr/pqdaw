@@ -151,12 +151,14 @@ public:
   void onTimer(uint32_t id) override;
   bool onKey(const ui::KeyEvent& e) override;
   ui::InfoText info() const override;
+  // VS.19: the pictures follow a solo that was made in the highlight's card.
+  bool following() const noexcept { return kept_ != nullptr; }
 
 protected:
   void arrangeBody(ui::LayoutPass& pass, const ui::IRect& body) override;
 
 private:
-  std::vector<doc::TrackId> soloed() const;
+  std::vector<doc::TrackId> soloed() const;  // … as far as the pictures go by it
   void applySources();
   // VS.15: in its own print, and of a group behind its fader; the master's: as it is. `through`: in what a group makes of it.
   LaneTime timeOf(doc::TrackId track, doc::TrackId through = {}) const;
@@ -191,6 +193,33 @@ private:
   bool listed() const;
   void updateLooking();
   void remember();
+  doc::TrackId chainOf(const PaintedOn& on) const;  // the group's or the master's; invalid: that is none
+  // What the chain `c` does, as the pictures and the numbers take it; `added`: what it adds, as one more source.
+  static PrintPicture::Chain through(const VisualizerChain& c, const SourceEqs& eqs, LaneTime late, PrintPicture::Source& added);
+  // VS.19 (visualizer_solo.cpp). What is soloed may be another one. False: by somebody else, the pictures are to follow as ever.
+  bool followSolo();
+  std::vector<uint32_t> silenced() const;  // the sources that are not heard because of a solo that was made in the card
+  // While the pictures follow it: the card, about what they showed before; its list, and what the EQs do to that.
+  bool showBeside(doc::TrackId t);  // a row of somebody they do not show: him alone. False: they do
+  void tellCard();
+  void weighCard();
+  bool eqsMoved() const;  // of what is drawn, or of what the card is about
+  struct Kept {                       // all of that is as it was before
+    SourcePick pick;
+    std::vector<doc::TrackId> solo;
+    bool addedOnly = false, master = false;
+    PlotMode tool = PlotMode::Find, put = PlotMode::Find;
+    PlotMode left = PlotMode::Find;   // what was in hand when the pictures had followed: else the user took something else
+    int32_t namesH = 0, toolsH = 0;   // their room stays, so that nothing moves under the pointer that goes from S to S
+    // The card's:
+    std::string within;
+    bool after = false, summing = false;
+    doc::TrackId container;
+    VisualizerChain chain;            // (nothing is printed of it meanwhile)
+    std::vector<uint32_t> shown;
+    SourceEqs eqs;
+    bool goesIn(const VisualizerSource& s) const noexcept;  // VisualizerWindow::goesIn
+  };
   ViewContext& ctx_;
   VisualizerPort& port_;
   Legend* legend_ = nullptr;
@@ -232,6 +261,8 @@ private:
   doc::TrackId container_;                 // whose that is; invalid: none
   bool summing_ = false, after_ = false;   // what is drawn
   bool addedOnly_ = false;                 // its name was clicked
+  std::unique_ptr<Kept> kept_;             // VS.19; null: the pictures are the user's own, or follow somebody else's solo
+  std::vector<uint32_t> silenced_;
   ViewContext::Subscription eqSub_, handSub_;
 };
 

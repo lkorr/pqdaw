@@ -6,6 +6,8 @@
 //
 //   playing    each source's newest analysed column (VisualizerPort::newest), eased as the module eases (dsp::StereoEase). A
 //              source that falls silent fades out.
+//              (VS.19) A solo made in the highlight's card is only heard: who is silent because of it (setSilenced) is drawn from
+//              its print, where the song is.
 //   stopped    what is printed at the START MARKER, where Play begins: the mean over the first kMarkerColumns. A new place is
 //              eased into in a few frames. Faded: printed before the track's last edit.
 //   the EQs    stopped it is what would be played, as the spectrogram draws it (print_weights.h): the prints through the EQs as they are
@@ -41,6 +43,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "../meta/faces.h"
@@ -63,6 +66,7 @@ class StereoPane final : public ui::Control {
 public:
   static constexpr uint32_t kPoints = kRows / 2 + 1;  // each the two rows around it; the ends are the axis' ends
   static constexpr uint32_t kMarkerColumns = 8;       // 1/24 note: 83 ms at 120 BPM
+  static constexpr uint32_t kSilencedColumns = 3;     // of a print, for a column of now: 31 ms at 120 BPM
   static constexpr float kSpreadDb = 7.0f, kPlaceDb = 3.0f;
   static constexpr uint32_t kPlaceReach = 7;
   static constexpr double kAway = 0.25;               // seconds between asking whether it is on the screen again
@@ -79,6 +83,8 @@ public:
 
   // `all`, `chain`: PrintPicture::setAll, setChain: what is done to all of them together.
   void setSources(std::span<const PrintPicture::Source> sources, RowGainPtr all = nullptr, const PrintPicture::Chain& chain = {});
+  // Who is shown though he is not heard just now (their numbers, in any order): while it plays, as they are printed there.
+  void setSilenced(std::vector<uint32_t> sources) { silenced_ = std::move(sources); }
   // Something was printed while nothing plays (VisualizerPort::changed).
   void printsChanged();
 
@@ -179,7 +185,7 @@ private:
   // … all of the stretch, as it would sound now.
   void sumNow(const dsp::PrintStore::View& view, uint32_t source, Columns time, PrintWeights& weights, size_t i, Mean& m) const;
   void give(Mean& m, Columns time, const float* weight, PanSlice& out);  // slice()'s end
-  void aimAt(Voice& v, Mean& m, double columns);  // the sums as a mean over that many columns
+  void aimAt(Voice& v, Mean& m, double columns, bool heard = false);  // the sums as a mean over that many columns; `heard`: as a column of now
   void makeColours(Voice& v) const;
   void setLevels() noexcept;  // response_'s: tilt_, least_
   // `heard`: a column's (null: a print's, for glide()).
@@ -207,6 +213,7 @@ private:
   // Per point: what is added to its level (dB) for that ceiling, and the power of a sound at the floor: less around it is silence.
   alignas(32) Curve tilt_{}, least_{};
   std::vector<Voice> voices_;
+  std::vector<uint32_t> silenced_;
   PrintWeights weights_;  // of voices_
   stereo::RibbonStack stack_;
   std::vector<stereo::RibbonStack::Ribbon> ribbons_;

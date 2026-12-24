@@ -1,6 +1,7 @@
 set(PQ_VIEWS_VISUALIZER_SOURCES
   src/visualizer/band_history.cpp
   src/visualizer/band_level.cpp
+  src/visualizer/card_solo.cpp
   src/visualizer/highlight.cpp
   src/visualizer/highlight_measure.cpp
   src/visualizer/highlight_readout.cpp
@@ -26,4 +27,5 @@ set(PQ_VIEWS_VISUALIZER_SOURCES
   src/visualizer/eq_marks.cpp
   src/visualizer/eq_outline.cpp
   src/visualizer/eq_shape.cpp
+  src/visualizer/visualizer_solo.cpp
   src/visualizer/visualizer_window.cpp)

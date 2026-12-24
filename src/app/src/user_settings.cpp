@@ -295,6 +295,7 @@ views::ViewPrefs loadViewPrefs(const std::string& path) {
     if (const auto t = f->find("markLook"); t != f->end() && t->is_string())
       for (size_t i = 0; i < static_cast<size_t>(views::MarkLook::Off); ++i)
         if (t->get<std::string>() == views::kMarkLookIds[i]) prefs.visualizerMarkLook = static_cast<views::MarkLook>(i);
+    if (const auto b = f->find("soloShows"); b != f->end() && b->is_boolean()) prefs.visualizerSoloShows = b->get<bool>();  // VS.19
     if (const auto t = f->find("turn"); t != f->end() && t->is_string())  // VS.10
       for (size_t i = 0; i < std::size(views::kVisualizerTurnIds); ++i)
         if (t->get<std::string>() == views::kVisualizerTurnIds[i]) prefs.visualizerTurn = static_cast<views::VisualizerTurn>(i);
@@ -388,7 +389,7 @@ Status saveViewPrefs(const std::string& path, const views::ViewPrefs& prefs) {
   if (prefs.visualizerW > 0.0f && prefs.visualizerH > 0.0f)  // VS.2
     v["visualizer"] = json{{"x", prefs.visualizerX}, {"y", prefs.visualizerY}, {"w", prefs.visualizerW}, {"h", prefs.visualizerH},
                            {"split", prefs.visualizerSplit}, {"stereo", prefs.visualizerStereo}, {"spectrogram", prefs.visualizerSpectrogram},
-                           {"turn", views::kVisualizerTurnIds[static_cast<size_t>(prefs.visualizerTurn)]}, {"marks", views::kMarkLookIds[static_cast<size_t>(prefs.visualizerMarks)]}, {"markLook", views::kMarkLookIds[static_cast<size_t>(prefs.visualizerMarkLook)]},
+                           {"turn", views::kVisualizerTurnIds[static_cast<size_t>(prefs.visualizerTurn)]}, {"marks", views::kMarkLookIds[static_cast<size_t>(prefs.visualizerMarks)]}, {"markLook", views::kMarkLookIds[static_cast<size_t>(prefs.visualizerMarkLook)]}, {"soloShows", prefs.visualizerSoloShows},
                            {"summed", prefs.visualizerSummed}, {"after", prefs.visualizerAfter}, {"cancelled", prefs.visualizerCancelled},
                            {"response", {{"attack", prefs.visualizerResponse.attackMs}, {"release", prefs.visualizerResponse.releaseMs}, {"width", prefs.visualizerResponse.widthMs},
                                          {"floor", prefs.visualizerResponse.floorDb}, {"ceiling", prefs.visualizerResponse.ceilDb}, {"contrast", prefs.visualizerResponse.contrast},

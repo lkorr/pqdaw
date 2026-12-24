@@ -384,7 +384,7 @@ void MixerStrip::build(doc::TrackKind kind) {
     solo_ = &add<LiveToggle>("solo", LiveToggle::Kind::Solo);
     solo_->onToggle = [this, ctl](bool) {
       const bool additive = (static_cast<LiveToggle*>(solo_)->pressMods() & mod::kCtrl) != 0;
-      (void)ctl->apply(doc::ops::soloTrack(*ctl->ctx.doc(), id_, additive), "Solo");
+      (void)ctl->apply(ctl->ctx.pressSolo({&id_, 1}, additive), "Solo");
       resyncToggles();
     };
     if (kind == doc::TrackKind::Midi || kind == doc::TrackKind::Audio) {  // T6.7: audio tracks record too
@@ -496,7 +496,7 @@ void MixerStrip::resyncToggles() {
   const doc::Track* t = doc::findTrackPtr(*ctl_->ctx.doc(), id_);
   if (!t) return;
   if (activator_) activator_->setOn(!t->mixer.mute);
-  if (solo_) solo_->setOn(t->mixer.solo);
+  if (solo_) static_cast<LiveToggle*>(solo_)->setSolo(ctl_->ctx.soloHeard(*t), t->mixer.solo);
   if (arm_) {
     arm_->setOn(ctl_->ctx.armShown(*t));  // KB.1: lit while auto-armed too
     arm_->setEnabled(!t->frozen);         // FZ.3: a frozen track records nothing (its commit would be refused)
@@ -571,7 +571,7 @@ void MixerStrip::bind(const doc::Project& p, const doc::Track& t) {
     activator_->setOn(!t.mixer.mute);
     static_cast<LiveToggle*>(activator_)->setLabel(ctl_->activatorLabel(ctl_->ctx.doc(), t.id));
   }
-  if (solo_) solo_->setOn(t.mixer.solo);
+  if (solo_) static_cast<LiveToggle*>(solo_)->setSolo(ctl_->ctx.soloHeard(t), t.mixer.solo);
   if (arm_) {
     arm_->setOn(ctl_->ctx.armShown(t));  // KB.1: lit while auto-armed too
     arm_->setEnabled(!t.frozen);         // FZ.3: a frozen track records nothing (its commit would be refused)

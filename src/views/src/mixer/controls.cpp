@@ -140,7 +140,7 @@ LiveToggle::LiveToggle(std::string name, Kind kind) : Toggle(std::move(name), {}
       setInfo("Track Activator", "Turns the track on or off (mute). With several tracks selected, all of them. Hotkey: 0.");
       break;
     case Kind::Solo:
-      setInfo("Solo", "Solos this track and unsolos the others. Ctrl-click solos several tracks. A soloed group solos its tracks.");
+      setInfo("Solo", "Solos this track and unsolos the others. Ctrl-click solos several tracks. A soloed group solos its tracks. Only an outline: soloed in the Visualizer's card, just to listen; it is no edit. Faint: soloed, but not heard while the card listens to others.");
       label_ = "S";
       break;
     case Kind::Arm:
@@ -150,6 +150,11 @@ LiveToggle::LiveToggle(std::string name, Kind kind) : Toggle(std::move(name), {}
       setInfo("Send Tap (Pre/Post)", "Whether the sends to this return tap the tracks before (Pre) or after (Post) their faders.");
       break;
   }
+}
+
+void LiveToggle::setSolo(bool heard, bool own) {
+  setOn(heard);
+  if (std::exchange(apart_, heard != own) != apart_) markDirty();
 }
 
 void LiveToggle::setLabel(std::string_view s) {
@@ -191,10 +196,12 @@ void LiveToggle::paint(PaintContext& ctx) {
     }
     ink = m.activatorText;
   }
+  if (apart_ && on()) fill = lerp(m.buttonOff, m.soloOn, 0.16f), ink = m.soloOn;
+  else if (apart_) fill = lerp(m.buttonOff, m.soloOn, 0.4f);
   if (v.disabled) fill = lerp(m.buttonOff, m.background, 0.6f);  // FZ.3: a frozen track's arm (sunk into the strip)
   else if (v.pressed) fill = paint::pressOf(fill);
   else if (v.hover) fill = paint::hoverOf(fill);
-  frame(ctx.dl, r, fill, m.boxBorder);
+  frame(ctx.dl, r, fill, apart_ && on() ? m.soloOn : m.boxBorder);
   if (kind_ == Kind::Arm) {
     const float rad = std::max(1.5f, std::min(ctx.scale.exact(3.0f), 0.28f * static_cast<float>(std::min(r.w, r.h))));
     const Vec2 c{static_cast<float>(r.x) + 0.5f * static_cast<float>(r.w), static_cast<float>(r.y) + 0.5f * static_cast<float>(r.h)};

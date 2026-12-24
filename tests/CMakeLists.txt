@@ -133,6 +133,7 @@ pq_add_test(pq_tests_playback PERF SHARDS 4  # T5.12: the 60-s clip render (perf
   SOURCES
     app/test_playback.cpp
     app/test_playback_link.cpp
+    app/test_listening_link.cpp  # VS.19: who is only listened to sounds as soloed in the mixer, bit for bit, without a compile; exports and saves know nothing of it
     app/test_eq_brush_playback.cpp  # VS.5: brush strokes through the real engine: the level of what was painted, no clicks
     app/test_playback_ir.cpp
     app/test_playback_semantics.cpp
@@ -307,6 +308,7 @@ pq_add_test(pq_tests_views PERF  # T4.13: the project patch view's wall-clock ch
     views/test_view3d_display.cpp  # VZ.7: the 3D camera's projection, the waterfall / cloud stages, the faces, goldens at each view
     views/test_visualizer.cpp  # VS.2: the Visualizer window (source rule, colours, composing, the picture's upkeep; real dispatch: legend, zoom, scroll, follow, splitter; nothing while closed or still), goldens, pictures, costs
     views/test_visualizer_highlight.cpp  # VS.3: the Visualizer's highlight (shape, shares by known power, both gestures by real dispatch, the card), what the pointer is on, the line over outdated parts; goldens, costs
+    views/test_visualizer_solo.cpp  # VS.19: the S buttons of the highlight's card (real dispatch: alone, the next, Ctrl, off; its end with the highlight; undo; the mixer's solo; heard only and "Show only soloed"; while the song plays; narrow cards); pictures
     views/test_visualizer_response.cpp  # VS.3: how the Visualizer's stereo image follows the sound: the card by real dispatch, rise and fall timed, range, hold, remembered
     views/test_visualizer_sum.cpp  # VS.12: Summed | After: the blend of the colours by known shares, antiphase, beats, what a chain adds, EQ edits, solo, the switches by real dispatch; pictures, costs
     views/test_visualizer_turn.cpp  # VS.10: the spectrogram that turns: from above the same picture pixel by pixel, never mirrored on the way, slices keep peaks, the EQ in the front edge, dynamic bands, real dispatch, nothing rendered flat or at rest; pictures, costs
@@ -355,6 +357,7 @@ pq_add_test(pq_tests_views PERF  # T4.13: the project patch view's wall-clock ch
     views/test_macro_mode.cpp  # T8.1: macro mode (real dispatch: toggle chord, layers, the just-from-a-JI-note rule, pointer anchor, lock, undo ring, presets, the trainer's BFS fixture), goldens
     views/test_mos_chart.cpp
     views/test_mixer.cpp
+    views/test_listening.cpp  # VS.19: a solo that is only listened to (ViewContext::listen): the mixers' S buttons by real dispatch, undo, deleted tracks, saves; random steps against a model
     views/test_mos_wheel.cpp
     views/test_automation.cpp
     views/test_audio_prefs.cpp

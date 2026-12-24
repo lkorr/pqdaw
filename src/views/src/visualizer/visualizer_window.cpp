@@ -263,12 +263,13 @@ VisualizerWindow::VisualizerWindow(ViewContext& ctx, VisualizerPort& port) : Flo
     }
     if (auto* arr = tree() != nullptr ? dynamic_cast<ArrangementView*>(tree()->find("main/body/top/track-area/arrangement")) : nullptr) arr->selectTrack(t, mod::kNone, false);
     else ctx_.setSelectedTrack(t);
-    legend_->onPick(t, false);
+    if (!showBeside(t)) legend_->onPick(t, false);
   };
   readout_->onEq = [this](doc::TrackId t) {
     if (t == kAddedTrack) legend_->onPick(t, false);  // (it has none)
     else drawOn(t, {});
   };
+  readout_->onSolo = [this] { (void)followSolo(); };
   turn().setHighlight(&readout_->tool(HighlightReadout::On::Song));
   turn().setMotion(&bands_);
   turn().setMode(ctx.viewPrefs().visualizerTurn, false);
@@ -280,7 +281,8 @@ VisualizerWindow::VisualizerWindow(ViewContext& ctx, VisualizerPort& port) : Flo
   applyViews();
   docSub_ = ctx.subscribe([this](const doc::StoreEvent& e) {
     // (Another project's tracks may have the ids of this one's: what was picked means nothing there.)
-    if (e.kind != doc::StoreEventKind::Reset && soloed() == solo_) return;
+    if (e.kind != doc::StoreEventKind::Reset && followSolo()) return;
+    kept_ = nullptr;
     addedOnly_ = false;
     pick_ = {};  // what is soloed is what the user listens to now: it is shown, whatever was picked here before
     picked();
@@ -467,10 +469,10 @@ void VisualizerWindow::addTools() {
     lines_->documentChanged();
     brush_->documentChanged();
     applyTool();  // (frozen, a first instrument, another EQ at the end)
-    if (listed() && eqs_.moved(*ctx_.doc(), ctx_.automationOverrides())) applySources();
+    if (eqsMoved()) applySources();
   });
   handSub_ = ctx_.observe([this](uint32_t bits) {
-    if ((bits & view_change::kAutomation) != 0 && listed() && eqs_.moved(*ctx_.doc(), ctx_.automationOverrides())) applySources();
+    if ((bits & view_change::kAutomation) != 0 && eqsMoved()) applySources();
   });
 }
 
@@ -869,17 +871,8 @@ bool VisualizerWindow::closeResponse() {
 }
 
 std::vector<doc::TrackId> VisualizerWindow::soloed() const {
-  std::vector<doc::TrackId> out;
-  auto walk = [&](auto&& self, const std::vector<doc::TrackPtr>& tracks) -> void {
-    for (const doc::TrackPtr& t : tracks) {
-      if (t->mixer.solo) out.push_back(t->id);
-      self(self, t->children);
-    }
-  };
-  const doc::Project& p = *ctx_.doc();
-  walk(walk, p.tracks);
-  walk(walk, p.returns);
-  return out;
+  const CardSolo& card = readout_->solo();
+  return ctx_.viewPrefs().visualizerSoloShows ? card.now() : card.before();
 }
 
 // Whether drawing would reach further now than on `was`: the hand is still where the line was, and a click there would cut the whole mix.
@@ -909,6 +902,8 @@ void VisualizerWindow::refresh() {
   const std::span<const VisualizerSource> all = port_.sources();
   pick_.prune(all);
   solo_ = soloed();
+  silenced_ = silenced();
+  stereo_->setSilenced(silenced_);
   bool cut = false;
   shown_ = shownSources(all, solo_, pick_, &cut);
   // (What was shown alone is in none of them any more: it went into a group, a return sounds no more. All is shown, for all below.)
@@ -945,7 +940,9 @@ void VisualizerWindow::refresh() {
   // The highlight's numbers are about everything shown, also while one is looked at alone.
   std::vector<HighlightReadout::Source> measured;
   for (size_t i = 0; i < shown_.size(); ++i)
-    if (goesIn(all[shown_[i]])) measured.push_back({all[shown_[i]].source, all[shown_[i]].revision, all[shown_[i]].track, all[shown_[i]].name, shownColours_[i], all[shown_[i]].still});
+    if (goesIn(all[shown_[i]]))
+      measured.push_back({all[shown_[i]].source, all[shown_[i]].revision, all[shown_[i]].track, all[shown_[i]].name, shownColours_[i], all[shown_[i]].still,
+                          std::find(silenced_.begin(), silenced_.end(), all[shown_[i]].source) != silenced_.end()});
   if (after_) measured.push_back({chain_.added, chain_.afterRevision, kAddedTrack, kAddedName, kAddedColour, chain_.afterStill});
   std::string of = back.empty() ? std::string() : "in " + back;
   if (back.empty() && pick_.everything()) back = "Soloed";  // (the way back to them)
@@ -955,7 +952,8 @@ void VisualizerWindow::refresh() {
       if (solo_.size() == 1 && s.track == solo_.front() && s.group && hasMembers(all, s.track)) of = "in " + s.name;
   }
   const doc::TrackId alone = addedOnly_ ? kAddedTrack : pick_.only();
-  readout_->setSources(std::move(measured), alone, std::move(of), cut);
+  if (kept_ != nullptr) tellCard();
+  else readout_->setSources(std::move(measured), alone, std::move(of), cut);
   legend_->set(std::move(items), std::move(back), alone);
   applySources();
   putAway();
@@ -971,12 +969,25 @@ LaneTime VisualizerWindow::timeOf(doc::TrackId track, doc::TrackId through) cons
 
 LaneTime VisualizerWindow::drawnTime() const { return on_.what == PaintedOn::What::One ? timeOf(on_.track) : after_ && summing_ ? timeOf(container_) : LaneTime{}; }
 
+doc::TrackId VisualizerWindow::chainOf(const PaintedOn& on) const {
+  return on.what == PaintedOn::What::Master && ctx_.doc()->master ? ctx_.doc()->master->id : on.what == PaintedOn::What::Group ? on.track : doc::TrackId{};
+}
+
+PrintPicture::Chain VisualizerWindow::through(const VisualizerChain& c, const SourceEqs& eqs, LaneTime late, PrintPicture::Source& added) {
+  PrintPicture::Chain chain;
+  chain.gain = c.gain, chain.added = c.added, chain.after = c.after, chain.revision = c.afterRevision;
+  if (c.paint != nullptr) chain.now = eqs.of(), chain.then = eqs.then();
+  chain.still = c.afterStill;
+  chain.late = std::move(late);
+  added = {c.added, c.afterRevision, kAddedColour, false, chain.now, chain.then, c.afterStill};
+  return chain;
+}
+
 void VisualizerWindow::applySources() {
   const std::span<const VisualizerSource> all = port_.sources();
   // Pointed at a name right after an edit: the list may be a newer one already, `changed` (refresh()) is on its way.
   if (!listed()) return;  // (else the tool in hand would get another track's EQ)
   const doc::TrackId only = pick_.only();
-  const auto chainOf = [&](const PaintedOn& on) { return on.what == PaintedOn::What::Master && ctx_.doc()->master ? ctx_.doc()->master->id : on.what == PaintedOn::What::Group ? on.track : doc::TrackId{}; };
   // Of everything shown, also while one is looked at alone: the highlight's numbers are about them all.
   std::vector<PrintPicture::Source> whole(shown_.size());
   for (size_t i = 0; i < shown_.size(); ++i) whole[i].number = all[shown_[i]].source;
@@ -986,14 +997,9 @@ void VisualizerWindow::applySources() {
   // VS.12: after the chain, what its EQs did is in what was measured of it, and only their edits since come on top.
   PrintPicture::Chain chain;
   PrintPicture::Source added;
-  if (after_) {
-    chain.gain = chain_.gain, chain.added = chain_.added, chain.after = chain_.after, chain.revision = chain_.afterRevision;
-    if (chain_.paint != nullptr) chain.now = eqs_.of(), chain.then = eqs_.then();
-    chain.still = chain_.afterStill;
-    if (summing_) chain.late = timeOf(container_);
-    added = {chain_.added, chain_.afterRevision, kAddedColour, false, chain.now, chain.then, chain_.afterStill};
-  }
-  {
+  if (after_) chain = through(chain_, eqs_, summing_ ? timeOf(container_) : LaneTime{}, added);
+  if (kept_ != nullptr) weighCard();
+  else {
     std::vector<PrintPicture::Source> measured;
     for (size_t i = 0; i < shown_.size(); ++i)
       if (goesIn(all[shown_[i]])) measured.push_back(whole[i]);
@@ -1135,11 +1141,11 @@ void VisualizerWindow::arrangeBody(LayoutPass& pass, const IRect& b) {
     else names = put(sounds, names - pass.px(kGroupGap), line);
     if (under) names = std::min(names, put(from, right, line + row));
   }
-  const int32_t x = b.x + m - pass.px(kPadX) / 2, w = std::max(0, names - pass.px(kButtonGap) - x), h = std::max(legend_->heightFor(w), rows * row);
+  const int32_t x = b.x + m - pass.px(kPadX) / 2, w = std::max(0, names - pass.px(kButtonGap) - x), h = std::max({legend_->heightFor(w), rows * row, kept_ != nullptr ? kept_->namesH : 0});
   pass.place(*legend_, {x, line, w, h});
   const int32_t toolY = line + h + gap / 2;
   tools_->keepFree(under ? 0.0f : kept);
-  const int32_t strip = shows ? tools_->heightFor(whole, pass.scale()) : 0;
+  const int32_t strip = shows ? std::max(tools_->heightFor(whole, pass.scale()), kept_ != nullptr ? kept_->toolsH : 0) : 0;
   pass.place(*tools_, {b.x + m, toolY, whole, strip});
   if (shows && !under) (void)put(from, right, toolY);
   const int32_t y = line + h + gap + strip;
@@ -1184,7 +1190,10 @@ visualizer::VisualizerWindow* open(Widget& from, ViewContext& ctx) {
     ctx.setViewPrefs(q);
   };
   OverlayOptions o = FloatingWindow::floatingOptions(g, tree->scale());
-  o.onClosed = [raw] { raw->closed(); };  // (the layer keeps it until the next frame)
+  o.onClosed = [raw] {  // (the layer keeps it until the next frame)
+    raw->closed();
+    raw->readout().endSolo();
+  };
   layer->open(std::move(w), std::move(o));
   raw->refresh();
   return raw;

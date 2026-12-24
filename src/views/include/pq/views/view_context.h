@@ -35,6 +35,7 @@
 
 #include "pq/core/grid.h"
 #include "pq/core/result.h"
+#include "pq/document/audibility.h"
 #include "pq/document/edit_core.h"
 #include "pq/document/lanes.h"
 #include "pq/document/midi_export.h"
@@ -121,7 +122,8 @@ inline constexpr uint32_t kAnalysis = 1u << 17;      // TX.spectrum: new analysi
 inline constexpr uint32_t kResponses = 1u << 18;     // EQ.4b: the app's lowering of the current structure arrived (the response displays draw again)
 inline constexpr uint32_t kTimeWindow = 1u << 19;    // TL.1: the shared visible time range (TimeWindow) moved or zoomed
 inline constexpr uint32_t kSampleAnalysis = 1u << 20; // T6.8: a sample's transients / tempo arrived (SampleAnalysis)
-inline constexpr uint32_t kKeyboard = 1u << 21;       // KB.1: the computer keyboard's state, or the auto-armed track
+inline constexpr uint32_t kKeyboard = 1u << 21;       // KB.1: the computer keyboard's state, or the auto-armed track; VS.19:
+                                                      // who is listened to (listen()): what a mixer's buttons show beside the document
 inline constexpr uint32_t kLiveNotes = 1u << 22;      // TU.2: a note the UI plays started or ended (the computer
                                                       // keyboard's held(), an audition: lastAudition()); TU.2b:
                                                       // or a hardware MIDI-in note (TransportPort::liveMidiNotes)
@@ -327,6 +329,7 @@ struct ViewPrefs {
   bool visualizerSummed = false, visualizerAfter = false, visualizerCancelled = false;  // VS.12: Summed | After | the marks
   MarkLook visualizerMarks = MarkLook::Cloud;            // VS.13, VS.17: what the EQ's lines and strokes leave in the picture
   MarkLook visualizerMarkLook = MarkLook::Cloud;         // … and when they are switched on again (never Off)
+  bool visualizerSoloShows = false;                      // VS.19: a solo made in the highlight's card is seen too, not only heard
   float visualizerLineDb = 12.0f, visualizerLineWidth = 0.5f;  // VS.4: its EQ tools' strength and width (octaves)
   VisualizerResponse visualizerResponse;  // VS.3
   // TH.1 (Preferences → Display → Look → Theme): the chrome theme's preset id (pq/ui/theme.h themePresets; "slate" is
@@ -1101,6 +1104,17 @@ public:
   void overrideAutomation(const doc::ParamRef& p);
   void reenableAutomation();
   bool reenableAutomation(std::span<const doc::ParamRef> only);  // these alone; true: one of them was overridden
+  // --- listening (VS.19) ---
+  // A solo that is a way of listening and no edit (the S in the Visualizer's highlight card): these tracks are heard as if they, and
+  // nobody else, were soloed. The document knows nothing of it: neither does a save, an export, a freeze or the history. The playback
+  // link hands it to the lowering, the mixers' S buttons show it. It ends with listen(std::nullopt), when an edit, undo or redo
+  // moves a solo of the project, with the last of its tracks, and with another document. Notifies kKeyboard.
+  const std::vector<doc::TrackId>* listening() const noexcept { return listening_ ? &*listening_ : nullptr; }  // null: the project's solos are heard
+  void listen(std::optional<std::vector<doc::TrackId>> tracks);
+  bool soloHeard(const doc::Track& t) const noexcept { return doc::AudibilityOptions{.soloed = listening()}.solo(t); }
+  // The S of a mixer, or the key: by what is heard. An empty edit: who is put out was but listened to, the others go on.
+  doc::ops::EditResult pressSolo(std::span<const doc::TrackId> tracks, bool additive);
+
   // --- automation recording (AR.1, docs/plans/TU.md "AR.1") ---
   // While the transport records (TransportPort::recordingTick: not counting in; inside the punch region when punch is
   // on) and the project's Automation Arm is on (RecordSettings::automationArm), every hand-made change of an automatable
@@ -1549,6 +1563,7 @@ private:
   std::vector<std::pair<uint32_t, std::function<void(std::vector<doc::TrackId>&)>>> circuitsShown_;  // AF.2
   int notifyDepth_ = 0;
   std::vector<std::pair<uint32_t, std::function<void(uint32_t)>>> observers_;
+  std::optional<std::vector<doc::TrackId>> listening_;  // VS.19
 };
 
 }  // namespace pq::views

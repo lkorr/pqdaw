@@ -230,7 +230,7 @@ std::vector<doc::TrackId> Editor::soloTargets() const {
   return out;
 }
 
-bool Editor::soloSelection() { return apply(doc::ops::toggleTracksSolo(*ctx_.doc(), soloTargets()), "Solo", false); }
+bool Editor::soloSelection() { return apply(ctx_.pressSolo(soloTargets(), false), "Solo", false); }
 
 bool Editor::renameSelection() {
   for (doc::TrackId id : sel_.tracks)

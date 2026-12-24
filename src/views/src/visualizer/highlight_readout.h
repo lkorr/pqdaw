@@ -4,9 +4,10 @@
 //
 //   ┌ 180 – 640 Hz ────────── F#3 – D#5 ┐
 //   │ Bars 13.2 – 17                     │   the song's time, or: at the start marker, the last second
-//   │ ■ Pad   ▇▇▇▇▇▇▇▇▇  61 %   0 dB  EQ │   power shares of every shown source, the loudest first
-//   │ ■ Keys  ▇▇▇▇▇      31 %  −3 dB  EQ │   pointed at: it alone is lit; clicked: selected and shown alone; EQ: to draw on
-//   │ ■ 3 others              8 %  −9 dB │
+//   │ ■ Pad  ▇▇▇▇▇▇▇  61 %   0 dB  S  EQ │   power shares of every shown source, the loudest first
+//   │ ■ Keys ▇▇▇      31 %  −3 dB  S  EQ │   pointed at: it alone is lit; clicked: selected and shown alone; EQ: to draw on
+//   │ ■ 3 others       8 %  −9 dB        │   S: soloed (VS.19)
+//   │ ☐ Show only soloed                 │
 //   │ ▲ Older than the last edit: Keys   │   what the numbers do not know
 //   └────────────────────────────────────┘
 // A highlight in the spectrogram is time × frequency; its time is also what the stereo image shows while the song does not
@@ -22,6 +23,12 @@
 //   unknown     a remark says what part was never printed, who was missing when it was, whose print is older than its edit
 //   nothing     no rows where nothing sounds, and "very quiet" where 100 % is next to nothing
 //
+// Solo (VS.19, card_solo.h): only listened to, for as long as the highlight is there: with it, or with one around something its
+// track is not in, or with the card's view hidden, or once the card is about others, what was soloed before is again. Nothing in the window changes with it but what
+// is heard; "Show only soloed" (ViewPrefs::visualizerSoloShows) has the pictures follow it, as any other solo
+// (VisualizerWindow::followSolo). The card stays about everything there was either way, and a track that is soloed keeps
+// its row, however quiet: its lit S is there to end it.
+//
 // Measured at most once a frame, and only when something changed; while playing again kLive times a second if something was
 // printed in it. UI thread.
 
@@ -31,6 +38,7 @@
 #include <string>
 #include <vector>
 
+#include "card_solo.h"
 #include "highlight_measure.h"
 #include "highlight_tool.h"
 #include "pq/ui/controls.h"
@@ -60,6 +68,7 @@ public:
     std::string name;
     Oklch colour;
     std::shared_ptr<const StillRights> still;
+    bool silenced = false;  // VS.19: he is not heard because of a solo that was made here: what is printed of him counts
     friend bool operator==(const Source&, const Source&) = default;
   };
   enum class On : uint8_t { None, Song, Stereo };
@@ -69,6 +78,7 @@ public:
   std::function<void(doc::TrackId)> onHover;  // a row is pointed at; invalid: none
   std::function<void(doc::TrackId)> onPick;   // clicked
   std::function<void(doc::TrackId)> onEq;     // its EQ button (VS.4b)
+  std::function<void()> onSolo;               // VS.19: others are listened to, or "Show only soloed" was switched
 
   // Everything that is shown, also what `only` leaves out of the pictures. `within`: of what they are the parts ("in Drums"; empty: of all).
   // `cut`: there are more than are counted.
@@ -81,6 +91,10 @@ public:
   bool clear();
   // A view was hidden or shown: the card is about a highlight that can be seen, if there is one.
   void viewsChanged();
+
+  const CardSolo& solo() const noexcept { return solo_; }
+  void endSolo() { solo_.end(); }  // the window closes
+  const std::string& within() const noexcept { return within_; }
 
   On on() const noexcept { return on_; }
   const HighlightTool& tool(On which) const noexcept { return which == On::Stereo ? stereoTool_ : songTool_; }
@@ -101,7 +115,9 @@ public:
   const std::vector<std::string>& remarks() const noexcept { return remarks_; }
   ui::IRect card() const noexcept { return card_; }  // empty: not to be seen
   ui::IRect rowRect(size_t i) const noexcept;
-  ui::IRect eqRect(size_t i) const noexcept;  // its EQ button
+  ui::IRect eqRect(size_t i) const noexcept;    // its EQ button
+  ui::IRect soloRect(size_t i) const noexcept;  // its S; empty: it is no track
+  ui::IRect showsRect() const noexcept;         // "Show only soloed"; empty: there is nothing to solo
 
   void arrange(ui::LayoutPass& pass) override;
   void paint(ui::PaintContext& ctx) override;
@@ -133,7 +149,11 @@ private:
   void reposition();
   void damageCard();
   int hit(ui::Vec2 p) const noexcept;
-  void hover(int row, bool eq = false);
+  enum class Part : uint8_t { Row, Solo, Eq, Shows };  // of the card
+  Part partAt(int row, ui::Vec2 p) const noexcept;
+  void hover(int row, Part part = Part::Row);
+  void checkSolo();
+  bool soloElsewhere() const;
   int32_t px(float v) const noexcept;
 
   ViewContext& ctx_;
@@ -158,7 +178,10 @@ private:
   int32_t nameW_ = 0;  // the names' column, device px
   CardSide side_ = CardSide::None;
   int hover_ = -1;
-  bool hoverEq_ = false;  // on its EQ button
+  Part part_ = Part::Row;  // … on this of it (Shows: on no row)
+  CardSolo solo_;
+  bool fresh_ = false;     // drawn around something else since the numbers were last whole: is who is soloed in it?
+  int32_t showsW_ = 0;     // "Show only soloed", device px
   ViewContext::Subscription viewSub_, docSub_;
 };
 

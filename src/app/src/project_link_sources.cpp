@@ -125,4 +125,6 @@ std::span<const doc::ParamRef> ProjectLink::overriddenAutomation() const noexcep
   return ctx_ != nullptr ? ctx_->automationOverrides() : std::span<const doc::ParamRef>();
 }
 
+const std::vector<doc::TrackId>* ProjectLink::listening() const noexcept { return ctx_ != nullptr ? ctx_->listening() : nullptr; }
+
 }  // namespace pq::app

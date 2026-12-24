@@ -8,7 +8,8 @@
 //                  slices of a few columns, each kept until its print changes. Reading them is one thing (readSound), what
 //                  a shape covers of them another and quick (weigh): a loop that moves needs only that.
 //   last second    the one the analysis has printed: it is kBehind late. What a source has not printed again since that
-//                  moment was played (muted by a solo, its old print still there) is not in it.
+//                  moment was played (muted by a solo, its old print still there) is not in it. But for a solo that was made in the
+//                  card (VS.19, Source::silenced): the numbers stay about all of them, so its print counts, whenever that was made.
 //                  Stopped it is the very sum that is drawn: through the EQs as they are now, too.
 //   the EQs (VS.4b)  the numbers are of the sound as it would be played now, as the pictures show it (setGains, print_weights.h).
 // UI thread.
@@ -36,6 +37,7 @@ public:
   struct Source {
     uint32_t source = 0, revision = 0;
     std::shared_ptr<const StillRights> still;  // PrintPicture::Source's
+    bool silenced = false;
     friend bool operator==(const Source&, const Source&) = default;
   };
 
@@ -95,7 +97,7 @@ private:
   std::vector<Part> parts_;
   std::vector<std::vector<std::unique_ptr<Kept>>> kept_;  // by source, then part
   std::vector<std::unique_ptr<Kept>> spare_;
-  std::vector<SourceShare> covered_;  // stopped: what is missing, what is old
+  std::vector<SourceShare> covered_;  // stopped, or silenced: what is missing, what is old
   PanMask mask_;
   uint32_t read_ = 0;
 };

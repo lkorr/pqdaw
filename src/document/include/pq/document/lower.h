@@ -1168,8 +1168,9 @@ Result<LoweredProject> lower(const Project& project, const LowerOptions& options
 // the device library lower() used (device params are included only with it; T4.1).
 std::vector<LoweredParam> lowerParams(const Project& project, bool tuningNodes = false,
                                       const graph::PatchLibrary* library = nullptr);
-// T4.4-fix1: the same with user devices resolved through `devices` (its library()).
-std::vector<LoweredParam> lowerParams(const Project& project, bool tuningNodes, const DeviceLibrary& devices);
+// T4.4-fix1: the same with user devices resolved through `devices` (its library()). VS.19: `soloed`: AudibilityOptions::soloed.
+std::vector<LoweredParam> lowerParams(const Project& project, bool tuningNodes, const DeviceLibrary& devices,
+                                      const std::vector<TrackId>* soloed = nullptr);
 
 // What, besides structural changes, decides the lowered graph: the sends that are lowered only while stored (return
 // → return sends, sends that close a loop) and which of them are delayed. A send level edit that changes this key
