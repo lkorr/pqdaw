@@ -22,7 +22,7 @@ void main() {
   float x = vColumn.x + vColumn.y * t, span = abs(vColumn.y) * vColumn.z * by;
   vec3 col;
   if (span > 2.0) {
-    col = pictureAt(vec2(x, vAt.y), span);
+    col = pictureAt(vec2(x, vAt.y), span, vColumn.xx + vec2(min(vColumn.y, 0.0) - 0.5, max(vColumn.y, 0.0) + 0.5));  // (between the two rows)
   } else {
     x -= x < u.pic0.y ? 0.0 : u.pic0.y;
     col = lifted(textureLod(palette, vec2(vAt.y * u.pic3.y, (x + 1.0) * u.pic3.z), 0.0));

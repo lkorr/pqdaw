@@ -11,7 +11,7 @@ layout(location = 3) in vec4 vPicture;  // VS.10: the picture's column and row, 
 layout(location = 4) in vec4 vCoat;     // its colour times its strength, its strength
 layout(location = 6) in vec2 vField;    // VS.17
 layout(location = 7) in float vOver;    // VS.25
-layout(location = 5) flat in float vRule;  // the only rule that can be near
+layout(location = 5) flat in vec3 vNear;  // the only rule that can be near; the picture's lines that are its part's
 layout(location = 0) out vec4 outColor;
 
 // A fixed key light, up-left-front in view space; n: the normal there, facing the viewer. A face turned away from the viewer is lit
@@ -51,7 +51,7 @@ vec4 ofPicture() {
   // (The front wall is a cut through the ground: what sounds there now has curves of its own, and may not be in the picture yet.)
   bool cut = pc.mode == 1 && pc.row == int(u.line2.w);
   float a = max(0.0, vShade.w * (pc.mode == 1 ? u.look.z : 1.0) - taken());
-  vec3 base = cut ? u.ground.rgb : pictureAt(vPicture.xy, fwidth(vPicture.x)), col = base;
+  vec3 base = cut ? u.ground.rgb : pictureAt(vPicture.xy, fwidth(vPicture.x), vNear.yz), col = base;
   if (u.look.x > 0.0 || u.look.y != 1.0) {  // (from the front there is no light on it)
     bool behind = vTop == 0 ? vNormal.z < 0.0 : gl_FrontFacing != (vTop > 0);
     vec3 n = behind ? -vNormal : vNormal;
@@ -65,7 +65,7 @@ vec4 ofPicture() {
     col = mix(col * (1.0 - 0.62 * s), (vOver < 0.0 ? u.sheetBelow.rgb : u.sheetAbove.rgb) * max(most, 0.22), 0.16 * s);
   }
   if (vTop != 0) {
-    float line = lineAt(vPicture.y - vRule, fwidth(vPicture.y)) * u.pic2.y;
+    float line = lineAt(vPicture.y - vNear.x, fwidth(vPicture.y)) * u.pic2.y;
     if (u.pic2.z > 0.0) {
       float per = fwidth(vPicture.z);
       line = max(line, lineAt(fract(vPicture.z + 0.5) - 0.5, per) * clamp(1.5 - 6.0 * per, 0.0, 1.0) * u.pic2.z);

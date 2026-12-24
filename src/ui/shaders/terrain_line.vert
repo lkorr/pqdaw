@@ -58,7 +58,7 @@ void main() {
   vCoat = vec4(0.0, 0.0, 0.0, -1.0);
   float to = -1.0, coat = -1.0;
   if (pc.mode != 0) {  // a curve of the front wall: slot, fill, half width, halo; colour; the slot its fill ends at, its coat's
-    int at = 3 * int(u.pic2.w) + 3 * gl_InstanceIndex;
+    int at = 4 * int(u.pic2.w) + 3 * gl_InstanceIndex;
     vec4 c = rows[at];
     to = rows[at + 2].x;
     coat = rows[at + 2].y;

@@ -228,6 +228,7 @@ pq_add_test(pq_tests_playback PERF SHARDS 4  # T5.12: the 60-s clip render (perf
     app/test_visualizer_paint.cpp  # VS.4: the paint EQ through the link (an edit of it outdates nothing, every printed column against the EQ its revision names)
     app/test_recording_link.cpp  # T6.7: recording through the link (audio bit-exact + latency placement, loop takes, punch, Keys / Hz notes, overdub)
     ui/thread_cpu.cpp  # (VS.1 perf: the worker's own CPU time)
+    app/test_visualizer_clips.cpp  # VS.31: a clip that was moved, cut shorter, switched off or deleted leaves nothing of its print at its old place (of a group where no other one has a clip), and undo brings it back
     app/test_visualizer_sums.cpp  # VS.12: the sums of the Visualizer (antiphase, beats, the group and the master before and after their chain, latency, solo, edits)
     app/test_visualizer_late.cpp  # VS.15: painted over what a Track Delay (and latency) moves, with the real window: that hit gets quieter
     app/test_visualizer_service.cpp  # VS.1: the Visualizer's prints of the playing project (tones per track, latency, loop, jump, tempo, stop, edits, solo, the worker's sleep)

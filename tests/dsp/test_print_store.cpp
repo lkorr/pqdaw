@@ -257,7 +257,254 @@ TEST_CASE("print store: loops and jumps print each place with its own sound") {
   CHECK(v.revision(0, 8 * 192) == 1);
 }
 
-// VS.30
+// VS.31
+TEST_CASE("print store: what is hidden is as if it was never printed, and comes back") {
+  PrintStore s;
+  const SourceColumn loud = flat(1e-3f, 0.0f), quiet = flat(1e-6f, 0.0f);
+  const auto put = [&](int64_t c0, int64_t c1, uint32_t revision, const SourceColumn& c) { s.write(3, static_cast<double>(c0) * kCol, static_cast<double>(c1) * kCol, revision, c); };
+  const auto revision = [&](int64_t c) { return s.view(false).revision(3, c); };
+  const auto energy = [&](int64_t c0, int64_t c1) {
+    PrintStore::Region g;
+    g.from = c0 * PrintStore::kColumnTicks, g.to = c1 * PrintStore::kColumnTicks;
+    return s.view(false).energy(3, std::span(&g, 1)) / static_cast<double>(PrintStore::kColumnTicks);
+  };
+  // It lay in [c0, c1); what is printed without it has a revision from `below` on.
+  const auto gone = [](uint32_t id, int64_t c0, int64_t c1, int64_t until, uint32_t below) {
+    PrintStore::Gone g;
+    g.id = g.uncovered = id, g.early = std::max<int64_t>(c0 - 16, 0), g.place0 = g.c0 = c0, g.place1 = c1, g.c1 = c1, g.until = until, g.below = below;
+    return g;
+  };
+  // Every level's columns, as a reader gets them.
+  const auto picture = [&] {
+    std::vector<uint8_t> all;
+    for (uint32_t level = 0; level < PrintStore::kLevels; ++level)
+      s.view(false).blocks(3, 0, 1024, level, [&](const PrintStore::Block& b) {
+        for (uint32_t i = 0; i < b.columns; ++i) {
+          all.push_back(static_cast<uint8_t>(b.revisions[i].load()));
+          for (uint32_t r = 0; r < PrintStore::kRows; ++r) all.push_back(b.cells ? b.levels[size_t{i} * PrintStore::kRows + r] : uint8_t{0});
+        }
+      });
+    return all;
+  };
+
+  SUBCASE("a stretch between others, on every level") {
+    put(0, 640, 1, loud);
+    s.flush(3);
+    const std::vector<uint8_t> was = picture();
+    const double whole = energy(0, 640);
+    const uint32_t stamp = s.stamp();
+    s.hide(3, gone(7, 128, 320, 1000, 2));
+    CHECK(s.stamp() > stamp);  // (whoever draws it looks again)
+    CHECK(revision(127) == 1);
+    CHECK(revision(128) == 0);
+    CHECK(revision(319) == 0);
+    CHECK(revision(320) == 1);  // (it sounds before it, too: what sounds after it need not be its)
+    CHECK_FALSE(s.view(false).gaveUp(3, 200));
+    CHECK(energy(128, 320) == 0.0);
+    CHECK(energy(0, 640) == doctest::Approx(whole * 0.7).epsilon(1e-3));
+    s.view(false).blocks(3, 128, 192, 3, [&](const PrintStore::Block& b) {
+      CHECK(b.revisions[0].load() == 0);
+      for (uint32_t r = 0; r < PrintStore::kRows && b.cells; ++r) REQUIRE(b.levels[r] == 0);
+    });
+    s.show(3, 6, 3);  // (another one)
+    CHECK(revision(200) == 0);
+    s.show(3, 7, 3);
+    CHECK(picture() == was);
+    s.show(3, 7, 3);
+    CHECK(picture() == was);
+    // Off and on again, though nothing was printed in between.
+    s.hide(3, gone(7, 128, 320, 1000, 4));
+    CHECK(energy(128, 320) == 0.0);
+    s.show(3, 7, 5);
+    CHECK(picture() == was);
+  }
+  SUBCASE("what rings on goes with it, up to the next silence or the next clip") {
+    put(0, 200, 1, kSilent), put(200, 300, 1, loud), put(300, 340, 1, quiet), put(340, 400, 1, kSilent), put(400, 450, 1, loud);
+    s.flush(3);
+    s.hide(3, gone(1, 184, 300, 400, 2));
+    CHECK(energy(0, 400) == 0.0);
+    CHECK(revision(339) == 0);
+    CHECK(revision(345) == 1);
+    CHECK(energy(400, 450) > 0.0);
+    s.show(3, 1, 3);
+    CHECK(energy(300, 340) > 0.0);
+    s.hide(3, gone(1, 200, 300, 320, 4));  // (the next clip begins in its tail)
+    CHECK(energy(200, 320) == 0.0);
+    CHECK(energy(320, 340) > 0.0);
+  }
+  SUBCASE("what is still to come of it") {
+    put(480, 500, 1, kSilent), put(500, 520, 1, loud);
+    s.hide(3, gone(1, 500, 600, 700, 2));
+    put(520, 530, 1, loud);  // heard before the edit
+    CHECK(energy(480, 530) == 0.0);
+    put(530, 560, 2, quiet);  // … and after it
+    s.flush(3);
+    CHECK(energy(500, 530) == 0.0);
+    CHECK(revision(540) == 2);
+    CHECK(energy(530, 560) > 0.0);
+    s.show(3, 1, 3);
+    CHECK(revision(505) == 1);
+    CHECK(revision(525) == 1);
+    CHECK(revision(540) == 2);
+    CHECK(energy(500, 530) == doctest::Approx(30.0 * energy(505, 506)).epsilon(1e-3));
+    // From then on an old revision is what it is.
+    put(700, 710, 1, loud);
+    CHECK(energy(700, 710) > 0.0);
+  }
+  SUBCASE("what was printed there since stays") {
+    put(0, 256, 1, loud);
+    s.hide(3, gone(1, 0, 256, 256, 2));
+    put(0, 128, 2, kSilent);
+    s.flush(3);
+    s.show(3, 1, 3);
+    CHECK(energy(0, 128) == 0.0);
+    CHECK(revision(100) == 2);
+    CHECK(revision(200) == 1);
+    CHECK(energy(128, 256) > 0.0);
+  }
+  SUBCASE("only what was printed while it was there: not what is older or newer") {
+    put(0, 64, 1, loud);  // live, before it came
+    s.flush(3);
+    s.show(3, 1, 2);
+    put(64, 128, 2, loud);  // … while it was there
+    s.flush(3);
+    s.hide(3, gone(1, 0, 256, 256, 3));
+    CHECK(energy(0, 64) > 0.0);
+    CHECK(energy(64, 128) == 0.0);
+    put(128, 192, 3, loud);  // … and since
+    s.flush(3);
+    PrintStore::Gone later = gone(1, 0, 256, 256, 9);  // (what came to its place after it has left, too)
+    later.first = false, later.uncovered = 5;
+    s.hide(3, later);
+    CHECK(energy(0, 64) > 0.0);
+    CHECK(energy(128, 192) > 0.0);
+    PrintStore::Gone stranger = gone(8, 0, 256, 256, 9);  // (it had left before anything was printed here)
+    stranger.first = false;
+    s.hide(3, stranger);
+    CHECK(energy(0, 64) > 0.0);
+    // Back, off again: what was printed while it was away is not its.
+    s.show(3, 1, 9);
+    CHECK(energy(64, 128) > 0.0);
+    s.hide(3, gone(1, 0, 256, 256, 10));
+    CHECK(energy(64, 128) == 0.0);
+    CHECK(energy(128, 192) > 0.0);
+  }
+  SUBCASE("a tail another one lies over, and goes from there") {
+    put(0, 100, 1, loud), put(100, 164, 1, quiet), put(164, 200, 1, kSilent), put(200, 256, 1, loud);
+    s.flush(3);
+    s.show(3, 2, 2);
+    s.hide(3, gone(1, 0, 100, 120, 2));  // the other one begins in its tail
+    CHECK(energy(0, 120) == 0.0);
+    CHECK(energy(120, 164) > 0.0);
+    PrintStore::Gone rest = gone(1, 120, 120, 256, 3);
+    rest.first = false, rest.tail = true, rest.uncovered = 2, rest.early = 120;
+    CHECK(s.hide(3, rest));
+    CHECK(energy(120, 164) == 0.0);
+    CHECK(energy(200, 256) > 0.0);
+    // Not where it did not ring up to there.
+    rest.c0 = rest.c1 = rest.early = 200;
+    CHECK_FALSE(s.hide(3, rest));
+    CHECK(energy(200, 256) > 0.0);
+    s.show(3, 1, 4);
+    CHECK(energy(120, 164) > 0.0);
+  }
+  SUBCASE("the steps of a drag: where nothing was printed nothing is remembered") {
+    put(0, 128, 1, loud);
+    s.flush(3);
+    CHECK(s.hide(3, gone(1, 0, 128, 128, 2)));
+    s.show(3, 2, 2);
+    CHECK_FALSE(s.hide(3, gone(2, 32, 160, 160, 3)));
+    PrintStore::Gone later = gone(2, 32, 160, 160, 4);
+    later.first = false;
+    CHECK_FALSE(s.hide(3, later));
+    // Printed, and another one lies over it: it is not forgotten.
+    PrintStore::Gone under = gone(4, 200, 200, 200, 2);
+    put(200, 264, 1, loud);
+    s.flush(3);
+    under.place1 = 264;
+    CHECK(s.hide(3, under));
+    CHECK(energy(200, 264) > 0.0);
+  }
+  SUBCASE("what lay under another one comes back with either") {
+    put(0, 128, 1, loud);
+    s.flush(3);
+    s.show(3, 2, 2);  // it came, and lies over the second half
+    s.hide(3, gone(1, 0, 64, 64, 2));
+    CHECK(energy(64, 128) > 0.0);
+    s.hide(3, gone(2, 64, 128, 128, 3));
+    CHECK(energy(64, 128) > 0.0);  // (not its)
+    PrintStore::Gone under = gone(1, 64, 128, 128, 3);
+    under.first = false, under.uncovered = 2;
+    s.hide(3, under);
+    CHECK(energy(0, 128) == 0.0);
+    SUBCASE("the one over it") {
+      s.show(3, 2, 4);
+      CHECK(energy(0, 64) == 0.0);
+      CHECK(energy(64, 128) > 0.0);
+    }
+    SUBCASE("itself") {
+      s.show(3, 1, 4);
+      CHECK(energy(0, 64) > 0.0);
+      CHECK(energy(64, 128) > 0.0);
+    }
+  }
+  SUBCASE("where one that has nothing of it sounds, too, it stays") {
+    put(0, 200, 1, loud);
+    s.write(4, 50 * kCol, 80 * kCol, 1, quiet);
+    s.write(4, 80 * kCol, 90 * kCol, 1, kSilent);
+    s.flush(3), s.flush(4);
+    const uint32_t other = 4;
+    PrintStore::Gone g = gone(1, 0, 100, 200, 2);
+    s.hide(3, g, std::span(&other, 1));
+    CHECK(energy(0, 50) == 0.0);
+    CHECK(energy(50, 80) > 0.0);
+    CHECK(energy(80, 200) == 0.0);
+  }
+  SUBCASE("a sound that was there before it tells nothing about its tail") {
+    put(0, 640, 1, loud);
+    s.flush(3);
+    s.hide(3, gone(1, 128, 256, 640, 2));
+    CHECK(energy(0, 128) > 0.0);
+    CHECK(revision(127) == 1);
+    CHECK(energy(128, 256) == 0.0);
+    CHECK(revision(256) == 1);
+    PrintStore::Gone g = gone(2, 400, 500, 640, 2);  // (but a clip that ended there)
+    g.joined = true;
+    s.hide(3, g);
+    CHECK(revision(399) == 1);
+    CHECK(energy(400, 640) == 0.0);
+  }
+  SUBCASE("a source that was cleared, one that was never printed") {
+    put(0, 128, 1, loud);
+    s.hide(3, gone(1, 0, 128, 128, 2));
+    s.clear(3);
+    s.show(3, 1, 3);
+    CHECK(energy(0, 128) == 0.0);
+    s.hide(9, gone(1, 0, 128, 128, 2)), s.show(9, 1, 3), s.hide(1u << 30, gone(1, 0, 128, 128, 2)), s.show(1u << 30, 1, 3);
+  }
+}
+
+TEST_CASE("print store: what is hidden is given up before anything that can be seen") {
+  PrintStore::Config c;
+  c.maxBytes = size_t{6} << 20;
+  PrintStore s(c);
+  const auto put = [&](uint32_t source, int64_t c0, int64_t c1) { s.write(source, static_cast<double>(c0) * kCol, static_cast<double>(c1) * kCol, 1, flat(1e-3f, 0.0f)); };
+  put(0, 0, 30 * 64), put(1, 0, 30 * 64);
+  s.flush(0), s.flush(1);
+  PrintStore::Gone g;
+  g.id = g.uncovered = 1, g.place1 = g.c1 = g.until = 30 * 64, g.below = 2;
+  s.hide(1, g);
+  put(2, 0, 40 * 64);  // more than there is room for beside them
+  s.flush(2);
+  CHECK(s.bytes() <= c.maxBytes);
+  const auto view = s.view(false);
+  uint32_t fine = 0;
+  view.blocks(0, 0, 30 * 64, 0, [&](const PrintStore::Block& b) { fine += b.level == 0 ? 1 : 0; });
+  CHECK(fine == 30);
+  for (int64_t k = 0; k < 30 * 64; k += 64) CHECK_FALSE(view.gaveUp(1, k));  // (nobody looks for it)
+}
+
+// VS.31
 TEST_CASE("print store: how far what is being played has been printed") {
   PrintStore s;
   const auto c = static_cast<double>(PrintStore::kColumnTicks);

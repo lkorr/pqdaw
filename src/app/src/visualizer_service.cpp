@@ -8,6 +8,7 @@
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
+#include <iterator>
 #include <limits>
 #include <mutex>
 #include <optional>
@@ -22,6 +23,7 @@
 #include "pq/dsp/chain_fit.h"
 #include "pq/dsp/source_analyzer.h"
 #include "pq/engine/source_taps.h"
+#include "visualizer_clips.h"
 #include "visualizer_revisions.h"
 
 namespace pq::app {
@@ -275,6 +277,44 @@ public:
           for (Source* p : {&c->gain, &c->added}) put(*p), p->states.back().latency += c->delay;
     });
   }
+  // VS.31: clips that left their places in the prints, or came to them. `late`: ticks later than the song it is printed (a Track Delay).
+  struct Moved {
+    uint32_t slot = 0, revision = 0;  // whose print; what is printed of the song as it is now has this revision or a higher one
+    Ticks late = 0;
+    ClipStep step;
+    std::vector<uint32_t> others;     // the slots
+  };
+  void clips(std::vector<Moved> all) {
+    post([this, all = std::move(all)] {
+      constexpr Ticks kColumn = dsp::PrintStore::kColumnTicks;
+      std::vector<uint32_t> printed, never;  // (by what a print has of them, those that left just now)
+      for (const Moved& m : all) {
+        const ClipStep& s = m.step;
+        if (!s.left) {
+          store_.show(m.slot, s.id, m.revision);
+          continue;
+        }
+        const auto down = [&](Ticks t) { return std::max<Ticks>(t + m.late, 0) / kColumn; };
+        const auto up = [&](Ticks t) { return (std::max<Ticks>(t + m.late, 0) + kColumn - 1) / kColumn; };
+        dsp::PrintStore::Gone g;
+        g.id = s.id, g.uncovered = s.uncovered, g.first = s.first, g.joined = s.joined, g.below = m.revision;
+        g.place0 = down(s.start), g.place1 = up(s.end);
+        g.tail = s.tail;
+        if (s.tail) {
+          g.early = g.c0 = g.c1 = down(s.from), g.until = std::max(down(s.until), g.c1);
+        } else if (s.to > s.from) {
+          g.c0 = s.cutLeft ? up(s.from) : down(s.from), g.early = std::min(up(s.early), g.c0);
+          g.c1 = s.cutRight ? down(s.to) : up(s.to), g.until = std::max(down(s.until), g.c1);
+        }
+        const bool any = store_.hide(m.slot, g, m.others);
+        if (s.first) (any ? printed : never).push_back(s.id);
+        else if (any) printed.push_back(s.uncovered);  // (with it that comes back, too)
+      }
+      for (const uint32_t id : never)
+        if (std::find(printed.begin(), printed.end(), id) == printed.end()) clips_.forget(id);
+      printedStill_.store(true, std::memory_order_relaxed);
+    });
+  }
   void compare(doc::Snapshot p, std::vector<doc::DeviceId> plugins, uint64_t serial) {
     {
       std::lock_guard lock(mutex_);
@@ -288,6 +328,7 @@ public:
   // (a track may be in several); the newest of the documents, and who is heard in what there. False: nothing new.
   struct Answer {
     std::vector<uint32_t> tracks, painted, fed;
+    std::vector<ClipStep> clips;
     RevisionTracker::Edges edges;
   };
   bool compared(uint64_t& serial, Answer& out) {
@@ -846,10 +887,12 @@ private:
     if (p == nullptr) return false;
     const double t0 = seconds();
     using Master = RevisionTracker::Master;
+    const doc::Snapshot before = revisions_.last();
     std::vector<uint32_t> tracks = revisions_.changed(p, plugins), painted = revisions_.takePaintOnly(), fed = revisions_.takeFed();
     std::erase_if(tracks, [&](uint32_t t) { return std::binary_search(painted.begin(), painted.end(), t) || std::binary_search(fed.begin(), fed.end(), t); });
     if (const Master m = revisions_.takeMaster(); m != Master::Same)
       (m == Master::PaintOnly ? painted : m == Master::Fed ? fed : tracks).push_back(p->master->id.value);
+    std::vector<ClipStep> clips = clips_.changed(before, p, revisions_.edges());
     compareMs_.store(std::max(compareMs_.load(std::memory_order_relaxed), (seconds() - t0) * 1e3), std::memory_order_relaxed);
     comparisons_.fetch_add(1, std::memory_order_relaxed);
     std::lock_guard lock(mutex_);
@@ -857,6 +900,7 @@ private:
     answer_.tracks.insert(answer_.tracks.end(), tracks.begin(), tracks.end());
     answer_.painted.insert(answer_.painted.end(), painted.begin(), painted.end());
     answer_.fed.insert(answer_.fed.end(), fed.begin(), fed.end());
+    std::move(clips.begin(), clips.end(), std::back_inserter(answer_.clips));
     answer_.edges = revisions_.edges();
     return true;
   }
@@ -887,6 +931,7 @@ private:
   std::vector<Source> sources_;
   std::vector<std::unique_ptr<Chain>> chains_;
   RevisionTracker revisions_;
+  ClipPrints clips_;
   uint64_t end_ = 0;      // the tap frame everything was read up to
   uint64_t playedTo_ = 0; // the tap frame the song last played up to
   double movedAt_ = 0.0;
@@ -1640,6 +1685,36 @@ void VisualizerService::land() {
   worker_->remind(false);
 }
 
+void VisualizerService::clipsMoved(std::vector<ClipStep> clips) {
+  if (clips.empty()) return;
+  const double perSample = 1.0 / link_.engine().config().sampleRate;
+  std::vector<Worker::Moved> all;
+  for (ClipStep& c : clips) {
+    const Row* const own = rowOf(doc::TrackId{c.track});
+    if (own == nullptr) continue;
+    // (A Track Delay moves the track's own print, and with it what it is heard in.)
+    const double perSecond = doc_->timeline->tempoMap.bpmAt(c.from) / 60.0 * static_cast<double>(kPpq);
+    const auto late = [&](const Row* r) { return r != nullptr ? link_.sourceDelay(r->slot) * perSample * perSecond : 0.0; };
+    const double fed = c.clipTrack != c.track ? late(rowOf(doc::TrackId{c.clipTrack})) : 0.0;
+    Worker::Moved m;
+    for (const uint32_t t : c.others)
+      if (const Row* const r = rowOf(doc::TrackId{t}); r != nullptr) m.others.push_back(r->slot);
+    c.others.clear();
+    m.step = std::move(c);
+    const auto to = [&](uint32_t slot, uint32_t revision, double ticks) {
+      m.slot = slot, m.revision = revision, m.late = static_cast<Ticks>(std::lround(ticks));
+      all.push_back(m);
+    };
+    to(own->slot, own->revision, fed + late(own));
+    for (const auto& s : sums_) {
+      if (s->view.track != own->track) continue;
+      to(s->view.before, s->revision, fed);
+      for (const uint32_t n : {s->view.gain, s->view.added}) to(n, own->revision, fed);
+    }
+  }
+  if (!all.empty()) worker_->clips(std::move(all));
+}
+
 void VisualizerService::pump() {
   if (looking_) {
     if (const auto held = link_.overriddenAutomation(); !std::equal(held.begin(), held.end(), overridden_.begin(), overridden_.end())) {
@@ -1653,8 +1728,10 @@ void VisualizerService::pump() {
       for (views::VisualizerSource& s : list_)
         if (const double late = link_.sourceDelay(s.source) / link_.engine().config().sampleRate; std::exchange(s.late, late) != late) dirty_ = true;
     }
+    std::vector<ClipStep> clips;
     if (Worker::Answer now; worker_->compared(answered_, now)) {
       edges_ = std::move(now.edges);
+      clips = std::move(now.clips);
       reheard_ = true;
       for (size_t i = 0; i < rows_.size(); ++i) {
         Row& r = rows_[i];
@@ -1671,6 +1748,7 @@ void VisualizerService::pump() {
     }
     if (answered_ == asked_) labelAll();
     outdateSums();
+    clipsMoved(std::move(clips));  // (now all revisions are those of the song as it is)
     land();
     worker_->poke(*clock_);
   }

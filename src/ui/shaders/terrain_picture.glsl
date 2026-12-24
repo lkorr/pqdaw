@@ -9,12 +9,13 @@ vec3 lifted(vec4 c) {
   return c.rgb + u.ground.rgb * (1.0 - c.a);
 }
 // The picture on its ground. Where a pixel spans more than two of its columns, the mean of what it spans (one column
-// picked out of several flickers when time moves).
-vec3 pictureAt(vec2 p, float span) {
+// picked out of several flickers when time moves), but none outside [part.x, part.y): at the end of a part the last one counts again.
+vec3 pictureAt(vec2 p, float span, vec2 part) {
+  if (part.y <= part.x) return u.ground.rgb;
   int n = int(clamp(ceil(0.5 * span), 1.0, 8.0));
   vec4 c = vec4(0.0);
   for (int k = 0; k < n; ++k) {
-    float x = p.x + ((float(k) + 0.5) / float(n) - 0.5) * span * (n > 1 ? 1.0 : 0.0);
+    float x = clamp(p.x + ((float(k) + 0.5) / float(n) - 0.5) * span * (n > 1 ? 1.0 : 0.0), part.x + 0.5, part.y - 0.5);
     c += textureLod(palette, vec2(p.y * u.pic3.y, (mod(x, u.pic0.y) + 1.0) * u.pic3.z), 0.0);
   }
   return lifted(c / float(n));

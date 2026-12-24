@@ -25,6 +25,7 @@ pq_add_module(pq_app
     src/project_link_autosleep.cpp  # AF.3: heavy tracks nobody touches fall asleep by themselves
     src/project_link_reset.cpp  # MX.19: a block state reset (no recompile)
     src/project_link_sources.cpp  # VS.1: the Visualizer's source slots, their buses and latencies, whether edits have landed
+    src/visualizer_clips.cpp  # VS.31: which places of the song have lost the clips that were printed there
     src/visualizer_revisions.cpp  # VS.1: which tracks an edit makes sound different at their `out`
     src/visualizer_service.cpp  # VS.1: the Visualizer's sources: taps, the analysis worker, revisions, the solo rule
     src/project_link_ji.cpp

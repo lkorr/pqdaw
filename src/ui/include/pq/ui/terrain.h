@@ -95,6 +95,10 @@ struct TerrainRowLook {
   float rise = 1.0f;    // its heights times this
   float alpha = 1.0f;
   float bar = 0.0f;     // which bar it is at: a line is drawn wherever this passes a whole number
+  // The picture's lines [from, to) are the ones its part of the terrain is coloured from: `column` is among them, and a pixel that spans
+  // several lines sees none beside them. (There lies what is shown elsewhere, or was some time ago.)
+  float from = -1e9f, to = 1e9f;
+  float spare[2] = {};
   bool operator==(const TerrainRowLook&) const = default;
 };
 // VS.10: what a slot says beside its rows, in the texels after them, spread evenly over all rows: whether that part is in the lit

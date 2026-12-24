@@ -41,6 +41,7 @@
 #include <cstdint>
 #include <memory>
 #include <span>
+#include <utility>
 #include <vector>
 
 #include "pq/core/epoch_reclaimer.h"
@@ -122,9 +123,28 @@ public:
   // Playback stopped, or the source's stream ends: the open column and the coarse levels are brought up to date (else they
   // are as the columns complete them: a level's column every 4, 16, 64). Costs nothing when there is nothing open.
   void flush(uint32_t source);
-  // VS.30: what is written is being played now, and is heard as far as it was written last (View::head). A print that is there as a whole
+  // VS.31: what is written is being played now, and is heard as far as it was written last (View::head). A print that is there as a whole
   // never says so.
   void follow(uint32_t source) noexcept;
+  // VS.31: something (a clip) that sounded in the columns [c0, c1) of the song is not there any more. What was printed of it is as if it
+  // never was; so is what is still to come of it, and what it smeared into the silence before it and rings on into after it. It is kept out
+  // of every reader's sight until show() or until room is needed: it goes before anything else does.
+  struct Gone {
+    uint32_t id = 0;         // its number: the same one for all sources
+    uint32_t uncovered = 0;  // the number of what lay over it until now: itself, or what came to its place after it
+    int64_t place0 = 0, place1 = 0;                // where it lay
+    int64_t early = 0, c0 = 0, c1 = 0, until = 0;  // the part of it that nothing lies over; the smear reaches back to `early`, the tail to `until` at most
+    bool tail = false;       // only what of its tail goes on at c0 = c1, where something else lay that is gone
+    bool joined = false;     // something else was right before it, and may ring on there: what sounds before it says nothing about its tail
+    bool first = true;       // it left just now (else long ago, and only what lay over it does)
+    uint32_t below = 0;      // what is printed without it has this revision or a higher one
+  };
+  // A column that one of the sources `others` sounds in stays: they have nothing of it, so what is there is not all its.
+  // False: nothing of it was ever printed here (a step of a drag), and it is forgotten.
+  bool hide(uint32_t source, const Gone& g, std::span<const uint32_t> others = {});
+  // `id` is there from `revision` on, for the first time or again: what was hidden of it, or because it went away from over it, is back where
+  // nothing was printed since. One that is hidden without ever having been shown was there from the start.
+  void show(uint32_t source, uint32_t id, uint32_t revision);
   // Forgets a source (its track is gone, its number is free again).
   void clear(uint32_t source);
 
@@ -175,13 +195,13 @@ public:
     }
     // The revision a grid column was printed at (0: never).
     uint32_t revision(uint32_t source, int64_t column) const noexcept;
-    // VS.30: the grid column the writer is in or was in last (follow()): of the pass of the song that is playing it has printed what lies
+    // VS.31: the grid column the writer is in or was in last (follow()): of the pass of the song that is playing it has printed what lies
     // before it; from it on there is what an earlier pass left. −1: nobody has said so.
     int64_t head(uint32_t source) const noexcept {
       const Source* s = store_->source(source);
       return s != nullptr ? s->head.load(std::memory_order_acquire) : -1;
     }
-    // Whether it was printed and is not known any more: the memory was full (Config::maxBytes). Printed again, or never: false.
+    // Whether it was printed and is not known any more: the memory was full (Config::maxBytes). Printed again, never, or hidden: false.
     bool gaveUp(uint32_t source, int64_t column) const noexcept;
     // Whether every column of [from, to) was printed at `revision` or later.
     bool printed(uint32_t source, Ticks from, Ticks to, uint32_t revision) const noexcept;
@@ -220,6 +240,7 @@ private:
     std::atomic<Coarse*> coarse{nullptr};  // never null while mid is not
     std::atomic<uint64_t> sound{0};        // bit c: column c has cells over 0
     std::atomic<uint32_t> behind{0};       // bit n: coarse column n does not have its newest parts yet
+    std::atomic<uint64_t> hidden{0};       // bit c: column c is not printed because it was hidden
     std::atomic<uint32_t> stamp{0};
     std::atomic<uint32_t> fineSeen{0}, midSeen{0}, coarseSeen{0};  // the look (View) that last showed them
     std::array<std::atomic<uint32_t>, kChunkNodes> stamps{}, revisions{};
@@ -258,9 +279,24 @@ private:
     alignas(32) std::array<float, kRows> power{}, side{};
     alignas(32) std::array<float, kWidthCells> width{}, weight{};
   };
+  // Writer only, of what can be hidden. When it was there: printed at the revisions [from, below).
+  static constexpr uint32_t kStill = ~0u;  // (`below`: it is there now)
+  struct Stay {
+    uint32_t id = 0, from = 0, below = kStill;
+  };
+  // What is still being printed of it: hidden, too.
+  struct Hide {
+    uint32_t tag = 0, from = 0, below = 0;
+    int64_t c0 = 0, c1 = 0;
+  };
   struct Source {
     std::array<std::atomic<Page*>, kPages> pages{};
     Pen pen;
+    // Writer only. What was hidden, column by column; there a column's stamp is its tag, and only the finest level counts.
+    Source* shelf = nullptr;
+    std::vector<std::pair<uint32_t, uint32_t>> tags;  // (whose it is, what lay over it: Gone), by tag
+    std::vector<Stay> stays;                          // the oldest first
+    std::vector<Hide> hides;
     std::atomic<int64_t> head{-1};
     Chunk* chunk(int64_t i) const noexcept {
       const Page* p = pages[static_cast<size_t>(i) / kPageChunks].load(std::memory_order_seq_cst);
@@ -276,6 +312,10 @@ private:
   bool cellsFor(Chunk& c);
   void commit(Source& s);                       // the pen's column into its chunk
   void store(Chunk& c, uint32_t column, Pen& p);
+  // The cells of one column, or silence (null).
+  void place(Chunk& c, uint32_t column, const uint8_t* level, const int8_t* pan, const uint8_t* width, uint32_t revision);
+  void move(Chunk& from, Chunk& to, uint32_t column);  // from the picture to the shelf or back; `from` is as never printed then
+  void release(Source* s);                             // and all it has
   void settle(Chunk& c, uint32_t mask) noexcept;  // builds the coarse columns of `mask` that are behind
   void build(Chunk& c, uint32_t node) noexcept;   // one coarse column from its four parts
   void touch(Chunk& c, uint32_t node, uint32_t revision) noexcept;

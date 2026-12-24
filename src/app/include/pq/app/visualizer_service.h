@@ -66,6 +66,7 @@ struct SourceClock;
 namespace pq::app {
 
 class ProjectLink;
+struct ClipStep;
 
 // The tracks (ids, sorted) whose `out` a solo changes: silenced by it, or a sum that misses something it silences (a group
 // of which only some members sound, a return, what hears one of those by a cable). Empty: nothing is soloed.
@@ -138,6 +139,7 @@ private:
   Sum* sumOf(doc::TrackId t);       // the one there is, or a new one (all kMostSums taken: instead of the one longest not shown); null: no such chain
   void sums();                      // who goes into each and how late, for the worker (what plays: once an edit has landed)
   void outdateSums();               // those a member of which was edited
+  void clipsMoved(std::vector<ClipStep> clips);  // VS.31: they left their places in the prints, or came to them
   struct Heard;
   struct Past;
   void labelAll();                  // label(), and what of the older prints of groups, returns and the master is still right

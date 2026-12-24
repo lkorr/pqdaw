@@ -29,7 +29,7 @@
 //               behind its beginning (VS.23; LandTime: which part of the song lies where. The box' ticks are the song's at now and count on
 //               over a seam; Piece: a stretch without one). A slice and a column of the picture are there once when the loop has room in
 //               their rings, however often it is seen; a longer one goes on beside itself in them (Piece::slices, columns).
-//               Each place of the song is there once, where it was heard last (VS.30, Piece::left): where it was heard before the floor is
+//               Each place of the song is there once, where it was heard last (VS.31, Piece::left): where it was heard before the floor is
 //               empty, so a loop of 4 bars has 4 bars of land behind now. And up to now there is only what this pass has printed: the
 //               analysis is some 0.1 s behind, and there the store has the pass before it (PrintStore::View::head, hear()).
 //   Ahead       (a switch, 3D only) now stands at a third from the front, and before it lies what comes next, in a loop its beginning after
@@ -262,7 +262,7 @@ private:
     double begins = 0.0, ends = 0.0;  // where the song jumps, in the box or not (nowhere: without end)
     int64_t slices = 0, columns = 0;  // how far its slices are moved in the terrain's ring, its columns in the picture's
     int64_t turn = 0;                 // how often the song had gone back before it
-    double gone0 = 0.0, gone1 = 0.0;  // VS.30: this part of it was heard again since (gone0 = gone1: none): each place is there once, where it was heard last
+    double gone0 = 0.0, gone1 = 0.0;  // VS.31: this part of it was heard again since (gone0 = gone1: none): each place is there once, where it was heard last
     double song(double box) const noexcept { return box + by; }
     bool gone(double box) const noexcept { return box > gone0 && box < gone1; }
     // What is left of it, before and after that part: f(from, to).

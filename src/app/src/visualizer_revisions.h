@@ -55,6 +55,7 @@ public:
   // (from, to), the ids: `from` is heard in `to`, by its output, a send or a cable. Of the last document.
   using Edges = std::vector<std::pair<uint32_t, uint32_t>>;
   const Edges& edges() const noexcept { return edges_; }
+  const doc::Snapshot& last() const noexcept { return last_; }
 
 private:
   // (a contributor, the send it comes by: level, pre-fader, its lane)

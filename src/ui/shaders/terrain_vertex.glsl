@@ -2,7 +2,8 @@
 
 layout(set = 0, binding = 0) uniform sampler2D levels;
 // Two vec4 a row (ui::TerrainRow): slot a, slot b, mix, T; the row behind it: slot a, slot b, mix, 1 / dT.
-// VS.10, after them all: a vec4 a row (ui::TerrainRowLook): column, rise, alpha, bar; then two a curve: slot, fill, half width, halo; colour.
+// VS.10, after them all: two vec4 a row (ui::TerrainRowLook): column, rise, alpha, bar; its part's lines; then three a curve: slot, fill, half
+// width, halo; colour; terrain_line.vert.
 layout(set = 0, binding = 3, std430) readonly buffer Rows { vec4 rows[]; };
 
 // VS.10. The picture's row of point i (fractions reach the edges); where it stands across: evenly, bent to the EQ's axis, or between.
@@ -69,7 +70,8 @@ float gainAt(vec3 s, float row) {
   if (s.z != 0.0) v = mix(v, mix(texelFetch(sheet, ivec2(a, z), 0).r, texelFetch(sheet, ivec2(b, z), 0).r, x - float(a)), s.z);
   return v;
 }
-vec4 lookOf(int row) { return rows[2 * int(u.pic2.w) + row]; }
+vec4 lookOf(int row) { return rows[2 * int(u.pic2.w) + 2 * row]; }
+vec2 partOf(int row) { return rows[2 * int(u.pic2.w) + 2 * row + 1].xy; }
 // The rule nearest to a row of the picture: of a triangle, which spans about one row, the only one that can be seen on it.
 float nearestRule(float row) {
   float best = -1e6;

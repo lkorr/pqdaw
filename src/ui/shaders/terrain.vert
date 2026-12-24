@@ -15,7 +15,7 @@ layout(location = 3) out vec4 vPicture;  // VS.10: the picture's column and row,
 layout(location = 4) out vec4 vCoat;     // its colour times its strength, its strength
 layout(location = 6) out vec2 vField;    // VS.17
 layout(location = 7) out float vOver;    // VS.25: dB of the sheet above it
-layout(location = 5) flat out float vRule;  // the rule nearest to it, the picture's row (of a triangle, which spans about one row)
+layout(location = 5) flat out vec3 vNear;  // the rule nearest to it, the picture's row (of a triangle, which spans about one row); the lines of its part
 
 void main() {
   int cols = pc.mode == 0 ? N + 4 : N;
@@ -36,7 +36,7 @@ void main() {
   vField = vec2(0.0);
   if (pic && u.pic2.x + u.pic3.x + u.field.x > 0.0) marksAt(r0.xyz, at, lit, vCoat, vField);
   vPicture = pic ? vec4(look.x, at, look.w, lit) : vec4(0.0);
-  vRule = pic && pc.mode == 0 && u.pic2.y > 0.0 ? nearestRule(at) : -1e6;
+  vNear = vec3(pic && pc.mode == 0 && u.pic2.y > 0.0 ? nearestRule(at) : -1e6, pic ? partOf(row) : vec2(0.0));
   vTop = 0;
   if (pc.mode == 1) {
     vNormal = vec3(0.0, 0.0, T > 0.9999 ? 1.0 : -1.0);

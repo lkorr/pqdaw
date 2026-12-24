@@ -199,7 +199,7 @@ public:
   // alone. Where nothing of a source is printed yet: its newest column at most `hold` ticks before. Returns the tick up to
   // which anything is printed (below 0: nothing is, that near). summed(): `sum` is the sum's own, and `each` how much of its
   // colour is the source's (65535: all).
-  // VS.30: a pass of the song that is being heard. The print of a place it has not come to is an earlier pass's, and so it is, for
+  // VS.31: a pass of the song that is being heard. The print of a place it has not come to is an earlier pass's, and so it is, for
   // the time the analysis takes, right at the playhead (PrintStore::View::head).
   struct Pass {
     double from = 0.0, now = 0.0;  // the song's ticks where it began, and now

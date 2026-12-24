@@ -1341,6 +1341,39 @@ TEST_CASE("visualizer turn: now is the front edge: the start marker, the playhea
   s.ctx.togglePlay();
 }
 
+TEST_CASE("visualizer turn: the land ends at now: what the window showed after it a while ago is not in its front edge") {
+  // A pixel there spans several of the picture's columns, and those after the last row are still in its ring, as they were then. Silence up
+  // to bar 8, sound after it: seen from bar 8 it is an empty floor, whether the window has been at bar 16 or not.
+  const auto seen = [](const char* mode, bool before) {
+    Turned s(640, 480);
+    for (const auto& [name, rgb] : {std::pair{"Pad", 0x8499F0u}, std::pair{"Bass", 0x4BB416u}}) {
+      (void)s.track(name, rgb, doc::TrackKind::Audio);
+      vtest::print(s.port.store, s.port.list.back().source, 1, name, 0.0, 32.0, false);
+      vtest::print(s.port.store, s.port.list.back().source, 1, name, 32.0, 64.0);
+    }
+    s.ctx.setStartMarker((before ? 16 : 8) * kBar);
+    s.show(0, 8);
+    s.to(mode);
+    if (before) {
+      CHECK(s.turn().window().t1 == doctest::Approx(16.0 * static_cast<double>(kBar)));
+      s.ctx.setStartMarker(8 * kBar);
+      s.settle(1.5);
+    }
+    REQUIRE(s.turn().window().t1 == doctest::Approx(8.0 * static_cast<double>(kBar)));
+    s.d.leave();
+    s.settle(0.3);
+    return s.picture();
+  };
+  for (const char* mode : {"turned", "front"}) {
+    CAPTURE(mode);
+    const Image fresh = seen(mode, false), again = seen(mode, true);
+    REQUIRE(fresh.rgba.size() == again.rgba.size());
+    const auto [most, mean] = apart(fresh, again, {0, 0, static_cast<int32_t>(fresh.width), static_cast<int32_t>(fresh.height)});
+    MESSAGE(std::string(mode) << ": mean " << mean << ", most " << most);
+    CHECK(most <= 1);
+  }
+}
+
 // ---- the terrain -----------------------------------------------------------------------------------------------------------------
 
 TEST_CASE("visualizer turn: a long range keeps every peak, wherever the box stands") {

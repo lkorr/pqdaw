@@ -1334,7 +1334,7 @@ drew and repaints only on a change; `PanelTarget::transportPlaying`); the readou
   next level, 74 → 19 → 5 KB, first what nobody looks at, never what is being written; chunks themselves go last); `PrintClock` maps stream frames to song ticks across loops, jumps and tempo.
   One writer, one reader, no locks: the reader's `View` is an `EpochReclaimer` reader, cells are plain bytes with a
   stamp stored after them. `View::energy` sums a region per source, mostly from the coarse levels. What is printed as it plays also says
-  how far it is (`follow`, `View::head`, VS.30): from there on the store has what an earlier pass left, about 0.1 s up to the playhead.
+  how far it is (`follow`, `View::head`, VS.31): from there on the store has what an earlier pass left, about 0.1 s up to the playhead.
   `app::VisualizerService` (the `VisualizerPort`; a `SourceWatch` of the link) connects them to the playing song. *Slots*:
   `ProjectLink::sourceSlot`, given out on the UI thread before an edit is published; a deleted track's is free again only
   once every edit up to its deletion has landed (`ProjectLink::editsLanded`: no compile, load, held JIT edit, image or
@@ -1461,11 +1461,17 @@ drew and repaints only on a change; `PanelTarget::transportPlaying`); the readou
   Threshold of a new line or stroke of it (`thresholdFor`: half the Gain at the loud moments, nothing at a typical one). Strokes: `edit_eq_brush.h` "DYNAMIC"; which band
   one goes into is `suits()` there: drawing never takes over what the strip does not show, moving never changes anything but place (a band just
   like its own, else a copy of it: `PaintBandEdit::like`).
-- **Time in the land (VS.23, VS.30: `LandTime`, `TurnView::Piece`, `hear`)**: behind now lies what was heard, in its order: over a loop's seam the
+- **Time in the land (VS.23, VS.31: `LandTime`, `TurnView::Piece`, `hear`)**: behind now lies what was heard, in its order: over a loop's seam the
   box goes on without a jump. Each place of the song is there once, where it was heard last; its older places are empty floor. Up to now
   only what this pass has printed is drawn, at the front edge and behind it, so a silent pass shows nothing of the one before it. "Ahead"
   adds what comes next, as it was printed last. On the way from or to Flat (VS.38, `TurnView::Side`) the box slides; where a loop makes the
   two show something else, or they have no stretch in common, both are drawn and fade into each other, never both weaker than all there.
+- **Clips that left their place (VS.31: `src/app/src/visualizer_clips.h`, `PrintStore::hide` / `show`)**: a clip that is moved, deleted, cut
+  shorter or switched off takes its print with it at once, in its track's print and in that of every group, return and the master it is
+  heard in. Hidden is only what was printed while it lay there (by revision), and of a sum only where no track heard in it has an active
+  clip now, nor one that has nothing of the clip sounds in its own print (live notes, a tail). The columns are kept out of sight under the
+  clip's number, first to go when room is needed; the same clip at the same place again (undo) brings back those nothing was printed over
+  since. What the analysis still prints from before the edit goes there too, told by its revision.
 - **Painting on the land (VS.13: `turn_land.h`, `TurnView::give`)**: `Land` keeps the heights the terrain was given and says where
   the pointer meets them; that place, as a place of the flat picture, goes to the very same tools (`PrintPane::toolPointer`), so
   a stroke in 3D is the edit it is in Flat. What touches the land (pointer, ring, outlines) touches a cloth over it that spans
@@ -1562,7 +1568,8 @@ drew and repaints only on a change; `PanelTarget::transportPlaying`); the readou
   It works where a widget paints with a `TexturePool` (window, canvas, panels, offscreen, any number at once); a paint
   without one (no GPU) shows the overlay alone: there is no CPU path.
   With a `TerrainPicture` (VS.10) the terrain is coloured by somebody else's texture instead of the palette, a ring of columns
-  given per row (`TerrainRowLook`: column, rise, alpha, bar); a slot is then heights of 0 … 1 per row of the picture, resampled in
+  given per row (`TerrainRowLook`: column, rise, alpha, bar, and which of the ring's lines are its part's: a pixel that spans several sees
+  none beside them, so nothing of a loop's other side, of the pass before or of what was in the window some time ago); a slot is then heights of 0 … 1 per row of the picture, resampled in
   the vertex shader (its frequency axis may bend towards the EQ's), and marks in its last cells (`terrainMark`:
   lit or not, a coat of colour); `TerrainCurve`s stand in the front row's wall, with a fill down to the floor or to another slot. Without a picture nothing of that runs: the Waterfall's shaders take the paths they always took.
   Straight from the front (T moves nothing on the screen, no light, no bar lines: `fromFront`, renderer_terrain.cpp) some thirty

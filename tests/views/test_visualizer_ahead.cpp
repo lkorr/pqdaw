@@ -876,7 +876,7 @@ TEST_CASE("visualizer ahead: a pass that is silent shows nothing of the one befo
       silent = true;  // (the clip is switched off)
       while (s.at < 9.9) step();
       while (s.at > 9.0) step();
-      int frames = 0, loud = 0, land = 0;
+      int frames = 0, loud = 0, land = 0, before = 0;
       while (s.at < 9.95) {
         step();
         const double now = s.turn().window().now;
@@ -886,12 +886,50 @@ TEST_CASE("visualizer ahead: a pass that is silent shows nothing of the one befo
           const auto h = s.heights(now - (s.at - bar) * kB);
           land += *std::max_element(h.begin(), h.end()) > 1e-3f ? 1 : 0;
         }
+        if (s.at < 8.3) continue;
+        // What was analysed ends a little before now. From there on the picture has the pass before: the land's last strip is not in its colours.
+        const auto rows = s.turn().rows();
+        const auto looks = s.turn().looks();
+        size_t k = 1;
+        while (k + 1 < rows.size() && rows[k].T < s.depth(now) - 1e-5f) ++k;
+        const double column = s.w->print().picture().columnTicks(), box = s.turn().window().t1 - s.turn().window().t0;
+        const double past = 0.5 * static_cast<double>(rows[k].T - rows[k - 1].T) * box / column - static_cast<double>(looks[k].column - looks[k - 1].column);  // columns
+        before += past < 0.8 * kLate * kB / column ? 1 : 0;
       }
       CHECK(frames > 150);
       CHECK(loud == 0);
       CHECK(land == 0);
+      CHECK(before == 0);
       s.ctx.togglePlay();
     }
+}
+
+TEST_CASE("visualizer ahead: a loop's seams have nothing of what the song has on either side of it") {
+  // A pixel spans several of the picture's columns. The loop is silent, the song beside it is not, or it is silent too: the same picture.
+  const auto seen = [](bool ahead, bool beside) {
+    Rounds s(640, 480);
+    for (const auto& [name, rgb] : {std::pair{"Pad", 0x8499F0u}, std::pair{"Bass", 0x4BB416u}}) {
+      (void)s.track(name, rgb, doc::TrackKind::Audio);
+      const uint32_t source = s.port.list.back().source;
+      vtest::print(s.port.store, source, 1, name, 0.0, 32.0, beside);
+      vtest::print(s.port.store, source, 1, name, 32.0, 40.0, false);
+      vtest::print(s.port.store, source, 1, name, 40.0, 64.0, beside);
+    }
+    s.show(6, 10);
+    s.loop(8.0, 10.0);
+    s.to("turned");
+    if (ahead) s.press("ahead");
+    s.play(8.0, 5.3);  // (more than the box holds: nothing in it was played before the loop)
+    return s.picture();
+  };
+  for (const bool ahead : {false, true}) {
+    CAPTURE(ahead);
+    const Image silent = seen(ahead, false), loud = seen(ahead, true);
+    REQUIRE(silent.rgba.size() == loud.rgba.size());
+    const auto [most, mean] = apart(silent, loud, {0, 0, static_cast<int32_t>(silent.width), static_cast<int32_t>(silent.height)});
+    MESSAGE("ahead " << ahead << ": mean " << mean << ", most " << most);
+    CHECK(most <= 1);
+  }
 }
 
 TEST_CASE("visualizer ahead: what is heard again leaves its old place empty, for the hand too") {

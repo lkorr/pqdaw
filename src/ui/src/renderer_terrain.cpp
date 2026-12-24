@@ -61,7 +61,7 @@ bool fromFront(const TerrainView& v, const TerrainPicture& c) noexcept {
   return c.texture != 0 && v.R[2] == 0.0f && v.R[5] == 0.0f && v.perspK == 0.0f && v.shading == 0.0f && v.emissive == 1.0f && c.barAlpha == 0.0f;
 }
 static_assert(sizeof(TerrainRow) == 32, "two vec4 a row (terrain_vertex.glsl)");
-static_assert(sizeof(TerrainRowLook) == 16 && kTerrainRules == 16, "a vec4 a row, four of rules (terrain_vertex.glsl, terrain_common.glsl)");
+static_assert(sizeof(TerrainRowLook) == 32 && kTerrainRules == 16, "two vec4 a row, four of rules (terrain_vertex.glsl, terrain_common.glsl)");
 
 }  // namespace
 
@@ -346,7 +346,7 @@ Status Renderer::TerrainGpu::bind(uint32_t slot) {
   queuedCount = 0;
   VkDeviceSize bytes = 0;
   auto up = [this](VkDeviceSize v) { return (v + align - 1) / align * align; };
-  // The storage: the rows (two vec4 each), with a picture their looks (one) and the curves (three).
+  // The storage: the rows (two vec4 each), with a picture their looks (two) and the curves (three).
   const auto rowsOf = [](const Pass& p) { return p.rows.size() * sizeof(TerrainRow) + p.looks.size() * sizeof(TerrainRowLook) + p.curves.size() * 12 * sizeof(float) + p.ribs.size() * sizeof(TerrainRow); };
   for (uint32_t k = 0; k < s.count; ++k) bytes += up(sizeof(ViewBlock)) + up(rowsOf(s.passes[k]));
   if (Status st = r.ensureBuffer(s.buffer, bytes, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT); !st) {
@@ -546,7 +546,7 @@ void Renderer::TerrainGpu::record(VkCommandBuffer cb, uint32_t slot) noexcept {
       // the perspective makes a ceiling of it.) The rows need no such look: nobody gets behind them (cam3d::Limits).
       const bool sheet = p.d.sheet.heights != 0 && p.d.sheet.alpha > 0.0f && !direct, above = v.R[7] > v.perspK * v.R[4] * v.R[4] * v.len[1] * p.d.sheet.at;
       const auto sheets = [&] {
-        const auto firstRib = static_cast<uint32_t>(3 * p.rows.size() + 3 * p.curves.size());  // (vec4s)
+        const auto firstRib = static_cast<uint32_t>(4 * p.rows.size() + 3 * p.curves.size());  // (vec4s)
         uint32_t from = 0;
         for (uint32_t i = 0; i < p.ribs.size(); ++i) {
           const uint32_t after = std::min(static_cast<uint32_t>(p.ribs[i].invDT), n - 1);

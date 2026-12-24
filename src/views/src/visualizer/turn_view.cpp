@@ -498,7 +498,7 @@ void TurnView::layPieces() {
   pieces_[k].slices = at_.slices, pieces_[k].columns = at_.columns, pieces_[k].turn = at_.turn;
   for (size_t i = k + 1; i < pieces_.size(); ++i) lies(pieces_[i], pieces_[i - 1], 1);
   for (size_t i = k; i-- > 0;) lies(pieces_[i], pieces_[i + 1], -1);
-  // VS.30: what was heard again since is there where it was heard last only. (Each stretch but the first begins at the loop's beginning:
+  // VS.31: what was heard again since is there where it was heard last only. (Each stretch but the first begins at the loop's beginning:
   // together they are one.)
   double again0 = pieces_[k].song(pieces_[k].from), again1 = now_;
   for (size_t i = k; i-- > 0;) {
@@ -1270,6 +1270,7 @@ bool TurnView::layRows(Around& out) {
   }
   const float afterRise = ahead ? kAheadRise : kAfterRise, afterLight = ahead ? kAheadLight : kAfterLight;
   const Piece* of = nullptr;  // the last row's
+  std::pair<float, float> played, coming;  // the picture's lines of the part the rows are in, up to what was heard and after now
   bool hole = false;          // nothing is left between it and the next: the floor is empty there
   const auto add = [&](const Piece& p, double tick, float slotA, float slotB, float share, bool later) {
     TerrainRow row;
@@ -1286,14 +1287,16 @@ bool TurnView::layRows(Around& out) {
     const float light = later ? std::max(after * afterLight, next) * (1.0f - front_) : behind * (1.0f - 0.9f * turn::smooth(age * 0.95f));
     TerrainRowLook look{static_cast<float>(p.song(tick) / column_ + static_cast<double>(p.columns) - base), later ? mix(1.0f, mix(kComingRise, afterRise, after), away_) : 1.0f,
                         mix(1.0f, light, away_), barAt(p.song(tick))};
+    look.from = later ? coming.first : played.first, look.to = later ? coming.second : played.second;
+    if (look.to > look.from) look.column = std::clamp(look.column, look.from + 0.5f, look.to - 0.5f);
     if (std::exchange(hole, false)) {
       of = &p;
       row.refA = row.slotA, row.refB = row.slotB, row.refMix = row.mix, row.invDT = 0.0f;
       rows_.push_back(row);
-      looks_.push_back({look.column, 0.0f, 0.0f, look.bar});
+      looks_.push_back(look), looks_.back().rise = looks_.back().alpha = 0.0f;
     } else if (std::exchange(of, &p) != &p && !rows_.empty()) {  // over a seam the step from the one to the other has the colours of the one, not of all the song between them
       rows_.push_back(row);
-      looks_.push_back({looks_.back().column, look.rise, look.alpha, looks_.back().bar});
+      looks_.push_back(TerrainRowLook{looks_.back()}), looks_.back().rise = look.rise, looks_.back().alpha = look.alpha;
       row.refA = row.slotA, row.refB = row.slotB, row.refMix = row.mix, row.invDT = 0.0f;
     }
     rows_.push_back(row);
@@ -1330,6 +1333,12 @@ bool TurnView::layRows(Around& out) {
     }
     left = to;
     base = std::floor((p.song(p.from) / column_ + static_cast<double>(p.columns)) / lines) * lines;
+    // Nothing of what the song has beside this part, and up to now only what this pass has printed: behind that the ring has the pass before.
+    // (But for that a line more at the ends of the box: Flat has it.)
+    const auto line = [&](double box) { return p.song(box) / column_ + static_cast<double>(p.columns) - base; };
+    const double l0 = std::floor(line(from) + 1e-6) - (!whole && from <= a ? 1.0 : 0.0), l1 = std::ceil(line(to) - 1e-6) + (!whole && to >= b ? 1.0 : 0.0);
+    played = {static_cast<float>(l0), static_cast<float>(whole ? std::min(l1, std::ceil(line(heard) - 1e-6)) : l1)};
+    coming = {static_cast<float>(whole ? std::max(l0, std::floor(line(now_) + 1e-6)) : l0), static_cast<float>(l1)};
     bar0 = sig.ticksToBarBeat(static_cast<Ticks>(p.song(p.from))).bar / plane::kMostApart * plane::kMostApart;  // (a line of the plane is where one is counted from, in each piece)
     if (!wall_ || now_ != from) between(p, from, now_ < from);
     const Known back = known(p, false), next = known(p, true);

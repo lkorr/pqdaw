@@ -128,6 +128,14 @@ void PrintStore::clear(uint32_t i) {
   if (i >= sources_.size()) return;
   Source* s = sources_[i].exchange(nullptr, std::memory_order_seq_cst);
   if (s == nullptr) return;
+  release(s);
+  stamp_.fetch_add(1, std::memory_order_release);
+  gate_.collect();
+}
+
+void PrintStore::release(Source* s) {
+  if (s == nullptr) return;
+  release(std::exchange(s->shelf, nullptr));
   for (std::atomic<Page*>& pp : s->pages) {
     Page* page = pp.load(std::memory_order_relaxed);
     if (page == nullptr) continue;
@@ -141,8 +149,6 @@ void PrintStore::clear(uint32_t i) {
     retire(page, sizeof(Page));
   }
   retire(s, sizeof(Source));
-  stamp_.fetch_add(1, std::memory_order_release);
-  gate_.collect();
 }
 
 // ---- The writer ----------------------------------------------------------------------------------------------------------
@@ -229,6 +235,16 @@ void PrintStore::commit(Source& s) {
   p.column = -1;
   if (column < 0 || !(p.covered > 0.0)) return;
   const int64_t index = column >> kChunkShift;
+  if (!s.hides.empty()) {
+    std::erase_if(s.hides, [&](const Hide& h) { return p.revision >= h.below; });  // (the edit is heard: nothing from before it comes any more)
+    const auto in = std::find_if(s.hides.rbegin(), s.hides.rend(), [&](const Hide& h) { return column >= h.c0 && column < h.c1 && p.revision >= h.from; });
+    if (in != s.hides.rend()) {
+      Chunk* const away = chunkFor(*s.shelf, index);
+      const auto k = static_cast<uint32_t>(column & (kChunkColumns - 1));
+      if (away != nullptr) store(*away, k, p), away->stamps[k].store(in->tag, std::memory_order_relaxed);
+      return;
+    }
+  }
   Chunk* c = chunkFor(s, index);
   if (c == nullptr) return;
   if (p.chunk != index && p.chunk >= 0)
@@ -263,6 +279,11 @@ void PrintStore::store(Chunk& c, uint32_t i, Pen& p) {
     for (uint32_t r = 0; r < kRows; r += 32) m = _mm256_or_si256(m, _mm256_load_si256(reinterpret_cast<const __m256i*>(level + r)));
     any = _mm256_testz_si256(m, m) == 0;
   }
+  place(c, i, any ? level : nullptr, pan, width, p.revision);
+}
+
+void PrintStore::place(Chunk& c, uint32_t i, const uint8_t* level, const int8_t* pan, const uint8_t* width, uint32_t revision) {
+  const bool any = level != nullptr;
   const uint64_t bit = uint64_t{1} << i, sound = c.sound.load(std::memory_order_relaxed);
   if (any || (sound & bit) != 0) {
     if (!cellsFor(c)) return;
@@ -290,7 +311,167 @@ void PrintStore::store(Chunk& c, uint32_t i, Pen& p) {
   }
   const uint32_t look = looks_.load(std::memory_order_relaxed);
   for (std::atomic<uint32_t>* seen : {&c.fineSeen, &c.midSeen, &c.coarseSeen}) seen->store(look, std::memory_order_relaxed);
-  touch(c, i, p.revision);
+  if (revision != 0) c.hidden.store(c.hidden.load(std::memory_order_relaxed) & ~bit, std::memory_order_release);
+  touch(c, i, revision);
+}
+
+// ---- What is not in the song any more (VS.31) ------------------------------------------------------------------------------
+
+void PrintStore::move(Chunk& from, Chunk& to, uint32_t i) {
+  alignas(32) uint8_t level[kRows], width[kWidthCells];
+  alignas(32) int8_t pan[kRows];
+  const uint32_t revision = from.revisions[i].load(std::memory_order_relaxed);
+  // (Its fine columns may have been given up: then it is what is left of them. And making room for the one may take the other's: so it goes by way of here.)
+  const bool any = (from.sound.load(std::memory_order_relaxed) >> i & 1u) != 0 && cellsFor(from);
+  if (any) {
+    const Fine& f = *from.fine.load(std::memory_order_relaxed);
+    std::memcpy(level, &f.level[size_t{i} * kRows], kRows);
+    std::memcpy(pan, &f.pan[size_t{i} * kRows], kRows);
+    std::memcpy(width, &f.width[size_t{i} * kWidthCells], kWidthCells);
+  }
+  place(from, i, nullptr, nullptr, nullptr, 0);
+  place(to, i, any ? level : nullptr, pan, width, revision);
+}
+
+bool PrintStore::hide(uint32_t i, const Gone& g, std::span<const uint32_t> others) {
+  Source* const s = i < sources_.size() ? sources_[i].load(std::memory_order_relaxed) : nullptr;
+  if (s == nullptr) return false;
+  constexpr size_t kMostStays = 4096, kMostHides = 64;
+  std::vector<Stay> its;
+  for (Stay& t : s->stays) {
+    if (t.id != g.id) continue;
+    if (t.below == kStill) t.below = g.below;
+    its.push_back(t);
+  }
+  if (its.empty()) {
+    if (!g.first) return false;  // (it was never heard here)
+    if (s->stays.size() == kMostStays) s->stays.erase(s->stays.begin());
+    s->stays.push_back(its.emplace_back(Stay{g.id, 0, g.below}));
+  }
+  constexpr int64_t kEnd = int64_t{kPages} * kPageChunks * kChunkColumns;
+  const int64_t until = std::min(g.until, kEnd);
+  int64_t c0 = std::max<int64_t>(g.c0, 0), c1 = std::min(g.c1, until);
+
+  struct Column {
+    uint32_t revision = 0;
+    bool sounds = false;
+  };
+  const auto at = [](const Source& of, int64_t c) {
+    const Chunk* const k = of.chunk(c >> kChunkShift);
+    const auto n = static_cast<uint32_t>(c & (kChunkColumns - 1));
+    if (k == nullptr) return Column{};
+    return Column{k->revisions[n].load(std::memory_order_relaxed), (k->sound.load(std::memory_order_relaxed) >> n & 1u) != 0};
+  };
+  const auto isIts = [&](uint32_t r) { return r != 0 && std::any_of(its.begin(), its.end(), [&](const Stay& t) { return r >= t.from && r < t.below; }); };
+  const Pen& p = s->pen;
+  const int64_t pen = p.column >= 0 ? p.column : p.chunk >= 0 ? static_cast<int64_t>(p.end / kColumn) : -1;
+  // Whether there is anything of it, or may be in a moment.
+  const auto any = [&] {
+    if (pen >= 0 && pen >= g.place0 - kChunkColumns && pen < g.place1 + kChunkColumns) return true;
+    for (int64_t c = std::max<int64_t>(g.place0, 0), end = std::min(g.place1, kEnd); c < end; ++c)
+      if (s->chunk(c >> kChunkShift) == nullptr) c |= kChunkColumns - 1;
+      else if (isIts(at(*s, c).revision)) return true;
+    return false;
+  };
+  if (g.first && !any()) {
+    std::erase_if(s->stays, [&](const Stay& t) { return t.id == g.id; });
+    return false;
+  }
+  if (g.tail) {  // … if it is known to have rung up to there
+    const Chunk* const k = c0 > 0 && s->shelf != nullptr ? s->shelf->chunk((c0 - 1) >> kChunkShift) : nullptr;
+    const uint32_t tag = k != nullptr && at(*s->shelf, c0 - 1).sounds ? k->stamps[static_cast<size_t>((c0 - 1) & (kChunkColumns - 1))].load(std::memory_order_relaxed) : 0;
+    if (tag == 0 || tag > s->tags.size() || s->tags[tag - 1].first != g.id) return false;
+  } else if (c1 <= c0) {
+    return true;
+  }
+  std::vector<const Source*> beside;
+  for (const uint32_t o : others)
+    if (const Source* const of = o < sources_.size() && o != i ? sources_[o].load(std::memory_order_relaxed) : nullptr; of != nullptr) beside.push_back(of);
+  const auto shared = [&](int64_t c) { return std::any_of(beside.begin(), beside.end(), [&](const Source* of) { return at(*of, c).sounds; }); };
+  const auto rings = [&](int64_t c) {
+    const Column k = at(*s, c);
+    return k.sounds && isIts(k.revision) && !shared(c);
+  };
+
+  // Its smear reaches back to silence. Where there is none, something else sounds there that may go on after it, too.
+  const int64_t early = std::clamp<int64_t>(g.early, 0, c0);
+  int64_t back = c0;
+  while (back > early && rings(back - 1)) --back;
+  const bool alone = !g.tail && (back > early || back == 0);
+  if (alone) c0 = back;
+  // What was heard before the edit is still being printed, for a moment (told by its revision: commit()).
+  const bool coming = pen >= 0 && p.revision < g.below && std::none_of(beside.begin(), beside.end(), [](const Source* of) { return of->pen.sound; });
+  int64_t to1 = c1;
+  if (alone || g.joined || g.tail) {
+    while (c1 < until && rings(c1)) ++c1;
+    to1 = p.sound && (c1 == pen || c1 == pen + 1) ? until : c1;  // (it still rings)
+  }
+
+  uint32_t tag = 0;
+  const auto tagged = [&] {
+    if (tag != 0) return tag;
+    const std::pair<uint32_t, uint32_t> is{g.id, g.uncovered};
+    if (s->tags.empty() || s->tags.back() != is) s->tags.push_back(is);
+    return tag = static_cast<uint32_t>(s->tags.size());
+  };
+  const auto shelf = [&]() -> Source* {
+    if (s->shelf != nullptr) return s->shelf;
+    s->shelf = new (std::nothrow) Source;
+    if (s->shelf != nullptr) bytes_.fetch_add(sizeof(Source), std::memory_order_relaxed);
+    return s->shelf;
+  };
+  for (int64_t c = c0; c < c1;) {
+    const int64_t index = c >> kChunkShift, end = std::min(c1, (index + 1) << kChunkShift);
+    Chunk* const from = s->chunk(index);
+    if (from == nullptr) {
+      c = end;
+      continue;
+    }
+    bool gone = false;
+    for (; c < end; ++c) {
+      if (!isIts(at(*s, c).revision) || shared(c)) continue;
+      Source* const away = shelf();
+      Chunk* const to = away != nullptr ? chunkFor(*away, index) : nullptr;
+      if (to == nullptr) return true;
+      const auto k = static_cast<uint32_t>(c & (kChunkColumns - 1));
+      from->hidden.fetch_or(uint64_t{1} << k, std::memory_order_release);  // (first: nobody is to take it for one that was given up)
+      move(*from, *to, k);
+      to->stamps[k].store(tagged(), std::memory_order_relaxed);
+      gone = true;
+    }
+    if (gone) settle(*from, ~0u);
+  }
+  if (!coming || shelf() == nullptr) return true;
+  if (s->hides.size() == kMostHides) s->hides.erase(s->hides.begin());
+  s->hides.push_back({tagged(), its.back().from, g.below, c0, to1});
+  return true;
+}
+
+void PrintStore::show(uint32_t i, uint32_t id, uint32_t revision) {
+  Source* const s = i < sources_.size() ? sources_[i].load(std::memory_order_relaxed) : nullptr;
+  if (s == nullptr) return;  // (nothing is printed: as if it was there from the start)
+  const auto last = std::find_if(s->stays.rbegin(), s->stays.rend(), [&](const Stay& t) { return t.id == id; });
+  if (last != s->stays.rend() && last->below >= revision) last->below = kStill;
+  else s->stays.push_back({id, revision, kStill});
+  const auto is = [&](uint32_t tag) { return tag != 0 && tag <= s->tags.size() && (s->tags[tag - 1].first == id || s->tags[tag - 1].second == id); };
+  std::erase_if(s->hides, [&](const Hide& h) { return is(h.tag); });
+  if (s->shelf == nullptr || std::none_of(s->tags.begin(), s->tags.end(), [&](const auto& t) { return t.first == id || t.second == id; })) return;
+  for (size_t p = 0; p < kPages; ++p) {
+    Page* const page = s->shelf->pages[p].load(std::memory_order_relaxed);
+    if (page == nullptr) continue;
+    for (size_t n = 0; n < kPageChunks; ++n) {
+      Chunk* const from = page->chunks[n].load(std::memory_order_relaxed);
+      if (from == nullptr) continue;
+      Chunk* to = nullptr;
+      for (uint32_t k = 0; k < kChunkColumns; ++k) {
+        if (from->revisions[k].load(std::memory_order_relaxed) == 0 || !is(from->stamps[k].load(std::memory_order_relaxed))) continue;
+        if (to == nullptr && (to = chunkFor(*s, static_cast<int64_t>(p * kPageChunks + n))) == nullptr) break;
+        if (to->revisions[k].load(std::memory_order_relaxed) == 0) move(*from, *to, k);
+        else place(*from, k, nullptr, nullptr, nullptr, 0);  // (something was printed there since)
+      }
+      if (to != nullptr) settle(*to, ~0u);
+    }
+  }
 }
 
 void PrintStore::touch(Chunk& c, uint32_t node, uint32_t revision) noexcept {
@@ -373,6 +554,7 @@ PrintStore::Chunk* PrintStore::chunkFor(Source& s, int64_t index) {
   std::atomic<Chunk*>& cp = page->chunks[static_cast<size_t>(index) % kPageChunks];
   Chunk* c = cp.load(std::memory_order_relaxed);
   if (c == nullptr) {
+    makeRoom(sizeof(Chunk), nullptr);
     c = new (std::nothrow) Chunk;
     if (c == nullptr) return nullptr;
     bytes_.fetch_add(sizeof(Chunk), std::memory_order_relaxed);
@@ -463,16 +645,16 @@ void PrintStore::makeRoom(size_t bytes, const Chunk* keep) {
   };
   std::array<Victim, 128> next;  // the first to go, as a heap: the last of them on top
   while (over(most)) {
-    // In this order: fine columns nobody has looked at lately, then those of level 1, the same two of what is on screen; and only
-    // when nobody has any of them left the chunks themselves, so that a song stays known as a whole: those nobody has looked
+    // In this order: what is hidden, whole chunks of it; fine columns nobody has looked at lately, then those of level 1, the same two of
+    // what is on screen; and only when nobody has any of them left the chunks themselves, so that a song stays known as a whole: those nobody has looked
     // at, those on screen. The longest unseen (or unwritten) of a kind first. Never what is being written: it would be made again
     // at its source's next column, out of less, and with it another's given up, column after column.
     const uint32_t now = looks_.load(std::memory_order_relaxed);
     size_t n = 0;
-    auto offer = [&](Chunk& c) {
-      const uint32_t part = Parts(c).finest(), seen = (part == 0 ? c.fineSeen : part == 1 ? c.midSeen : c.coarseSeen).load(std::memory_order_relaxed);
+    auto offer = [&](Chunk& c, bool shelf) {
+      const uint32_t part = shelf ? 2 : Parts(c).finest(), seen = (part == 0 ? c.fineSeen : part == 1 ? c.midSeen : c.coarseSeen).load(std::memory_order_relaxed);
       const bool lately = now - seen <= 2;
-      const uint32_t kind = part == 2 ? (lately ? 5u : 4u) : part + (lately ? 2u : 0u);
+      const uint32_t kind = shelf ? 0u : 1u + (part == 2 ? (lately ? 5u : 4u) : part + (lately ? 2u : 0u));
       const Victim v{uint64_t{kind} << 61 | uint64_t{seen & 0x1FFFFFFFu} << 32 | c.stamp.load(std::memory_order_relaxed), &c, part};
       if (n == next.size()) {
         if (!(v < next[0])) return;
@@ -482,18 +664,21 @@ void PrintStore::makeRoom(size_t bytes, const Chunk* keep) {
       next[n++] = v;
       std::push_heap(next.begin(), next.begin() + static_cast<ptrdiff_t>(n));
     };
-    for (const std::atomic<Source*>& sp : sources_) {
-      const Source* s = sp.load(std::memory_order_relaxed);
-      if (s == nullptr) continue;
-      const Chunk* const open = s->pen.chunk >= 0 ? s->chunk(s->pen.chunk) : nullptr;
-      for (const std::atomic<Page*>& pp : s->pages) {
+    const auto offerAll = [&](const Source& s, const Chunk* open, bool shelf) {
+      for (const std::atomic<Page*>& pp : s.pages) {
         Page* page = pp.load(std::memory_order_relaxed);
         if (page == nullptr) continue;
         for (std::atomic<Chunk*>& cp : page->chunks) {
           Chunk* c = cp.load(std::memory_order_relaxed);
-          if (c != nullptr && c != keep && c != open && c->coarse.load(std::memory_order_relaxed) != nullptr) offer(*c);
+          if (c != nullptr && c != keep && c != open && c->coarse.load(std::memory_order_relaxed) != nullptr) offer(*c, shelf);
         }
       }
+    };
+    for (const std::atomic<Source*>& sp : sources_) {
+      const Source* s = sp.load(std::memory_order_relaxed);
+      if (s == nullptr) continue;
+      offerAll(*s, s->pen.chunk >= 0 ? s->chunk(s->pen.chunk) : nullptr, false);
+      if (s->shelf != nullptr) offerAll(*s->shelf, nullptr, true);
     }
     if (n == 0) break;
     std::sort_heap(next.begin(), next.begin() + static_cast<ptrdiff_t>(n));
@@ -546,7 +731,7 @@ bool PrintStore::View::gaveUp(uint32_t source, int64_t column) const noexcept {
   if (c == nullptr) return false;
   const auto i = static_cast<size_t>(column & (kChunkColumns - 1));
   const uint32_t stamp = c->stamps[i].load(std::memory_order_acquire);  // before the revision: a first print stores that one first
-  return stamp != 0 && c->revisions[i].load(std::memory_order_acquire) == 0;
+  return stamp != 0 && c->revisions[i].load(std::memory_order_acquire) == 0 && (c->hidden.load(std::memory_order_acquire) >> i & 1u) == 0;
 }
 
 bool PrintStore::View::printed(uint32_t source, Ticks from, Ticks to, uint32_t revision) const noexcept {
