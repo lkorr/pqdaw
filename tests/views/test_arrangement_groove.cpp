@@ -1954,3 +1954,41 @@ TEST_CASE("groove mode (BR23.A): Ctrl+E after a click on a groove cuts the MIDI 
   CHECK(t.clips[0].end() == 2 * kBar);
   CHECK(t.clips[1].start() == 2 * kBar);
 }
+
+TEST_CASE("groove mode (SEL.1, real dispatch): a range dragged from right to left opens the window and Play starts at its left edge; "
+          "so does a groove picked by its label; a click on a groove keeps the click") {
+  Fixture f;
+  const doc::TrackId bass = f.trackId("Bass");
+  f.arr->setGrooveMode(true);
+  f.d.step();
+  f.d.drag({f.arr->xOfTick(5.0 * kBar) + 0.5f, f.bodyY("Bass")}, {f.arr->xOfTick(static_cast<double>(kBar)) + 0.5f, f.bodyY("Drums")}, 8);
+  f.d.step();
+  f.d.tree().layoutNow();
+  REQUIRE(f.arr->grooveStripOpen());
+  REQUIRE(f.arr->selection().time.has_value());
+  CHECK(*f.arr->selection().time == TickRange{kBar, 5 * kBar});
+  CHECK(f.ctx.startMarker() == kBar);
+  f.arr->grooveStrip().close();
+  f.add(bass, 2 * kBar, 5 * kBar, doc::grooveSwing(doc::grooveDivide(kQ, 2), 1.0 / 3.0));
+  REQUIRE(f.d.enableGpu().ok());  // (the label's width is its text's)
+  f.arr->setSelection({});
+  f.d.step();
+  const auto marks = f.arr->grooveStrip().rowMarks(bass);
+  REQUIRE(marks.size() == 1);
+  const Rect l = f.arr->grooveStrip().markLabelRect(bass, marks[0]);
+  REQUIRE(l.x1 > l.x0);
+  f.ctx.setStartMarker(7 * kBar);
+  f.d.click(mid(l));
+  f.d.step();
+  REQUIRE(f.arr->selection().time.has_value());
+  CHECK(*f.arr->selection().time == TickRange{2 * kBar, 5 * kBar});
+  CHECK(f.ctx.startMarker() == 2 * kBar);
+  // BR23.A: Ctrl+E cuts at the click, so the marker is there.
+  f.arr->grooveStrip().close();
+  f.arr->setGrooveMode(true);
+  f.arr->setSelection({});
+  f.d.step();
+  f.d.tree().layoutNow();
+  f.d.click({f.arr->xOfTick(3.0 * kBar + 0.5 * kQ) + 0.5f, f.bodyY("Bass")});
+  CHECK(f.ctx.startMarker() == 3 * kBar + kQ / 2);
+}

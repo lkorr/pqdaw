@@ -1143,6 +1143,8 @@ void ArrangementAutomation::release() {
           s.time = TickRange{d.anchor, d.anchor};
           view_.setSelection(std::move(s), false);
         }
+      } else if (selRange_ && selRange_->end > selRange_->start) {
+        ctx_.startAtRange(*selRange_);  // (the press put the marker at the anchor)
       }
       return;
     case DragKind::Draw: {

@@ -1110,6 +1110,11 @@ public:
   // `t` and, while stopped, the transport locates there too (where Shift+Space resumes and the stopped playhead is
   // drawn), before the views hear kTransport. jumpTo also locates while playing (the arrangement's locateAt).
   void placeStart(Ticks t);
+  // SEL.1 (ticket 2026-12-24_09-42-32): the one way from a time range made or changed by hand (a drag either way,
+  // Shift+click, Shift+arrows) to the start marker: its left edge, where a click would have put it (placeStart: playback
+  // goes on). Called when the gesture ends, so nothing jumps under a drag; does nothing when the marker is there already.
+  // The arrangement's commands that take the highlight elsewhere (Ctrl+D) call it as well (Editor::selectResult).
+  void startAtRange(TickRange r);
   void jumpTo(Ticks t);
   // bug-roll-playhead: the scrub areas (Live's): a click or drag in a time ruler — the arrangement's, the lanes' compact
   // ones, the clip view's — plays from there: the start marker goes to `t` (clamped at 0); stopped, playback starts

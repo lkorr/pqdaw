@@ -225,13 +225,16 @@ TEST_CASE("arrangement editing (BR.AD, real dispatch): a MIDI clip's title click
   f.d.step();
   CHECK(f.port.playhead().playing);
   CHECK(f.ctx.startMarker() == s);
-  // Ctrl+click on the title only selects.
+  // Ctrl+click is no click in that sense: it puts the marker neither at the pointer nor at the clip it is on. Until SEL.1 it never
+  // moved it. The user (ticket 2026-12-24_09-42-32): "Highlighted sections should always have the playhead on the very leftmost
+  // highlighted point": an earlier clip added to the highlight takes the marker to its new left edge.
   f.ctx.stopButton();
   f.d.step();
   f.d.click(f.body(bassB, kBar));
+  REQUIRE(f.ctx.startMarker() == s + kBar);
   f.d.click(f.title(f.clip("Bass", 0), kBar), mod::kCtrl);
   f.d.step();
-  CHECK(f.ctx.startMarker() == s + kBar);
+  CHECK(f.ctx.startMarker() == f.get(f.clip("Bass", 0)).start);
 }
 
 // ---- T3.x-fix-edit (M3 review L19) --------------------------------------------------------------------------
@@ -1721,4 +1724,354 @@ TEST_CASE("arrangement (BR23.A, real dispatch): a header drag moves tracks out o
   Result<Image> after = f.d.render();
   REQUIRE(after.ok());
   CHECK(std::memcmp(before->pixel(lx, ly), after->pixel(lx, ly), 3) == 0);
+}
+
+// SEL.1 (ticket 2026-12-24_09-42-32: "Highlighted sections should always have the playhead on the very leftmost highlighted
+// point"): a range dragged from right to left left the start marker at its right end, where the drag began.
+TEST_CASE("arrangement (SEL.1, real dispatch): whichever way a time range is made or grown, Play starts at its left edge; "
+          "nothing moves under the drag, and playback goes on") {
+  Fixture f;
+  using Call = FakeTransport::Call;
+  const auto seeks = [&] {  // what would move the playhead
+    return std::count_if(f.port.calls.begin(), f.port.calls.end(), [](const FakeTransport::Record& r) { return r.call == Call::Locate || r.call == Call::Play; });
+  };
+  const auto expect = [&](TickRange want, const std::string& what) {
+    CAPTURE(what);
+    REQUIRE(f.arr->selection().time.has_value());
+    CHECK(f.arr->selection().time->start == want.start);
+    CHECK(f.arr->selection().time->end == want.end);
+    CHECK(f.ctx.startMarker() == want.start);
+    CHECK(f.port.playhead().tick == want.start);  // stopped: the playhead too
+    CHECK(f.arr->stoppedLine() == std::optional<Ticks>(want.start));
+  };
+  // Right to left, step by step: the marker waits at the press, and goes to the left edge when the drag ends.
+  const Vec2 a = f.lane("Strings", 3 * kBar), b = f.lane("Strings", kBar);
+  f.d.move(a);
+  f.d.down(a);
+  const auto pressed = seeks();
+  for (int i = 1; i <= 4; ++i) f.d.move({a.x + 0.25f * static_cast<float>(i) * (b.x - a.x), a.y});
+  REQUIRE(f.arr->selection().range);
+  CHECK(f.ctx.startMarker() == 3 * kBar);
+  CHECK(seeks() == pressed);
+  f.d.up(b);
+  expect({kBar, 3 * kBar}, "right to left");
+  CHECK(seeks() == pressed + 1);
+  // Shift+click before the range: it grows to the left. After it: the right end moves alone.
+  f.d.click(f.lane("Strings", 0), mod::kShift);
+  expect({0, 3 * kBar}, "Shift+click to the left");
+  f.d.drag(f.lane("Strings", 2 * kBar), f.lane("Strings", 3 * kBar), 4);
+  expect({2 * kBar, 3 * kBar}, "left to right");
+  f.d.click(f.lane("Strings", 7 * kBar / 2), mod::kShift);
+  expect({2 * kBar, 7 * kBar / 2}, "Shift+click to the right");
+  // From inside a clip, over its start.
+  const doc::ClipRef bassA = f.clip("Bass", 0), bassB = f.clip("Bass", 1);
+  const Ticks s = f.get(bassB).start, e = s + f.get(bassB).length;
+  f.d.drag(f.body(bassB, kBar), f.body(bassA, kBar), 4);
+  expect({f.get(bassA).start + kBar, s + kBar}, "from one clip into the one before");
+  // A click in a clip starts Play at the click (BR17.C). Shift+Right then makes a range of the clip and a cell more.
+  f.d.click(f.body(bassB, kBar + 200));
+  CHECK(f.ctx.startMarker() == s + kBar);
+  CHECK(f.d.press("Shift+Right") == KeyResult::Action);
+  expect({s, e + kBar / 4}, "Shift+Right after a click in a clip");
+  // Shift+click on the clip before: both, and all between, are highlighted.
+  f.d.click(f.title(bassB, kBar));
+  f.d.click(f.title(bassA, kBar), mod::kShift);
+  expect({f.get(bassA).start, e}, "Shift+click on the clip before");
+  // The loop brace: its span.
+  const doc::LoopRegion loop = f.ctx.doc()->loop;
+  namespace am = arrangement_metrics;
+  const IRect ruler = f.d.rect(std::string(kArr) + "/ruler");
+  f.d.click(f.lane("Strings", kBar / 2));
+  f.d.click({f.arr->xOfTick(static_cast<double>(loop.start + (loop.end - loop.start) / 2)), static_cast<float>(ruler.y) + am::kRulerNumberRow + am::kRulerLoopRow * 0.5f});
+  expect({loop.start, loop.end}, "the loop brace");
+
+  // Playing: the same marker, and the playback is left alone; the next Play starts at the left edge.
+  f.ctx.playFrom(6 * kBar);
+  f.port.setPlayheadTick(7 * kBar);
+  const auto playing = seeks();
+  f.d.drag(f.lane("Strings", 3 * kBar), f.lane("Strings", kBar), 6);
+  CHECK(f.ctx.startMarker() == kBar);
+  CHECK(seeks() == playing);
+  CHECK(f.port.playhead().playing);
+  CHECK(f.port.playhead().tick == 7 * kBar);
+  CHECK(f.d.press("Space") == KeyResult::Action);
+  CHECK(f.d.press("Space") == KeyResult::Action);
+  REQUIRE(f.port.last(Call::Play) != nullptr);
+  CHECK(f.port.last(Call::Play)->tick == kBar);
+}
+
+TEST_CASE("arrangement (SEL.1, real dispatch): a range drawn from right to left in an automation lane puts the start marker at its left edge") {
+  Fixture f;
+  const doc::TrackId bass = f.track("Bass").id;
+  ArrangementAutomation& au = f.arr->automation();
+  au.showLanes(bass, true);
+  f.d.tree().layoutNow();
+  f.d.step();
+  const auto band = au.band(bass, doc::ParamRef::track(doc::ParamKind::TrackVolume, bass), false);
+  REQUIRE(band.has_value());
+  const float line = au.yOfValue(*band, f.track("Bass").mixer.volumeDb);  // (a press near it draws a breakpoint)
+  const float y = line - band->top > band->bottom - line ? band->top + 3.0f : band->bottom - 3.0f;
+  const Vec2 a{f.arr->xOfTick(3.0 * static_cast<double>(kBar)) + 0.5f, y}, b{f.arr->xOfTick(static_cast<double>(kBar)) + 0.5f, y};
+  const size_t h = f.history();
+  f.d.move(a);
+  f.d.down(a);
+  f.d.move({0.5f * (a.x + b.x), y});
+  f.d.move(b);
+  CHECK(f.ctx.startMarker() == 3 * kBar);
+  f.d.up(b);
+  REQUIRE(au.timeSelection().has_value());
+  CHECK(*au.timeSelection() == TickRange{kBar, 3 * kBar});
+  CHECK(f.ctx.startMarker() == kBar);
+  CHECK(f.port.playhead().tick == kBar);
+  CHECK(f.history() == h);
+  // A click still puts it at the click.
+  f.d.click(a);
+  CHECK(f.ctx.startMarker() == 3 * kBar);
+}
+
+// SEL.1: where a command takes the highlight, the start marker goes with it.
+TEST_CASE("arrangement (SEL.1, real dispatch): Ctrl+D twice, then Space: it plays from the second copy; Duplicate Time too; "
+          "a paste and Ctrl+A leave the marker; playback goes on") {
+  Fixture f;
+  using Call = FakeTransport::Call;
+  const auto expect = [&](TickRange want, const std::string& what) {
+    CAPTURE(what);
+    REQUIRE(f.arr->selection().time.has_value());
+    CHECK(f.arr->selection().time->start == want.start);
+    CHECK(f.arr->selection().time->end == want.end);
+    CHECK(f.ctx.startMarker() == want.start);
+    if (!f.port.playhead().playing) CHECK(f.port.playhead().tick == want.start);
+  };
+  const auto plays = [&](Ticks want) {
+    CHECK(f.d.press("Space") == KeyResult::Action);
+    REQUIRE(f.port.last(Call::Play) != nullptr);
+    CHECK(f.port.last(Call::Play)->tick == want);
+    CHECK(f.d.press("Space") == KeyResult::Action);
+    CHECK_FALSE(f.port.playhead().playing);
+  };
+  const doc::ClipRef bassA = f.clip("Bass", 0), bassB = f.clip("Bass", 1);
+  // A range in a clip, drawn from right to left.
+  f.d.drag(f.body(bassA, 2 * kBar + 200), f.body(bassA, kBar + 200), 4);
+  expect({kBar, 2 * kBar}, "the range");
+  CHECK(f.d.press("Ctrl+D") == KeyResult::Action);
+  expect({2 * kBar, 3 * kBar}, "Ctrl+D");
+  CHECK(f.d.press("Ctrl+D") == KeyResult::Action);
+  expect({3 * kBar, 4 * kBar}, "Ctrl+D again");
+  plays(3 * kBar);
+  REQUIRE(f.ctx.undo());
+  REQUIRE(f.ctx.undo());
+  REQUIRE(f.starts("Bass") == std::vector<Ticks>{0, 4 * kBar, 8 * kBar, 12 * kBar});
+  // A range with nothing in it: the highlight goes on all the same.
+  f.d.drag(f.lane("Strings", kBar), f.lane("Strings", 2 * kBar), 4);
+  (void)f.d.press("Ctrl+D");
+  expect({2 * kBar, 3 * kBar}, "Ctrl+D on an empty range");
+  // A clip clicked in its body: Play starts at the click; its copies are highlighted from their start.
+  f.d.click(f.body(bassA, kBar + 200));
+  CHECK(f.ctx.startMarker() == kBar);
+  CHECK(f.d.press("Ctrl+D") == KeyResult::Action);
+  expect({4 * kBar, 8 * kBar}, "a clip's copy");
+  CHECK(f.d.press("Ctrl+D") == KeyResult::Action);
+  expect({8 * kBar, 12 * kBar}, "a clip's second copy");
+  plays(8 * kBar);
+  REQUIRE(f.ctx.undo());
+  REQUIRE(f.ctx.undo());
+  // Duplicate Time.
+  f.d.drag(f.body(bassA, kBar + 200), f.body(bassA, 3 * kBar + 200), 6);
+  expect({kBar, 3 * kBar}, "two bars");
+  CHECK(f.d.press("Ctrl+Shift+D") == KeyResult::Action);
+  expect({3 * kBar, 5 * kBar}, "Duplicate Time");
+  REQUIRE(f.ctx.undo());
+  // Consolidate over a range that begins before the clip: what is highlighted then is the clip it made.
+  f.d.drag(f.lane("Strings", 3 * kBar), f.lane("Strings", 6 * kBar), 6);
+  expect({3 * kBar, 6 * kBar}, "a range from before the clip");
+  CHECK(f.d.press("Ctrl+J") == KeyResult::Action);
+  expect({4 * kBar, 6 * kBar}, "Consolidate");
+  REQUIRE(f.ctx.undo());
+
+  // Pasted: it begins at the insert marker; the start marker stays where it was put since. Ctrl+A is no place.
+  f.d.click(f.title(bassA, kBar));
+  CHECK(f.d.press("Ctrl+C") == KeyResult::Action);
+  f.d.click(f.lane("Strings", kBar));
+  f.ctx.placeStart(3 * kBar);
+  CHECK(f.d.press("Ctrl+V") == KeyResult::Action);
+  CHECK(*f.arr->selection().time == TickRange{kBar, 5 * kBar});
+  CHECK(f.ctx.startMarker() == 3 * kBar);
+  REQUIRE(f.ctx.undo());
+  CHECK(f.d.press("Ctrl+A") == KeyResult::Action);
+  CHECK(f.arr->selection().time->start == 0);
+  CHECK(f.ctx.startMarker() == 3 * kBar);
+
+  // Playing: the marker goes on with the copy, the playback is left alone.
+  f.d.click(f.title(bassB, kBar));
+  f.ctx.playFrom(4 * kBar);
+  f.port.setPlayheadTick(5 * kBar);
+  const size_t calls = f.port.calls.size();
+  CHECK(f.d.press("Ctrl+D") == KeyResult::Action);
+  expect({8 * kBar, 12 * kBar}, "Ctrl+D while playing");
+  CHECK(std::none_of(f.port.calls.begin() + static_cast<std::ptrdiff_t>(calls), f.port.calls.end(),
+                     [](const FakeTransport::Record& r) { return r.call == Call::Locate || r.call == Call::Play; }));
+  CHECK(f.port.playhead().tick == 5 * kBar);
+}
+
+TEST_CASE("arrangement (SEL.1, real dispatch): clips moved or trimmed take their highlight and the start marker along, by keys or by a "
+          "drag when it ends; undo and redo take both back and there") {
+  Fixture f;
+  const doc::ClipRef bassB = f.clip("Bass", 1);
+  const Ticks cell = kBar / 4;
+  const auto expect = [&](TickRange want, Ticks marker, const std::string& what) {
+    CAPTURE(what);
+    CHECK(f.get(bassB).start == want.start);
+    CHECK(f.get(bassB).length == want.end - want.start);
+    REQUIRE(f.arr->selection().time.has_value());
+    CHECK(f.arr->selection().time->start == want.start);
+    CHECK(f.arr->selection().time->end == want.end);
+    CHECK(f.ctx.startMarker() == marker);
+    CHECK(f.port.playhead().tick == marker);
+  };
+  const TickRange home{4 * kBar, 8 * kBar}, by1{home.start + cell, home.end + cell}, by2{home.start + 2 * cell, home.end + 2 * cell};
+  f.d.click(f.title(bassB, kBar));
+  expect(home, home.start, "clicked");
+  CHECK(f.d.press("Right") == KeyResult::Action);
+  CHECK(f.d.press("Right") == KeyResult::Action);
+  expect(by2, by2.start, "Right, twice");
+  CHECK(f.d.press("Ctrl+Z") == KeyResult::Action);
+  expect(by1, by1.start, "undo");
+  CHECK(f.d.press("Ctrl+Z") == KeyResult::Action);
+  expect(home, home.start, "undo again");
+  CHECK(f.d.press("Ctrl+Y") == KeyResult::Action);
+  expect(by1, by1.start, "redo");
+  CHECK(f.d.press("Ctrl+Z") == KeyResult::Action);
+
+  // By its title: nothing moves under the drag.
+  const Vec2 from = f.title(bassB, kBar), to{f.arr->xOfTick(static_cast<double>(6 * kBar)) + 0.5f, from.y};
+  f.d.move(from);
+  f.d.down(from);
+  f.d.move({0.5f * (from.x + to.x), from.y});
+  f.d.move(to);
+  CHECK(f.ctx.startMarker() == home.start);
+  f.d.up(to);
+  expect({5 * kBar, 9 * kBar}, 5 * kBar, "dragged a bar to the right");
+  CHECK(f.d.press("Ctrl+Z") == KeyResult::Action);
+  expect(home, home.start, "the drag undone");
+
+  // Its right end: it still begins where it did, so a marker put inside it stays; its left end takes the marker along.
+  f.d.click(f.body(bassB, kBar + 200));
+  const float y = f.title(bassB, 0).y;
+  Vec2 edge{f.arr->xOfTick(static_cast<double>(home.end)) - 2.0f, y};
+  f.d.drag(edge, {edge.x - (f.arr->xOfTick(static_cast<double>(kBar)) - f.arr->xOfTick(0.0)), y}, 8);
+  expect({home.start, 7 * kBar}, 5 * kBar, "its right end trimmed");
+  edge = {f.arr->xOfTick(static_cast<double>(home.start)) + 2.0f, y};
+  f.d.drag(edge, {edge.x + (f.arr->xOfTick(static_cast<double>(kBar)) - f.arr->xOfTick(0.0)), y}, 8);
+  expect({5 * kBar, 7 * kBar}, 5 * kBar, "its left end trimmed");
+  CHECK(f.d.press("Ctrl+Z") == KeyResult::Action);
+  expect({home.start, 7 * kBar}, home.start, "that undone");
+
+  // An undo of something else leaves the marker where it was put since.
+  f.ctx.placeStart(6 * kBar);
+  f.d.click(f.d.center("main/control-bar/lock-envelopes"));
+  f.ctx.placeStart(6 * kBar);
+  REQUIRE(f.ctx.undo());
+  expect({home.start, 7 * kBar}, 6 * kBar, "another edit undone");
+}
+
+TEST_CASE("arrangement (SEL.1, real dispatch): a clip dragged to another track and another time: undo and redo take the highlight, its "
+          "track and the start marker along") {
+  Fixture f;
+  const doc::ClipRef bassB = f.clip("Bass", 1);
+  const doc::TrackId bass = bassB.track, strings = f.track("Strings").id;
+  const auto expect = [&](doc::ClipId clip, doc::TrackId track, TickRange want, Ticks marker, const std::string& what) {
+    CAPTURE(what);
+    doc::TrackId on;
+    const doc::NoteClip* const c = f.find(clip, &on);
+    REQUIRE(c != nullptr);
+    CHECK(on == track);
+    CHECK(c->start == want.start);
+    const ArrangementView::Selection& s = f.arr->selection();
+    REQUIRE(s.clips.size() == 1);
+    CHECK(s.clips.front().clip == clip);
+    CHECK(s.clips.front().track == track);
+    CHECK(s.tracks == std::vector<doc::TrackId>{track});
+    REQUIRE(s.time.has_value());
+    CHECK(s.time->start == want.start);
+    CHECK(s.time->end == want.end);
+    CHECK(f.ctx.startMarker() == marker);
+    CHECK(f.port.playhead().tick == marker);
+  };
+  const auto titleY = [&](std::string_view row) { return static_cast<float>(f.arr->rowLaneRect(f.row(row)).y + 7); };
+  // Four bars earlier, onto the Strings (free there).
+  const TickRange home{4 * kBar, 8 * kBar}, there{0, 4 * kBar};
+  const Vec2 from = f.title(bassB, kBar);
+  size_t h = f.history();
+  f.d.drag(from, {f.arr->xOfTick(static_cast<double>(kBar)) + 0.5f, titleY("Strings")}, 8);
+  REQUIRE(f.history() == h + 1);
+  expect(bassB.clip, strings, there, there.start, "dragged");
+  CHECK(f.d.press("Ctrl+Z") == KeyResult::Action);
+  expect(bassB.clip, bass, home, home.start, "undone");
+  CHECK(f.d.press("Ctrl+Y") == KeyResult::Action);
+  expect(bassB.clip, strings, there, there.start, "done again");
+  CHECK(f.d.press("Ctrl+Z") == KeyResult::Action);
+  expect(bassB.clip, bass, home, home.start, "undone again");
+
+  // Straight down: the same time, so a marker put inside the clip stays; the highlight changes its track, there and back.
+  const doc::ClipRef bassA = f.clip("Bass", 0);
+  f.d.click(f.body(bassA, kBar + 200));
+  REQUIRE(f.ctx.startMarker() == kBar);
+  const Vec2 a = f.title(bassA, 2 * kBar);
+  h = f.history();
+  f.d.drag(a, {a.x, titleY("Strings")}, 8);
+  REQUIRE(f.history() == h + 1);
+  expect(bassA.clip, strings, there, kBar, "straight down");
+  CHECK(f.d.press("Ctrl+Z") == KeyResult::Action);
+  expect(bassA.clip, bass, there, kBar, "that undone");
+}
+
+TEST_CASE("arrangement (SEL.1, real dispatch): Ctrl+click that moves the highlight's left edge takes the start marker along, clips added or "
+          "taken out; a later clip leaves it; playback goes on") {
+  Fixture f;
+  using Call = FakeTransport::Call;
+  const doc::ClipRef bassA = f.clip("Bass", 0), bassB = f.clip("Bass", 1), bassC = f.clip("Bass", 2);
+  const Ticks a = f.get(bassA).start, b = f.get(bassB).start, c = f.get(bassC).start;
+  REQUIRE((a < b && b < c));
+  const auto expect = [&](Ticks left, Ticks end, Ticks marker, const std::string& what) {
+    CAPTURE(what);
+    REQUIRE(f.arr->selection().time.has_value());
+    CHECK(f.arr->selection().time->start == left);
+    CHECK(f.arr->selection().time->end == end);
+    CHECK(f.ctx.startMarker() == marker);
+    if (!f.port.playhead().playing) CHECK(f.port.playhead().tick == marker);
+  };
+  const Ticks endB = b + f.get(bassB).length, endC = c + f.get(bassC).length;
+  // A later clip: the highlight still begins where it did, so a marker put inside it stays.
+  f.d.click(f.body(bassB, kBar + 200));
+  expect(b, endB, b + kBar, "a click in a clip");
+  f.d.click(f.title(bassC, kBar / 2), mod::kCtrl);
+  expect(b, endC, b + kBar, "Ctrl+click on a later clip");
+  // An earlier one, by its body; taken out again; then the earliest of what is left.
+  f.d.click(f.body(bassA, 2 * kBar), mod::kCtrl);
+  expect(a, endC, a, "Ctrl+click on an earlier clip");
+  f.d.click(f.title(bassA, kBar), mod::kCtrl);
+  expect(b, endC, b, "the earliest taken out");
+  f.d.click(f.title(bassB, kBar), mod::kCtrl);
+  expect(c, endC, c, "the next one taken out");
+  // The last one: nothing is highlighted, the marker stays.
+  f.d.click(f.title(bassC, kBar / 2), mod::kCtrl);
+  CHECK(f.arr->selection().clips.empty());
+  CHECK(f.ctx.startMarker() == c);
+  // The first one, from an insert marker at the very same time, with Play started from elsewhere since.
+  f.d.click(f.lane("FX", b));
+  REQUIRE(f.arr->selection().clips.empty());
+  REQUIRE(*f.arr->selection().time == TickRange{b, b});
+  f.ctx.placeStart(kBar);
+  (void)f.lane("Bass", 0);  // scrolled back to it
+  f.d.click(f.title(bassB, kBar), mod::kCtrl);
+  expect(b, endB, b, "the first clip");
+  // Playing: only the marker.
+  f.ctx.playFrom(b);
+  f.port.setPlayheadTick(b + kBar);
+  const size_t calls = f.port.calls.size();
+  f.d.click(f.title(bassA, kBar), mod::kCtrl);
+  expect(a, endB, a, "while playing");
+  CHECK(std::none_of(f.port.calls.begin() + static_cast<std::ptrdiff_t>(calls), f.port.calls.end(),
+                     [](const FakeTransport::Record& r) { return r.call == Call::Locate || r.call == Call::Play; }));
+  CHECK(f.port.playhead().tick == b + kBar);
 }

@@ -661,6 +661,10 @@ public:
   // --- selection ---
   const ArrangementView::Selection& selection() const noexcept { return sel_; }
   void setSelection(ArrangementView::Selection s, bool showInClipView);
+  // SEL.1: the selection a command, an undo or a Ctrl+click ends with. Where its highlight begins at another time than the one
+  // before (the copy Ctrl+D made, clips moved by keys or a drag), the start marker goes there too (ViewContext::startAtRange); not
+  // while a drag is going on, which ends with a range of its own. A paste and a split leave the marker (AU.7): plain setSelection.
+  void selectResult(ArrangementView::Selection s, bool showInClipView);
   bool selected(doc::ClipId id) const noexcept {
     return !ids_.empty() && std::binary_search(ids_.begin(), ids_.end(), id.value);
   }

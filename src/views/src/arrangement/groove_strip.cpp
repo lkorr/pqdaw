@@ -1239,6 +1239,7 @@ bool GrooveStrip::openMark(const Mark& m) {
     s.range = true;
     std::vector<doc::TrackId> self = s.tracks;
     view_.setSelection(std::move(s), false);
+    view_.context().startAtRange(r);
     return edit(std::move(self), r);
   }
   const doc::GrooveSlot* g = p ? doc::findGroove(*p, m.groove) : nullptr;
@@ -1262,6 +1263,7 @@ bool GrooveStrip::openMark(const Mark& m) {
   std::vector<doc::TrackId> tracks = s.tracks;
   if (tracks.empty()) return false;
   view_.setSelection(std::move(s), false);
+  view_.context().startAtRange(range);
   return edit(std::move(tracks), range);
 }
 

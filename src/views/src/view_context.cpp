@@ -1692,6 +1692,10 @@ void ViewContext::placeStart(Ticks t) {
   notify(view_change::kTransport);
 }
 
+void ViewContext::startAtRange(TickRange r) {
+  if (const Ticks t = std::max<Ticks>(0, r.start); t != startMarker_) placeStart(t);
+}
+
 void ViewContext::jumpTo(Ticks t) {
   startMarker_ = std::max<Ticks>(0, t);
   transport_.locate(startMarker_);

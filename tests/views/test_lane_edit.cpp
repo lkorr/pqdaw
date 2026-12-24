@@ -1691,3 +1691,17 @@ TEST_CASE("lane edit (TF.2): Ctrl+Q on a window's MIDI clip opens the transform 
   CHECK(u.history() == h);
   CHECK(u.ctx.store().current() == before);
 }
+
+TEST_CASE("lane edit (SEL.1): a range dragged from right to left on a track's lane puts the start marker at its left edge") {
+  Ui u;
+  u.show();
+  u.view().setLaneTime(static_cast<double>(4 * u.bar), static_cast<double>(4 * u.bar));
+  u.frame();
+  u.d.drag(u.at("Keys", 5 * u.bar + u.beat / 8), u.at("Keys", 4 * u.bar + u.beat + u.beat / 8), 6);
+  u.d.step();
+  const ArrangementView::Selection& sel = u.arrangement().selection();
+  REQUIRE(sel.time.has_value());
+  CHECK(*sel.time == TickRange{4 * u.bar + u.beat, 5 * u.bar});
+  CHECK(u.ctx.startMarker() == 4 * u.bar + u.beat);
+  CHECK(u.port.playhead().tick == 4 * u.bar + u.beat);
+}

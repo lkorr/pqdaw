@@ -192,7 +192,8 @@ TEST_CASE("arrangement audio (SW.6): an idle project with audio tracks settles a
 // was under the clip popup (SX.6) — nothing on screen moved. A click on an audio clip — its body or its title strip,
 // selected (its popup open) or not — puts the start marker and the playhead at the clicked time, and the lanes now
 // draw the stopped playhead there (as the roll does, bug-paused-playhead); while playing the start marker moves
-// (SPEC §15 2026-11-08, TL.4: playback goes on). A drag still moves the clip; Ctrl+click still only selects.
+// (SPEC §15 2026-11-08, TL.4: playback goes on). A drag still moves the clip; Ctrl+click still only selects
+// (SEL.1: where that makes the highlight begin earlier or later, the marker goes to its left edge; here it does not).
 // BR.AD (ticket 12-12_09-07-23): a click on the title strip puts them at the clip's START (the body: at the click).
 TEST_CASE("arrangement audio (BR.J, BR.AD, real dispatch): a press on an audio clip's body moves the start marker / playhead there, on its title to the clip start; drags, Ctrl+click and the popup still work") {
   Fixture f;

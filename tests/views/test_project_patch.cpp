@@ -3894,16 +3894,21 @@ TEST_CASE("lanes (TL.4): a click on a clip in a lane moves where Play starts —
   CHECK(u.port.playhead().tick == title);
   REQUIRE(u.d.press("Space") == KeyResult::Action);  // stop
   u.d.step();
-  // A clip drag is no click: the start marker stays.
+  // A clip dragged takes its highlight along, and since SEL.1 the start marker with it ("Highlighted sections should always have
+  // the playhead on the very leftmost highlighted point"; TL.4 left the marker behind): when the drag ends, and back by the undo.
   {
     const Ticks before = u.ctx.startMarker();
+    REQUIRE(before == clip.start());
     const size_t h = u.history();
     const Vec2 a = u.dev(xAt(clip.start() + beat), pr.y0 + 2.0f);
     u.d.drag(a, {a.x + k * static_cast<float>(bar), a.y}, 6);
     u.d.step();
-    CHECK(u.ctx.startMarker() == before);
     CHECK(u.history() == h + 1);  // the clip moved
+    const Ticks moved = u.track("Pad").clips.front().start();
+    CHECK(moved > before);
+    CHECK(u.ctx.startMarker() == moved);
     REQUIRE(u.ctx.undo());
+    CHECK(u.ctx.startMarker() == before);
   }
   // The arrangement: a click into the same clip's body.
   v.setShown(false, false);

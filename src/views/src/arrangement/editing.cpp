@@ -612,6 +612,13 @@ void Editor::setSelection(Selection s, bool showInClipView) {
   view_.grooveStrip().selectionChanged();  // GU2.1: an open groove window follows
 }
 
+void Editor::selectResult(Selection s, bool showInClipView) {
+  const std::optional<TickRange> was = sel_.time;
+  setSelection(std::move(s), showInClipView);
+  if (drag_.kind != DragKind::None || !sel_.time || sel_.time->end <= sel_.time->start) return;
+  if (!was || was->end <= was->start || was->start != sel_.time->start) ctx_.startAtRange(*sel_.time);  // (an insert marker is no highlight)
+}
+
 // [t0, t1] covering the time selection (or insert marker) and every selected clip. False when there is neither.
 bool Editor::spanOf(const Selection& s, double& t0, double& t1) const {
   bool any = false;
@@ -697,6 +704,28 @@ void Editor::afterDocumentChange(const doc::StoreEvent& e) {
   const doc::Project& p = *ctx_.doc();
   const size_t nc = sel_.clips.size(), nt = sel_.tracks.size();
   ClipFinder find{p, {}};  // SW.6 (SW-A-34): each track found once, not once per selected clip
+  // SEL.1: an undo / redo that moves or resizes the selected clips takes their highlight along (it stayed where they had been),
+  // also to another track, where a clip keeps its id.
+  const bool follow = (e.kind == doc::StoreEventKind::Undo || e.kind == doc::StoreEventKind::Redo) && !sel_.range && !sel_.clips.empty();
+  const auto span = [&](ClipFinder in) {
+    TickRange r{std::numeric_limits<Ticks>::max(), std::numeric_limits<Ticks>::min()};
+    for (const doc::ClipRef& c : sel_.clips)
+      if (const doc::ClipSlot* x = in(c)) r = {std::min(r.start, x->start()), std::max(r.end, x->end())};
+    return r;
+  };
+  TickRange was{};
+  bool elsewhere = false;  // a selected clip is on another track now
+  if (follow) {
+    was = span({*e.before, {}});
+    std::unordered_map<uint32_t, doc::ClipRef*> gone;
+    for (doc::ClipRef& r : sel_.clips)
+      if (find(r) == nullptr) gone.emplace(r.clip.value, &r);
+    if (!gone.empty())
+      doc::forEachTrack(p, [&](const doc::Track& t, const doc::Track*) {
+        for (const doc::ClipSlot& c : t.clips)
+          if (const auto it = gone.find(c.id.value); it != gone.end()) it->second->track = t.id, elsewhere = true;
+      });
+  }
   std::erase_if(sel_.clips, [&](const doc::ClipRef& r) { return find(r) == nullptr; });
   std::erase_if(sel_.tracks, [&](doc::TrackId t) { return find.track(t) == nullptr; });
   if (sel_.clips.size() != nc || sel_.tracks.size() != nt) {
@@ -705,6 +734,7 @@ void Editor::afterDocumentChange(const doc::StoreEvent& e) {
     if (s.clips.empty() && s.tracks.empty()) s.time.reset();
     setSelection(std::move(s), false);
   }
+  if (follow && !sel_.clips.empty() && (elsewhere || was != span(find))) selectResult(selectionOfClips(sel_.clips), false);
   syncClipPopup();  // SX.6: the clip moved, resized or went (and its popup with it)
 }
 
@@ -890,6 +920,7 @@ void Editor::extendTime(int32_t cells) {
   s.range = e > start;
   if (s.range) s.clips = clipsMeeting(0, static_cast<int32_t>(geo().rows().size()) - 1, true, start, e, {});
   setSelection(std::move(s), false);
+  ctx_.startAtRange({start, e});  // (after a click on a clip's body the marker is at the click, the range at the clip's start)
   geo().revealTick(e);
 }
 
@@ -1113,6 +1144,7 @@ void Editor::press(const PointerEvent& e) {
           }
         }
         setSelection(selectionOfClips(std::move(clips)), true);
+        if (sel_.time) ctx_.startAtRange(*sel_.time);
       }
     } else if (h.zone == 2) {
       // The body: select the clip and put the insert marker (where Play starts) there; a drag makes a time selection
@@ -1241,7 +1273,7 @@ void Editor::toggleClip(const doc::ClipRef& ref) {
   std::vector<doc::ClipRef> clips = sel_.clips;
   if (was) std::erase_if(clips, [&](const doc::ClipRef& r) { return r.clip == ref.clip; });
   else clips.insert(clips.begin(), ref);
-  setSelection(selectionOfClips(std::move(clips)), !was);
+  selectResult(selectionOfClips(std::move(clips)), !was);
 }
 
 bool Editor::frozenTrack(doc::TrackId id) const {
@@ -1682,6 +1714,7 @@ void Editor::release(const PointerEvent& e) {
   }
   if (drag_.kind == DragKind::Range) {
     drag_ = {};
+    if (sel_.range && sel_.time) ctx_.startAtRange(*sel_.time);  // (the press put the marker at the anchor)
     return;
   }
   commitDrag();
@@ -1783,7 +1816,7 @@ bool Editor::apply(const doc::ops::EditResult& e, std::string_view what, bool ad
     ctx_.setStatus(std::string(what) + ": " + s.error().message);
     return false;
   }
-  if (adoptClips) setSelection(selectionOfClips(e->clips), true);
+  if (adoptClips) selectResult(selectionOfClips(e->clips), true);
   return true;
 }
 
@@ -2047,6 +2080,8 @@ bool Editor::pasteAt(const Clipboard& cb, Ticks at, int32_t firstTrack, std::str
   if (selectRange) {  // a duplicated time selection: the same tracks, the range after it
     s.range = cb.length > 0;
     s.tracks = sel_.tracks;
+    selectResult(std::move(s), true);
+    return true;
   }
   setSelection(std::move(s), true);
   return true;
@@ -2093,7 +2128,7 @@ bool Editor::duplicateSelection() {
       Selection s = sel_;
       s.time = TickRange{end, end + cb.length};
       s.clips.clear();
-      setSelection(std::move(s), false);
+      selectResult(std::move(s), false);
     } else {
       any = pasteAt(cb, end, first, "Duplicate", true);
     }
@@ -2134,7 +2169,7 @@ void Editor::pickTime(const doc::ClipRef& ref, std::optional<TickRange> r, std::
   nextGroup_ = group;  // (setSelection syncs the window)
   keptTrack_ = ref.track;
   setSelection(std::move(s), false);
-  if (r && ctx_.startMarker() != r->start) placeStart(r->start);
+  if (r) ctx_.startAtRange(*r);
 }
 
 bool Editor::splitSelection() {
@@ -2239,7 +2274,7 @@ bool Editor::consolidateSelection() {
         return false;
       }
       if (!dispatch(std::move(ch.batch), "Consolidate")) return false;
-      if (audio.tracks.empty()) setSelection(selectionOfClips(r->clips), true);
+      if (audio.tracks.empty()) selectResult(selectionOfClips(r->clips), true);
       did = true;
     }
   } else if (!noteClips.empty()) {
@@ -2295,7 +2330,7 @@ bool Editor::duplicateTime() {
   s.clips.clear();
   s.range = true;
   s.time = TickRange{r.end, r.end + (r.end - r.start)};  // the copy is selected (Live)
-  setSelection(std::move(s), false);
+  selectResult(std::move(s), false);
   return true;
 }
 
@@ -2335,6 +2370,7 @@ void Editor::selectTime(Ticks start, Ticks end) {
   for (const ArrangementRow& r : rows) s.tracks.push_back(r.id);
   s.clips = clipsMeeting(0, static_cast<int32_t>(rows.size()) - 1, false, start, end, {});
   setSelection(std::move(s), false);
+  ctx_.startAtRange({start, end});
 }
 
 // `0` (Q15): the selected clips are deactivated if any is active, else reactivated; with no clip selected, the
