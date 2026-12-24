@@ -229,20 +229,50 @@ TEST_CASE("track selection (BR25.B): clips and a time range keep their Ctrl+D; a
   CHECK(f.names() == "Bass, Keys, Piano, Pads, FX, Riser");
 }
 
-TEST_CASE("track selection (BR25.B): the header's menu has Cut, Copy, Paste, Duplicate and Delete") {
+TEST_CASE("track selection (BR25.B): the menu of a right-clicked header has Cut, Copy, Paste, Duplicate and Delete, for that track or for all selected ones it is among") {
   TracksFixture f;
-  Menu* menu = f.arr->openTrackMenu(f.id("Bass"), f.title("Bass"));
-  REQUIRE(menu != nullptr);
-  const auto item = [&](std::string_view label) {
-    const auto& items = menu->items();
-    const auto it = std::find_if(items.begin(), items.end(), [&](const MenuItem& i) { return i.label == label; });
-    REQUIRE_MESSAGE(it != items.end(), std::string(label));
-    return *it;
+  const auto open = [&](std::string_view name) {
+    f.d.click(f.title(name), mod::kNone, PointerButton::Right);
+    f.d.step();
+    Menu* m = f.shell->overlay().openCount() != 0 ? dynamic_cast<Menu*>(f.shell->overlay().top()) : nullptr;
+    REQUIRE(m != nullptr);
+    return m;
   };
-  for (const char* label : {"Cut", "Copy", "Duplicate", "Delete"}) CHECK(item(label).enabled);
-  CHECK_FALSE(item("Paste").enabled);  // nothing copied yet
-  item("Duplicate").onChoose();
+  const auto item = [&](const Menu& m, std::string_view label) {
+    const auto it = std::find_if(m.items().begin(), m.items().end(), [&](const MenuItem& i) { return i.label == label; });
+    REQUIRE_MESSAGE(it != m.items().end(), std::string(label));
+    return static_cast<int32_t>(it - m.items().begin());
+  };
+  const auto pick = [&](const Menu& m, std::string_view label) {
+    const IRect r = m.itemRect(item(m, label));
+    f.d.click({static_cast<float>(r.x + r.w / 2), static_cast<float>(r.y + r.h / 2)});
+    f.d.step();
+  };
+  const std::string names = f.names();
+  Menu* menu = open("Bass");
+  CHECK(f.selected() == "Bass");
+  for (const char* label : {"Cut", "Copy", "Duplicate", "Delete"}) CHECK(menu->selectable(item(*menu, label)));
+  CHECK_FALSE(menu->selectable(item(*menu, "Paste")));  // nothing copied yet
+  pick(*menu, "Duplicate");
   CHECK(f.names() == "Drums, Bass, Bass 2, Keys, Piano, Pads, Strings, FX, Riser");
+  CHECK(f.selected() == "Bass 2");
+  REQUIRE(f.ctx.undo());
+  // One of the selected ones: all of them. Another one: that one alone.
+  f.click("Drums");
+  f.click("Bass", mod::kCtrl);
+  menu = open("Drums");
+  CHECK(f.selected() == "Drums, Bass");
+  pick(*menu, "Delete");
+  CHECK(f.names() == "Keys, Piano, Pads, Strings, FX, Riser");
+  REQUIRE(f.ctx.undo());
+  CHECK(f.names() == names);
+  f.click("Drums");
+  menu = open("Bass");
+  CHECK(f.selected() == "Bass");
+  pick(*menu, "Copy");
+  menu = open("Drums");
+  pick(*menu, "Paste");
+  CHECK(f.names() == "Drums, Bass 2, Bass, Keys, Piano, Pads, Strings, FX, Riser");
 }
 
 // ---- how it looks --------------------------------------------------------------------------------------------------------
