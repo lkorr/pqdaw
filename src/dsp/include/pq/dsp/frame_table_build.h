@@ -196,8 +196,9 @@ public:
   Status buildFramesInto(const FrameTableSpec& spec, FrameTable& out, std::span<const uint32_t> frames);
 
   // WT.5: frees the bake's M-point arenas when sized for more than 16× (a 64× bake of warp / sync / pd holds ≈ 18 MB;
-  // a bake of fold / drive / bias alone needs none); the next such bake allocates them again. The parallel bake's
-  // helper builders (pq/meta/table_builder.h) call it after each build, so a helper keeps at most ≈ 4.5 MB of them.
+  // a bake of fold / drive / bias alone needs none); the next such bake allocates them again. The threads of
+  // pq/meta/table_builder.h call it for their builders once they have built nothing for a while, so that a drag's steps
+  // find them and an idle builder keeps at most ≈ 4.5 MB of them.
   // Not RT-safe (frees).
   void releaseLargeArenas() noexcept;
 
@@ -211,6 +212,8 @@ public:
   // every group computes eight frames; bakeTransforms(): the vector transforms (four lanes, 2048 points) of all bakes so far.
   void bakeWideOnly(bool on) noexcept;
   uint64_t bakeTransforms() const noexcept;
+  // The memory the M-point arenas hold (what releaseLargeArenas frees), in bytes (meta::TableBuilder::Stats, tests).
+  std::size_t bakeArenaBytes() const noexcept;
 
 private:
   Status validate(const FrameTableSpec& spec, const FrameTable& out);

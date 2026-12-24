@@ -37,7 +37,10 @@ void lowerPriority() {
 }
 }  // namespace
 
-TableBuilder::TableBuilder(Done done, bool lowPriority) : done_(std::move(done)), lowPriority_(lowPriority) {
+TableBuilder::TableBuilder(Done done, bool lowPriority, double arenaIdleSeconds)
+    : done_(std::move(done)),
+      lowPriority_(lowPriority),
+      arenaIdle_(std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(arenaIdleSeconds))) {
   const uint32_t hw = std::max(1u, std::thread::hardware_concurrency());
   const uint32_t n = std::min<uint32_t>(kMaxHelpers, hw / 2 > 1 ? hw / 2 - 1 : 0);
   for (uint32_t i = 0; i < n; ++i) helpers_.push_back(std::make_unique<Helper>());
@@ -45,13 +48,24 @@ TableBuilder::TableBuilder(Done done, bool lowPriority) : done_(std::move(done))
     Helper* h = hp.get();
     h->thread = std::thread([this, h] {
       if (lowPriority_) lowerPriority();
+      const auto called = [h] { return h->has || h->quit; };
+      bool built = false;    // since the large arenas were last released
+      std::size_t held = 0;  // of arenaBytes_
       std::unique_lock lock(poolMutex_);
       while (true) {
-        poolGo_.wait(lock, [h] { return h->has || h->quit; });
+        if (built && !poolGo_.wait_for(lock, arenaIdle_, called)) {  // WT.5: idle that long (not after each build: a drag)
+          built = false;
+          lock.unlock();
+          h->builder.releaseLargeArenas();
+          countArenas(h->builder, held);
+          lock.lock();
+        }
+        poolGo_.wait(lock, called);
         if (h->quit) return;
         lock.unlock();
         const bool ok = h->builder.buildFramesInto(*h->spec, *h->table, h->frames).ok();
-        h->builder.releaseLargeArenas();  // WT.5: a helper keeps at most the 16× bake arenas between builds
+        countArenas(h->builder, held);
+        built = true;
         lock.lock();
         h->ok = ok;
         h->has = false;
@@ -78,6 +92,13 @@ TableBuilder::~TableBuilder() {
   poolGo_.notify_all();
   for (auto& h : helpers_)
     if (h->thread.joinable()) h->thread.join();
+}
+
+void TableBuilder::countArenas(const dsp::FrameTableBuilder& builder, std::size_t& held) noexcept {
+  const std::size_t now = builder.bakeArenaBytes();
+  if (now >= held) arenaBytes_.fetch_add(now - held, std::memory_order_relaxed);
+  else arenaBytes_.fetch_sub(held - now, std::memory_order_relaxed);
+  held = now;
 }
 
 Result<dsp::FrameTable> TableBuilder::buildFull(const dsp::FrameTableSpec& spec) {
@@ -199,7 +220,9 @@ bool TableBuilder::waitFor(std::span<const uint32_t> targets, double timeoutSeco
 
 TableBuilder::Stats TableBuilder::stats() const {
   std::lock_guard lock(mutex_);
-  return stats_;
+  Stats s = stats_;
+  s.arenaBytes = arenaBytes_.load(std::memory_order_relaxed);
+  return s;
 }
 
 void TableBuilder::forget(uint32_t target) {
@@ -276,6 +299,9 @@ std::shared_ptr<const dsp::FrameTable> TableBuilder::cached(uint64_t key) const 
 
 void TableBuilder::run() {
   if (lowPriority_) lowerPriority();
+  bool used = false;           // builder_ has built since its large arenas were last released
+  Clock::time_point usedAt{};  // ... the last time it did
+  std::size_t held = 0;        // of arenaBytes_
   std::unique_lock lock(mutex_);
   while (true) {
     // The oldest target whose job may run now; otherwise wait for a submit or the earliest deferred full build.
@@ -297,6 +323,15 @@ void TableBuilder::run() {
     }
     if (quit_) break;
     if (pick == order_.end()) {
+      if (used && now - usedAt >= arenaIdle_) {  // idle that long: as the helpers
+        used = false;
+        lock.unlock();
+        builder_.releaseLargeArenas();
+        countArenas(builder_, held);
+        lock.lock();
+        continue;  // a job may have come meanwhile
+      }
+      if (used) earliest = std::min(earliest, usedAt + arenaIdle_);
       if (earliest == Clock::time_point::max()) wake_.wait(lock);
       else wake_.wait_until(lock, earliest);
       continue;
@@ -411,6 +446,9 @@ void TableBuilder::run() {
       q = Queued{};  // release the data outside the lock
       lock.lock();
     }
+    countArenas(builder_, held);
+    used = true;
+    usedAt = Clock::now();
     running_ = false;
     if (queued_.empty()) idleCv_.notify_all();
   }

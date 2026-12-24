@@ -1319,10 +1319,18 @@ uint64_t FrameTableBuilder::bakeTransforms() const noexcept { return impl_->tran
 void FrameTableBuilder::releaseLargeArenas() noexcept {
   Impl& i = *impl_;
   if (i.bake4X.size() <= kKeyframeCycle * 16 + 2 * kFrameTableGuard) return;
-  i.bake4X = {};  // (ensure sizes them again for the next bake that reads taps)
-  i.bakeY = {};
-  for (auto& v : i.tapPos) v = {};
+  // (Swapped, not `= {}`: that assigns an empty initializer list, which keeps the memory.)
+  std::vector<detail::Cd4>().swap(i.bake4X);  // (ensure sizes them again for the next bake that reads taps)
+  std::vector<detail::Cd4>().swap(i.bakeY);
+  for (auto& v : i.tapPos) std::vector<double>().swap(v);
   i.tapsValid = false;
+}
+
+std::size_t FrameTableBuilder::bakeArenaBytes() const noexcept {
+  const Impl& i = *impl_;
+  std::size_t bytes = (i.bake4X.capacity() + i.bakeY.capacity()) * sizeof(detail::Cd4);
+  for (const auto& v : i.tapPos) bytes += v.capacity() * sizeof(double);
+  return bytes;
 }
 
 uint64_t frameTableSpecHash(const FrameTableSpec& spec) noexcept {

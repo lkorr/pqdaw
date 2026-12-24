@@ -193,6 +193,50 @@ TEST_CASE("bug report dictation (DC.1): closing the panel keeps the words said, 
   SUBCASE("the reporter goes while it writes") { r.bug.reset(); }
 }
 
+TEST_CASE("bug report dictation (BR25): without a panel the next input ends what is left of it") {
+  Rig r;
+  ui::InputEvent move;
+  move.kind = ui::InputKind::Pointer;
+  move.pointer.type = ui::PointerType::Move;
+  SUBCASE("a release that did not come through is made up for") {
+    r.bug->dictate(true);
+    REQUIRE(r.until([&] { return !r.bug->draft().text.empty(); }));
+    r.bug->dictate(false);
+    REQUIRE(r.until([&] { return r.bug->dictation()->idle(); }));
+    r.bug->recordInput(move);
+    CHECK(r.bug->dictation() != nullptr);  // the panel is open: it may go on
+    r.bug->close();
+    {
+      const std::lock_guard lk(r.m);
+      r.calls.clear();
+    }
+    REQUIRE(r.bug->dictation() != nullptr);
+    const std::string said = r.bug->draft().text;
+    r.bug->recordInput(move);
+    CHECK(r.bug->dictation() == nullptr);
+    CHECK(r.bug->draft().text == said);
+  }
+  SUBCASE("nothing listens without a panel") {
+    r.bug->close();
+    r.bug->dictate(true);
+    REQUIRE(r.bug->dictation() != nullptr);
+    r.bug->recordInput(move);
+    CHECK((r.bug->dictation() == nullptr || r.bug->dictation()->status().state == speech::Dictation::State::Finishing));
+    REQUIRE(r.until([&] { return r.bug->dictation() == nullptr; }));
+  }
+  SUBCASE("the last words of a closed panel still come") {
+    r.words.hold = true;
+    r.bug->dictate(true);
+    REQUIRE(r.until([&] { return r.bug->dictation()->status().pending == 1; }));
+    r.bug->close();
+    r.bug->recordInput(move);
+    REQUIRE(r.bug->dictation() != nullptr);
+    r.words.hold = false;
+    REQUIRE(r.until([&] { return r.bug->dictation() == nullptr; }));
+    CHECK(r.bug->draft().text == "The knob sticks.");
+  }
+}
+
 TEST_CASE("bug report dictation (DC.1): a microphone that does not open says why, and nothing is submitted by itself") {
   Rig r;
   r.micError = "No microphone";

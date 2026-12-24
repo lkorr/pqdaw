@@ -9,6 +9,7 @@
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <cstring>
 #include <thread>
 #include <filesystem>
 #include <fstream>
@@ -607,6 +608,58 @@ TEST_CASE("wavetable: TableBuilder — builds off-thread, newest wins per target
   tb.submit(1, jobFor(two, {}));
   REQUIRE(tb.waitIdle());
   CHECK(tb.stats().built == st.built + 1);
+}
+
+TEST_CASE("wavetable: TableBuilder keeps a 64x bake's arenas between the steps of a drag and frees them once idle") {
+  const DataPtr two = wavetableData(sawToSquare());
+  auto job = [&](uint64_t key) {
+    TableJob j = jobFor(two, {});
+    j.spec.bake.warp = 0.4f;  // read at M points: needs the arenas (fold alone does not)
+    j.spec.bakeResolution = 64;
+    j.key = key;  // the same table under another name: built, not shared
+    return j;
+  };
+  REQUIRE_FALSE(TableBuilder::wantsPreview(job(1).spec));
+  std::vector<std::shared_ptr<const dsp::FrameTable>> tables;  // (written by the worker, read after waitIdle)
+  const TableBuilder::Done done = [&](uint32_t, uint64_t, std::shared_ptr<const dsp::FrameTable> t) {
+    tables.push_back(std::move(t));
+  };
+  constexpr uint64_t kOne = 16'000'000;  // less than one builder's arenas at 64x
+  {
+    TableBuilder tb(done, true, 3600.0);  // never idle for that long: what lies between two steps
+    CHECK(tb.stats().arenaBytes == 0);
+    tb.submit(1, job(1));
+    REQUIRE(tb.waitIdle());
+    const uint64_t bytes = tb.stats().arenaBytes;
+    CHECK(bytes > (tb.helpers() > 0 ? 2 : 1) * kOne);  // the worker's and the helpers'
+    tb.submit(1, job(2));
+    REQUIRE(tb.waitIdle());
+    CHECK(tb.stats().built == 2);
+    CHECK(tb.stats().arenaBytes == bytes);
+  }  // (the threads leave their wait at once)
+  {
+    TableBuilder tb(done, true, 0.02);
+    tb.submit(1, job(3));
+    REQUIRE(tb.waitIdle());
+    const auto t0 = std::chrono::steady_clock::now();
+    while (tb.stats().arenaBytes > 0 && std::chrono::steady_clock::now() - t0 < std::chrono::seconds(20))
+      std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    REQUIRE(tb.stats().arenaBytes == 0);  // every thread's
+    tb.submit(1, job(4));
+    REQUIRE(tb.waitIdle());
+    CHECK(tb.stats().built == 2);
+  }
+  REQUIRE(tables.size() == 4);
+  size_t different = 0;
+  for (size_t i = 1; i < tables.size(); ++i) {
+    REQUIRE(tables[i]->frames() == tables[0]->frames());
+    for (uint32_t d = 0; d < tables[0]->frames(); ++d)
+      for (uint32_t l = 0; l < tables[0]->layout().levels; ++l) {
+        const auto a = tables[0]->row(d, l), b = tables[i]->row(d, l);
+        different += std::memcmp(a.data(), b.data(), a.size_bytes()) != 0;
+      }
+  }
+  CHECK(different == 0);
 }
 
 // TMM.13-fix1 M2: the order and caching rules, without wall-clock: the steps arrive as fast as they are submitted, so

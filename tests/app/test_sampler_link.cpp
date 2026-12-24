@@ -3,10 +3,12 @@
 // edit (another sample, new slices) publishes again without a compile; a sample that is missing, or none, is silence.
 #include <doctest/doctest.h>
 
+#include <chrono>
 #include <cmath>
 #include <filesystem>
 #include <memory>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "pq/app/project_link.h"
@@ -155,10 +157,9 @@ TEST_CASE("sampler link: a missing file plays silence (no load error loop)") {
   CHECK(slot->generation() == 2);
 }
 
-// BR22.G (the engine fuzz's SIGSEGV in ConvEngine::process): a deleted instance's slot id goes to the next instance that
-// needs one, which drops the link's own reference to the old SampleSlot, while the unit's old image (not replaced before
-// the audio thread's next block, then crossfaded out) still reads it. The image must hold the slot, and let it go once
-// it is freed.
+// BR22.G (the engine fuzz's SIGSEGV in ConvEngine::process): the link drops its own reference to a deleted instance's
+// SampleSlot (kFreedSlotSeconds after the compile without it), while the unit's old image (not replaced before the audio
+// thread's next block, then crossfaded out) still reads it. The image must hold the slot, and let it go once it is freed.
 TEST_CASE("sampler link: the image that plays a deleted sampler keeps its sample slot until it is freed") {
   Song song("pq_sampler_link_lifetime");
   const SampleId a = song.sample("a.wav", 24000, 2, 48000.0);
@@ -188,6 +189,13 @@ TEST_CASE("sampler link: the image that plays a deleted sampler keeps its sample
     link->flush();
   }
   CHECK(link->metaSlotsInUse() > inUse);
+  // The link's own hold ends, still without a block.
+  const auto t0 = std::chrono::steady_clock::now();
+  while (std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() < ProjectLink::kFreedSlotSeconds + 0.1) {
+    link->collect();
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+  link->collect();
   REQUIRE_FALSE(old.expired());  // (without the image's hold: freed here, and the next block reads it)
 
   for (int b = 0; b < 200; ++b) {  // the new images take over (a crossfade each)

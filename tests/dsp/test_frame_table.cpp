@@ -587,6 +587,34 @@ TEST_CASE("frame table builder (BR24): a swept table's last frames keep their ow
   }
 }
 
+TEST_CASE("frame table builder: releaseLargeArenas gives the memory of a bake above 16x back, and the next bake is the same") {
+  ftfix::SpecHolder s({ftfix::basic(BasicCycle::Saw)}, 48000, 4);
+  s.spec.bake.warp = 0.4f;  // read at M points: needs the arenas
+  FrameTableBuilder b;
+  CHECK(b.bakeArenaBytes() == 0);
+
+  REQUIRE(frameBakeResolution(s.spec) == 16);
+  (void)buildOrFail(b, s.spec);
+  const std::size_t normal = b.bakeArenaBytes();
+  CHECK(normal > 4'000'000);
+  b.releaseLargeArenas();
+  CHECK(b.bakeArenaBytes() == normal);  // up to 16x stays
+
+  s.spec.bakeResolution = 64;
+  REQUIRE(frameBakeResolution(s.spec) == 64);
+  FrameTable first = buildOrFail(b, s.spec);
+  CHECK(b.bakeArenaBytes() > 16'000'000);
+  b.releaseLargeArenas();
+  CHECK(b.bakeArenaBytes() == 0);  // the memory, not only the sizes
+
+  FrameTable again = buildOrFail(b, s.spec);
+  size_t different = 0;
+  for (uint32_t d = 0; d < 4; ++d)
+    for (uint32_t j = 0; j < first.layout().levels; ++j)
+      different += std::memcmp(first.mutableRow(d, j), again.mutableRow(d, j), first.layout().length[j] * sizeof(float)) != 0;
+  CHECK(different == 0);
+}
+
 TEST_CASE("frame table builder: buildFramesInto rebuilds only the frames listed over a clone (TMM.16 focused previews)") {
   // An earlier table A (one set of cycles) and the full build B of a later spec (one keyframe redrawn): rebuilding a
   // few frames of a clone of A from B's spec gives B's rows there (float rounding of the frame grouping) and A's

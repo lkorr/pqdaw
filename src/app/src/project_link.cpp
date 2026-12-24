@@ -771,6 +771,7 @@ ProjectLink::~ProjectLink() {
   frozenQuiet_.clear();
   retiring_.clear();
   for (MetaSlot& m : metaSlots_) m.sample.reset();  // SM.2: their entries' pins, before the pool
+  metaGone_.clear();                                // (likewise)
   sampleReclaimer_.collect();
   pool_.reset();
 }
@@ -1968,6 +1969,7 @@ void ProjectLink::workerMain() {
           replanLatency();  // T6.6: a Track Delay edit
           if (engine::ProjectProgram* program = engine_->program()) program->collect();
         }
+        freeGoneSlots();  // (also while no UI polls: the collects last longer than kFreedSlotSeconds)
         lock.lock();
         if (collects > 0) --collects;
         continue;
@@ -2126,6 +2128,7 @@ std::string ProjectLink::lastError() const {
 void ProjectLink::collect() {
   engine_->collect();
   trimTables();
+  freeGoneSlots();
   sampleReclaimer_.collect();  // T5.4: residencies a demotion replaced
   for (const PublishedNotes& n : noteChains_)  // AP.8a (review M1): the degree tables / DR.3 drum images the stages retired
     for (const NoteStageBoxes& box : n.boxes) {
@@ -2292,6 +2295,7 @@ void ProjectLink::resetMetaSlotsLocked() {
   for (const auto& [key, id] : metaIds_) {
     metaSlots_[id].live = false;  // the next syncMetaSlots makes a new object for the id (images hold the old one)
     metaFree_.push_back(id);
+    metaDead_.push_back(id);
     if (tables_) tables_->forget(id);  // and drops its queued job (L18): nothing built for A reaches B's instance
   }
   metaIds_.clear();
@@ -2366,7 +2370,7 @@ void ProjectLink::syncMetaSlots(const std::vector<doc::LoweredProject::MetaResou
     const uint32_t tapChannels = r.request.channels != 0 ? r.request.channels : dsp::kSignalTapChannels;
     if (!m.live || m.kind != r.request.kind ||  // a new id, or a reused one: a new object (the old one lives on in the
         (m.kind == meta::ResourceKind::SignalTap && m.ring && m.ring->channels() != tapChannels)) {  // images that hold it)
-      m = MetaSlot{};
+      retireMetaSlotLocked(m);
       m.kind = r.request.kind;
       if (m.kind == meta::ResourceKind::FrameTable) {
         metaFresh_.push_back(r.slot);  // TMM.8-fix: its table is built before the image that reads it is published
@@ -2406,9 +2410,28 @@ void ProjectLink::syncMetaSlots(const std::vector<doc::LoweredProject::MetaResou
     if (m.kind == meta::ResourceKind::Sample) sampleRefreshDue_.store(true, std::memory_order_release);
   }
   // Ids this lowering did not name are free again once it is published (freeMetaSlots; BR22.M: a compile that fails
-  // frees none, so an undo finds the numbers its running images read). Their objects (and view entries) stay until the
-  // id is given out again.
+  // frees none, so an undo finds the numbers its running images read), their objects and view entries with them.
   metaGen_.fetch_add(1, std::memory_order_release);  // TMM.13-fix1 M12: after every change above
+}
+
+void ProjectLink::retireMetaSlotLocked(MetaSlot& m) {
+  if (m.table || m.tap || m.ring || m.sample || m.grainTap) metaGone_.emplace_back(nowSeconds(), std::move(m));
+  m = MetaSlot{};
+}
+
+void ProjectLink::freeGoneSlots() {
+  const double due = nowSeconds() - kFreedSlotSeconds;
+  {
+    std::lock_guard lock(mutex_);
+    if (metaGone_.empty() || metaGone_.front().first > due) return;
+  }
+  if (jit_ != nullptr && !jit_->pending().running.empty()) return;  // the next collect asks again
+  std::vector<MetaSlot> gone;  // destroyed after the lock
+  std::lock_guard lock(mutex_);
+  while (gone.size() < kFreedSlotsPerCollect && !metaGone_.empty() && metaGone_.front().first <= due) {
+    gone.push_back(std::move(metaGone_.front().second));
+    metaGone_.pop_front();
+  }
 }
 
 void ProjectLink::freeMetaSlots() {  // compile path, once the lowering that names them is published
@@ -2429,9 +2452,22 @@ void ProjectLink::freeMetaSlots() {  // compile path, once the lowering that nam
       convIr_.erase(std::get<0>(it->first));
     }
     metaFree_.push_back(it->second);
+    metaDead_.push_back(it->second);
     if (tables_) tables_->forget(it->second);  // TMM.16: a later instance on this id never previews over its table
     it = metaIds_.erase(it);
   }
+  // The link's hold on what they had (a Wavetable's tables: 7 MiB each) ends kFreedSlotSeconds after this (metaGone_),
+  // not when the id is given out again; images that still run hold their own (keepAlive), and nothing published names
+  // these ids any more.
+  for (const uint32_t id : metaDead_) {
+    if (metaSlots_[id].live) continue;  // given out again meanwhile
+    retireMetaSlotLocked(metaSlots_[id]);
+    frameTableViews_[id] = nullptr;
+    voiceTapViews_[id] = nullptr;
+    signalTapViews_[id] = nullptr;
+    sampleViews_[id] = nullptr;
+  }
+  metaDead_.clear();
   std::sort(curveTouched_.begin(), curveTouched_.end());
   for (auto it = curveIds_.begin(); it != curveIds_.end();) {
     if (std::binary_search(curveTouched_.begin(), curveTouched_.end(), it->second) ||
