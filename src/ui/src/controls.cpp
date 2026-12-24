@@ -4,11 +4,13 @@
 #include "pq/ui/controls.h"
 
 #include <algorithm>
+#include <array>
 #include <charconv>
 #include <cmath>
 #include <cstdio>
 #include <limits>
 #include <memory>
+#include <utility>
 
 #include "controls_paint.h"
 #include "pq/ui/overlay.h"
@@ -173,6 +175,13 @@ Toggle::Toggle(std::string name, std::string text, ToggleStyle style, bool on)
     : Control(std::move(name)), text_(std::move(text)), style_(style), on_(on) {
   setFocusable(true);
   setCursor(Cursor::Pointer);
+  if (style_ == ToggleStyle::Choice || style_ == ToggleStyle::Tool) setVisualOverflow({1, 0, 1, 0});  // (the frame's lines beside it go by it)
+}
+
+void Toggle::setStyle(ToggleStyle s) {
+  if (std::exchange(style_, s) == s) return;
+  if (s == ToggleStyle::Choice || s == ToggleStyle::Tool) setVisualOverflow({1, 0, 1, 0});
+  markDirty();
 }
 
 void Toggle::setOn(bool on) {
@@ -191,23 +200,28 @@ void Toggle::paint(PaintContext& ctx) {
   const Theme* th = ctx.res.theme;
   if (!th) return;
   const VisualState v = visualState();
+  const bool framed = style_ == ToggleStyle::Choice || style_ == ToggleStyle::Tool;
   Rgba onCol = th->accent.activator;
   switch (style_) {
     case ToggleStyle::Accent:
+    case ToggleStyle::Tool:
     case ToggleStyle::Activator: onCol = th->accent.activator; break;
+    case ToggleStyle::Choice: onCol = th->surface.raised; break;
     case ToggleStyle::Solo: onCol = th->accent.solo; break;
     case ToggleStyle::Arm: onCol = th->accent.arm; break;
   }
   Rgba fill, ink;
   if (on_) {
     fill = v.disabled ? lerp(onCol, th->control.fillDisabled, 0.65f) : v.pressed ? detail::pressOf(onCol) : v.hover ? detail::hoverOf(onCol) : onCol;
-    ink = v.disabled ? th->control.fillDisabled : th->text.onAccent;
+    ink = style_ == ToggleStyle::Choice ? (v.disabled ? th->text.disabled : th->text.primary) : v.disabled ? th->control.fillDisabled : th->text.onAccent;
   } else {
     fill = v.disabled ? th->control.fillDisabled : v.pressed ? th->control.fillPressed : v.hover ? th->control.fillHover : th->control.fill;
     ink = v.disabled ? th->text.disabled : offText_.empty() ? th->text.primary : th->text.secondary;
   }
   const IRect r = rect();
-  box(ctx.dl, r, ctx.scale.exact(th->radius.control), fill, v.focus ? th->accent.focus : th->control.border);
+  const float radius = ctx.scale.exact(th->radius.control);
+  if (!framed) box(ctx.dl, r, radius, fill, v.focus ? th->accent.focus : th->control.border);
+  else if (on_ || v.focus || (!v.disabled && (v.hover || v.pressed))) box(ctx.dl, {r.x + 1, r.y + 1, r.w - 2, r.h - 2}, std::max(0.0f, radius - 1.0f), fill, v.focus ? th->accent.focus : fill);
   if (text_.empty()) {
     // Arm without a label: Live's record dot.
     const float rad = std::max(2.0f, std::min(ctx.scale.exact(3.5f), 0.3f * static_cast<float>(std::min(r.w, r.h))));
@@ -216,7 +230,7 @@ void Toggle::paint(PaintContext& ctx) {
     return;
   }
   if (const ThemeFonts* f = ctx.res.uiFonts)
-    drawText(ctx, text_.size() <= 2 ? f->bodyStrong : f->small, r, shownText(), ink, TextAlign::Center, ctx.scale.px(2), ctx.scale.px(2));
+    drawText(ctx, text_.size() <= 2 && !framed ? f->bodyStrong : f->small, r, shownText(), ink, TextAlign::Center, ctx.scale.px(2), ctx.scale.px(2));
 }
 
 bool Toggle::onPointer(const PointerEvent& e) {
@@ -241,6 +255,40 @@ bool Toggle::onKey(const KeyEvent& e) {
 }
 
 void Toggle::onCaptureLost() { setPressed(false); }
+
+void paintChoices(PaintContext& ctx, std::span<const Toggle* const> toggles) {
+  const Theme* th = ctx.res.theme;
+  if (!th) return;
+  const auto seen = [](const Toggle* t) { return t != nullptr && t->visible() && !t->rect().empty(); };
+  IRect all;
+  bool any = false;  // … that can be pressed
+  for (const Toggle* t : toggles) {
+    if (!seen(t)) continue;
+    const IRect r = t->rect();
+    if (all.empty()) all = r;
+    const int32_t x = std::min(all.x, r.x), y = std::min(all.y, r.y);
+    all = {x, y, std::max(all.right(), r.right()) - x, std::max(all.bottom(), r.bottom()) - y};
+    any = any || t->enabled();
+  }
+  if (all.empty()) return;
+  box(ctx.dl, all, ctx.scale.exact(th->radius.control), any ? th->control.fill : th->control.fillDisabled, th->control.border);
+  const Toggle* before = nullptr;
+  for (const Toggle* t : toggles) {
+    if (!seen(t)) continue;
+    const IRect r = t->rect();
+    const int32_t in = ctx.scale.px(4.0f);
+    if (before != nullptr && !before->on() && !t->on()) ctx.dl.addRectFilled(IRect{r.x, r.y + in, 1, r.h - 2 * in}.toRect(), withAlpha(th->text.disabled, 150));
+    before = t;
+  }
+}
+
+void Choices::paint(PaintContext& ctx) {
+  std::array<const Toggle*, 16> toggles{};
+  size_t n = 0;
+  for (size_t i = 0; i < childCount() && n < toggles.size(); ++i)
+    if (const auto* t = dynamic_cast<const Toggle*>(&child(i))) toggles[n++] = t;
+  paintChoices(ctx, {toggles.data(), n});
+}
 
 // --- ValueControl ---------------------------------------------------------------------------------------
 

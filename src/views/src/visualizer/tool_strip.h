@@ -2,7 +2,7 @@
 
 // VS.4 / VS.4b: the strip over the spectrogram that says what the pointer does there, and to which EQ:
 //
-//   [Find] [EQ Line] [EQ Brush]  [■ Drums EQ  ≈ ▾]                                   (the window's: EQ Marks, Flat | 3D | Front)
+//   ( Find | EQ Line | EQ Brush )  [■ Drums EQ  ≈ ▾]                                   (the window's: EQ Marks, Flat | 3D | Front)
 //   ( Static | Dynamic )  [~ Bell ▾]  ( Cut | Boost )  Strength ─●── −12.0 dB  Width 0.50 oct
 //                                     ( Cut | Boost | Erase )                                      Size 40 px  Softness 100 %
 //                                                                                  … when Dynamic:  Threshold −24.0 dB  [No sidechain ▾]
@@ -172,6 +172,7 @@ public:
   std::function<void(Phase)> onFind;    // the same for Find's controls
 
   void arrange(ui::LayoutPass& pass) override;
+  void paint(ui::PaintContext& ctx) override;
 
 private:
   struct Fit {

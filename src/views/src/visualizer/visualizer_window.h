@@ -3,9 +3,9 @@
 // VS.2: the Visualizer window (pq/views/visualizer.h).
 //
 //   ┌ Visualizer ───────────────────────────────────────── × ┐
-//   │ [Follow] ◂ All     [Mixer] [which sound it is] [views]  │   the way back
-//   │ [Find][EQ Line][EQ Brush] [■ Drums EQ ▾]                │   ToolStrip: what the pointer does in the spectrogram, to which EQ;
-//   │ (its controls)         [EQ Marks] [Flat][3D][Front]     │   what the EQ's lines and strokes leave in it (eq_marks.h, VS.13);
+//   │ [Follow] ◂ All  [Mixer] [which sound it is] (the views)  │   the way back
+//   │ (Find|EQ Line|EQ Brush) [■ Drums EQ ▾]                  │   ToolStrip: what the pointer does in the spectrogram, to which EQ;
+//   │ (its controls)         [EQ Marks] (Flat|3D|Front)       │   what the EQ's lines and strokes leave in it (eq_marks.h, VS.13);
 //   │                                                         │   from where it is seen (turn_view.h, VS.10)
 //   │ ┌ StereoPane: every source between left and right ────┐ │
 //   │ ├ splitter ───────────────────────────────────────────┤ │
@@ -120,6 +120,7 @@ public:
   ui::Toggle& followToggle() const noexcept { return *follow_; }
   // VS.19: the pictures follow a solo that was made in the highlight's card.
   bool following() const noexcept { return kept_ != nullptr; }
+  void paint(ui::PaintContext& ctx) override;
   // VS.32: what was done here, to take back. watch(): it is in its layer now, the inputs of that tree are looked at.
   const ViewSteps& steps() const noexcept { return *steps_; }
   void watch() { steps_->watch(*tree()); }

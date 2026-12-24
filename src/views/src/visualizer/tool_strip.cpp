@@ -1,6 +1,7 @@
 #include "tool_strip.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <utility>
@@ -38,23 +39,23 @@ ValueSpec spec(double lo, double hi, double def, double step, double px, int dec
 double passDb(double at) noexcept { return std::round(10.0 * PaintSettings::kMinDb * std::pow(PaintSettings::kMaxDb / PaintSettings::kMinDb, at)) / 10.0; }
 double passAt(double db) noexcept { return std::log(std::max(db, PaintSettings::kMinDb) / PaintSettings::kMinDb) / std::log(PaintSettings::kMaxDb / PaintSettings::kMinDb); }
 // logical px: the parts of the strip, left to right, with their names and without.
-constexpr float kFind = 44.0f, kLine = 56.0f, kBrush = 62.0f, kBetween = 3.0f;
+constexpr float kFind = 44.0f, kLine = 56.0f, kBrush = 62.0f;  // (in one frame: ui::paintChoices)
 struct Wide {
   float gap, chip, mode[2], side[3], strength, width, size, softness, thresholdName, threshold, listensTo, slider, shape, slope;
 };
 constexpr float kStrengthName = 50.0f, kSlider = 96.0f, kSnugSlider = 76.0f, kDb = 54.0f, kWidthName = 34.0f, kSizeName = 26.0f, kSoftnessName = 48.0f, kSlopeName = 30.0f;
-constexpr float kFindBrush = 42.0f, kFindRegion = 48.0f, kFindControls = kFindBrush + 1.0f + kFindRegion + 14.0f + kSizeName + 2.0f + 48.0f;
+constexpr float kFindBrush = 42.0f, kFindRegion = 48.0f, kFindControls = kFindBrush + kFindRegion + 14.0f + kSizeName + 2.0f + 48.0f;
 constexpr Wide kNamed{14.0f, 150.0f, {46.0f, 58.0f}, {38.0f, 44.0f, 44.0f}, kStrengthName + 2.0f + kSlider + 6.0f + kDb, 58.0f, 48.0f, 48.0f, 54.0f, 58.0f, 96.0f, kSlider, ShapeChip::kNamed, 72.0f};
 // (As wide as the named ones were before there was a shape: every window has the rows it had.)
 constexpr Wide kSnug{8.0f, 150.0f, {46.0f, 58.0f}, {38.0f, 44.0f, 44.0f}, kStrengthName + 2.0f + kSnugSlider + 6.0f + kDb, 58.0f, 48.0f, 48.0f, 54.0f, 58.0f, 96.0f, kSnugSlider, ShapeChip::kBare, 72.0f};
 constexpr Wide kBare{5.0f, 118.0f, {42.0f, 54.0f}, {33.0f, 40.0f, 40.0f}, 56.0f, 52.0f, 42.0f, 42.0f, 18.0f, 54.0f, 96.0f, 0.0f, ShapeChip::kBare, 62.0f};
 constexpr const Wide* kSizes[3] = {&kNamed, &kSnug, &kBare};  // [ToolStrip::Fit::size]
-float toolsWidth(bool line, bool brush) { return kFind + (line ? kBetween + kLine : 0.0f) + (brush ? kBetween + kBrush : 0.0f); }
-float modes(const Wide& w, bool dynamic) { return dynamic ? w.mode[0] + 1.0f + w.mode[1] + w.gap : 0.0f; }
+float toolsWidth(bool line, bool brush) { return kFind + (line ? kLine : 0.0f) + (brush ? kBrush : 0.0f); }
+float modes(const Wide& w, bool dynamic) { return dynamic ? w.mode[0] + w.mode[1] + w.gap : 0.0f; }
 float controls(const Wide& w, bool named, bool brush) {
   const float line = (named ? kWidthName + 2.0f : 0.0f) + w.width;
   const float stroke = (named ? kSizeName + kSoftnessName + 4.0f + 10.0f : 4.0f) + w.size + w.softness;
-  return w.shape + w.gap + w.side[0] + 1.0f + w.side[1] + (brush ? 1.0f + w.side[2] : 0.0f) + w.gap + w.strength + w.gap + (brush ? std::max(line, stroke) : line);  // (a Bell's: the most there are)
+  return w.shape + w.gap + w.side[0] + w.side[1] + (brush ? w.side[2] : 0.0f) + w.gap + w.strength + w.gap + (brush ? std::max(line, stroke) : line);  // (a Bell's: the most there are)
 }
 float listening(const Wide& w) { return w.gap + w.thresholdName + 2.0f + w.threshold + 4.0f + w.listensTo; }
 }  // namespace
@@ -122,7 +123,7 @@ ToolStrip::ToolStrip() : Widget("tools") {
   setHittable(false);
   const PaintSettings d;
   for (size_t i = 0; i < 3; ++i) {
-    Toggle& t = add<Toggle>(i == 0 ? "find" : i == 1 ? "eq-line" : "eq-brush", kNames[i], ToggleStyle::Accent, i == 0);
+    Toggle& t = add<Toggle>(i == 0 ? "find" : i == 1 ? "eq-line" : "eq-brush", kNames[i], ToggleStyle::Tool, i == 0);
     t.setFocusable(false);
     t.onToggle = [this, i](bool on) {
       // The one in hand pressed again: back to finding.
@@ -142,7 +143,7 @@ ToolStrip::ToolStrip() : Widget("tools") {
   eq_->setVisible(false);
   // One of two: the other one is off when it is on.
   auto half = [&](const char* name, const char* text, bool PaintSettings::*field, bool value, const char* help) {
-    Toggle& t = add<Toggle>(name, text, ToggleStyle::Accent, settings_.*field == value);
+    Toggle& t = add<Toggle>(name, text, ToggleStyle::Choice, settings_.*field == value);
     t.setFocusable(false);
     t.setInfo(text, help);
     t.onToggle = [this, field, value](bool) {
@@ -165,7 +166,7 @@ ToolStrip::ToolStrip() : Widget("tools") {
   };
   // One of three: the brush cuts, boosts or erases. With a shape that has no strength (VS.42) Erase is alone, on or off.
   auto brushes = [&](const char* name, const char* text, bool boost, bool erase, const char* help) {
-    Toggle& t = add<Toggle>(name, text, ToggleStyle::Accent, false);
+    Toggle& t = add<Toggle>(name, text, ToggleStyle::Choice, false);
     t.setFocusable(false);
     t.setInfo(text, help);
     t.onToggle = [this, boost, erase](bool) {
@@ -229,7 +230,7 @@ ToolStrip::ToolStrip() : Widget("tools") {
   };
   // Find's own.
   auto way = [&](const char* name, const char* text, bool region, const char* help) {
-    Toggle& t = add<Toggle>(name, text, ToggleStyle::Accent, find_.region == region);
+    Toggle& t = add<Toggle>(name, text, ToggleStyle::Choice, find_.region == region);
     t.setFocusable(false);
     t.setInfo(text, help);
     t.onToggle = [this, region](bool) {
@@ -440,6 +441,7 @@ void ToolStrip::show() {
   strength_->setVisible(eq && gains && !perPass_ && !erase), pass_->setVisible(eq && gains && perPass_ && !erase), strengthBox_->setVisible(eq && gains && !erase);
   strengthName_->setVisible(eq && (gains || erase)), strengthText_->setVisible(eq && (gains || erase));
   erase_->setVisible(brush), rub_->setVisible(erase), rubBox_->setVisible(erase);
+  erase_->setStyle(gains ? ToggleStyle::Choice : ToggleStyle::Accent);  // (alone it is one that is switched on and off)
   static_->setEnabled(answering), dynamic_->setEnabled(answering);
   // (A shelf's Q is not worth a control: the wheel over its line has it.)
   const bool octaves = line && (now == kBell || (!gains && now > kBandPass)), range = eq && !erase && now == kBandPass, slope = eq && !erase && now <= kBandPass;
@@ -507,22 +509,22 @@ void ToolStrip::arrange(LayoutPass& pass) {
     x += width + after;
   };
   auto none = [&](Widget& c) { pass.place(c, {r.x, r.y, 0, 0}); };
-  put(*tools_[0], kFind, kBetween);
-  put(*tools_[1], kLine, kBetween);
-  put(*tools_[2], kBrush, kBetween);
-  x += lead.gap - kBetween;
+  put(*tools_[0], kFind, 0.0f);
+  put(*tools_[1], kLine, 0.0f);
+  put(*tools_[2], kBrush, 0.0f);
+  x += lead.gap;
   put(*eq_, lead.chip, lead.gap);
   if (!eq_->visible()) x += lead.chip + lead.gap;  // (its place in the row is kept also while there is none)
   if (mode_ == PlotMode::Find ? findBelow(static_cast<float>(r.w) / pass.scale()) : fit.below) x = 0.0f, y += row;
-  put(*findBrush_, kFindBrush, 1.0f);
+  put(*findBrush_, kFindBrush, 0.0f);
   put(*findRegion_, kFindRegion, kNamed.gap);
   put(*findSizeName_, kSizeName, 2.0f);
   put(*findSize_, 48.0f, 0.0f);
-  put(*static_, w.mode[0], 1.0f);
+  put(*static_, w.mode[0], 0.0f);
   put(*dynamic_, w.mode[1], w.gap);
   put(*shape_, w.shape, w.gap);
-  put(*cut_, w.side[0], 1.0f);
-  put(*boost_, w.side[1], erase_->visible() ? 1.0f : w.gap);
+  put(*cut_, w.side[0], 0.0f);
+  put(*boost_, w.side[1], erase_->visible() ? 0.0f : w.gap);
   put(*erase_, w.side[2], w.gap);
   Fader& slider = erasing() ? *rub_ : perPass_ ? *pass_ : *strength_;
   if (fit.named()) {
@@ -555,6 +557,13 @@ void ToolStrip::arrange(LayoutPass& pass) {
   put(spelled ? *thresholdName_ : *thresholdShort_, last.thresholdName, 2.0f);
   put(*threshold_, last.threshold, 4.0f);
   put(*listensTo_, last.listensTo, 0.0f);
+}
+
+void ToolStrip::paint(PaintContext& ctx) {
+  paintChoices(ctx, std::array<const Toggle*, 3>{tools_[0], tools_[1], tools_[2]});
+  paintChoices(ctx, std::array<const Toggle*, 2>{findBrush_, findRegion_});
+  paintChoices(ctx, std::array<const Toggle*, 2>{static_, dynamic_});
+  if (cut_->visible()) paintChoices(ctx, std::array<const Toggle*, 3>{cut_, boost_, erase_});
 }
 
 }  // namespace pq::views::visualizer

@@ -62,10 +62,12 @@ ResponseCard::ResponseCard(const VisualizerResponse& r) : Popover("response-card
   close.onClick = [this] {
     if (OverlayLayer* layer = OverlayLayer::of(*this)) layer->close(*this);
   };
-  Widget& presets = row("presets");
+  Widget& presets = add<Choices>("presets");  // (none is on when a time was set by hand)
+  presets.setLayout(LayoutKind::Row);
+  presets.setHeight(Length::fixed(18));
   for (size_t i = 0; i < kPresets.size(); ++i) {
     const Preset& p = kPresets[i];
-    Toggle& t = presets.add<Toggle>(p.name, p.name, ToggleStyle::Accent, false);
+    Toggle& t = presets.add<Toggle>(p.name, p.name, ToggleStyle::Choice, false);
     t.setSize(Length::flex(1), Length::fixed(18));
     t.setFocusable(false);
     char help[160];

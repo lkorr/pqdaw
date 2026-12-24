@@ -67,8 +67,8 @@ VisualizerWindow::VisualizerWindow(ViewContext& ctx, VisualizerPort& port) : Flo
     refresh();
   };
   const ViewPrefs& p = ctx.viewPrefs();
-  stereoToggle_ = &add<Toggle>("show-stereo", "Stereo Image", ToggleStyle::Accent, p.visualizerStereo);
-  printToggle_ = &add<Toggle>("show-spectrogram", "Spectrogram", ToggleStyle::Accent, p.visualizerSpectrogram || !p.visualizerStereo);
+  stereoToggle_ = &add<Toggle>("show-stereo", "Stereo Image", ToggleStyle::Choice, p.visualizerStereo);
+  printToggle_ = &add<Toggle>("show-spectrogram", "Spectrogram", ToggleStyle::Choice, p.visualizerSpectrogram || !p.visualizerStereo);
   stereoToggle_->setInfo("Stereo Image", kStereoInfo);
   printToggle_->setInfo("Spectrogram", "Shows or hides the spectrogram of the song.");
   for (Toggle* t : {stereoToggle_, printToggle_}) t->setFocusable(false);
@@ -350,7 +350,7 @@ void VisualizerWindow::addTools() {
       {"front", "Front", "The spectrum of what sounds now, from the front, with the EQ over it as its own panel shows it: drag its bands. The right button turns it, "
        "the middle one moves it, the wheel zooms."}};
   for (size_t i = 0; i < 3; ++i) {
-    turns_[i] = &add<Toggle>(kTurns[i][0], kTurns[i][1], ToggleStyle::Accent, i == 0);
+    turns_[i] = &add<Toggle>(kTurns[i][0], kTurns[i][1], ToggleStyle::Choice, i == 0);
     turns_[i]->setInfo(kTurns[i][1], kTurns[i][2]);
     turns_[i]->setFocusable(false);
     turns_[i]->onToggle = [this, i](bool) {
@@ -1308,6 +1308,12 @@ void VisualizerWindow::fitViews(LayoutPass& pass, int32_t left) {
   if (parent() != nullptr) parent()->invalidateArrange();  // (the layer gives it that)
 }
 
+void VisualizerWindow::paint(PaintContext& ctx) {
+  FloatingWindow::paint(ctx);
+  paintChoices(ctx, std::array<const Toggle*, 2>{stereoToggle_, printToggle_});
+  paintChoices(ctx, std::array<const Toggle*, 3>{turns_[0], turns_[1], turns_[2]});
+}
+
 void VisualizerWindow::arrangeBody(LayoutPass& pass, const IRect& b) {
   constexpr float kButtonGap = 3.0f, kGroupGap = 9.0f, kFollowW = 46.0f;
   const int32_t m = pass.px(8.0f), top = pass.px(2.0f), gap = pass.px(4.0f), row = pass.px(Legend::kRowH), high = pass.px(18.0f);
@@ -1315,11 +1321,11 @@ void VisualizerWindow::arrangeBody(LayoutPass& pass, const IRect& b) {
     Control* toggle;
     float width, after = kButtonGap;
   };
-  const Button seen[] = {{stereoToggle_, 88.0f}, {printToggle_, 88.0f}};
+  const Button seen[] = {{stereoToggle_, 88.0f, 0.0f}, {printToggle_, 88.0f}};
   const Button mix{mixer_, 44.0f};
   const Button sounds[] = {{&soundToggle(Sound::Marks), 66.0f}, {&soundToggle(Sound::Summed), 58.0f}, {&soundToggle(Sound::After), 92.0f}};
-  const Button wide[] = {{marks_, 60.0f, 1.0f}, {marksMenu_, 17.0f, 3.0f}, {plane_, 54.0f, 7.0f}, {turns_[0], 40.0f}, {turns_[1], 32.0f}, {turns_[2], 46.0f}};
-  const Button narrow[] = {{view_, 48.0f, 7.0f}, {turns_[0], 40.0f}, {turns_[1], 32.0f}, {turns_[2], 46.0f}};
+  const Button wide[] = {{marks_, 60.0f, 1.0f}, {marksMenu_, 17.0f, 3.0f}, {plane_, 54.0f, 7.0f}, {turns_[0], 40.0f, 0.0f}, {turns_[1], 32.0f, 0.0f}, {turns_[2], 46.0f}};
+  const Button narrow[] = {{view_, 48.0f, 7.0f}, {turns_[0], 40.0f, 0.0f}, {turns_[1], 32.0f, 0.0f}, {turns_[2], 46.0f}};
   const auto widthOf = [](std::span<const Button> group) {
     float w = 0.0f;
     for (const Button& x : group) w += x.width + (&x != &group.back() ? x.after : 0.0f);

@@ -28,6 +28,7 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -132,11 +133,18 @@ private:
 
 // --- toggle ---------------------------------------------------------------------------------------------
 // Latching square button in Live's track-header style. It flips on press (as Live's mute/solo/arm do).
+// Which style: what is switched on or off by itself is an Accent, whatever stands beside it (the Visualizer's Follow, EQ Marks, Ahead); of
+// two or three of which one is always chosen each is a Choice, in one frame, so that the accent is left to what somebody switched on. Two
+// exceptions, both in the Visualizer's header: the tool in hand (Find | EQ Line | EQ Brush) is a Tool and has the accent, because it says
+// what the next click does; Stereo Image | Spectrogram are Choices though both can be on, because they say what is seen, and one always is.
 enum class ToggleStyle : uint8_t {
   Accent,     // generic on/off (orange when on)
   Activator,  // track activator: shows the track number, yellow when on (= not muted)
   Solo,       // "S", blue when on
   Arm,        // record arm: a dot (or text), red when on
+  // Side by side in one frame, which their parent paints (paintChoices):
+  Choice,  // one of several: a lighter field when on
+  Tool,    // what is in hand: orange when on
 };
 class Toggle : public Control {
 public:
@@ -144,6 +152,7 @@ public:
   std::function<void(bool on)> onToggle;  // user changes only
   bool on() const noexcept { return on_; }
   void setOn(bool on);  // programmatic: no callback
+  void setStyle(ToggleStyle s);  // (one of several that at times is the only one)
   void setText(std::string text) {
     if (text == text_) return;
     text_ = std::move(text);
@@ -168,6 +177,16 @@ private:
   std::string text_, offText_;
   ToggleStyle style_;
   bool on_;
+};
+
+// The frame of toggles of those two styles that are side by side, to be painted by their parent (under them): one box round those
+// that are to be seen, a line between two that are off.
+void paintChoices(PaintContext& ctx, std::span<const Toggle* const> toggles);
+// A row whose children are such toggles.
+class Choices : public Widget {
+public:
+  using Widget::Widget;
+  void paint(PaintContext& ctx) override;
 };
 
 // --- text buffer ----------------------------------------------------------------------------------------

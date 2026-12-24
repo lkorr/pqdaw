@@ -12,6 +12,7 @@
 #include "../../src/views/src/visualizer/visualizer_window.h"
 #include "pq/document/commands.h"
 #include "pq/document/paint_eq.h"
+#include "pq/dsp/svf_design.h"
 #include "visualizer_stage.h"
 
 using namespace pq;
@@ -323,4 +324,68 @@ TEST_CASE("visualizer whole: what was played and had to be forgotten is not call
   CHECK(w.readout().shares().missing == 0.0f);
   CHECK(says("No longer in memory here, so not counted (play it again): One"));
   CHECK(says("Not heard here yet, so not counted: Two"));
+}
+
+TEST_CASE("visualizer whole: one of several is a lighter field in one frame, the tool in hand the only one that is orange") {
+  Whole s;
+  Image img = s.picture();
+  const Theme* th = s.d.resources().theme;  // (there once it was drawn)
+  REQUIRE(th != nullptr);
+  const auto toggle = [&](const char* name) {
+    const Widget* b = s.w->find(name);
+    if (b == nullptr) b = s.w->tools().find(name);
+    REQUIRE(b != nullptr);
+    return dynamic_cast<const Toggle*>(b);
+  };
+  // The ground of a button: beside its text, inside the frame.
+  const auto ground = [&](const char* name) {
+    const IRect r = toggle(name)->rect();
+    const uint8_t* p = img.pixel(static_cast<uint32_t>(r.x + 3), static_cast<uint32_t>(r.y + r.h / 2));
+    return rgba(p[0], p[1], p[2]);
+  };
+  const auto looks = [&](std::initializer_list<const char*> choices, const char* tool) {
+    s.d.leave();
+    img = s.picture();
+    for (const char* n : choices) {
+      CAPTURE(n);
+      CHECK(ground(n) == (toggle(n)->on() ? th->surface.raised : th->control.fill));
+    }
+    for (const char* n : {"find", "eq-line", "eq-brush"}) {
+      CAPTURE(n);
+      CHECK(ground(n) == (std::string(n) == tool ? th->accent.activator : th->control.fill));
+    }
+  };
+  looks({"show-stereo", "show-spectrogram", "flat", "turned", "front", "find-brush", "find-region"}, "find");
+  s.d.click(vtest::centre(toggle("eq-brush")->rect()));
+  s.d.advance(0.1);
+  s.d.click(vtest::centre(toggle("boost")->rect()));
+  looks({"show-stereo", "show-spectrogram", "flat", "turned", "front", "static", "dynamic", "cut", "boost", "erase"}, "eq-brush");
+  // Beside a High Pass there is neither Cut nor Boost: Erase is switched on and off by itself, and looks like it.
+  PaintSettings to = s.w->tools().settings();
+  for (const uint32_t shape : {static_cast<uint32_t>(dsp::SvfMode::Highpass), PaintSettings{}.shape}) {
+    CAPTURE(shape);
+    to.shape = shape;
+    s.w->tools().setSettings(to);
+    s.d.advance(0.1);
+    const bool alone = shape != PaintSettings{}.shape;
+    REQUIRE(toggle("cut")->visible() == !alone);
+    for (const bool on : {true, false}) {
+      s.d.click(vtest::centre(toggle(on || alone ? "erase" : "boost")->rect()));
+      s.d.leave();
+      img = s.picture();
+      REQUIRE(toggle("erase")->on() == on);
+      CHECK(ground("erase") == (!on ? th->control.fill : alone ? th->accent.activator : th->surface.raised));
+    }
+  }
+  // They touch: there is no gap in which a click does nothing.
+  const std::vector<std::vector<const char*>> frames{{"find", "eq-line", "eq-brush"}, {"static", "dynamic"}, {"cut", "boost", "erase"}, {"show-stereo", "show-spectrogram"}, {"flat", "turned", "front"}, {"find-brush", "find-region"}};
+  for (const auto& f : frames)
+    for (size_t i = 1; i < f.size(); ++i) CHECK(toggle(f[i])->rect().x == toggle(f[i - 1])->rect().right());
+  // Only what changed is painted again, and it is as if all were.
+  s.d.click(vtest::centre(toggle("eq-line")->rect()));
+  s.d.leave();
+  const Image part = s.picture();
+  s.w->markDirty();
+  const Image whole = s.picture();
+  CHECK(part.rgba == whole.rgba);
 }
