@@ -113,10 +113,10 @@ bool PrintPicture::outdatedIn(const PrintStore::View& view, uint32_t number, uin
 void PrintPicture::setSources(std::span<const Source> sources) {
   sources = sources.first(std::min<size_t>(sources.size(), 64));
   bool same = sources.size() == shown_.size();
-  uint64_t outdated = 0;
+  uint64_t outdated = 0, righted = 0;  // (an undo can take a revision back: what was printed at it is right again)
   for (size_t i = 0; i < sources.size() && same; ++i) {
     const Source &was = shown_[i].source, &is = sources[i];
-    if (was.revision != is.revision) outdated |= uint64_t{1} << i;
+    if (was.revision != is.revision) (is.revision > was.revision ? outdated : righted) |= uint64_t{1} << i;
     same = was.number == is.number && was.colour == is.colour && was.dimmed == is.dimmed && was.over == is.over;
   }
   if (same) {
@@ -125,7 +125,7 @@ void PrintPicture::setSources(std::span<const Source> sources) {
     for (size_t i = 0; i < sources.size(); ++i) {
       Shown& s = shown_[i];
       if (s.source.still != sources[i].still) {
-        renew(i, validityDiffers(s.source.revision, s.source.still.get(), sources[i].revision, sources[i].still.get()));
+        renew(i, validityDiffers(s.source.revision, s.source.still.get(), sources[i].revision, sources[i].still.get()), true);
         s.source.still = sources[i].still;
       }
       s.source.revision = sources[i].revision;
@@ -139,9 +139,9 @@ void PrintPicture::setSources(std::span<const Source> sources) {
       s.ratios.clear();
       renew(i, span);
     }
-    if (outdated != 0)
+    if ((outdated | righted) != 0)
       for (Column& c : ring_)
-        if ((c.current & outdated) != 0) c.looks = 0;
+        if (((c.current & outdated) | (c.old & righted)) != 0) c.looks = 0;
     return;
   }
   if (sources.size() != shown_.size()) shown_.resize(sources.size());
@@ -226,7 +226,7 @@ void PrintPicture::setChain(Chain chain) {
         if (c.printed && c.node >= 0 && span.overlaps(static_cast<double>(c.node) * node, static_cast<double>(c.node + 1) * node)) c.looks = 0;
     } else if (was.revision != chain_.revision)
       for (Column& c : ring_)
-        if (c.printed && !c.outdated) c.looks = 0;
+        if (c.printed && (chain_.revision < was.revision || !c.outdated)) c.looks = 0;
     return;
   }
   if (sums != summed())
@@ -266,13 +266,14 @@ TickSpan PrintPicture::drawnAt(const TickSpan& s) const noexcept {
   return {a - node - (std::isfinite(a) ? std::fabs(a - s.from) : 0.0), b + node + (std::isfinite(b) ? std::fabs(b - s.to) : 0.0)};
 }
 
-// Source `i` looks different in `its` stretch: the columns that show something of it there are composed again.
-void PrintPicture::renew(size_t i, const TickSpan& its) noexcept {
+// Source `i` looks different in `its` stretch: the columns that show something of it there are composed again. `silence`: also those where
+// it is printed and silent (whether that is outdated is shown, too).
+void PrintPicture::renew(size_t i, const TickSpan& its, bool silence) noexcept {
   const TickSpan span = drawnAt(its);
   if (span.empty() || level_ < 0) return;
   const double node = nodeTicks();
   for (Column& c : ring_)
-    if ((c.sound >> i & 1u) != 0 && c.node >= 0 && span.overlaps(static_cast<double>(c.node) * node, static_cast<double>(c.node + 1) * node)) c.looks = 0;
+    if (((silence ? c.current | c.old : c.sound) >> i & 1u) != 0 && c.node >= 0 && span.overlaps(static_cast<double>(c.node) * node, static_cast<double>(c.node + 1) * node)) c.looks = 0;
 }
 
 uint32_t PrintPicture::partsAt(const PrintStore& store, const PrintStore::View& view, size_t i, int64_t column, PrintLayer& y, uint64_t& lost) {
@@ -723,7 +724,7 @@ uint32_t PrintPicture::compose(const PrintStore& store, const PrintStore::View& 
   const int64_t a = first + std::countr_zero(todo), b = first + 64 - std::countl_zero(todo);
   for (uint64_t m = todo; m != 0; m &= m - 1) {
     const int64_t n = first + std::countr_zero(m);
-    at(n) = Column{n, stamp, looks_, 0, 0, false};
+    at(n) = Column{n, stamp, looks_};
   }
   for (size_t i = 0; i < prints; ++i) {
     const uint32_t revision = i < count ? shown_[i].source.revision : chain_.revision;
@@ -744,7 +745,7 @@ uint32_t PrintPicture::compose(const PrintStore& store, const PrintStore::View& 
         const bool before = outdatedIn(view, numberOf(i), printedAt, revision, still, n - early);
         if (counts) c.printed = true, c.outdated = c.outdated || before;
         if (before) outdated_[i * kTile + place] = 1;
-        else if (i < count) c.current |= uint64_t{1} << i;
+        if (i < count) (before ? c.old : c.current) |= uint64_t{1} << i;
         printedAt_[i * kTile + place] = printedAt;
         if (!k.cells) continue;
         levels_[i * kTile + place] = k.levels + from * kRows;

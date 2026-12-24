@@ -556,13 +556,13 @@ private:
     else s.analyzer->restart(at);
     s.analyzer->keep(s.spectra);
     s.restart = false;
-    if (std::exchange(s.cut, false)) lose(s, -1e17, at);
     s.shown = 0;
     // Before it, nothing sounded: only the state it begins with counts.
     size_t k = s.states.size() - 1;
     while (k > 0 && s.states[k].from > at) --k;
     s.states.erase(s.states.begin(), s.states.begin() + static_cast<ptrdiff_t>(k));
     s.states[0].from = -1e18;
+    if (std::exchange(s.cut, false)) lose(s, -1e17, at);  // (but where it was cut: a window that reaches back over it is not whole)
     return true;
   }
   auto sinkOf(Source& s) {

@@ -262,8 +262,9 @@ private:
     int64_t node = -1;      // which column of the song is there
     uint32_t stamp = 0;     // the store's stamp when it was composed
     uint32_t looks = 0;     // looks_ then
-    uint64_t current = 0;   // the sources (their places) it shows that are not outdated
-    uint64_t sound = 0;     // and those something of is printed there
+    uint64_t current = 0;   // the sources (their places) printed there, sound or silence, that are not outdated
+    uint64_t old = 0;       // and those that are
+    uint64_t sound = 0;     // those something of sounds there
     bool printed = false;
     bool outdated = false;  // some source's is
     bool mixed = false;     // its mix is kept
@@ -314,7 +315,7 @@ private:
   bool outdatedIn(const dsp::PrintStore::View& view, uint32_t number, uint32_t printed, uint32_t revision, const StillRights* still, int64_t node) const noexcept;
   bool mixes() const noexcept { return all_ != nullptr || summed(); }  // columns go through a mix
   void renewAll(const TickSpan& span) noexcept;
-  void renew(size_t source, const TickSpan& span) noexcept;
+  void renew(size_t source, const TickSpan& span, bool silence = false) noexcept;
   void remark();  // what is marked may be something else
   // The gain of source `i` over the ticks [t0, t1), printed at `revision`, in `y`; the groups of rows it cannot be told for are added
   // to `lost`. Returns what it took, in cells.

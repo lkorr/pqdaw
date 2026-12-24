@@ -751,6 +751,30 @@ TEST_CASE("VS.12 sums: the window is closed and opened, and the chain is turned 
   CHECK(x.gainDb(ch.gain, kHz[0], 6 * kPpq, 7 * kPpq) == doctest::Approx(0.0).epsilon(0.05).scale(1.0));
 }
 
+TEST_CASE("VS.12 sums: the chain of a group with a Track Delay is turned on while it plays: its windows are cut anew, and none that is half empty is printed") {
+  Sums x;
+  const TrackId a = x.Rig::tone(0, "A"), b = x.Rig::tone(2, "B");
+  const TrackId g = x.group({a, b});
+  x.dispatch(SetTrackDelay{g, 3.0f});  // (no multiple of a hop: what leaves the group had its windows elsewhere until now)
+  x.look();
+  x.link->play(0);
+  x.beats(2.0);
+  const VisualizerChain ch = x.chain(g);
+  x.beats(2.0);
+  x.link->stop();
+  x.beats(1.0);
+  x.rest();
+  REQUIRE(ch.after == x.slot(g));
+  CHECK(x.printed(ch.after, kPpq / 4, 3 * kPpq / 2) == 60);
+  CHECK(x.printed(ch.after, 3 * kPpq / 2, 5 * kPpq / 2) < 48);  // (they were cut: there is a hole)
+  CHECK(x.printed(ch.after, 5 * kPpq / 2, 4 * kPpq - kPpq / 4) == 60);
+  const double level = x.power(ch.after, kPpq / 2, 3 * kPpq / 2);
+  double least = 1e9;
+  for (int64_t c = kPpq / 4 / kCol; c < (4 * kPpq - kPpq / 4) / kCol; ++c)
+    if (x.printed(ch.after, c * kCol, (c + 1) * kCol) != 0) least = std::min(least, x.power(ch.after, c * kCol, (c + 1) * kCol));
+  CHECK(10.0 * std::log10(least / level) > -1.0);
+}
+
 TEST_CASE("VS.12 sums: of all of it only the master's sum is always analysed; a group's while it is shown, what leaves a chain while After is on") {
   Sums x;
   const TrackId a = x.Rig::tone(0, "A"), b = x.Rig::tone(2, "B"), c = x.Rig::tone(4, "C");

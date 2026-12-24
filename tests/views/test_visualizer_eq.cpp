@@ -937,6 +937,54 @@ TEST_CASE("VS.4b eqs: rows that were cut away hold nothing the picture could be 
   CHECK_FALSE(outdated);
 }
 
+TEST_CASE("VS.12 picture: what an undo makes right again loses the line of the outdated where it is silent, too, and gets it back") {
+  constexpr int64_t kSilent = 100, kColumns = 200;
+  constexpr auto kColumn = static_cast<double>(PrintStore::kColumnTicks);
+  PrintStore store;
+  store.write(0, 0.0, static_cast<double>(kSilent) * kColumn, 2, dsp::SourceColumn{});
+  fill(store, 0, kSilent, kColumns, 2, 1e-5f);
+  fill(store, 1, 0, kColumns, 1, 1e-5f);  // (another one sounds all the time: a column is not one source's alone)
+  std::vector<PrintPicture::Source> two(2);
+  two[0].number = 0, two[0].colour = {0.75f, 0.15f, 20.0f}, two[0].revision = 2;
+  two[1].number = 1, two[1].colour = {0.7f, 0.12f, 250.0f}, two[1].revision = 1;
+  PrintPicture p;
+  const PrintPicture::Span span{0.0, 1.0 / kColumn, 0.0f, static_cast<float>(kColumns)};
+  const auto marked = [&](uint32_t revision, std::shared_ptr<const StillRights> still) {  // columns with the line, from the first on
+    two[0].revision = revision, two[0].still = std::move(still);
+    p.setSources(two);
+    (void)p.sync(nullptr, store, span, PrintPicture::Look::All);
+    std::pair<double, double> out{0.0, 0.0};
+    p.outdated(span, [&](double a, double b) { out.first += (b - a) / kColumn, out.second = b / kColumn; });
+    return out;
+  };
+  const auto right = [](double from, double to) { return std::make_shared<const StillRights>(StillRights{{2, 3, from, to}}); };
+  CHECK(marked(2, nullptr).first == 0.0);
+  CHECK(marked(3, nullptr).first == doctest::Approx(200.0));  // an edit
+  CHECK(marked(2, nullptr).first == 0.0);                      // undone by going back to its revision (a fader, a mute)
+  CHECK(marked(3, nullptr).first == doctest::Approx(200.0));
+  CHECK(marked(4, right(0.0, 0.0)).first == 0.0);              // undone
+  // The same revision, and less of it is right: in the silence, and in the sound.
+  CHECK(marked(4, right(0.0, 64.0 * kColumn)) == std::pair{64.0, 64.0});
+  CHECK(marked(4, right(120.0 * kColumn, 130.0 * kColumn)) == std::pair{10.0, 130.0});
+  CHECK(marked(4, right(0.0, 0.0)).first == 0.0);
+  // Another source's edit says nothing about it: only that one's print is outdated then.
+  two[1].revision = 2;
+  CHECK(marked(4, right(0.0, 0.0)).first == doctest::Approx(200.0));
+  two[1].still = std::make_shared<const StillRights>(StillRights{{1, 2, 0.0, 0.0}});
+  CHECK(marked(4, right(0.0, 0.0)).first == 0.0);
+  // The sum's print: the same.
+  store.write(7, 0.0, static_cast<double>(kSilent) * kColumn, 2, dsp::SourceColumn{});
+  fill(store, 7, kSilent, kColumns, 2, 1e-5f);
+  PrintPicture::Chain sum;
+  sum.sum = 7;
+  for (const uint32_t revision : {2u, 3u, 2u}) {
+    CAPTURE(revision);
+    sum.revision = revision;
+    p.setChain(sum);
+    CHECK(marked(4, right(0.0, 0.0)).first == doctest::Approx(revision == 3 ? 200.0 : 0.0));
+  }
+}
+
 // ---- the whole mix -----------------------------------------------------------------------------------------------------------------
 
 TEST_CASE("VS.4b picture: an EQ over all of them is the same as on each of them, and only lights the columns again") {
