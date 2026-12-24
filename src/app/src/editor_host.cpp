@@ -651,7 +651,7 @@ void EditorHost::applyModes() {
     e->mode = pev.mode;
     e->eager = std::erase(eager_, id) != 0;
     if (const auto f = faces_.find(id); f != faces_.end()) {  // (its face is there already: the plate of a new device)
-      e->shown = pev.mode == doc::PluginEditorMode::Node && f->second->shown;
+      e->shown = front_ && pev.mode == doc::PluginEditorMode::Node && f->second->shown;
       e->placed = f->second->placed;
       e->placement = f->second->placement;
     }
@@ -668,6 +668,7 @@ void EditorHost::applyModes() {
 // by the user just now and not on screen, at the third pump after it was asked — ONE per pump: the UI paints between
 // two editors (a project with ten node editors used to open all ten, visible or not, in one pump at load).
 void EditorHost::openDue() {
+  if (!front_) return;  // TB.5
   for (auto& [id, ep] : entries_) {
     Entry& e = *ep;
     if (e.opened || e.failed) continue;
@@ -1182,7 +1183,7 @@ bool EditorHost::wantsTick() const noexcept {
     if (e->followed || e->followHeld || (e->capture && e->capture->printing() && e->shown) || e->probeSince > 0.0 ||
         (e->glCheckUntil > 0.0 && nowSeconds() < e->glCheckUntil) ||
         // BR.S: an editor due to open soon, a held frame, a zoom's scale to ask
-        (!e->opened && !e->failed && (e->eager || e->shown)) || e->frameHeld || e->wantZoom > 0.0f)
+        (front_ && !e->opened && !e->failed && (e->eager || e->shown)) || e->frameHeld || e->wantZoom > 0.0f)
       return true;
   return false;
 }
@@ -1493,6 +1494,7 @@ void EditorHost::setShown(doc::DeviceId d, bool shown) {
   if (!shown) dropFaceIfIdle(d.value);
   const auto it = entries_.find(d.value);
   if (it == entries_.end() || it->second->mode != doc::PluginEditorMode::Node) return;
+  if (!front_) return;  // TB.5: (setFront looks at the face again)
   Entry& e = *it->second;
   const bool was = e.shown;
   e.shown = shown;
@@ -1500,6 +1502,34 @@ void EditorHost::setShown(doc::DeviceId d, bool shown) {
   else pauseCapture(e);  // BR.S: its session kept for a while
   if (was != shown && !e.followed) placeHost(e, false);
   if (shown && !e.opened && cfg_.wake) cfg_.wake();  // BR.S: it opens at the next pump (openDue)
+}
+
+void EditorHost::setFront(bool front) {  // TB.5
+  if (front == front_) return;
+  front_ = front;
+  for (auto& [id, ep] : entries_) {
+    Entry& e = *ep;
+    if (e.mode == doc::PluginEditorMode::Window) {
+      if (e.hwnd == nullptr) continue;
+      if (!front && inTree(e.hwnd, GetFocus()) && cfg_.mainWindow != nullptr) SetFocus(static_cast<HWND>(cfg_.mainWindow));
+      ShowWindow(e.hwnd, front ? SW_SHOWNA : SW_HIDE);
+      continue;
+    }
+    if (e.mode != doc::PluginEditorMode::Node) continue;
+    const auto f = faces_.find(id);
+    const bool shown = front && f != faces_.end() && f->second->shown;
+    if (!front && e.hwnd != nullptr) {  // (the shell cancelled the press; what the editor still holds goes)
+      e.buttons = 0;
+      e.dragTarget = nullptr;
+      focus(doc::DeviceId{id}, false);
+    }
+    if (shown == e.shown) continue;
+    e.shown = shown;
+    if (shown) startCapture(e);
+    else pauseCapture(e);
+    placeHost(e, false);
+  }
+  if (front && cfg_.wake) cfg_.wake();  // (what waited to open)
 }
 
 void EditorHost::setPlacement(doc::DeviceId d, ui::Rect windowPx) {

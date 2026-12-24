@@ -65,7 +65,7 @@ public:
                                       uint32_t inputs = 0);
 
   // Starts the output on `link`'s engine (which must already run at initial.sampleRate). `link` must outlive the
-  // manager.
+  // manager, or its place in it (retarget).
   AudioDeviceManager(ProjectLink& link, const views::AudioSettings& initial, ManagerHooks hooks = {},
                      uint32_t cliDeviceIndex = engine::kDefaultDevice);
   ~AudioDeviceManager() override;
@@ -77,7 +77,13 @@ public:
   bool poll();
 
   AudioOutput& output() noexcept { return *output_; }
-  ProjectLink& link() noexcept { return link_; }
+  ProjectLink& link() noexcept { return *link_; }
+  // TB.5: the window shows another project: the output, the tuning master and the input use follow `next` from now on,
+  // without a driver restart (AudioOutput::swapEngine; output().waitSwapped() then tells when the last link's engine is
+  // free). `next` must not be parked. Its engine is rebuilt first when the device settings changed while it was in the
+  // background. `backgroundInputs`: the inputs the other projects use: the stream opens enough for every project, so
+  // that a switch does not reopen it. Call it again with the same link when only those changed.
+  void retarget(ProjectLink& next, uint32_t backgroundInputs);
   uint64_t rateChanges() const noexcept { return rateChanges_; }
   uint64_t engineRebuilds() const noexcept { return engineRebuilds_; }  // PX.8: rate or engine-block changes
   const std::string& lastError() const noexcept { return lastError_; }
@@ -102,7 +108,11 @@ public:
   bool testTone() override { return output_->testTone(); }
   bool openControlPanel() override;
   views::AudioThreadInfo audioThreads() override;  // MT.1
-  void setListener(std::function<void()> fn) override { listener_ = std::move(fn); }
+  void setListener(const void* owner, std::function<void()> fn) override {
+    if (!fn && owner != listenerOwner_) return;
+    listenerOwner_ = owner;
+    listener_ = std::move(fn);
+  }
   // T6.4: MIDI input ports (Preferences → MIDI), through the app's MidiInputService (none: no ports). A hardware change
   // re-enumerates them too.
   void setMidi(MidiInputService* midi) noexcept { midi_ = midi; }
@@ -119,8 +129,8 @@ public:
   views::FlattenPrefs flatten() override { return flatten_; }
   void setFlatten(const views::FlattenPrefs& p) override;
   int64_t flattenBytes() override;
-  void clearFlattened() override { link_.clearSleepRenders(); }
-  double liveLoad() override { return link_.awakeLoad(); }
+  void clearFlattened() override { link_->clearSleepRenders(); }
+  double liveLoad() override { return link_->awakeLoad(); }
 
   // T6.7b: the inputs the stream should open now (the link's used count, bounded by the device when it is known), and
   // the device's input channels (0 unknown / none).
@@ -134,7 +144,8 @@ private:
   const std::vector<engine::DeviceInfo>& devices(engine::Backend b);
   void save();
 
-  ProjectLink& link_;
+  ProjectLink* link_;  // the project the output plays
+  uint32_t backgroundInputs_ = 0;  // TB.5
   ManagerHooks hooks_;
   views::AudioSettings settings_;
   uint32_t cliDeviceIndex_;
@@ -147,6 +158,7 @@ private:
   bool flattenCounted_ = false;
   void applyFlatten();
   std::function<void()> listener_;
+  const void* listenerOwner_ = nullptr;
   // Set on the UI thread while the output's threads may already call onOutput (T3.17-fix1, M3 review L12).
   std::mutex notifyMutex_;
   void (*uiNotify_)(void*) = nullptr;

@@ -903,15 +903,14 @@ KeyResult UiTree::dispatchKey(const KeyEvent& e) {
     if (w->keyScope_ != kNoScope && w->keyScope_ != kGlobalScope && runBinding(w->keyScope_, e, r)) return r;
   // 4. Global actions.
   if (runBinding(kGlobalScope, e, r)) return r;
-  // 5. Default focus traversal; SW.U4: Ctrl+Tab / Ctrl+Shift+Tab too (where a view takes plain Tab for itself — the
-  // arrangement's sample picker, the patch's node menu — and Shift+Tab is the Clip / Device toggle), and the
-  // context-menu key (Menu, Shift+F10).
-  const bool ctrlTab = e.key == key::kTab && (e.mods & (mod::kCtrl | mod::kAlt | mod::kSuper)) == mod::kCtrl;
-  if (plainTab || ctrlTab) {
+  // 5. Default focus traversal; SW.U4: F6 / Shift+F6 too (where a view takes plain Tab for itself — the arrangement's
+  // sample picker, the patch's node menu — and Shift+Tab is the Clip / Device toggle; TB.5: it was Ctrl+Tab, the project
+  // tabs' now), and the context-menu key (Menu, Shift+F10).
+  const Mods chord = static_cast<Mods>(e.mods & mod::kChordMask);
+  if (plainTab || (e.key == key::kF1 + 5 && (chord == mod::kNone || chord == mod::kShift))) {
     focusNext((e.mods & mod::kShift) != 0);
     return KeyResult::Focus;
   }
-  const Mods chord = static_cast<Mods>(e.mods & mod::kChordMask);
   if (((e.key == key::kApplication && chord == mod::kNone) || (e.key == key::kF1 + 9 && chord == mod::kShift)) && openContextMenuByKey())
     return KeyResult::Widget;
   return leftover();

@@ -115,6 +115,11 @@ uint64_t removeUnsavedFolder(const std::filesystem::path& target, const std::fil
 
 // M6 review L13: the Unsaved session folder of a run that ended without cleaning up (a crash, a killed process), and
 // the takes in it.
+// TB.9: a folder of this run in the Unsaved folder for the clipboards' links to takes (pq/views/clipboards.h): inside a
+// `cache` folder of a session of its own, so after a crash the next start deletes it (sweepStaleUnsaved) and offers nothing
+// of it. Not created here.
+std::string clipboardFolder();
+
 struct StaleUnsavedSession {
   std::filesystem::path dir;                // <root>/<pid>-<unix time>
   std::vector<std::filesystem::path> wavs;  // every .wav under it (not under a `cache` folder: FZ.2's renders), sorted

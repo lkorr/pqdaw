@@ -14,6 +14,9 @@
 //   Recover           (after the usual "save changes?") the autosaved document, dirty, with an empty history
 //                     (ViewContext::recoverAutosave: untitled with its takes, or titled as its project folder)
 //   Show in Explorer / Discard (the autosave and the takes) / Later   as above
+// TB.7: with project tabs (ViewContext::projectTabs) each of them opens in a tab of its own and nothing is asked about the
+// project shown; Recover All opens every autosaved one (a run with several tabs leaves one session each). The rest is
+// offered in the tab shown then.
 // Esc is Later. UI thread only.
 
 #include <string>
@@ -36,6 +39,7 @@ public:
   // The buttons' actions (tests may call them; the buttons do).
   void openAsProject();
   void recover();  // AS.2
+  void recoverAll();  // TB.7
   void reveal();
   void discard();
   void later();
@@ -43,6 +47,8 @@ public:
 
 private:
   void next();  // the next folder, or close
+  void close();  // destroys this
+  size_t autosaves() const;
   void showCurrent();
 
   ViewContext& ctx_;
@@ -50,11 +56,14 @@ private:
   ui::Label* title_ = nullptr;
   ui::Button* open_ = nullptr;
   ui::Button* recover_ = nullptr;
+  ui::Button* all_ = nullptr;  // TB.7
   ui::Label* line1_ = nullptr;
   ui::Label* line2_ = nullptr;
 };
 
 // Opens the popover over `shell` when earlier runs left recordings; null when there are none.
 RecoverRecordingsPopover* offerRecordingRecovery(Shell& shell);
+// The same for a list in hand (TB.7).
+RecoverRecordingsPopover* offerRecordingRecovery(Shell& shell, std::vector<ViewContext::StaleRecordings> stale);
 
 }  // namespace pq::views

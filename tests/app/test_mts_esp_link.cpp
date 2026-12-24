@@ -190,6 +190,44 @@ TEST_CASE("VP.11 MTS-ESP: refused while another master is registered; Reinitiali
   CHECK(fake.state()->deregistrations == 1);
 }
 
+TEST_CASE("TB.5 MTS-ESP: another project's tables and scale name, the registration kept") {
+  Fake fake;
+  DocumentStore s1, s2;
+  for (DocumentStore* s : {&s1, &s2}) s->setDeviceLibrary(&playback_fixture::unitsLibrary());
+  const TuningId t19 = s2.ids().tuning();
+  TuningSlot s19{t19, "19-EDO", Colour{0x22AA44}, {}};
+  s19.def.system = tuning::Edo::make(19).value();
+  REQUIRE(s2.dispatch(AddTuning{s19}).ok());
+  REQUIRE(s2.dispatch(SetDefaultTuning{t19}).ok());
+  Live a(s1), b(s2);
+  app::MtsEspMaster m(fakePath().wstring());
+  m.setOutput(b.link->mtsOutput());  // not registered: nothing
+  CHECK_FALSE(m.registered());
+  REQUIRE(m.enable(a.link->mtsOutput()).registered);
+  a.link->setMtsMaster(&m);
+  a.run(4);
+  b.run(4);
+  auto pushed = [&](int edoOf, const char* name) {
+    return fake.wait([&](const FakeMtsState& st) {
+      return std::fabs(st.table[61] - edo(edoOf, 1)) < 1e-9 && std::string(st.scaleName) == name;
+    });
+  };
+  CHECK(pushed(12, "Tuning A"));
+  // What AudioDeviceManager::retarget does.
+  a.link->setMtsMaster(nullptr);
+  m.setOutput(b.link->mtsOutput());
+  b.link->setMtsMaster(&m);
+  b.run(4);
+  CHECK(m.registered());
+  CHECK(pushed(19, "19-EDO"));
+  CHECK(a.link->mtsTablesPublished() == 0);
+  a.link.reset();  // its tab is closed
+  CHECK(fake.state()->registrations == 1);
+  CHECK(fake.state()->deregistrations == 0);
+  m.disable();
+  CHECK(fake.state()->deregistrations == 1);
+}
+
 TEST_CASE("VP.11 MTS-ESP: the default tuning is table 0; switching the default tuning republishes it") {
   Fake fake;
   DocumentStore store;

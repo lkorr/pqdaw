@@ -300,7 +300,7 @@ public:
   // What cpuLoad().engine would be with every track running live; < 0 while no track plays its render.
   virtual double liveLoad() { return -1.0; }
   // Called on the UI thread whenever status or device lists changed (null removes it).
-  virtual void setListener(std::function<void()> fn) = 0;
+  virtual void setListener(const void* owner, std::function<void()> fn) = 0;
   // T6.4: MIDI input ports (connected and remembered); the strip's MIDI From chooser lists them too.
   virtual std::vector<MidiPortEntry> midiInputs() { return {}; }
   virtual void setMidiInput(const MidiPortEntry& to) { (void)to; }  // the settings of the port of that name
@@ -387,7 +387,12 @@ public:
     ++panels;
     return true;
   }
-  void setListener(std::function<void()> fn) override { listener = std::move(fn); }
+  void setListener(const void* owner, std::function<void()> fn) override {
+    if (!fn && owner != listenerOwner) return;
+    listenerOwner = owner;
+    listener = std::move(fn);
+  }
+  const void* listenerOwner = nullptr;
   std::vector<MidiPortEntry> midiInputs() override { return midi; }
   void setMidiInput(const MidiPortEntry& to) override {
     for (MidiPortEntry& m : midi)

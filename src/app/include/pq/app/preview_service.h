@@ -72,6 +72,7 @@ private:
   media::SampleRef find(const std::string& path) const;  // done + ok, else null
   void start(const views::PreviewRequest& r, media::SampleRef s);
   void attach(bool on);
+  void renewPlayer();  // detached: silent, its pool's disk thread let go
   void loadFinished();  // UI thread (posted)
 
   media::SamplePool& pool_;

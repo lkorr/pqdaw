@@ -25,6 +25,7 @@
 #include "pq/views/arrangement/arrangement.h"
 #include "pq/views/fake_transport.h"
 #include "pq/views/mixer/mixer.h"
+#include "pq/views/project_tabs.h"
 #include "pq/views/shell/recover_recordings.h"
 #include "pq/views/shell/shell.h"
 #include "pq/views/view_context.h"
@@ -367,6 +368,35 @@ TEST_CASE("M6 review L13: a crashed run's takes are offered at start; Open as Pr
   CHECK(offerRecordingRecovery(*f.shell) == nullptr);  // nothing left to offer
 }
 
+TEST_CASE("TB.7: takes that cannot be read go back to the crashed run's folder and are offered again; the others are placed") {
+  Stale f;
+  std::ofstream(f.session / "1" / "cut.wav", std::ios::binary) << "RIFF";  // the crash came while it was written
+  std::vector<ViewContext::StaleRecordings> offered = f.ctx.staleRecordings();
+  REQUIRE(offered.size() == 1);
+  REQUIRE(offered[0].files.size() == 3);
+  CHECK(f.ctx.recoverStaleRecordings(offered[0]));
+  CHECK(fs::exists(f.session / "1" / "cut.wav"));
+  CHECK_FALSE(fs::exists(f.session / "1" / "beat.wav"));
+  CHECK(f.discards == 0);
+  CHECK(f.ctx.status().find("1 could not be read") != std::string::npos);
+  // Nothing readable: the new project stays an empty one, and its folder holds nothing that would go with it.
+  Stale g;
+  for (const char* n : {"beat.wav", "vox.wav"}) std::ofstream(g.session / "1" / n, std::ios::binary | std::ios::trunc) << "RIFF";
+  offered = g.ctx.staleRecordings();
+  REQUIRE(offered.size() == 1);
+  CHECK_FALSE(g.ctx.recoverStaleRecordings(offered[0]));
+  CHECK(g.ctx.untouched());
+  CHECK(fs::exists(g.session / "1" / "beat.wav"));
+  CHECK(fs::exists(g.session / "1" / "vox.wav"));
+  CHECK(g.discards == 0);
+  CHECK(g.ctx.staleRecordings().size() == 1);
+  // Another open project needs the session (it was recovered there and is not saved yet): not offered here, not deleted.
+  g.ctx.setUsedElsewhere([&](const std::string& dir) { return dir == offered[0].dir; });
+  CHECK(g.ctx.staleRecordings().empty());
+  CHECK_FALSE(g.ctx.discardStaleRecordings(offered[0]));
+  CHECK(fs::exists(g.session / "1" / "beat.wav"));
+}
+
 TEST_CASE("M6 review L13: Discard deletes the folder; Later and Esc keep it (offered again)") {
   {
     Stale f;
@@ -515,6 +545,48 @@ TEST_CASE("AS.2: Recover opens a saved project's autosave titled with its folder
   CHECK_FALSE(p->current().autosave.has_value());
   CHECK(f.d.find("overlay/recover-recordings/buttons/open")->visible());
   f.click("later");
+}
+
+TEST_CASE("TB.7: with project tabs Recover hands the session to them and closes; Recover All only with several") {
+  struct Tabs final : ProjectTabs {
+    std::vector<std::pair<size_t, size_t>> asked;  // sessions, rest
+    std::vector<Tab> tabs() const override { return {}; }
+    size_t tabCount() const override { return 1; }
+    void showTab(uint32_t) override {}
+    void stepTab(int) override {}
+    void closeTab(uint32_t) override {}
+    void newTab() override {}
+    void openTab(std::string) override {}
+    void importTab(std::string) override {}
+    void recoverTabs(Sessions s, Sessions r) override { asked.push_back({s.size(), r.size()}); }
+    std::string projectOpenIn(std::string_view, const ViewContext&) const override { return {}; }
+  } tabs;
+  Stale f;
+  doc::DocumentStore crashed;
+  f.writeAutosave(*crashed.current(), "", "Untitled");
+  const std::vector<ViewContext::StaleRecordings> one = f.ctx.staleRecordings();
+  REQUIRE(one.size() == 1);
+  ViewContext::StaleRecordings takes = one[0];
+  takes.autosave.reset();
+  REQUIRE(offerRecordingRecovery(*f.shell, {one[0], one[0]}) != nullptr);
+  f.d.step();
+  CHECK_FALSE(f.d.find("overlay/recover-recordings/buttons/all")->visible());  // no tabs
+  f.click("later");
+  f.ctx.setProjectTabs(&tabs);
+  REQUIRE(offerRecordingRecovery(*f.shell, {one[0], takes}) != nullptr);
+  f.d.step();
+  CHECK_FALSE(f.d.find("overlay/recover-recordings/buttons/all")->visible());
+  f.click("recover");
+  CHECK(f.popover() == nullptr);
+  RecoverRecordingsPopover* p = offerRecordingRecovery(*f.shell, {one[0], takes, one[0]});
+  REQUIRE(p != nullptr);
+  f.d.step();
+  CHECK(f.d.find("overlay/recover-recordings/buttons/all")->visible());
+  CHECK(f.d.rect("overlay/recover-recordings/buttons/later").right() <= p->rect().right());  // the row still fits
+  f.click("all");
+  CHECK(f.popover() == nullptr);
+  CHECK(tabs.asked == std::vector<std::pair<size_t, size_t>>{{1, 1}, {2, 1}});
+  f.ctx.setProjectTabs(nullptr);
 }
 
 TEST_CASE("AS.2: Later keeps an autosave (offered again); Discard deletes it with the session") {

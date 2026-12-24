@@ -7,6 +7,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <type_traits>
 #include <vector>
@@ -24,6 +25,11 @@ struct GpuOptions {
   // Validation errors are counted (validationErrorCount) and printed to stderr.
   bool validation = false;
 };
+
+// Held while a graphics driver starts up in this process: GpuContext::create, and whoever makes a D3D11 device or loads
+// OpenGL on another thread. NVIDIA's Vulkan and D3D11 drivers deadlocked when both started at once: the one held a lock of
+// Windows' shell storage and waited for the module loader's, the other the reverse (TB.5: about 1 start in 100 under load).
+std::mutex& gpuDriverStart() noexcept;
 
 class GpuContext {
 public:

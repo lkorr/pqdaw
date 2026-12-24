@@ -548,7 +548,7 @@ PreferencesWindow::PreferencesWindow(AudioPrefsPort& port, ViewContext* ctx)
   if (ctx_ && ctx_->pluginScanPort()) buildPluginsTab(body);  // VP.7
   if (ctx_) buildProjectTab(body);  // OS.1
 
-  port_.setListener([alive = alive_, this] {
+  port_.setListener(this, [alive = alive_, this] {
     if (*alive) refresh();
   });
   refresh();
@@ -1333,7 +1333,7 @@ void PreferencesWindow::selectFolder(int32_t row) {
 
 PreferencesWindow::~PreferencesWindow() {
   *alive_ = false;
-  port_.setListener(nullptr);
+  port_.setListener(this, nullptr);
 }
 
 void PreferencesWindow::startPolling() {

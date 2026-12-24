@@ -99,7 +99,7 @@ double ProjectLink::awakeLoad() const {
 }
 
 void ProjectLink::pumpAutoSleep() {
-  if (!autoSleep_.on || freeze_ == nullptr || !current_ || engine_->program() == nullptr) return;
+  if (!autoSleep_.on || parked() || freeze_ == nullptr || !current_ || engine_->program() == nullptr) return;
   AutoState& st = *auto_;
   const double now = cfg_.policyClock != nullptr
                          ? cfg_.policyClock()

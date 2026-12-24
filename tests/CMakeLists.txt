@@ -108,6 +108,7 @@ pq_add_test(pq_tests_app
     app/test_cli.cpp
     app/test_play.cpp
     app/test_shell_app.cpp
+    app/test_project_tabs.cpp  # TB.5: several projects in one window (ShellApp on the dummy video driver): open, switch, close, quit
     app/test_startup.cpp
     app/test_patch_preview.cpp
     app/test_probe_preview.cpp  # T4.5: probes and cost meters through the editor and the preview
@@ -119,9 +120,10 @@ pq_add_test(pq_tests_app
     app/test_meter_ballistics.cpp  # OP.2: peak fall / hold / clip by time (the same at 30 and 60 Hz polls); readoutHz in the settings file
     app/test_plugin_editors.cpp  # VP.6: node editors (capture → texture at 3 zooms, input, popups, size, lifetime) and Window mode
     app/test_plugin_browser_app.cpp  # VP.7: browser Plugins → real instances, the + picker driving the plugin, presets with state, a real scan in Preferences
-  DEPS pq_app pq_ui opengl32)  # (VP.6c: a GL window of the test's own)
+  DEPS pq_app pq_ui SDL3::SDL3-static opengl32)  # (VP.6c: a GL window of the test's own; TB.5: SDL events)
 # VP.6: the test plugins (tests/plugins/test_plugins) for test_plugin_editors.cpp.
 add_dependencies(pq_tests_app pq_test_plugins pq_plugin_scan_child)
+target_include_directories(pq_tests_app PRIVATE ${CMAKE_SOURCE_DIR}/src/app/src)  # TB.5: shell_app.h
 target_compile_definitions(pq_tests_app PRIVATE PQ_TEST_PLUGINS_DIR=pq_build_test_plugins_dir
                            PQ_PLUGIN_SCAN_EXE=pq_build_plugin_scan_exe)
 
@@ -404,6 +406,7 @@ pq_add_test(pq_tests_views PERF  # T4.13: the project patch view's wall-clock ch
     views/test_cable_source.cpp  # DY.2: the cablesource picker by real dispatch (pick / clear = one step; a hand-drawn cable shows)
     views/test_delay_tap_face.cpp  # DT.1: the Delay Tap's tempo slider (gravity, magnet, ms / note switch, sync steps) by real dispatch, goldens
     views/test_stock_panels.cpp  # GU.10: the stock presets closed as their panels (goldens)
+    views/test_project_tabs_strip.cpp  # TB.6: the project tabs in the menu bar's row; golden project-tabs
     views/test_help_audit.cpp  # SW.U2: every interactive element of every built-in module's panels has help (more than its readout)
     views/test_keyboard_audit.cpp  # SW.U4: panels, menu bar, context menus and the project patch reached and operated by keys
     views/test_engine_elements.cpp  # GU.7: the engines' faces as rich elements, the modules' panels, harmonic / envelope drags
@@ -813,6 +816,7 @@ pq_add_test(pq_tests_document PERF  # FD.8: a chip's op + dispatch at 16 lanes (
     document/test_wire_laws.cpp  # TX.patching / MD.1: wire laws (Depth / Raw), declared ranges, the file + migration, any output / input
     document/test_main_path.cpp  # TX.all-free: the main path, its rewiring builders, the 16 -> 17 migration, the lowering of the wiring
     document/test_knob_curves.cpp  # TX.knob-curves: knob curves, the wire laws they decide, schema 16 + migration
+    document/test_carry.cpp  # TB.9: copies that go into another project (samples, sends, plugin states)
     document/test_blocks.cpp  # GU.2: nested groups (rules, remove / move, nest / unnest), atom + value blocks, block sets, group presets
     document/test_one_hierarchy.cpp  # GU.11: every fixture and module preset holds only blocks, groups and native engines
     document/test_group_response.cpp  # EQ.2: a group's analytic In -> Out response (lowered once, knobs re-read)

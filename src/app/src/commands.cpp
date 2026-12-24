@@ -137,7 +137,9 @@ struct WindowApp {
   std::vector<uint8_t> pipelineCacheAtStart;
   // Widget scenes (widgets-core, widgets) run a live UiTree: SDL input → translateEvent → the tree; its
   // damage and timers drive frames; layout is in logical px × the display scale.
-  std::unique_ptr<UiTree> ui;
+  // TB.5: `ui` is the tree drawn now: a scene's (ownTree) or the shown project's (each ProjectTab owns its own).
+  std::unique_ptr<UiTree> ownTree;
+  UiTree* ui = nullptr;
   PaintResources res;  // what the tree paints and measures with (points into `textures`)
   SdlClipboard clipboard;
   // Dev builds: theme hot reload (T3.2). The loop wakes every 0.5 s for one file-time query; nothing redraws
@@ -163,6 +165,48 @@ struct WindowApp {
   Vec2 pointer{0, 0};
   bool pointerInside = false;
   ChordLockGuard capsGuard;  // T7.16b: Ctrl+CapsLock never leaves the OS lock flipped
+
+  std::unique_ptr<UiTree> makeTree() {
+    auto t = std::make_unique<UiTree>();
+    uint32_t w = 0, h = 0;
+    window->pixelSize(w, h);
+    t->setViewport(w, h, scale);
+    t->setResources(&res);
+    t->setClipboard(&clipboard);
+    return t;
+  }
+  // TB.5: another project's tree: the pointer leaves the one and enters the other, the whole window is drawn.
+  void showTree(UiTree* t) {
+    if (t == ui) return;
+    InputEvent in;
+    in.kind = InputKind::Pointer;
+    if (ui != nullptr && t != nullptr && pointerInside) {
+      in.pointer.type = PointerType::Leave;
+      in.pointer.pos = pointer;
+      (void)ui->dispatch(in);
+    }
+    ui = t;
+    if (ui == nullptr) return;
+    uint32_t w = 0, h = 0;
+    window->pixelSize(w, h);
+    if (w && h) ui->setViewport(w, h, scale);
+    ui->damage().addAll();
+    damage.addAll();
+    if (pointerInside) {
+      ui->layoutNow();
+      in.pointer.type = PointerType::Move;
+      in.pointer.pos = pointer;
+      (void)ui->dispatch(in);
+    }
+  }
+  void drawNow() {  // TB.5: (not from inside a frame or a tree's handler)
+    updateUi();
+    if (frameDue() && !window->minimized()) (void)drawFrame();  // (an error: the loop's next frame meets it)
+  }
+  void invalidateTrees() {
+    if (ui) ui->invalidateAll();
+    if (shell) shell->invalidateTrees();
+  }
 
   // F12 (pq/app/bug_reporter.h): the frame on screen is read back only when the reporter wants a shot.
   void bugReportKey(bool shift) {
@@ -521,7 +565,7 @@ struct WindowApp {
           break;
         }
         res = paintResources(textures);
-        if (ui) ui->invalidateAll();
+        invalidateTrees();
         damage.addAll();
         std::printf("pqdaw: theme reloaded from %s\n", themeWatch->path().c_str());
         break;
@@ -545,7 +589,7 @@ struct WindowApp {
       return;
     }
     res = paintResources(textures);
-    if (ui) ui->invalidateAll();
+    invalidateTrees();
     damage.addAll();
     if (themeWatch && themeWatch->path() != path) themeWatch = std::make_unique<ThemeFileWatcher>(path);
   }
@@ -712,29 +756,23 @@ Result<std::unique_ptr<WindowApp>> openWindowApp(const CliOptions& o, bool hidde
   app->damage.addAll();
   app->res = paintResources(app->textures);
   if (isWidgetScene(o.scene)) {
-    app->ui = std::make_unique<UiTree>();
-    uint32_t w = 0, h = 0;
-    app->window->pixelSize(w, h);
-    app->ui->setViewport(w, h, app->scale);
-    app->ui->setResources(&app->res);
-    app->ui->setClipboard(&app->clipboard);
+    app->ownTree = app->makeTree();
+    app->ui = app->ownTree.get();
     buildWidgetScene(o.scene, *app->ui);
     SDL_StartTextInput(app->window->sdl());  // text fields get TEXT_INPUT events (IME handling: T3.7)
   } else if (views::isViewScene(o.scene)) {  // T3.7: the DAW shell over --project (text input follows focus)
-    app->ui = std::make_unique<UiTree>();
-    uint32_t w = 0, h = 0;
-    app->window->pixelSize(w, h);
-    app->ui->setViewport(w, h, app->scale);
-    app->ui->setResources(&app->res);
-    app->ui->setClipboard(&app->clipboard);
-    auto shell = ShellApp::create(*app->ui, app->window->sdl(), o);
+    WindowHost host;
+    host.makeTree = [a = app.get()] { return a->makeTree(); };
+    host.showTree = [a = app.get()](UiTree* t) { a->showTree(t); };
+    host.drawNow = [a = app.get()] { a->drawNow(); };
+    host.applyTheme = [a = app.get()](std::string_view id, const ThemeParts& parts) { a->applyThemePreset(id, parts); };
+    auto shell = ShellApp::create(std::move(host), app->window->sdl(), o);
     if (!shell) return std::move(shell).error();
     app->shell = std::move(*shell);
     // TH.1: the saved theme (the default file is already loaded), and later switches from Preferences.
     views::ViewContext& vc = app->shell->context();
     if (themePreset(vc.viewPrefs().theme).id != themePresets()[0].id || vc.viewPrefs().themeParts.custom())
       app->applyThemePreset(vc.viewPrefs().theme, vc.viewPrefs().themeParts);
-    vc.setThemeApplier([a = app.get()](std::string_view id, const ThemeParts& parts) { a->applyThemePreset(id, parts); });
     markStartupPhase("shell app ready");
   }
 

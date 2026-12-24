@@ -28,6 +28,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "pq/core/result.h"
@@ -278,6 +279,9 @@ struct Type {
   // SM.2: the SampleId values an instance's data names (doc::usedSamples: missing samples, Collect, relink count them;
   // null: none), and what its Sample request `index` plays (null data: the type's default; null hook: nothing).
   std::vector<uint32_t> (*sampleRefs)(const DataValue& data) = nullptr;
+  // TB.9: `data` with those ids replaced ((id, new id) pairs: a copy that goes into another project); null: nothing to
+  // replace. Set with sampleRefs.
+  DataPtr (*mapSamples)(const DataValue& data, std::span<const std::pair<uint32_t, uint32_t>> ids) = nullptr;
   SampleBinding (*sampleBinding)(const DataValue* data, uint32_t index) = nullptr;
 
   int32_t paramIndex(std::string_view n) const noexcept;    // −1: none

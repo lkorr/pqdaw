@@ -14,6 +14,7 @@
 #include <cstring>
 #include <random>
 #include <thread>
+#include <memory>
 #include <vector>
 
 #include "media_test_util.h"
@@ -620,6 +621,172 @@ TEST_CASE("pool: budget demotion never takes a sample the playing image reads; L
   reclaimer.quiescent(*reader);
   (void)reclaimer.collect();
   reclaimer.unregisterReader(*reader);
+  std::error_code ec;
+  fs::remove_all(dir, ec);
+}
+
+// TB.8: the pools of several open projects share one limit.
+TEST_CASE("pool: a shared budget: the pools behind give way first, in-use samples too; never the one in front for one behind") {
+  const fs::path dir = tempDir("pq_media_budget_shared");
+  EpochReclaimer reclaimer(1);
+  auto reader = reclaimer.registerReader();
+  REQUIRE(reader);
+  PoolConfig cfg;
+  cfg.headFrames = 4096;
+  cfg.streamSlots = 8;
+  cfg.residentLimitBytes = 4u << 20;
+  cfg.budget = std::make_shared<PoolBudget>(7u << 20);  // three 2.2 MB files
+  cfg.reclaimer = &reclaimer;
+  cfg.decodedCacheDir = dir / "cache";
+  auto front = std::make_unique<SamplePool>(cfg), behind = std::make_unique<SamplePool>(cfg);
+  uint32_t n = 0;
+  auto load = [&](SamplePool& p) {
+    const fs::path f = dir / ("f" + std::to_string(n) + ".wav");
+    writePatternWav(f, 48000 * 6, 2, n++);
+    auto s = p.load(f);
+    REQUIRE(s.ok());
+    return *s;
+  };
+  auto sum = [&] {
+    uint64_t b = 0;
+    for (const SamplePool* p : {front.get(), behind.get()})
+      if (p != nullptr) b += p->stats().residentBytes + p->stats().headBytes;
+    return b;
+  };
+  SampleRef a0 = load(*front), b0 = load(*behind), b1 = load(*behind);
+  CHECK(cfg.budget->used() == sum());
+  const PooledSample* playing[] = {b0.get(), b1.get()};
+  behind->markInUse(playing);
+  behind->setBehind(true);
+  // The front's oldest sample is the oldest of all: the one behind goes all the same, though its image reads it.
+  SampleRef a1 = load(*front);
+  CHECK(b0->view().streamed());
+  CHECK_FALSE(b1->view().streamed());
+  CHECK_FALSE(a0->view().streamed());
+  // Its decimated copies are worth a sample behind (three levels: 1.9 MB).
+  CHECK(front->buildMips(*a1, 3));
+  CHECK(b1->view().streamed());
+  CHECK(cfg.budget->used() == sum());
+  CHECK(cfg.budget->used() <= cfg.budget->limit());
+  // ... but not one of its own pool, and a load behind takes nothing from the front: it goes over the limit.
+  CHECK_FALSE(front->buildMips(*a0, 3));
+  SampleRef b2 = load(*behind);
+  CHECK_FALSE(a0->view().streamed());
+  CHECK_FALSE(a1->view().streamed());
+  CHECK_FALSE(b2->view().streamed());
+  CHECK(cfg.budget->used() > cfg.budget->limit());
+  // Pinned behind: stays. Then the front's own go, the oldest first.
+  auto pin = behind->pin(b2, 0);
+  REQUIRE(pin.ok());
+  SampleRef a2 = load(*front);
+  CHECK_FALSE(b2->view().streamed());
+  CHECK(a0->view().streamed());
+  // In front again: what its image reads is kept.
+  *pin = {};
+  const PooledSample* again[] = {b2.get()};
+  behind->markInUse(again);
+  behind->setBehind(false);
+  SampleRef a3 = load(*front);
+  CHECK_FALSE(b2->view().streamed());
+  // A pool that goes takes its bytes along.
+  b0.reset(), b1.reset(), b2.reset();
+  behind.reset();
+  CHECK(cfg.budget->used() == sum());
+  a0.reset(), a1.reset(), a2.reset(), a3.reset();
+  CHECK(cfg.budget->used() == 0);
+  reclaimer.quiescent(*reader);
+  (void)reclaimer.collect();
+  reclaimer.unregisterReader(*reader);
+  front.reset();
+  std::error_code ec;
+  fs::remove_all(dir, ec);
+}
+
+TEST_CASE("pool: a shared budget: frames another thread reads outlive their demotion; what a head holds whole stays; a file that is gone is passed over") {
+  const fs::path dir = tempDir("pq_media_budget_readers");
+  EpochReclaimer ra(2), rb(2);
+  PoolConfig cfg;
+  cfg.headFrames = 48000;
+  cfg.streamSlots = 8;
+  cfg.budget = std::make_shared<PoolBudget>(4u << 20);
+  cfg.decodedCacheDir = dir / "cache";
+  cfg.reclaimer = &ra;
+  SamplePool front(cfg);
+  cfg.reclaimer = &rb;
+  SamplePool behind(cfg);
+  behind.setBehind(true);
+  uint32_t n = 0;
+  auto load = [&](SamplePool& p, int64_t frames) {
+    const fs::path f = dir / ("f" + std::to_string(n) + ".wav");
+    writePatternWav(f, frames, 2, n++);
+    auto s = p.load(f);
+    REQUIRE(s.ok());
+    return *s;
+  };
+  SampleRef shot = load(behind, 48000);         // the oldest: 0.4 MB, no longer than a head
+  SampleRef gone = load(behind, 48000 * 2);     // then this one, 0.8 MB: its file goes
+  SampleRef read = load(behind, 48000 * 4);     // 1.5 MB
+  fs::remove(gone->path());
+  std::vector<float> before;
+  {
+    const SamplePool::Reading reading(behind);  // the parked project's loader, finding its transients
+    const SampleView& v = read->view();
+    before.assign(v.data[0], v.data[0] + v.frames);
+    SampleRef big = load(front, 48000 * 4);
+    CHECK(read->view().streamed());
+    CHECK_FALSE(gone->view().streamed());
+    CHECK_FALSE(shot->view().streamed());
+    CHECK(front.stats().demotions + behind.stats().demotions == 1);
+    CHECK(rb.pending() == 1);
+    CHECK(std::equal(before.begin(), before.end(), v.data[0]));  // (freed, the tests' allocator would have filled it)
+  }
+  CHECK(rb.pending() == 0);  // nobody else comes by to free it
+  shot.reset(), gone.reset(), read.reset();
+  std::error_code ec;
+  fs::remove_all(dir, ec);
+}
+
+TEST_CASE("pool: a shared budget under loads from two threads, a pool behind closing meanwhile") {
+  const fs::path dir = tempDir("pq_media_budget_threads");
+  EpochReclaimer ra(1), rb(1);
+  auto budget = std::make_shared<PoolBudget>(3u << 20);
+  auto config = [&](EpochReclaimer& r) {
+    PoolConfig cfg;
+    cfg.headFrames = 4096;
+    cfg.streamSlots = 8;
+    cfg.budget = budget;
+    cfg.reclaimer = &r;
+    cfg.decodedCacheDir = dir / "cache";
+    return cfg;
+  };
+  for (uint32_t i = 0; i < 12; ++i) writePatternWav(dir / ("f" + std::to_string(i) + ".wav"), 48000, 2, i);  // 0.4 MB each
+  SamplePool front(config(ra));
+  std::atomic<bool> stop{false};
+  std::atomic<uint32_t> failed{0};
+  std::thread other([&] {
+    while (!stop.load()) {
+      SamplePool behind(config(rb));
+      behind.setBehind(true);
+      std::vector<SampleRef> refs;
+      for (uint32_t i = 0; i < 6; ++i)
+        if (auto s = behind.load(dir / ("f" + std::to_string(i) + ".wav")); s.ok()) refs.push_back(*s);
+        else ++failed;
+    }
+  });
+  for (int round = 0; round < 40; ++round) {
+    std::vector<SampleRef> refs;
+    for (uint32_t i = 6; i < 12; ++i) {
+      auto s = front.load(dir / ("f" + std::to_string(i) + ".wav"));
+      if (s.ok()) (void)front.buildMips(**s, 1), refs.push_back(*s);
+      else ++failed;
+    }
+  }
+  stop = true;
+  other.join();
+  CHECK(failed == 0);
+  CHECK(budget->used() == 0);
+  CHECK(front.stats().residentBytes == 0);
+  for (EpochReclaimer* r : {&ra, &rb}) (void)r->collect();
   std::error_code ec;
   fs::remove_all(dir, ec);
 }

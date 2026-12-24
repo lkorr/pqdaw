@@ -68,6 +68,7 @@ TEST_CASE("startup: pipeline cache file round trip; corrupt, truncated or missin
 }
 
 TEST_CASE("startup: phases are reported in time order with their deltas") {
+  clearStartupPhases();  // (what other cases of this process marked: the list has an end)
   markStartupPhase("test phase A");
   markStartupPhase("test phase B");
   addStartupNote("a note");

@@ -255,11 +255,21 @@ PooledSample::~PooledSample() {
 
 SamplePool::SamplePool(PoolConfig config) : config_(std::move(config)), streams_(config_.streamSlots, config_.ringFloats) {
   if (config_.decodedCacheDir.empty()) config_.decodedCacheDir = defaultCacheDir();
+  budget_ = config_.budget ? config_.budget : std::make_shared<PoolBudget>(config_.budgetBytes);
+  {
+    std::lock_guard lock(budget_->listMutex_);
+    budget_->pools_.push_back(this);
+  }
   wakeEvent_ = CreateEventW(nullptr, FALSE, FALSE, nullptr);
   filledEvent_ = CreateEventW(nullptr, FALSE, FALSE, nullptr);
 }
 
 SamplePool::~SamplePool() {
+  {
+    std::unique_lock lock(budget_->listMutex_);
+    std::erase(budget_->pools_, this);
+    budget_->idle_.wait(lock, [&] { return busy_ == 0; });  // (another pool making room may be looking through this one)
+  }
   stopDiskThread();
   if (wakeEvent_) CloseHandle(wakeEvent_);
   if (filledEvent_) CloseHandle(filledEvent_);
@@ -276,10 +286,10 @@ void SamplePool::removeEntry(PooledSample* s) noexcept {
       sources_.erase(s->promotedSource_);
     }
     if (s->streamSource_) {
-      headBytes_ -= s->bytes_;
+      countHeads(-static_cast<int64_t>(s->bytes_));
       --streamedSamples_;
     } else {
-      residentBytes_ -= s->bytes_ + s->mipBytes_ + s->atRateBytes_;
+      countResident(-static_cast<int64_t>(s->bytes_ + s->mipBytes_ + s->atRateBytes_));
       mipBytes_ -= s->mipBytes_;
       atRateBytes_ -= s->atRateBytes_;
     }
@@ -315,7 +325,7 @@ Result<SampleRef> SamplePool::load(const std::filesystem::path& path) {
     auto it = entries_.find(key);
     if (it != entries_.end())
       if (SampleRef existing = it->second.lock()) {
-        existing->lastUse_ = ++tick_;
+        existing->lastUse_ = nextTick();
         return existing;
       }
   }
@@ -327,7 +337,10 @@ Result<SampleRef> SamplePool::load(const std::filesystem::path& path) {
 
   const uint64_t guarded = (info.frames + 2 * kSampleGuardFrames) * info.channels * sizeof(float);
   if (info.decodedBytes() <= config_.residentLimitBytes) {
-    enforceBudget(guarded, nullptr);
+    if (config_.reclaimer != nullptr && !fits(guarded)) {
+      std::lock_guard budget(budget_->mutex_);  // one demotion at a time (concurrent loads would pick the same victim)
+      (void)makeRoom(guarded, true);  // no: nothing left to demote, the load goes over the limit
+    }
     auto r = allocResidency(info, static_cast<int64_t>(info.frames));
     auto got = decodeInto(d, *r, 0, static_cast<int64_t>(info.frames));
     if (!got) return std::move(got).error();
@@ -343,7 +356,7 @@ Result<SampleRef> SamplePool::load(const std::filesystem::path& path) {
   auto it = entries_.find(key);
   if (it != entries_.end())
     if (SampleRef existing = it->second.lock()) {  // another thread loaded the same file meanwhile
-      existing->lastUse_ = ++tick_;
+      existing->lastUse_ = nextTick();
       s->pool_ = nullptr;  // never counted: drop it without touching the books
       if (s->streamSource_) {
         std::lock_guard sl(sourcesMutex_);
@@ -352,12 +365,12 @@ Result<SampleRef> SamplePool::load(const std::filesystem::path& path) {
       return existing;
     }
   s->pool_ = this;
-  s->lastUse_ = ++tick_;
+  s->lastUse_ = nextTick();
   if (s->streamSource_) {
-    headBytes_ += s->bytes_;
+    countHeads(static_cast<int64_t>(s->bytes_));
     ++streamedSamples_;
   } else {
-    residentBytes_ += s->bytes_;
+    countResident(static_cast<int64_t>(s->bytes_));
   }
   SampleRef ref(s.release());
   entries_[key] = ref;
@@ -366,7 +379,7 @@ Result<SampleRef> SamplePool::load(const std::filesystem::path& path) {
 
 void SamplePool::touch(const SampleRef& s) {
   std::lock_guard lock(mutex_);
-  s->lastUse_ = ++tick_;
+  s->lastUse_ = nextTick();
 }
 
 void SamplePool::markInUse(std::span<const PooledSample* const> samples) {
@@ -374,7 +387,7 @@ void SamplePool::markInUse(std::span<const PooledSample* const> samples) {
   ++useEpoch_;
   for (const PooledSample* s : samples)
     if (s != nullptr) {
-      s->lastUse_ = ++tick_;
+      s->lastUse_ = nextTick();
       s->inUse_ = useEpoch_;
     }
 }
@@ -382,7 +395,7 @@ void SamplePool::markInUse(std::span<const PooledSample* const> samples) {
 bool SamplePool::buildMips(const PooledSample& s, uint32_t levels) {
   levels = std::min(levels, dsp::kMaxMipLevels);
   if (levels == 0) return true;
-  std::lock_guard budget(budgetMutex_);  // the residency read below must not be demoted meanwhile
+  std::lock_guard budget(budget_->mutex_);  // the residency read below must not be demoted meanwhile
   if (s.pool_ != this || s.streamSource_ != 0) return false;
   const SampleMips* have = s.ownedMips_.get();
   if (have != nullptr && have->levels >= levels) return true;
@@ -397,10 +410,7 @@ bool SamplePool::buildMips(const PooledSample& s, uint32_t levels) {
     total += static_cast<size_t>(frames[l] + 2 * G) * src.channels;
   }
   const uint64_t bytes = total * sizeof(float);
-  {
-    std::lock_guard lock(mutex_);
-    if (residentBytes_ + headBytes_ - s.mipBytes_ + bytes > config_.budgetBytes) return false;
-  }
+  if (!makeRoom(bytes - std::min(bytes, s.mipBytes_), false)) return false;
   auto m = std::make_unique<SampleMips>();
   m->levels = levels;
   m->storage = AlignedBuffer<float>(total);
@@ -424,7 +434,7 @@ bool SamplePool::buildMips(const PooledSample& s, uint32_t levels) {
   s.mips_.store(s.ownedMips_.get(), std::memory_order_release);
   if (old) config_.reclaimer->retire(old.release());  // the audio thread may still read the old levels this block
   std::lock_guard lock(mutex_);
-  residentBytes_ = residentBytes_ - s.mipBytes_ + bytes;
+  countResident(static_cast<int64_t>(bytes) - static_cast<int64_t>(s.mipBytes_));
   mipBytes_ = mipBytes_ - s.mipBytes_ + bytes;
   s.mipBytes_ = bytes;
   ++mipBuilds_;
@@ -432,7 +442,7 @@ bool SamplePool::buildMips(const PooledSample& s, uint32_t levels) {
 }
 
 bool SamplePool::buildAtRate(const PooledSample& s, uint32_t rate) {
-  std::lock_guard budget(budgetMutex_);  // as buildMips
+  std::lock_guard budget(budget_->mutex_);  // as buildMips
   if (s.pool_ != this || s.streamSource_ != 0 || rate == 0) return false;
   const SampleView& src = s.owned_->view;
   if (src.sampleRate == rate) return true;
@@ -445,10 +455,7 @@ bool SamplePool::buildAtRate(const PooledSample& s, uint32_t rate) {
   const uint32_t channels = std::min<uint32_t>(src.channels, 2);  // what a clip plays
   const auto stride = static_cast<size_t>(frames + 2 * G);
   const uint64_t bytes = uint64_t{stride} * channels * sizeof(float);
-  {
-    std::lock_guard lock(mutex_);
-    if (residentBytes_ + headBytes_ - s.atRateBytes_ + bytes > config_.budgetBytes) return false;
-  }
+  if (!makeRoom(bytes - std::min(bytes, s.atRateBytes_), false)) return false;
   auto r = std::make_unique<SampleAtRate>();
   r->storage = AlignedBuffer<float>(stride * channels);  // zeros: the resampler adds
   r->view.frames = r->view.residentFrames = frames;
@@ -480,7 +487,7 @@ bool SamplePool::buildAtRate(const PooledSample& s, uint32_t rate) {
   s.atRate_.store(s.ownedAtRate_.get(), std::memory_order_release);
   if (old) config_.reclaimer->retire(old.release());  // the audio thread may still read the old copy this block
   std::lock_guard lock(mutex_);
-  residentBytes_ = residentBytes_ - s.atRateBytes_ + bytes;
+  countResident(static_cast<int64_t>(bytes) - static_cast<int64_t>(s.atRateBytes_));
   atRateBytes_ = atRateBytes_ - s.atRateBytes_ + bytes;
   s.atRateBytes_ = bytes;
   ++atRateBuilds_;
@@ -510,35 +517,38 @@ Result<PinRef> SamplePool::pin(const SampleRef& ref, uint32_t mipLevels) {
   if (static_cast<double>(info.frames) > kPinMaxSeconds * static_cast<double>(std::max<uint32_t>(info.sampleRate, 1)))
     return Error{ErrorCode::Unsupported,
                  detail::pathUtf8(s.path_) + " is longer than 10 minutes: a sampler plays at most 10 minutes", {}};
+  bool streamed = false;
   {
-    std::lock_guard budget(budgetMutex_);  // vs demotions (enforceBudget): pinned before any can pick it
-    {
+    std::lock_guard budget(budget_->mutex_);  // vs demotions (makeRoom): pinned before any can pick it
+    streamed = s.streamSource_ != 0;
+    std::lock_guard lock(mutex_);
+    ++s.pins_;
+  }
+  if (streamed) {  // promote: decode the whole file into a new residency (TB.8: without the lock, other pools load meanwhile)
+    auto failed = [&](Error e) -> Result<PinRef> {
       std::lock_guard lock(mutex_);
-      ++s.pins_;
-    }
-    if (s.streamSource_ != 0) {  // promote: decode the whole file into a new residency
-      auto failed = [&](Error e) -> Result<PinRef> {
-        std::lock_guard lock(mutex_);
-        --s.pins_;
-        return e;
-      };
-      if (config_.reclaimer == nullptr)
-        return failed(Error{ErrorCode::Unsupported, "pin: a streamed sample needs the pool's reclaimer", {}});
-      auto decoder = Decoder::open(s.path_);
-      if (!decoder) return failed(std::move(decoder).error());
-      auto r = allocResidency(info, static_cast<int64_t>(info.frames));
-      auto got = decodeInto(**decoder, *r, 0, static_cast<int64_t>(info.frames));
-      if (!got) return failed(std::move(got).error());
-      r->view.frames = r->view.residentFrames = *got;
+      --s.pins_;
+      return e;
+    };
+    if (config_.reclaimer == nullptr)
+      return failed(Error{ErrorCode::Unsupported, "pin: a streamed sample needs the pool's reclaimer", {}});
+    auto decoder = Decoder::open(s.path_);
+    if (!decoder) return failed(std::move(decoder).error());
+    auto r = allocResidency(info, static_cast<int64_t>(info.frames));
+    auto got = decodeInto(**decoder, *r, 0, static_cast<int64_t>(info.frames));
+    if (!got) return failed(std::move(got).error());
+    r->view.frames = r->view.residentFrames = *got;
+    std::lock_guard budget(budget_->mutex_);
+    if (s.streamSource_ != 0) {  // (else another pin of it was faster)
       const uint64_t bytes = residencyBytes(*r);
       std::unique_ptr<Residency> retired = std::move(s.owned_);
       s.owned_ = std::move(r);
       s.residency_.store(s.owned_.get(), std::memory_order_release);
       config_.reclaimer->retire(retired.release());  // the audio thread may still read the old head this block
       std::lock_guard lock(mutex_);
-      headBytes_ -= s.bytes_;
+      countHeads(-static_cast<int64_t>(s.bytes_));
       --streamedSamples_;
-      residentBytes_ += bytes;
+      countResident(static_cast<int64_t>(bytes));
       s.bytes_ = bytes;
       s.promotedSource_ = s.streamSource_;  // a clip may still stream from it: its source lives until the entry goes
       s.streamSource_ = 0;
@@ -698,41 +708,90 @@ Status SamplePool::makeStreamed(PooledSample& s, Decoder* d, const Residency* fr
   return Ok{};
 }
 
-// Demotes least-recently-used fully resident samples (not `keep`) until `incoming` more bytes fit the budget.
-void SamplePool::enforceBudget(uint64_t incoming, const PooledSample* keep) {
-  if (!config_.reclaimer) return;
-  std::lock_guard budget(budgetMutex_);  // one demotion at a time (concurrent loads would pick the same victim)
-  for (;;) {
-    SampleRef victim;
-    std::vector<SampleRef> alive;  // dropped after the lock: a last reference must not destroy under it
-    {
-      std::lock_guard lock(mutex_);
-      if (residentBytes_ + headBytes_ + incoming <= config_.budgetBytes) return;
-      uint64_t oldest = UINT64_MAX;
-      for (auto& [k, w] : entries_) {
-        SampleRef e = w.lock();
-        if (!e) continue;
-        if (e.get() != keep && e->streamSource_ == 0 && e->inUse_ != useEpoch_ && e->pins_ == 0 && e->lastUse_ < oldest) {
-          oldest = e->lastUse_;
-          victim = e;
-        }
-        alive.push_back(std::move(e));
-      }
-    }
-    alive.clear();
-    if (!victim) return;  // nothing left to demote: the load goes over budget
-    demote(const_cast<PooledSample&>(*victim));
-  }
+void SamplePool::countResident(int64_t bytes) noexcept {
+  residentBytes_ += static_cast<uint64_t>(bytes);
+  budget_->used_.fetch_add(static_cast<uint64_t>(bytes), std::memory_order_relaxed);
+}
+void SamplePool::countHeads(int64_t bytes) noexcept {
+  headBytes_ += static_cast<uint64_t>(bytes);
+  budget_->used_.fetch_add(static_cast<uint64_t>(bytes), std::memory_order_relaxed);
 }
 
-void SamplePool::demote(PooledSample& s) {
+SamplePool::Reading::Reading(const SamplePool& pool) : reclaimer_(pool.config_.reclaimer) {
+  if (reclaimer_ == nullptr) return;  // (then nothing is ever replaced)
+  std::optional<EpochReclaimer::ReaderId> id;
+  while (!(id = reclaimer_->registerReader())) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  id_ = *id;
+}
+
+SamplePool::Reading::~Reading() {
+  if (reclaimer_ == nullptr) return;
+  reclaimer_->unregisterReader(id_);
+  if (reclaimer_->pending() != 0) (void)reclaimer_->collect();  // what waited for this reader alone (a parked project has no other)
+}
+
+// Demotes fully resident samples, the least recently used first, until `incoming` more bytes fit: those of the pools
+// behind, then (`own`) this pool's that no image reads. Without `own` this pool keeps all (its caller reads one of them).
+// False: they do not fit.
+bool SamplePool::makeRoom(uint64_t incoming, bool own) {
+  if (fits(incoming)) return true;
+  struct Use {  // these pools stay until this is through: the last thing here to go
+    PoolBudget& b;
+    std::vector<SamplePool*> pools;
+    explicit Use(PoolBudget& budget) : b(budget) {
+      std::lock_guard lock(b.listMutex_);
+      pools = b.pools_;
+      for (SamplePool* p : pools) ++p->busy_;
+    }
+    ~Use() {
+      {
+        std::lock_guard lock(b.listMutex_);
+        for (SamplePool* p : pools) --p->busy_;
+      }
+      b.idle_.notify_all();
+    }
+  } use(*budget_);
+  std::vector<SampleRef> refused;  // a demotion failed (its file is gone, its cache file cannot be written)
+  while (!fits(incoming)) {
+    SampleRef victim;
+    std::vector<SampleRef> alive;  // dropped after the locks: a last reference must not destroy under one
+    const auto look = [&](SamplePool& p, bool imageToo) {
+      if (p.config_.reclaimer == nullptr) return;
+      std::lock_guard lock(p.mutex_);
+      for (auto& [k, w] : p.entries_) {
+        SampleRef e = w.lock();
+        if (!e) continue;
+        if (e->streamSource_ == 0 && (imageToo || e->inUse_ != p.useEpoch_) && e->pins_ == 0 &&
+            e->owned_->view.frames > p.config_.headFrames &&  // (a head would hold all of it: nothing to gain)
+            (!victim || e->lastUse_ < victim->lastUse_) && std::find(refused.begin(), refused.end(), e) == refused.end())
+          victim = e;
+        alive.push_back(std::move(e));
+      }
+    };
+    for (SamplePool* p : use.pools)
+      if (p->behind_.load(std::memory_order_relaxed) && (own || p != this)) look(*p, true);
+    if (!victim && own && !behind_.load(std::memory_order_relaxed)) look(*this, false);
+    alive.clear();
+    if (!victim) return false;
+    SamplePool& from = *victim->pool_;
+    if (!from.demote(const_cast<PooledSample&>(*victim))) {
+      refused.push_back(std::move(victim));
+      continue;
+    }
+    // Nothing else may come by there for a long time to free it (its readers are offline, so it goes now).
+    if (&from != this) (void)from.config_.reclaimer->collect();
+  }
+  return true;
+}
+
+bool SamplePool::demote(PooledSample& s) {
   const Residency* old = s.owned_.get();
   const uint64_t oldBytes = s.bytes_;
   PooledSample tmp;  // build the streamed residency on the side
   tmp.path_ = s.path_;
   tmp.info_ = s.info_;
   tmp.contentHash_ = s.contentHash_;
-  if (!makeStreamed(tmp, nullptr, old)) return;
+  if (!makeStreamed(tmp, nullptr, old)) return false;  // (its cache file could not be written: as it was)
   std::unique_ptr<Residency> retired = std::move(s.owned_);
   s.owned_ = std::move(tmp.owned_);
   s.streamSource_ = tmp.streamSource_;
@@ -743,14 +802,15 @@ void SamplePool::demote(PooledSample& s) {
   s.atRate_.store(nullptr, std::memory_order_release);  // nor a copy at another rate
   if (s.ownedAtRate_) config_.reclaimer->retire(s.ownedAtRate_.release());
   std::lock_guard lock(mutex_);
-  residentBytes_ -= oldBytes + s.mipBytes_ + s.atRateBytes_;
+  countResident(-static_cast<int64_t>(oldBytes + s.mipBytes_ + s.atRateBytes_));
   mipBytes_ -= s.mipBytes_;
   atRateBytes_ -= s.atRateBytes_;
   s.mipBytes_ = s.atRateBytes_ = 0;
-  headBytes_ += tmp.bytes_;
+  countHeads(static_cast<int64_t>(tmp.bytes_));
   s.bytes_ = tmp.bytes_;
   ++streamedSamples_;
   ++demotions_;
+  return true;
 }
 
 // ---- disk thread --------------------------------------------------------------------------------------------------

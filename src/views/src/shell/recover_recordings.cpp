@@ -8,6 +8,7 @@
 #include <memory>
 #include <utility>
 
+#include "pq/views/project_tabs.h"
 #include "pq/views/shell/shell.h"
 
 namespace pq::views {
@@ -37,14 +38,21 @@ RecoverRecordingsPopover::RecoverRecordingsPopover(ViewContext& ctx, std::vector
     b.onClick = std::move(fn);
     return &b;
   };
+  const bool tabs = ctx.projectTabs() != nullptr;
   open_ = button("open", "Open as Project", 116.0f,
-                 "A new project with these takes one after another on an audio track (asks to save the current one "
-                 "first). Its first save moves them into the project folder.",
+                 tabs ? "A new project with these takes one after another on an audio track, in a tab of its own. Its first "
+                        "save moves them into the project folder."
+                      : "A new project with these takes one after another on an audio track (asks to save the current one "
+                        "first). Its first save moves them into the project folder.",
                  [this] { openAsProject(); });
   recover_ = button("recover", "Recover", 80.0f,
-                    "Opens the autosaved document as it was, unsaved (asks to save the current one first). An untitled "
-                    "one gets its recordings back.",
+                    tabs ? "Opens the autosaved document as it was, unsaved, in a tab of its own. An untitled one gets its "
+                           "recordings back."
+                         : "Opens the autosaved document as it was, unsaved (asks to save the current one first). An untitled "
+                           "one gets its recordings back.",
                     [this] { recover(); });
+  all_ = button("all", "Recover All", 84.0f, "Opens every autosaved project of the earlier session, each in a tab of its own.",
+                [this] { recoverAll(); });
   button("reveal", "Show in Explorer", 116.0f, "Shows the folder with the takes. Nothing is changed.", [this] { reveal(); });
   row.add<Widget>("gap").setWidth(Length::flex(1));
   button("discard", "Discard", 70.0f, "Deletes the autosave and the takes of that session, and their folder.",
@@ -59,6 +67,7 @@ void RecoverRecordingsPopover::showCurrent() {
   const bool autosave = s.autosave.has_value();
   open_->setVisible(!autosave);
   recover_->setVisible(autosave);
+  all_->setVisible(autosave && ctx_.projectTabs() != nullptr && autosaves() > 1);
   char buf[320];
   if (autosave) {  // AS.2
     title_->setText("pqdaw did not close properly");
@@ -92,15 +101,25 @@ void RecoverRecordingsPopover::showCurrent() {
 
 void RecoverRecordingsPopover::next() {
   if (!stale_.empty()) stale_.erase(stale_.begin());
-  if (stale_.empty()) {
-    if (OverlayLayer* layer = OverlayLayer::of(*this)) layer->close(*this);  // destroys this
-    return;
-  }
-  showCurrent();
+  if (stale_.empty()) close();
+  else showCurrent();
+}
+
+void RecoverRecordingsPopover::close() {
+  if (OverlayLayer* layer = OverlayLayer::of(*this)) layer->close(*this);
+}
+
+size_t RecoverRecordingsPopover::autosaves() const {
+  return static_cast<size_t>(std::count_if(stale_.begin(), stale_.end(), [](const auto& s) { return s.autosave.has_value(); }));
 }
 
 void RecoverRecordingsPopover::openAsProject() {
   if (stale_.empty()) return;
+  if (ProjectTabs* tabs = ctx_.projectTabs()) {  // TB.7
+    tabs->recoverTabs({stale_.front()}, {stale_.begin() + 1, stale_.end()});
+    close();
+    return;
+  }
   // By value: after "Save" an untitled project's Save As dialog answers later (this popover may be gone by then).
   ViewContext* ctx = &ctx_;
   auto proceeded = std::make_shared<bool>(false);
@@ -114,6 +133,10 @@ void RecoverRecordingsPopover::openAsProject() {
 
 void RecoverRecordingsPopover::recover() {
   if (stale_.empty() || !stale_.front().autosave) return;
+  if (ctx_.projectTabs() != nullptr) {
+    openAsProject();  // (the tabs know what each session holds)
+    return;
+  }
   ViewContext* ctx = &ctx_;  // by value, as openAsProject
   auto proceeded = std::make_shared<bool>(false);
   ctx_.guardUnsaved([ctx, s = stale_.front(), proceeded] {
@@ -121,6 +144,15 @@ void RecoverRecordingsPopover::recover() {
     (void)ctx->recoverAutosave(s);
   });
   if (*proceeded) next();
+}
+
+void RecoverRecordingsPopover::recoverAll() {
+  ProjectTabs* tabs = ctx_.projectTabs();
+  if (tabs == nullptr || stale_.empty()) return;
+  ProjectTabs::Sessions documents, takes;
+  for (ViewContext::StaleRecordings& s : stale_) (s.autosave ? documents : takes).push_back(std::move(s));
+  tabs->recoverTabs(std::move(documents), std::move(takes));
+  close();
 }
 
 void RecoverRecordingsPopover::reveal() {
@@ -148,8 +180,11 @@ InfoText RecoverRecordingsPopover::info() const {
 }
 
 RecoverRecordingsPopover* offerRecordingRecovery(Shell& shell) {
+  return offerRecordingRecovery(shell, shell.context().staleRecordings());
+}
+
+RecoverRecordingsPopover* offerRecordingRecovery(Shell& shell, std::vector<ViewContext::StaleRecordings> stale) {
   ViewContext& ctx = shell.context();
-  std::vector<ViewContext::StaleRecordings> stale = ctx.staleRecordings();
   if (stale.empty()) return nullptr;
   auto pop = std::make_unique<RecoverRecordingsPopover>(ctx, std::move(stale));
   RecoverRecordingsPopover* raw = pop.get();

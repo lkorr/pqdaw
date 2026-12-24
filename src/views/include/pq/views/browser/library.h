@@ -95,6 +95,13 @@ public:
   bool addPlace(std::string_view folderUtf8);
   bool removePlace(std::string_view folderUtf8);
   void setFoldersListener(std::function<void(const std::vector<std::string>&)> fn) { foldersListener_ = std::move(fn); }
+  // TB.5: several projects are open: `dirsUtf8` are their folders (the titled ones, this context's among them, in one
+  // order for all of them), each a place in every tab. One list for the whole window: the index is one, and re-lists every
+  // place when its places change, which a tab switch must not do.
+  void setOpenProjects(std::vector<std::string> dirsUtf8);
+  // TB.5: what belongs to the user, not to a project, as `other` has it: the tags and use counts (from now on the same
+  // stores: two on one file would lose each other's changes), the folders, the preview's settings. No listener is called.
+  void follow(const Library& other);
 
   // --- index ---
   void setIndexer(library::Indexer* indexer);  // null: none (index() then returns the fixed one)
@@ -246,6 +253,7 @@ private:
   ViewContext& ctx_;
   std::string userLibrary_;
   std::string project_;
+  std::vector<std::string> openProjects_;  // TB.5 (empty: only this one)
   std::vector<std::string> folders_;
   std::vector<library::PlaceSpec> places_;
   std::function<void(const std::vector<std::string>&)> foldersListener_;
@@ -255,14 +263,14 @@ private:
   library::Indexer* indexer_ = nullptr;
   std::shared_ptr<const library::Index> fixed_;
   uint64_t generation_ = 0;
-  std::unique_ptr<library::TagStore> tags_;
+  std::shared_ptr<library::TagStore> tags_;  // TB.5: one for every open project (follow)
   std::shared_ptr<const library::EntryTags> entryTags_;
   std::shared_ptr<const library::Index> tagsFor_;  // the index entryTags_ was built for
   uint64_t tagsVersion_ = ~0ull;
   PreviewPort* preview_ = nullptr;
   PreviewSettings previewSettings_;
-  std::unique_ptr<library::UsageStore> usage_;
-  std::unique_ptr<library::UsageSaver> usageSaver_;  // with a usage file only
+  std::shared_ptr<library::UsageStore> usage_;
+  std::shared_ptr<library::UsageSaver> usageSaver_;  // with a usage file only
   std::vector<library::UsageStore::Used> used_;
   std::shared_ptr<const library::Index> usedFor_;  // the index used_ was resolved for
   uint64_t usedVersion_ = ~0ull;

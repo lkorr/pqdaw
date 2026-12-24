@@ -618,6 +618,68 @@ TEST_CASE("live input: the MIDI service opens enabled ports, stamps and pushes, 
   CHECK(opened == 0);
 }
 
+TEST_CASE("TB.5 MIDI ports: another project gets the open ports; a key held at the switch ends where it sounds; no port "
+          "reaches the last project any more") {
+  LiveFixture f(Case::Edo12, NoteInputMode::Keys);
+  auto a = makeLink(f.store.current()), b = makeLink(f.store.current());
+  auto src = std::make_unique<FakeSource>();
+  FakeSource* fake = src.get();
+  fake->names = {"Keys 49"};
+  int opened = 0;
+  app::MidiInputService svc(*a, std::move(src), {});
+  svc.setOpenListener([&](bool on) { opened += on ? 1 : -1; });
+  svc.refresh();
+  FakeSource::Port* p = fake->port("Keys 49");
+  REQUIRE(p != nullptr);
+  const uint8_t on[3] = {0x90, 69, 100}, off[3] = {0x80, 69, 0};
+  auto held = [](ProjectLink& l) {
+    (void)run(l, 1, [](uint32_t) {});
+    return l.engine().liveInput().heldNotes();
+  };
+  p->cb(p->user, on, 3);
+  CHECK(held(*a) == 1);
+  svc.retarget(*b);
+  CHECK(fake->port("Keys 49") == p);  // the same open port
+  CHECK(opened == 1);
+  CHECK(held(*a) == 0);
+  CHECK(held(*b) == 0);
+  CHECK(a->describeLiveInput().find("no port open") != std::string::npos);
+  CHECK(b->describeLiveInput().find("Keys 49") != std::string::npos);
+  p->cb(p->user, off, 3);  // its key-up comes to the other project: nothing to end
+  p->cb(p->user, on, 3);
+  CHECK(held(*a) == 0);
+  CHECK(held(*b) == 1);
+  svc.retarget(*b);  // the same one: nothing changes
+  CHECK(held(*b) == 1);
+
+  // The port's thread sends without a pause while projects switch; a project may be closed right after a switch away.
+  std::atomic<bool> stop{false};
+  std::atomic<uint64_t> sent{0};
+  std::thread port([&] {
+    while (!stop) {
+      p->cb(p->user, on, 3);
+      p->cb(p->user, off, 3);
+      sent.fetch_add(1);
+    }
+  });
+  for (int k = 0; k < 60; ++k) {
+    svc.retarget(*a);
+    b.reset();
+    b = makeLink(f.store.current());
+    svc.retarget(*b);
+    CHECK(held(*a) == 0);
+    CHECK(held(*a) == 0);
+  }
+  const uint64_t at = sent;
+  while (sent < at + 100) std::this_thread::yield();
+  stop = true;
+  port.join();
+  (void)held(*b);
+  CHECK(held(*b) == 0);
+  svc.retarget(*a);
+  CHECK(opened == 1);
+}
+
 // AQ.15 (ticket 2026-12-21_00-39-42, a low tone that stayed): a keyboard talks to a DAW on its second port, "MIDIIN2 (<the
 // keyboard>)", and a Launchkey answers another program's greeting there with a note-on for key 12 (16.35 Hz) that no
 // note-off follows. Such a port plays no notes until the user says so; its controllers work.

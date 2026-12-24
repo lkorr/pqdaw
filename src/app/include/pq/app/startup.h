@@ -26,6 +26,7 @@ void markStartupPhase(const char* name) noexcept;
 void markStartupPhaseAt(const char* name, double ms) noexcept;
 // A detail line printed under the table (e.g. how the Vulkan device time splits).
 void addStartupNote(std::string note);
+void clearStartupPhases();  // for tests: the list is the process's
 std::string startupPhaseReport();
 bool startupLogEnabled() noexcept;
 // CPU time (user + kernel) this process has used so far, in milliseconds (GetProcessTimes); < 0 where unavailable.

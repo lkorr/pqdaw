@@ -531,6 +531,56 @@ TEST_CASE("VP.6 editors: Window mode — an owned top-level window at its saved 
   CHECK(a.ctx->store().view().pluginEditors.at(a.dev.value).placed);  // its place kept for the next time
 }
 
+TEST_CASE("TB.5 editors: a project behind another tab hides its editor windows, pauses its nodes and opens nothing") {
+  EditorApp a(PluginFormat::Clap);
+  doc::PluginEditorView v;
+  v.placed = true;
+  v.x = GetSystemMetrics(SM_XVIRTUALSCREEN) - 3000;  // (nothing on the user's screen)
+  v.y = GetSystemMetrics(SM_YVIRTUALSCREEN) + 100;
+  a.ctx->store().view().pluginEditors[a.dev.value] = v;
+  // Behind: a Window asked for waits.
+  a.host->setFront(false);
+  a.ctx->store().view().pluginEditors[a.dev.value].mode = doc::PluginEditorMode::Window;
+  a.host->setMode(a.dev, doc::PluginEditorMode::Window);
+  a.host->pump();
+  CHECK(a.host->hostWindow(a.dev) == nullptr);
+  CHECK_FALSE(a.host->wantsTick());  // (nor does it poll for it)
+  a.host->setFront(true);
+  a.host->pump();
+  a.host->pump();
+  HWND w = static_cast<HWND>(a.host->hostWindow(a.dev));
+  REQUIRE(w != nullptr);
+  CHECK(IsWindowVisible(w));
+  a.host->setFront(false);
+  CHECK_FALSE(IsWindowVisible(w));
+  CHECK(IsWindow(w));  // the editor stays open
+  CHECK(a.ctx->store().view().editorMode(a.dev.value) == doc::PluginEditorMode::Window);
+  a.host->setFront(true);
+  CHECK(IsWindowVisible(w));
+  RECT r{};
+  GetWindowRect(w, &r);
+  CHECK(r.left == v.x);
+  // A node: its host leaves the monitor's edge, its session is not used; its face is asked again on the way back.
+  a.host->setMode(a.dev, doc::PluginEditorMode::Node);
+  a.host->setShown(a.dev, true);
+  a.host->pump();
+  a.host->pump();
+  w = static_cast<HWND>(a.host->hostWindow(a.dev));
+  REQUIRE(w != nullptr);
+  GetWindowRect(w, &r);
+  const LONG shownAt = r.left;
+  a.host->setFront(false);
+  GetWindowRect(w, &r);
+  CHECK(r.left != shownAt);
+  a.host->setShown(a.dev, true);  // (a face laid out late)
+  RECT q{};
+  GetWindowRect(w, &q);
+  CHECK(q.left == r.left);
+  a.host->setFront(true);
+  GetWindowRect(w, &r);
+  CHECK(r.left == shownAt);
+}
+
 // VP.6b (Q339): OpenGL editors (MeldaProduction, Addictive Drums 2, Squash, Poly Flanger, LHI st1b / st4b) send nothing
 // to a hidden host — layered, cloaked or plain on the screen alike (measured, REVIEW). Until a node editor shows it
 // draws (a frame not one flat colour, or kLiveFrames frames arriving: a meter drawing a flat picture) its frames are
