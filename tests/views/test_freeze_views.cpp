@@ -362,6 +362,20 @@ TEST_CASE("render edits: Flatten is offered once the frozen track plays its rend
   f.ctx.setRenderEditPort(nullptr);
 }
 
+TEST_CASE("TA.1: 0 brings a deactivated track back") {
+  Fx f;
+  const doc::TrackId bass = f.track("Bass").id;
+  REQUIRE(f.ctx.store().dispatch(doc::SetTrackActive{bass, false}).ok());
+  f.d.step();
+  f.d.click(f.title("Bass"));
+  f.d.step();
+  const size_t h = f.history();
+  CHECK(f.d.press("0") == KeyResult::Action);
+  CHECK(f.track("Bass").active);
+  CHECK_FALSE(f.track("Bass").mixer.mute);
+  CHECK(f.history() == h + 1);
+}
+
 TEST_CASE("render edits: Ctrl+J over a time selection on an audio track asks for its consolidation render") {
   Fx f;
   FakeRenderEdits port;

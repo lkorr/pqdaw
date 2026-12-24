@@ -1839,7 +1839,7 @@ void ViewContext::setSelectedTracks(std::vector<doc::TrackId> tracks) {
 namespace {
 // The MIDI tracks live input can reach: active, under active groups (ProjectLink routes no others) and not frozen
 // (FZ.3: a frozen track records nothing). An arm anywhere else listens to nothing, so it neither takes the keyboard
-// nor stops auto-arm (a bounce switches its source off and leaves it selected).
+// nor stops auto-arm.
 template <class F>
 void eachListening(const std::vector<doc::TrackPtr>& list, F& f) {
   for (const doc::TrackPtr& t : list) {

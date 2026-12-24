@@ -2116,7 +2116,7 @@ void Editor::selectTime(Ticks start, Ticks end) {
 
 // `0` (Q15): the selected clips are deactivated if any is active, else reactivated; with no clip selected, the
 // selected tracks' activators toggle the same way. A track's activator is its mute (T3.10, Q15's answer: a Param,
-// no recompile), like the activator button in its header. BR.E: with a time range only the selected part changes —
+// no recompile), like the activator button in its header; TA.1: switched on, a deactivated track is activated too. BR.E: with a time range only the selected part changes —
 // the clips crossing its edges are split there first (MIDI and audio, on every selected track), one undo step.
 bool Editor::toggleActive() {
   Chain ch(ctx_.doc(), "");

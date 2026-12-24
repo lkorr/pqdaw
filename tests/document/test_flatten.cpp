@@ -308,7 +308,7 @@ TEST_CASE("SetTrackKind: MIDI <-> audio only on an empty, unfrozen track") {
   CHECK_FALSE(d.store.dispatch(SetTrackKind{aud, TrackKind::Audio}).ok());
 }
 
-TEST_CASE("bounce to new track: an audio track right below with the render, colour and mixer; the source deactivated") {
+TEST_CASE("bounce to new track: an audio track right below with the render, colour and mixer; the source untouched") {
   Doc d;
   const Ticks bar = 4 * pq::kPpq;
   d.noteClip(d.keys, 0, bar);
@@ -337,7 +337,7 @@ TEST_CASE("bounce to new track: an audio track right below with the render, colo
   CHECK(n.mixer.sends == d.track(d.keys).mixer.sends);
   CHECK(n.mixer.output == d.track(d.keys).mixer.output);
   CHECK_FALSE(n.mixer.solo);
-  CHECK_FALSE(d.track(d.keys).active);
+  CHECK(d.track(d.keys) == *findTrackPtr(*before, d.keys));  // TA.1: the source as it was
   REQUIRE(n.clips.size() == 1);
   CHECK(audioAt(n, 0).start == bar);
   CHECK(audioAt(n, 0).contentStartFrame == 0.0);  // file frame 0 = the selection's start

@@ -515,7 +515,7 @@ int32_t MixerStrip::ioRowCount() const noexcept {
 void MixerStrip::resyncToggles() {
   const doc::Track* t = doc::findTrackPtr(*ctl_->ctx.doc(), id_);
   if (!t) return;
-  if (activator_) activator_->setOn(!t->mixer.mute);
+  if (activator_) activator_->setOn(t->active && !t->mixer.mute);
   if (solo_) static_cast<LiveToggle*>(solo_)->setSolo(ctl_->ctx.soloHeard(*t), t->mixer.solo);
   if (arm_) {
     arm_->setOn(ctl_->ctx.armShown(*t));  // KB.1: lit while auto-armed too
@@ -590,7 +590,7 @@ void MixerStrip::bind(const doc::Project& p, const doc::Track& t) {
   if (fader_ && !fader_->inGesture() && !volume_->inGesture()) fader_->setValue(vol);
   if (pan_ && !pan_->inGesture()) pan_->setValue(t.mixer.pan);
   if (activator_) {
-    activator_->setOn(!t.mixer.mute);
+    activator_->setOn(t.active && !t.mixer.mute);
     static_cast<LiveToggle*>(activator_)->setLabel(ctl_->activatorLabel(ctl_->ctx.doc(), t.id));
   }
   if (solo_) static_cast<LiveToggle*>(solo_)->setSolo(ctl_->ctx.soloHeard(t), t.mixer.solo);

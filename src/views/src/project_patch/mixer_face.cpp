@@ -237,7 +237,7 @@ public:
     p.roundedRect({7.0f, 5.0f, 10.0f, 13.0f}, 1.5f, colour);
     p.textAligned({14.0f, 9.0f}, master_ ? "MASTER" : "MIXER", kLabelPx, th.face.ink, 0.0f);
     if (!master_) {
-      pill(p, th, muteRect(), "M", !t->mixer.mute, th.mixer.activatorOn, th.mixer.activatorText, kMute);
+      pill(p, th, muteRect(), "M", on, th.mixer.activatorOn, th.mixer.activatorText, kMute);
       const bool heard = view_.context().soloHeard(*t);  // VS.19: by a solo that is but listened to: an outline; one that waits meanwhile: faint
       pill(p, th, soloRect(), "S", heard, th.mixer.soloOn, th.mixer.activatorText, kSolo, heard != t->mixer.solo);
     }
@@ -428,7 +428,7 @@ public:
       return;
     }
     switch (part) {
-      case kMute: body = std::string("Track Activator (") + (t->mixer.mute ? "off" : "on") + "): click to toggle."; break;
+      case kMute: body = std::string("Track Activator (") + (!t->active ? "deactivated" : t->mixer.mute ? "off" : "on") + "): click to toggle."; break;
       case kSolo: body = "Solo: click (Ctrl+click: additive)."; break;
       case kPan: body = "Pan " + formatPan(panNow(*t)) + ": drag up / down (Shift: fine), double-click: centre."; break;
       case kPanLaw: body = "Pan law: " + std::string(doc::panModeName(t->mixer.panMode)) + ". Click to choose (also in the mixer's right-click menu)."; break;

@@ -5,7 +5,7 @@
 //                Lead's out bus null against the frozen playback (<= -100 dB); one undo step restores the frozen MIDI
 //                track; save / load keeps the new sample (samples/frozen/Lead.wav)
 //   bounce       the whole of Lead onto a new audio track below it (same mixer): its out bus nulls against Lead's own
-//                out bus; Lead is deactivated in the same step; a time selection bounces exactly that range
+//                out bus; Lead stays as it was (TA.1); a time selection bounces exactly that range
 //   consolidate  an audio track's clips (gain, a crossfade) over a selection become one clip of its clip player's
 //                render: the track's out bus nulls against the original clips'
 //   stale        an edit of the track while it renders drops the result (no edit, no file)
@@ -238,7 +238,7 @@ TEST_CASE("FZ.4: Flatten — frozen Lead becomes audio clips of its render, play
   CHECK_FALSE(a.ctx->samplePath(sid).empty());
 }
 
-TEST_CASE("FZ.4: Bounce to New Track — Lead's own render on a new audio track below; nulls against Lead's out bus; Lead deactivated") {
+TEST_CASE("FZ.4: Bounce to New Track — Lead's own render on a new audio track below; nulls against Lead's out bus; Lead untouched") {
   App a("bounce");
   const Ticks to = 3 * kBar;
   const Channels lead = a.bus(0, to, a.link->trackOutBus(a.f.lead));
@@ -251,7 +251,7 @@ TEST_CASE("FZ.4: Bounce to New Track — Lead's own render on a new audio track 
   INFO(a.ctx->status());
   REQUIRE(a.history() == h + 1);
   CHECK(a.ctx->store().history().entries()[h].label == "Bounce to New Track");
-  CHECK_FALSE(a.track(a.f.lead).active);
+  CHECK(a.track(a.f.lead) == *findTrackPtr(*before, a.f.lead));  // TA.1: Lead as it was
   // The new track: right after Lead, audio, Lead's colour and mixer.
   const std::vector<TrackPtr>& top = a.doc().tracks;
   size_t at = 0;
