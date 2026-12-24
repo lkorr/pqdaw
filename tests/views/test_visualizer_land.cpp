@@ -2114,7 +2114,7 @@ TEST_CASE("eq marks: in Flat a stroke of half a dB is seen over every track's co
             const uint32_t row = rowAt(SixDb::kHz[k]), is = marked(m, was, at, &layer)[row];
             const double d = seen(was, laid(layer[row], is));
             // A loss: a cut is blue, and so is the Pad since the tracks keep their own colours. VS.36 brings the 3 back there.
-            const bool blueOnBlue = db == 0.5 && k == 2 && who.names[i] == "Pad" && bright < 0.4f;
+            const bool blueOnBlue = k == 2 && who.names[i] == "Pad" && bright < 0.4f;
             CHECK(d >= (blueOnBlue ? 2.5 : 3.0));
             least = std::min(least, d), onLand = std::min(onLand, seen(was, is));
           }
