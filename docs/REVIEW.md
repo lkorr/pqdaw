@@ -5032,3 +5032,13 @@ stripes), and the Display tab golden with the new rows. Not checked live.
 - Find: drag with the left button on the land, that is the highlight now.
 - Tell me: is 0.3 degrees per pixel right, or too fast or slow? In a low, wide window the land gets small when it is seen steeply from
   above (all of it stays in the window): all right, or rather larger and cut off?
+
+## VS.21 · Long songs stay known, and the stopped stereo image counts the EQ
+- Look: Visualizer, Stereo Image, playback stopped. A cut or boost shows in it at once, as in the spectrogram and on the highlight's
+  card. While it plays nothing is new there: it shows the tracks before the EQs of the group and the master, so with an EQ on one of
+  these, or with After on, it still changes when you press Play or Stop.
+- A long song with many tracks: after minutes of playing the first bars are still there. Close up they are coarser (steps of up to a
+  third of a beat) until they are played again; the whole song looks as before.
+- Only beyond that are bars forgotten. The card and the picture then say so ("the memory was full, play it again") and no longer claim
+  "not played yet".
+- Tell me: whether the coarse steps in old bars bother you when you zoom in.
