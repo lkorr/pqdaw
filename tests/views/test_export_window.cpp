@@ -193,6 +193,19 @@ TEST_CASE("export: the rows change the remembered choices; Export starts the mat
   CHECK(j.projectDir == f.ctx.projectDir());
 }
 
+TEST_CASE("export: a solo that is but listened to (VS.19) is not in it") {
+  Fx f;
+  ExportWindow& w = f.open();
+  f.dialogs.next = "E:\\Bounces";
+  f.click(w.browseButton());
+  const doc::Snapshot project = f.ctx.doc();
+  f.ctx.listen(std::vector<doc::TrackId>{project->tracks.front()->id});
+  f.click(w.exportButton());
+  REQUIRE(f.port.started.size() == 1);
+  CHECK(f.port.started[0].snapshot == project);
+  CHECK(f.ctx.listening() != nullptr);  // (it goes on)
+}
+
 TEST_CASE("export: what is still being worked out is exported too; the window only waits for it when Export is pressed") {
   Fx f;
   ExportWindow& w = f.open();

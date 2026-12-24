@@ -577,6 +577,8 @@ public:
   void setSourceWatch(SourceWatch* watch);  // UI thread; null: none. Not owned
   // VS.4b, UI thread: the automation that does not play, overridden by hand; sorted. None without a ViewContext.
   std::span<const doc::ParamRef> overriddenAutomation() const noexcept;
+  // VS.19, UI thread: who is heard as if soloed (ViewContext::listening). Null: as the project has it; without a ViewContext, too.
+  const std::vector<doc::TrackId>* listening() const noexcept;
 
   // T5.12: one audio clip rendered as it plays alone — gain, fades, transpose, reverse, warp, the edge declicks; no
   // crossfade with a neighbour, no track devices, no mixer — through its own clip player (the engine's code, offline:
@@ -1776,6 +1778,7 @@ private:
   views::ViewContext* ctx_ = nullptr;
   views::ViewContext::Subscription sub_;
   views::ViewContext::Subscription observer_;  // the context's automation overrides (T3.17-fix3, M3 review M4)
+  std::optional<std::vector<doc::TrackId>> heard_;  // VS.19: listening(), as it was applied
   std::vector<uint64_t> conditionalSends_;     // doc::conditionalSendsKey of current_
   std::vector<doc::DelayedSend> delayed_;      // doc::delayedSends of current_ (reported when it changes)
   std::string inertReported_;                  // the tuning whose inert lanes the status line last named

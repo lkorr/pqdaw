@@ -238,7 +238,8 @@ public:
     p.textAligned({14.0f, 9.0f}, master_ ? "MASTER" : "MIXER", kLabelPx, th.face.ink, 0.0f);
     if (!master_) {
       pill(p, th, muteRect(), "M", !t->mixer.mute, th.mixer.activatorOn, th.mixer.activatorText, kMute);
-      pill(p, th, soloRect(), "S", t->mixer.solo, th.mixer.soloOn, th.mixer.activatorText, kSolo);
+      const bool heard = view_.context().soloHeard(*t);  // VS.19: by a solo that is but listened to: an outline; one that waits meanwhile: faint
+      pill(p, th, soloRect(), "S", heard, th.mixer.soloOn, th.mixer.activatorText, kSolo, heard != t->mixer.solo);
     }
 
     // ---- the pan law's tag (TX.pan-laws) ----
@@ -492,8 +493,13 @@ private:
     v.endValueGesture();
   }
   void pill(ui::FacePainter& p, const ui::Theme& th, const Rect& r, const char* glyph, bool lit, Rgba litFill, Rgba litText,
-            int32_t part) const {
+            int32_t part, bool apart = false) const {
     if (hovered_ == part) p.roundedRect(grow(r, 1.0f), 3.5f, th.face.hover);
+    if (apart) {
+      p.roundedRect(r, 3.0f, ui::lerp(th.face.track, litFill, lit ? 0.16f : 0.4f));
+      if (lit) outline(p, grow(r, -0.4f), 2.6f, 0.9f, litFill);
+      return p.text({(r.x0 + r.x1) * 0.5f, (r.y0 + r.y1) * 0.5f}, glyph, kLabelPx, lit ? litFill : th.face.ink);
+    }
     p.roundedRect(r, 3.0f, lit ? litFill : th.face.track);
     if (lit) {  // lit: a soft halo of its own colour
       p.beginGlow();

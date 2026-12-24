@@ -42,7 +42,7 @@ constexpr uint64_t kIdleFrames = 600;         // a target no pass used for this 
 // std140, as `View` in terrain_common.glsl.
 struct ViewBlock {
   float R0[4], R1[4], R2[4], xf[4], size[4], level[4], look[4], line[4], glow[4], line2[4];
-  float pic0[4], pic1[4], pic2[4], ground[4], rules[kTerrainRules], pic3[4], tints[kTerrainTints][4];
+  float pic0[4], pic1[4], pic2[4], ground[4], rules[kTerrainRules], pic3[4], tints[kTerrainTints][4], field[4], above[4], below[4];
 };
 struct Push {
   int32_t mode, flip, row;
@@ -370,7 +370,10 @@ Status Renderer::TerrainGpu::bind(uint32_t slot) {
                          {c.ground[0], c.ground[1], c.ground[2], c.texture != 0 ? 1.0f : 0.0f},
                          {},
                          {c.tint, 1.0f / c.rows, 1.0f / (c.lines + 2.0f), 0.0f},
-                         {}};
+                         {},
+                         {c.field.alpha, c.field.veil ? 1.0f : 0.0f, c.field.widthPx, c.field.dash},
+                         {c.field.above.r, c.field.above.g, c.field.above.b, 0.0f},
+                         {c.field.below.r, c.field.below.g, c.field.below.b, 0.0f}};
     std::copy(std::begin(c.rules), std::end(c.rules), b.rules);
     for (uint32_t i = 0; i < kTerrainTints; ++i) std::copy_n(&c.tints[i].r, 3, b.tints[i]);
     if (c.texture != 0) {

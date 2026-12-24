@@ -115,7 +115,7 @@ public:
   // VS.13: the marks of what is painted, in this picture however it is turned (eq_marks.h). `lines`: the EQ whose lines have one.
   // What is only being painted has a mark too while it is turned, also with them off: it says where the brush is at work, which the
   // land alone does not where nothing sounds. setMarked(): the EQs whose they are, of every source that is seen and of what they go into.
-  void setMarks(bool on, doc::DeviceId lines);
+  void setMarks(MarkLook look, doc::DeviceId lines);
   void setMarked(std::vector<EqMarks::Layer> eqs) { picture_.setMarked(std::move(eqs)); }
   // What the box beside the pointer says (empty: there is none), and where it is.
   std::span<const PointerLine> pointerLines() const noexcept { return pointed_; }
@@ -164,6 +164,10 @@ private:
   void paintLift(ui::PaintContext& ctx, const ui::IRect& in);  // its line
   void paintHint(ui::PaintContext& ctx, const ui::IRect& in);  // hint()
   const char* said_ = nullptr;  // hint()'s first line at the last follow()
+  bool look();                       // at everything in view, if that is due; true: it was
+  void stream(Ticks now);            // … the page, under a hand that holds a tool
+  void carry();                      // it moved under that
+  void lastMove(bool frame);         // what was kept of the pointer's moves
   // What is heard at a place of `map`, as the pointer's lines: the source's number, if there is one to see.
   std::optional<uint32_t> tell(ui::Vec2 at, const PlotMap& map, std::vector<PointerLine>& lines);
   void hold(PlotTool*& place, PlotTool* tool);
@@ -201,11 +205,14 @@ private:
   PlotTool* highlight_ = nullptr;
   PlotTool* holder_ = nullptr;  // whose press it is (tool_, highlight_)
   ui::PointerButton held_ = ui::PointerButton::None;  // and with which button
+  ui::PointerEvent heldAt_;     // … where it is
+  FrameMoves moves_;            // … PlotTool::placing
+  PlotMap movesMap_;
   bool over_ = false;           // its gesture was cancelled: the rest of the press is nobody's
   std::optional<ui::Vec2> wheeledAt_;  // the wheel moved the view there last, with these keys
   ui::Mods wheeledBy_ = ui::mod::kNone;
   bool heldView_ = false;
-  bool marked_ = false;         // setMarks
+  MarkLook marks_ = MarkLook::Off;  // setMarks
   std::vector<ui::Vec2> outline_;
   doc::DeviceId markedLines_;
   std::vector<PrintPicture::Source> sources_;

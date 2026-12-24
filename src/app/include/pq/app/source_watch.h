@@ -14,6 +14,8 @@ public:
   // The document changed. Called before anything of the edit is on its way to the audio thread, with the source slots
   // of the new document already given out (ProjectLink::sourceSlot).
   virtual void onEdit(const doc::StoreEvent& e) = 0;
+  // Other tracks are listened to (ProjectLink::listening): a solo that is no edit. Called as onEdit.
+  virtual void onListen() = 0;
   // Another engine plays (a new sample rate or block size): the old one's taps are gone.
   virtual void onEngine() = 0;
   // Plugins' own states may have changed (a preset, a knob in an editor): not in the document. Each device once.

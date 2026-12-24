@@ -43,6 +43,7 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <span>
 #include <vector>
@@ -139,15 +140,19 @@ public:
   void setMotion(const BandMotion* m);
   // The marks' outlines between two ticks: the pane draws them over the picture, the turned view over its land.
   void outlines(double tick0, double tick1, const std::function<void(const EqMarks::Outline&)>& f) { marking_.outlines(tick0, tick1, f); }
+  void outlineOf(doc::DeviceId band, double from, double tick0, double tick1, const std::function<void(const EqMarks::Outline&)>& f) { marking_.outlineOf(band, from, tick0, tick1, f); }
   bool marked() const noexcept { return marking_.any(); }
-  void coat(double tick0, double tick1, std::span<float> cells) { marking_.coat(tick0, tick1, cells); }
+  void land(double tick0, double tick1, const EqMarks::OnLand& out) { marking_.land(tick0, tick1, out); }
   EqMarks& marking() noexcept { return marking_; }  // tests
   // Forgets every column (another store, a project that was opened).
   void reset();
   // Brings the picture up to date for `span`. Without a pool (no GPU) everything but the texture.
   Change sync(ui::TexturePool* pool, dsp::PrintStore& store, const Span& span, Look look, double nearFrom = 0.0, double nearTo = 0.0);
-  // Draws rows [row0, row1) (row0 at y1, the bottom) of the span it was synced for into [span.x0, span.x1] × [y0, y1].
+  // Draws rows [row0, row1) (row0 at y1, the bottom) of the span it was synced for into [span.x0, span.x1] × [y0, y1], the strokes' layer
+  // over them.
   void draw(ui::DrawList& dl, const Span& span, float y0, float y1, double row0, double row1) const;
+  // That layer alone (eq_marks.h "Flat"), as strong as `alpha`: tick and row are at `at`, straight between the corners of a few parts.
+  void drawStrokes(ui::DrawList& dl, const Span& span, double row0, double row1, float alpha, const std::function<ui::Vec2(double, double)>& at) const;
   // The stretches of the span no shown source was ever printed in: f(tick0, tick1), in order.
   template <class F>
   void unprinted(const Span& span, F&& f) const {
@@ -191,6 +196,7 @@ public:
   };
   const Stats& stats() const noexcept { return stats_; }
   bool hasTexture() const noexcept { return texture_ != 0; }
+  size_t strokeColumns() const noexcept { return laidCount_; }  // … of the ring that have something in the strokes' layer
 
   static constexpr uint32_t kFrameCells = 240u << 10;  // cells a look recolours at most (about 3 ms)
 
@@ -285,7 +291,10 @@ private:
   uint32_t mixSum(const dsp::PrintStore& store, std::span<const SumMixer::Part> parts, const uint8_t* whole, uint32_t revision, bool chained, double t0, double t1,
                   uint16_t* levels, uint32_t* colours, float* shares);
   uint32_t marksOf(const dsp::PrintStore& store, const dsp::PrintStore::View& view, int64_t node, int64_t from);  // (from: the column of the prints)
-  void upload(int64_t first, uint64_t todo);
+  void upload(ui::TextureId to, const uint32_t* texels, int64_t first, uint64_t todo);
+  void lay(int64_t first, uint64_t todo, uint64_t strokes);
+  // The columns of `texture` in the span, `parts` × `parts` quads each time the ring goes round.
+  void quads(ui::DrawList& dl, ui::TextureId texture, const Span& span, double row0, double row1, int parts, float alpha, const std::function<ui::Vec2(double, double)>& at) const;
   void drop() noexcept;
 
   std::vector<Shown> shown_;
@@ -305,6 +314,11 @@ private:
   ui::TextureId texture_ = 0;
   uint32_t textureColumns_ = 0;
   AlignedBuffer<uint32_t> texels_;  // a tile's
+  // VS.17: what Flat lays over it for the strokes: as large, there from the first stroke on, empty but where one is.
+  ui::TextureId strokes_ = 0;
+  AlignedBuffer<uint32_t> layer_;   // a tile's
+  std::vector<uint8_t> laid_;       // of the ring's columns: something is there
+  size_t laidCount_ = 0;
   std::vector<const uint8_t*> levels_;  // per source, kTile: the column's levels (null: nothing there)
   std::vector<uint8_t> outdated_;       // the same shape
   std::vector<uint32_t> printedAt_;     // the same shape

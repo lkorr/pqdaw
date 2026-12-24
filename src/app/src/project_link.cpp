@@ -841,6 +841,14 @@ void ProjectLink::attach(views::ViewContext& ctx) {
                        [this](doc::TrackId t) { return frozenSlot(t); }});
   // "Re-enable Automation" and hand-made overrides (T3.15) change which lanes play (T3.17-fix3, M3 review M4).
   observer_ = ctx.observe([this](uint32_t what) {
+    if (const std::vector<doc::TrackId>* to = listening(); (what & views::view_change::kKeyboard) != 0 && (to != nullptr ? heard_ != *to : heard_.has_value())) {
+      heard_ = to != nullptr ? std::optional(*to) : std::nullopt;
+      if (current_ != nullptr && ctx_->doc() == current_) {  // VS.19: as a solo in the mixer (else the edit that ended it does it)
+        sleepOnChange();
+        if (sourceWatch_ != nullptr) sourceWatch_->onListen();
+        applyParams(*current_, false);
+      }
+    }
     if ((what & views::view_change::kAutomation) != 0 && current_) publishAutomation(*current_);
     if ((what & views::view_change::kSamples) != 0 && current_) {  // T5.4: which samples can play changed
       ++resolution_;
@@ -1122,7 +1130,7 @@ void ProjectLink::applyParams(const doc::Project& p, bool forceAll) {
       }
     }
   }
-  const std::vector<doc::LoweredParam> params = doc::lowerParams(*q, true, *devices_);
+  const std::vector<doc::LoweredParam> params = doc::lowerParams(*q, true, *devices_, listening());
   wirePolarity_.clear();  // MD.5: every cable's scale and offset are written below (a source's range may have changed)
   drivenKeys_.clear();  // GU.1: the controls whose knob position the patches read (applyDeviceParams)
   for (const doc::LoweredParam& lp : params)

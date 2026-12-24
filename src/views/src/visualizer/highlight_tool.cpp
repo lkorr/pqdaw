@@ -55,7 +55,8 @@ bool HighlightTool::pointer(const PointerEvent& e, const PlotMap& map) {
       const bool box = (press_.mods & mod::kShift) != 0;
       state_ = box ? State::Box : has() && shape_.contains(from_) ? State::Move : State::Loop;
       if (onStart) onStart();
-      if (state_ != State::Move) {
+      if (state_ == State::Move) from_ = at(press_.pos, map);  // (the picture may have run on since the press: it goes as far as the pointer)
+      else {
         if (box) shape_.box(from_, from_);
         else shape_.begin(from_);
         if (damage) damage({});

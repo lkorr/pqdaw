@@ -1286,6 +1286,22 @@ TEST_CASE("project patch: a wire, a re-route, add / remove / move devices, mixer
     for (int k = 0; k < 3; ++k) REQUIRE(u.ctx.undo());
     CHECK(u.ctx.doc() == start);
   }
+  SUBCASE("VS.19: the mixer's S and who is only listened to: put out without a step; the next press is one") {
+    u.zoomTo("Keys");
+    const auto press = [&] { u.d.click(u.mixerSolo(u.pp().bands[u.pp().bandOf(keys)].mixer)); };
+    u.ctx.listen(std::vector<doc::TrackId>{keys, u.track("Pad").id});
+    press();
+    REQUIRE(u.ctx.listening() != nullptr);
+    CHECK_FALSE(u.ctx.soloHeard(u.track("Keys")));
+    CHECK(u.ctx.soloHeard(u.track("Pad")));
+    CHECK(u.ctx.doc() == start);
+    press();
+    CHECK(u.ctx.listening() == nullptr);
+    CHECK(u.history() == h0 + 1);
+    CHECK(u.track("Keys").mixer.solo);
+    CHECK_FALSE(u.track("Pad").mixer.solo);
+    REQUIRE(u.ctx.undo());
+  }
   SUBCASE("delete: a selected modulation wire, a send") {
     u.view().fitAll(false);
     u.d.tree().layoutNow();

@@ -33,8 +33,9 @@
 //               pointer (turn_land.h): the tool gets the same events in the same picture as in Flat, only the place comes from the
 //               land, so strokes, fits, undo and preview are the very same, and the brush has the same ticks and octaves. That is
 //               where a gesture starts; from there on the pointer goes over a level plane (Land::led), so a straight drag is a
-//               straight stroke. The land sinks and rises with the preview, and under a gesture that is about time
-//               (PlotTool::timing) the box stands still while the song plays on: let go, it glides to where that is. A tool's lines
+//               straight stroke. The land sinks and rises with the preview, and while the song plays it runs on under the hand: a
+//               stroke lies where the pointer was over the song at each moment, so a gesture that is about time (PlotTool::timing)
+//               goes on in every frame, also while the pointer is still (VS.23, carry()). A tool's lines
 //               and the brush's circle are laid over the land, faint where a ridge stands before them; a held pointer that is not
 //               where its place is has a thin line to there. From the front there is no time to paint in: a line's frequency is read
 //               off the front edge there, and the window refuses the brush. Marks: eq_marks.h, they are in the picture.
@@ -154,6 +155,8 @@ public:
   struct Coat {
     std::array<float, kMaskCells> strong{};
     std::array<uint8_t, kMaskCells> band{};
+    std::array<float, kMaskCells> field{};     // what the marks' lines are drawn from (EqMarks::OnLand)
+    std::array<uint8_t, kMaskCells> broken{};
   };
   // Slice `n`: its heights, kRows of 0 … 1: its columns' peaks, pushed down; its coat. Returns what the dynamic bands did there
   // (Moves::key).
@@ -245,6 +248,7 @@ private:
   bool pushOf(const Moves& m, double tick, float* db, Coat* coat) const;
   void cover(Coat& c, uint32_t band, const float* power) const noexcept;
   void coatMarks(Coat& c, double tick0, double tick1) const;  // … where a mark (eq_marks.h) is stronger
+  void veil(Coat& c, const float* db, double tick0, double tick1) const;
   void mark(const Coat& c, const bool* lit, float* cells) const noexcept;
   float facing() const noexcept { return view_.R[8]; }
   void paintLabels(ui::PaintContext& ctx, float alpha);
@@ -260,20 +264,22 @@ private:
   void changed() { markDirty(); }
   // ---- the tool in hand ----
   std::optional<ui::Vec2> placeAt(ui::Vec2 p, bool held) const;  // in landMap()
+  bool overSong(ui::Vec2 p) const;  // a hand that holds a tool: there is something of the song in the box where it is
   // What a pointer that holds nothing is on: a line of the tool, as it is drawn (over the peaks, so not where the land under the
   // pointer is), or the land.
   std::optional<Land::Place> touched(ui::Vec2 p) const;
   bool give(const ui::PointerEvent& e);  // to it, at the place on the land; false: it is not the tool's
+  void lastMove(bool frame);             // what was kept of the pointer's moves with a point
+  void carry();                          // the song ran on under a hand that holds it
   void aim(ui::Mods mods);               // the pointer is over it, or lies still while it moves under it
   // Lines of the picture, laid over the land (map px: landMap's) like a rope: no higher than its peaks around there, and evenly from
   // one to the next. What stands behind the land is dimmer.
   struct Laid {
     ui::Rgba colour = 0;
     float width = 1.0f;
-    bool under = false, dashed = false, fades = false;  // … with the land, into the depth
+    bool under = false, dashed = false;
   };
   void layOver(ui::DrawList& dl, const PlotMap& m, std::span<const ui::Vec2> points, const Laid& how);
-  void paintOutlines(ui::PaintContext& ctx, float alpha);
   void paintTool(ui::PaintContext& ctx, float alpha);
 
   ViewContext& ctx_;
@@ -304,6 +310,8 @@ private:
   float slipWay_ = 1.0f, after_ = 1.0f;  // … ; how much is seen of what lies after now
   float dip_ = 1.0f;                  // the light while it goes to another place of the song
   bool playing_ = false, timed_ = false;
+  uint32_t run_ = 0;                  // PlotMap::run
+  FrameMoves moves_;                  // while a point is dragged
   double printedTo_ = -1.0;           // while playing nothing is there after it
 
   // the terrain
@@ -327,6 +335,7 @@ private:
   std::optional<ui::Vec2> hand_;      // where it is, in landMap(); null: beside the land
   Land::Place from_;                  // where its gesture started …
   ui::Vec2 grip_;                     // … and how far from the pointer that is seen (px): on a line it took hold of
+  bool left_ = false;                 // the box has gone to another place of the song since: until it is over the song there (give)
   bool sizing_ = false;               // its gesture is about the way on the screen: from here, there it was
   ui::Vec2 sizeFrom_{}, sizeAt_{};
   std::vector<ui::Vec2> laid_, outline_;

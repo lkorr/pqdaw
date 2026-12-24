@@ -27,7 +27,7 @@ struct Walker {
       parent.push_back(parentIndex);
       const bool active = activeAbove && t->active;
       played.push_back(active ? 1 : 0);
-      const bool self = t->mixer.solo && active;
+      const bool self = opt.solo(*t) && active;
       const bool below = walk(t->children, soloAbove || self, active, index);
       out[index].output = self || soloAbove || below;
       any = any || self || below;
@@ -54,7 +54,7 @@ AudibilityMap computeAudibility(const Project& p, const AudibilityOptions& optio
   Walker w{options, m.tracks_, mainTracks, parent, played};
   m.anyMainSolo_ = w.walk(p.tracks, false, true, UINT32_MAX);
   const size_t mainCount = m.tracks_.size();
-  for (const TrackPtr& r : p.returns) m.anyReturnSolo_ = m.anyReturnSolo_ || (r->mixer.solo && r->active);
+  for (const TrackPtr& r : p.returns) m.anyReturnSolo_ = m.anyReturnSolo_ || (options.solo(*r) && r->active);
 
   auto silenced = [&](const Track& t) { return (t.mixer.mute && !options.ignoreMute) || !t.active; };
   auto indexOfMain = [&](TrackId id) -> uint32_t {
@@ -81,7 +81,7 @@ AudibilityMap computeAudibility(const Project& p, const AudibilityOptions& optio
     for (uint32_t i = 0; i < mainCount; ++i)
       if (m.tracks_[i].output) work.push_back(i);
     for (const TrackPtr& r : p.returns)
-      if (!silenced(*r) && (!m.anyReturnSolo_ || r->mixer.solo))
+      if (!silenced(*r) && (!m.anyReturnSolo_ || options.solo(*r)))
         if (const uint32_t d = destination(*r, UINT32_MAX); d != UINT32_MAX && !m.tracks_[d].output) {
           m.tracks_[d].output = true;
           work.push_back(d);
@@ -108,7 +108,7 @@ AudibilityMap computeAudibility(const Project& p, const AudibilityOptions& optio
   }
   for (const TrackPtr& r : p.returns) {
     const bool open = !silenced(*r);
-    m.tracks_.push_back({r->id, open && (m.anyReturnSolo_ ? r->mixer.solo : true), open});
+    m.tracks_.push_back({r->id, open && (m.anyReturnSolo_ ? options.solo(*r) : true), open});
   }
   if (p.master) m.tracks_.push_back({p.master->id, true, false});  // the master has no activator, solo or sends
 

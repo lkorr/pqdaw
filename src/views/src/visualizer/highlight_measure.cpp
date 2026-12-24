@@ -127,11 +127,12 @@ void HighlightMeasure::readSound(StereoPane& pane, double now) {
   for (size_t i = 0; i < sources_.size(); ++i) {
     next.clear();
     for (const Part& p : parts_) {
+      const uint32_t since = sources_[i].silenced ? 0 : p.since;
       uint32_t newest = 0, count = 0, revision = 0;
       view.blocks(sources_[i].source, p.time.c0, p.time.c1, 0, [&](const PrintStore::Block& b) {
         const int64_t span = PrintStore::span(b.level);
         for (int64_t k = std::max<int64_t>(0, (p.time.c0 - b.column) / span); k < b.columns && b.column + k * span < p.time.c1; ++k)
-          if (const uint32_t s = b.stamps[k].load(std::memory_order_acquire); s > p.since) {
+          if (const uint32_t s = b.stamps[k].load(std::memory_order_acquire); s > since) {
             newest = std::max(newest, s), ++count;
             revision = std::max(revision, b.revisions[k].load(std::memory_order_relaxed));
           }
@@ -146,7 +147,7 @@ void HighlightMeasure::readSound(StereoPane& pane, double now) {
       if (k == nullptr) k = std::make_unique<Kept>();
       if (!same) {
         if (!playing) pane.slice(view, sources_[i].source, p.time, weights_, i, k->sound);
-        else pane.slice(view, sources_[i].source, p.time, p.since, weight, k->sound);
+        else pane.slice(view, sources_[i].source, p.time, since, weight, k->sound);
         ++read_;
       }
       k->part = p, k->newest = newest, k->count = count, k->weighted = weighted;
@@ -161,6 +162,20 @@ void HighlightMeasure::readSound(StereoPane& pane, double now) {
       covered_.emplace_back();
       coverage(view, s.source, s.revision, parts_.front().time.c0, parts_.back().time.c1, covered_.back(), s.still.get());
     }
+  if (!pane.playing() || std::none_of(sources_.begin(), sources_.end(), [](const Source& s) { return s.silenced; })) return;
+  // Of who is not heard now it is to be said as if it stood still.
+  covered_.resize(sources_.size());
+  double columns = 0.0;
+  for (const Part& p : parts_) columns += static_cast<double>(p.time.c1 - p.time.c0);
+  for (size_t i = 0; i < sources_.size(); ++i) {
+    if (!sources_[i].silenced) continue;
+    for (const Part& p : parts_) {
+      SourceShare s;
+      coverage(view, sources_[i].source, sources_[i].revision, p.time.c0, p.time.c1, s, sources_[i].still.get());
+      const auto part = static_cast<float>(static_cast<double>(p.time.c1 - p.time.c0) / columns);
+      covered_[i].missing += part * s.missing, covered_[i].outdated += part * s.outdated;
+    }
+  }
 }
 
 void HighlightMeasure::weigh(const HighlightShape& shape) {

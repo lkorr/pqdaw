@@ -74,6 +74,8 @@ public:
   const EqBrush& brush() const noexcept { return brush_; }
   // The pointer is here now (the first call: it was put down). Paints the whole way from where it was.
   void moveTo(double tick, double hz);
+  // Taken off: the next place it is put down on, as at first (the song leapt under a pointer that was held).
+  void lift() noexcept { down_ = false; }
   bool empty() const noexcept { return count_ == 0; }
   // Where it is 0 dB again on both sides, ticks (`from` may lie before the song's start).
   double from() const noexcept { return lo_ - brush_.radiusTicks; }

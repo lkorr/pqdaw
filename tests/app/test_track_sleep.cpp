@@ -15,6 +15,7 @@
 #include <thread>
 #include <vector>
 
+#include "../../src/app/src/sleep_reasons.h"
 #include "../support/blocks.h"
 #include "../support/late_edits.h"
 #include "../support/latent_lanes.h"
@@ -33,6 +34,7 @@
 #include "pq/document/modules_eq.h"
 #include "pq/document/edit_eq_brush.h"
 #include "pq/document/eq_brush.h"
+#include "pq/views/view_context.h"
 
 using namespace pq;
 using namespace pq::doc;
@@ -486,6 +488,40 @@ TEST_CASE("AF.2 sleep: arming wakes; a muted track that may not sleep does while
   r.run(4.5);
   CHECK(r.a->link->trackSleep(r.f.mos).state == State::Live);
   CHECK(r.a->link->trackSleep(r.f.mos).why == "armed");
+}
+
+// VS.19: a solo that is only listened to (ViewContext::listen): whom it silences is no more to be put to sleep for that, whom it lets
+// be heard is woken.
+TEST_CASE("VS.19 sleep: who is only listened to: a track that sleeps because it is not heard is woken, one it silences goes on sleeping") {
+  bool soloed = false;
+  SUBCASE("nobody is soloed in the project") {}
+  SUBCASE("another is: it may sleep only because of that") { soloed = true; }
+  Rig r("listening", [&](playback_fixture::Fixture& f) {
+    if (!soloed) return;
+    REQUIRE(f.store.dispatch(SetTrackSolo{f.mos, true}).ok());
+    const NoteKey key = keyOf(*findTrackPtr(*f.snap(), f.lead)->clips.front().clip->notes.begin());
+    REQUIRE(f.store.dispatch(SetNoteProperty{ClipRef{f.lead, f.leadClip}, {key}, NoteProperty::VelocityRange, 20.0f}).ok());
+  });
+  views::ViewContext ctx(*r.a->link);
+  ctx.store().reset(r.f.snap());
+  r.a->link->attach(ctx);
+  const std::vector<TrackId> mos{r.f.mos}, lead{r.f.lead};
+  const auto unheard = [&](const std::vector<TrackId>* to) { return app::trackUnheard(*r.f.snap(), *findTrackPtr(*r.f.snap(), r.f.lead), to); };
+  CHECK(unheard(nullptr) == soloed);
+  CHECK(unheard(&mos) == soloed);
+  CHECK_FALSE(unheard(&lead));
+  r.both([](app::ProjectLink& l) { l.setLoop({0, 2 * kTicksPerWhole, true}); });
+  r.ready(r.f.lead);
+  r.both([](app::ProjectLink& l) { l.play(0); });
+  r.until(State::Asleep, 20.0);
+  ctx.listen(mos);
+  r.run(0.5);
+  CHECK(r.sleep().state == State::Asleep);
+  ctx.listen(lead);
+  CHECK((r.sleep().why == "heard again") == soloed);
+  r.run(0.6);
+  CHECK(r.sleep().state == (soloed ? State::Live : State::Asleep));
+  r.a->link->detach();
 }
 
 TEST_CASE("AF.2 sleep: a muted track with a Send X block does not sleep: its bus still gets the signal") {

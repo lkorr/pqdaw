@@ -7,12 +7,15 @@
 #include <algorithm>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <span>
+#include <utility>
 
 #include "lane_time.h"
 #include "pq/dsp/source_analyzer.h"
 #include "pq/ui/input.h"
 #include "pq/ui/widget.h"
+#include "pq/views/view_context.h"
 
 namespace pq::views::visualizer {
 
@@ -26,6 +29,7 @@ struct PlotMap {
   double row0 = 0.0, row1 = 1.0;  // at its lower and its upper edge
   float scale = 1.0f;         // device px per logical px
   LaneTime time;              // VS.15: a tool that works on lanes: its ticks are theirs
+  uint32_t run = 0;           // VS.23: another one: the song jumped under the pointer, which has not gone over what lies between
 
   double tickAt(float x) const noexcept { return time.lane(tick0 + (static_cast<double>(x) - rect.x) * ticksPerPx); }
   float xOf(double tick) const noexcept { return static_cast<float>(rect.x + (time.heard(tick) - tick0) / ticksPerPx); }
@@ -35,6 +39,29 @@ struct PlotMap {
   float yOf(double row) const noexcept { return static_cast<float>(rect.y + rect.h - (row - row0) / (row1 - row0) * rect.h); }
   float hzAt(float y) const noexcept { return dsp::sourceRowHz(static_cast<float>(rowAt(y))); }
   float yOfHz(float hz) const noexcept { return yOf(static_cast<double>(dsp::sourceRowOf(hz))); }
+};
+
+// VS.23: where only the pointer's last place counts, a mouse that reports a thousand times a second does not have every report worked out:
+// the first Move of a frame is passed on at once, of the others only the last, with the next frame or before whatever comes next.
+class FrameMoves {
+public:
+  // True: it is kept. (Either way a frame has to come: frame().)
+  bool keep(const ui::PointerEvent& e) {
+    if (!std::exchange(had_, true)) return false;
+    kept_ = e;
+    return true;
+  }
+  std::optional<ui::PointerEvent> last() { return std::exchange(kept_, std::nullopt); }
+  // A frame begins: the one that was kept, and then another frame has to come. Nothing: the next Move is a first one again.
+  std::optional<ui::PointerEvent> frame() {
+    std::optional<ui::PointerEvent> e = last();
+    had_ = e.has_value();
+    return e;
+  }
+
+private:
+  bool had_ = false;
+  std::optional<ui::PointerEvent> kept_;
 };
 
 class PlotTool {
@@ -68,12 +95,23 @@ public:
     bool grips = false;  // pointer() takes hold of it: a pointer on it, where it is seen, is on it
   };
   virtual void lines(const PlotMap&, const std::function<void(const Line&)>&) const {}
+  // VS.17: the strokes that are pointed at or selected, by a band of theirs and their first tick: where the marks have no edge of their own
+  // (a cloud, contours) the views draw one around these.
+  struct Held {
+    doc::DeviceId band;
+    double from = 0.0;
+    bool chosen = false;
+  };
+  virtual void held(const std::function<void(const Held&)>&) const {}
   // The gesture that goes on is about how far the pointer goes on the screen, not about places in the picture.
   virtual bool sizing() const { return false; }
-  // … is about a place in time: the turned picture stands still under it while the song plays, as the flat one does not turn its page.
+  // … is about a place in time. While the song plays, the picture moves on under a gesture (VS.23: turned always, flat once the playhead
+  // comes near its end). Then a tool that says so here gets a Move whenever it moved, though the pointer is where it was.
   virtual bool timing() const { return false; }
-  // Set by the pane: the picture shows what the lines and strokes leave in it (eq_marks.h), so paint() need not tint it.
-  bool marked = false;
+  // … is about where the pointer is, whatever way it came: FrameMoves.
+  virtual bool placing() const { return false; }
+  // Set by the pane: how the picture shows what the lines and strokes leave in it (eq_marks.h). Off: paint() has to say where they are.
+  MarkLook marks = MarkLook::Off;
 
   // Set by the pane: this part of the picture is to be drawn again (device px; empty: all of it).
   std::function<void(const ui::IRect&)> damage;

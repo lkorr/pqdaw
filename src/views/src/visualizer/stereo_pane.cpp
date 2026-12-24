@@ -400,10 +400,25 @@ void StereoPane::listen() {
   c.attackMs = response_.attackMs, c.releaseMs = response_.releaseMs, c.coherenceMs = response_.widthMs;
   c.holdPos = response_.hold, c.floorDb = floor_;
   const dsp::StereoEase ease(c, static_cast<float>(elapsed()));
+  const auto silenced = [&](const Voice& v) { return std::find(silenced_.begin(), silenced_.end(), v.source.number) != silenced_.end(); };
+  if (!silenced_.empty()) {
+    const int64_t end = std::max<Ticks>(ctx_.transport().playhead().tick, 0) / PrintStore::kColumnTicks + 1;
+    const PrintStore::View view = port_.prints().view(false);
+    Mean m;
+    for (Voice& v : voices_) {
+      if (!silenced(v)) continue;
+      sumPrint(view, v.source.number, {end - int64_t{kSilencedColumns}, end}, 0, 0, m);
+      if (m.cells) aimAt(v, m, m.columns, true), v.column = std::numeric_limits<double>::quiet_NaN();
+      else if (v.sounds) silence(v);
+    }
+  }
   bool seen = false;
   for (Voice& v : voices_) {
-    const SourceColumn* n = port_.newest(v.source.number);
-    if (n == nullptr || n->silent) {
+    const bool printed = !silenced_.empty() && silenced(v);
+    const SourceColumn* n = printed ? nullptr : port_.newest(v.source.number);
+    if (printed) {
+      // (above)
+    } else if (n == nullptr || n->silent) {
       if (v.sounds) silence(v);
     } else if (n->centre != v.column) {
       aim(v, n->power.data(), n->side.data(), n->width.data(), n->heard.data());
@@ -455,11 +470,14 @@ void StereoPane::addPrint(const PrintStore::View& view, uint32_t source, Columns
   });
 }
 
-void StereoPane::aimAt(Voice& v, Mean& m, double columns) {
+void StereoPane::aimAt(Voice& v, Mean& m, double columns, bool heard) {
   const auto per = static_cast<float>(1.0 / columns);
+  std::array<float, SourceColumn::kWidthCells> around;  // (as the analyser says it: SourceColumn::heard)
+  for (uint32_t k = 0; k < SourceColumn::kWidthCells; ++k)
+    around[k] = per * (m.weight[k] + 0.5f * ((k > 0 ? m.weight[k - 1] : 0.0f) + (k + 1 < SourceColumn::kWidthCells ? m.weight[k + 1] : 0.0f)));
   for (uint32_t r = 0; r < kRows; ++r) m.power[r] *= per, m.side[r] *= per;
   for (uint32_t k = 0; k < SourceColumn::kWidthCells; ++k) m.width[k] = m.weight[k] > 0.0f ? m.width[k] / m.weight[k] : 0.0f;
-  aim(v, m.power.data(), m.side.data(), m.width.data(), nullptr);
+  aim(v, m.power.data(), m.side.data(), m.width.data(), heard ? around.data() : nullptr);
 }
 
 namespace {

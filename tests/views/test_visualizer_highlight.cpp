@@ -859,7 +859,7 @@ TEST_CASE("visualizer highlight: a card in a small window, long names") {
   }
   CHECK(wide["Bass"] == 300);
   CHECK(wide["Lead Vocal Double L"] > 318);
-  CHECK(wide["Lead Vocal Double L"] <= 300 + 60);
+  CHECK(wide["Lead Vocal Double L"] <= 300 + 82);  // (VS.19: 22 of them the S, that short names have room for)
 }
 
 TEST_CASE("visualizer highlight: an edit alone does not read the highlighted time again in the stereo image") {

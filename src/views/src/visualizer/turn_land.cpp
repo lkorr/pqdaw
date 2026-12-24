@@ -197,6 +197,11 @@ std::optional<Land::Place> Land::under(ui::Vec2 px) const {
 // plane behind the viewer. Long before it the way has left the box: there the pointer stays.
 Land::Place Land::led(ui::Vec2 px, const Place& from) const {
   if (rows_.empty()) return from;
+  const Place p = past(px, from);
+  return {std::clamp(p.F, -1.0f, 1.0f), p.H, std::clamp(p.T, rows_.front().T, rows_.back().T)};
+}
+
+Land::Place Land::past(ui::Vec2 px, const Place& from) const {
   const float *const to = view_.R + 6, flat = std::hypot(to[0], to[2]);  // towards the viewer
   const float lean = std::max(0.0f, 0.0174533f * kLeast - std::atan2(to[1], flat)), aside = lean > 0.0f ? std::sin(lean) / flat : 0.0f;
   const float up[3] = {aside * to[0] * view_.len[0], std::cos(lean) * view_.len[1], aside * to[2] * view_.len[2]};  // the plane's normal, for places in the box
@@ -210,7 +215,7 @@ Land::Place Land::led(ui::Vec2 px, const Place& from) const {
     s = sightOf({start.x + (px.x - start.x) * way, start.y + (px.y - start.y) * way});
   }
   const float z = (up[0] * (from.F - s.A[0]) + up[1] * (from.H - s.A[1]) + up[2] * (from.T - s.A[2])) / steep(s);
-  return {std::clamp(s.A[0] + s.B[0] * z, -1.0f, 1.0f), s.A[1] + s.B[1] * z, std::clamp(s.A[2] + s.B[2] * z, rows_.front().T, rows_.back().T)};
+  return {s.A[0] + s.B[0] * z, s.A[1] + s.B[1] * z, s.A[2] + s.B[2] * z};
 }
 
 bool Land::seen(const Place& p) const {

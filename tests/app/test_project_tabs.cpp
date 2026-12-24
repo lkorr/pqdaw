@@ -542,6 +542,50 @@ TEST_CASE("TB.7 tabs: Recover one by one; a project that is open and changed is 
   CHECK(offer(a) == nullptr);
 }
 
+TEST_CASE("VS.19 tabs: who is listened to in one project is so in no other, and still is when its tab is shown again") {
+  App a;
+  const std::string one = a.saved("One"), two = a.saved("Two");
+  a.app->openTab(one);
+  a.pump();
+  a.app->openTab(two);
+  a.pump();
+  REQUIRE(a.app->tabCount() == 2);
+  const auto only = [](const views::ViewContext& c) {
+    doc::TrackId id;
+    doc::forEachTrack(*c.doc(), [&](const doc::Track& t, const doc::Track*) { if (t.kind == doc::TrackKind::Midi) id = t.id; });
+    REQUIRE(id.valid());
+    return id;
+  };
+  a.app->activate(0);
+  a.pump();
+  views::ViewContext& c = a.ctx();
+  REQUIRE(c.projectName() == "One");
+  const std::vector<doc::TrackId> to{only(c)};
+  c.listen(to);
+  REQUIRE(c.listening() != nullptr);
+  a.press(key::kTab, mod::kCtrl);
+  views::ViewContext& d = a.ctx();
+  REQUIRE(d.projectName() == "Two");
+  CHECK(d.listening() == nullptr);
+  CHECK_FALSE(d.soloHeard(*doc::findTrackPtr(*d.doc(), only(d))));
+  REQUIRE(a.app->front().link() != nullptr);
+  CHECK(a.app->front().link()->listening() == nullptr);
+  // The user's own solo there is an edit of that project, and of no other.
+  REQUIRE(d.store().dispatch(doc::SetTrackSolo{only(d), true}).ok());
+  a.press(key::kTab, mod::kCtrl);
+  REQUIRE(&a.ctx() == &c);
+  REQUIRE(c.listening() != nullptr);
+  CHECK(*c.listening() == to);
+  REQUIRE(a.app->front().link()->listening() != nullptr);
+  CHECK(*a.app->front().link()->listening() == to);
+  CHECK_FALSE(doc::findTrackPtr(*c.doc(), to[0])->mixer.solo);
+  CHECK_FALSE(c.dirty());
+  c.listen(std::nullopt);
+  CHECK_FALSE(c.soloHeard(*doc::findTrackPtr(*c.doc(), to[0])));
+  a.press(key::kTab, mod::kCtrl);
+  CHECK(d.soloHeard(*doc::findTrackPtr(*d.doc(), only(d))));
+}
+
 TEST_CASE("TB.7 tabs: an edit just before a switch is autosaved too") {
   App a;
   a.change(a.ctx());

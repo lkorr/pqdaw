@@ -39,6 +39,7 @@
 // Cost: computeAudibility is one pass over the track tree (O(tracks), one allocation for the result); the lookup
 // is a binary search. Not RT code: the audio thread sees only the gains T3.17 derives from it.
 
+#include <algorithm>
 #include <cstdint>
 #include <span>
 #include <vector>
@@ -59,6 +60,11 @@ struct AudibilityOptions {
   // T3.17-fix3: compute the gates as if no track were muted (the lowering applies the mute as its own param, so a
   // mute lane can play; solo does not depend on other tracks' mutes, so gate × unmuted is the full rule).
   bool ignoreMute = false;
+  // VS.19: the tracks that are soloed, instead of those the project has soloed (ViewContext::listening). Null: the project's.
+  const std::vector<TrackId>* soloed = nullptr;
+  bool solo(const Track& t) const noexcept {
+    return soloed != nullptr ? std::find(soloed->begin(), soloed->end(), t.id) != soloed->end() : t.mixer.solo;
+  }
 };
 
 // Every track's gates (main tree depth-first, then returns, then the master: forEachTrack order), plus a sorted index

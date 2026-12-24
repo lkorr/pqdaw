@@ -21,7 +21,8 @@ float ownAt(vec3 s, float coat, float i) {
   if (coat < -2.5) return 1.0;
   float lit;
   vec4 none;
-  marksAt(s, rowAt(i), lit, none);
+  vec2 field;
+  marksAt(s, rowAt(i), lit, none, field);
   return lit;
 }
 vec4 coatOf(vec3 s, float slot, float i) {
@@ -29,7 +30,8 @@ vec4 coatOf(vec3 s, float slot, float i) {
   if (slot < 0.0) return vec4(0.0, 0.0, 0.0, -1.0);
   float lit;
   vec4 coat;
-  marksAt(vec3(slot, slot, 0.0), rowAt(i), lit, coat);
+  vec2 field;
+  marksAt(vec3(slot, slot, 0.0), rowAt(i), lit, coat, field);
   return coat;
 }
 vec2 linePoint(vec4 r0, int i, out float level, out float depth) {
