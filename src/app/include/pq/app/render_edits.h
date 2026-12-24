@@ -6,8 +6,8 @@
 // done the result comes back to the UI thread (ViewContext::uiPoster; without one, poll()), the edit is built on the
 // document as it is THEN and dispatched as ONE undo step — unless the document changed what was rendered meanwhile:
 // then the job is dropped, its files deleted, and the status line says why. While a gesture is open (a drag, a Transform
-// preview) the result waits for its end, kept or taken back (at most ~100 ms after it), and only then is looked at: it
-// is never part of the gesture. The status line says that it waits; its Cancel button, or closing the project, drops it.
+// preview) the result waits for its end, kept or taken back, and only then is looked at (ViewContext::applyFromBackground):
+// it is never part of the gesture. The status line says that it waits; its Cancel button drops it.
 //   Flatten      each frozen track's current render (ProjectLink::frozenRender: Ready) is copied (the cache copy stays,
 //                so an undo plays it again without a render) to `samples/frozen/<track name>.wav` and scanned for its
 //                regions (below); ops::flattenTrack per track. Dropped when a track's render changed (another file) or
@@ -81,7 +81,7 @@ public:
   struct Job;  // render_edits.cpp
 
 private:
-  void post();
+  void apply();  // the finished job: its edit, or why there is none
   void showProgress();
 
   ProjectLink& link_;

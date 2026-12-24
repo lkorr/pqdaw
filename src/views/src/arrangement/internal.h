@@ -1114,8 +1114,9 @@ private:
   void replan();
   void damageGhosts();
   ui::IRect ghostBounds() const;
-  void commit();
-  void probesArrived();
+  void commit(const std::vector<ProbedFile>& files);
+  void probesArrived();                  // of a drop that hovers
+  void placeDropped(uint64_t document);  // of the drop: into the document (store serial) it was dropped on
   // MF.2: the session's MIDI files at the drop spot (pq/views/midi_import.h; `key` ≠ 0: the drop's coalescing run).
   // Adds the clips made to `made`; returns the status text.
   std::string importMidi(uint64_t key, std::vector<doc::ClipRef>& made);
@@ -1139,6 +1140,7 @@ private:
   SampleDropPlan plan_;
   ui::IRect painted_{};              // the ghosts' bounds as last damaged
   float autoScrollAcc_ = 0;
+  std::shared_ptr<char> alive_ = std::make_shared<char>();  // a commit that waits (ViewContext::applyFromBackground) checks it
 };
 
 class LaneCanvas : public ui::Widget {

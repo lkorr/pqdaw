@@ -171,20 +171,34 @@ void ProjectPatchView::loadSampleFiles(std::vector<std::string> audio, graph::Po
   d.at = at;
   d.track = track;
   d.replace = replace;
+  // The samplers are placed when every probe is there and no gesture is open: as a rule now.
   FileProbes& probes = ctx_.fileProbes();
+  const uint64_t document = ctx_.store().serial();
   (void)probes.request(d.audio);
   pendingSampleDrop_ = std::move(d);
+  ctx_.setStatus("Importing\xE2\x80\xA6");
   if (!probes.ready(pendingSampleDrop_->audio)) {
-    if (ctx_.uiPoster()) {  // commit when the last probe arrives
-      probes.setListener([this] {
-        if (pendingSampleDrop_ && ctx_.fileProbes().ready(pendingSampleDrop_->audio)) commitSampleDrop();
+    if (ctx_.uiPoster()) {
+      probes.setListener([this, document] {
+        if (pendingSampleDrop_ && ctx_.fileProbes().ready(pendingSampleDrop_->audio)) placeSampleDrop(document);
       });
-      ctx_.setStatus("Importing\xE2\x80\xA6");
       return;
     }
     (void)probes.wait(pendingSampleDrop_->audio, std::chrono::seconds(30));  // no UI poster (tests, scenes): wait here
   }
-  commitSampleDrop();
+  placeSampleDrop(document);
+}
+
+void ProjectPatchView::placeSampleDrop(uint64_t document) {
+  FileProbes& probes = ctx_.fileProbes();
+  probes.setListener(nullptr);
+  // With the probes as they are now: while the edit waits another drag may clear them.
+  (void)ctx_.applyFromBackground([this, alive = std::weak_ptr<int>(alive_), document, files = probes.snapshot(pendingSampleDrop_->audio)] {
+    if (alive.expired() || !pendingSampleDrop_) return;
+    if (ctx_.store().serial() == document) return commitSampleDrop(files);
+    pendingSampleDrop_.reset();  // (its track and its place were the other project's)
+    ctx_.setStatus("The dropped files were not imported: another project was opened meanwhile");
+  });
 }
 
 // ---- BR.AF: Tab over a sample slot -----------------------------------------------------------------------------------
@@ -215,14 +229,13 @@ SamplePicker* ProjectPatchView::openSamplePickerAt(Vec2 pos) {
   return views::openSamplePicker(*canvas_, pos, ctx_, std::move(o));
 }
 
-void ProjectPatchView::commitSampleDrop() {
+void ProjectPatchView::commitSampleDrop(const std::vector<ProbedFile>& files) {
   if (!pendingSampleDrop_) return;
   PendingSampleDrop d = std::move(*pendingSampleDrop_);
   pendingSampleDrop_.reset();
-  ctx_.fileProbes().setListener(nullptr);
   std::vector<ProbedFile> ok;
   std::string failed;
-  for (const ProbedFile& f : ctx_.fileProbes().snapshot(d.audio)) {
+  for (const ProbedFile& f : files) {
     if (f.state == ProbedFile::State::Ready) ok.push_back(f);
     else if (failed.empty()) failed = f.displayName + " (" + (f.error.empty() ? "unreadable" : f.error) + ")";
   }

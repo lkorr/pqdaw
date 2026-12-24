@@ -11,6 +11,7 @@
 //   Esc               a browser drag over the circuit shows the ghost; Esc ends it, nothing placed
 #include <doctest/doctest.h>
 
+#include <chrono>
 #include <cmath>
 #include <filesystem>
 #include <memory>
@@ -18,6 +19,8 @@
 #include <string>
 #include <vector>
 
+#include "../support/ui_queue.h"
+#include "pq/document/commands.h"
 #include "pq/document/edit_devices.h"
 #include "pq/document/edit_tracks.h"
 #include "pq/document/modules_reverb.h"
@@ -34,6 +37,7 @@
 #include "pq/views/browser/library.h"
 #include "pq/views/browser/preview_port.h"
 #include "pq/views/fake_transport.h"
+#include "pq/views/file_probes.h"
 #include "pq/views/project_patch/project_patch_view.h"
 #include "pq/views/sample_analysis.h"
 #include "pq/views/shell/shell.h"
@@ -402,6 +406,85 @@ TEST_CASE("SM.8 sample drop: several files make one Sampler each, the second und
   CHECK(std::fabs((two.x + two.w * 0.5f) - (one.x + one.w * 0.5f)) < 2.0f);
   REQUIRE(f.ctx.undo());
   CHECK(f.blocks(f.loop) == before);
+}
+
+TEST_CASE("BR25 sample drop: probed during a drag, the Sampler is placed after it; analysed during another, it gets root and slices after that") {
+  for (const bool cancel : {true, false}) {
+    CAPTURE(cancel);
+    pq::test_support::UiQueue ui;  // before the context
+    Fixture f;
+    f.ctx.setUiPoster(ui.poster());
+    const std::string a = toneWav(cancel ? "late_esc" : "late_kept", "A440.wav");
+    const Vec2 at = f.onCircuit(f.empty);
+    const std::vector<doc::DeviceId> before = f.blocks(f.empty);
+    const size_t h = f.history();
+    for (int tries = 0; tries < 20; ++tries) {
+      REQUIRE(f.dropFiles({a}, at) == DropEffect::Copy);
+      if (f.history() == h) break;  // (else it was probed within the drop: again)
+      REQUIRE(f.ctx.undo());
+      f.ctx.fileProbes().clear();
+    }
+    REQUIRE(f.history() == h);
+    REQUIRE(f.ctx.fileProbes().wait(std::vector<std::string>{a}, std::chrono::seconds(30)));
+    doc::DocumentStore& st = f.ctx.store();
+    const auto drag = [&](const char* name) {
+      REQUIRE(st.beginGesture("Drag").ok());
+      REQUIRE(st.dispatch(doc::RenameTrack{f.keys, name}).ok());
+    };
+    const auto end = [&] { REQUIRE((cancel ? st.cancelGesture() : st.commitGesture()).ok()); };
+    const size_t own = cancel ? 0 : 1;  // the drag's step
+    drag("One");
+    (void)ui.pump();  // the probe answers
+    CHECK(f.blocks(f.empty) == before);
+    end();
+    CHECK(ui.until([&] { return f.blocks(f.empty) != before; }, 10.0));
+    CHECK(f.history() == h + own + 1);
+    const std::vector<doc::DeviceId> made = f.newBlocks(f.empty, before);
+    REQUIRE(made.size() == 1);
+    REQUIRE(f.sampleOf(made[0]) != 0);
+    const auto cents = [&] { return std::fabs(1200.0 * std::log2(f.rootOf(made[0]) / 440.0)); };
+    REQUIRE(cents() > 100.0);  // not analysed yet
+    drag("Two");
+    const doc::Snapshot during = f.ctx.doc();
+    f.ctx.sampleAnalysis().waitIdle();  // the analysis answers
+    CHECK(f.ctx.doc() == during);
+    end();
+    CHECK(ui.until([&] { return cents() < 5.0; }, 10.0));
+    CHECK(meta::samplerSlices(f.engine(made[0])->metaAt("")->data.get()).size() >= 2);
+    CHECK(f.history() == h + 2 * own + 2);
+    REQUIRE(f.ctx.undo());
+    CHECK(cents() > 100.0);
+    CHECK(f.newBlocks(f.empty, before) == made);
+  }
+}
+
+TEST_CASE("BR25 sample drop: a Sampler that waits for a drag: its track gone with it, or another project opened, it is not placed") {
+  pq::test_support::UiQueue ui;  // before the context
+  Fixture f;
+  f.ctx.setUiPoster(ui.poster());
+  const std::string a = toneWav("late_gone", "A440.wav");
+  f.view().loadSampleFiles({a}, {0.0f, 0.0f}, f.empty, {});
+  REQUIRE(f.ctx.fileProbes().wait(std::vector<std::string>{a}, std::chrono::seconds(30)));
+  doc::DocumentStore& st = f.ctx.store();
+  REQUIRE(st.beginGesture("Drag").ok());
+  (void)ui.pump();
+  const char* why = "";
+  SUBCASE("the track") {
+    REQUIRE(st.dispatch(doc::RemoveTrack{f.empty}).ok());
+    REQUIRE(st.commitGesture().ok());
+    why = "the track is gone";
+  }
+  SUBCASE("the project") {
+    f.ctx.newProject();
+    why = "another project";
+  }
+  CHECK(ui.until([&] { return f.ctx.status().find(why) != std::string::npos; }, 10.0));
+  CHECK(doc::samplesOf(*f.ctx.doc()).empty());
+  // The next one is taken.
+  const doc::TrackId track = f.add(doc::TrackKind::Audio, "Next");
+  const std::string b = toneWav("late_gone", "B220.wav", 220.0);
+  f.view().loadSampleFiles({b}, {0.0f, 0.0f}, track, {});
+  CHECK(ui.until([&] { return doc::samplesOf(*f.ctx.doc()).size() == 1; }));
 }
 
 TEST_CASE("SM.8 sample drop: a browser sample dragged over the circuit shows where it goes; Esc ends the drag, nothing "

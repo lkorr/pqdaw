@@ -215,13 +215,22 @@ void FileDrop::leave(const EditSurface& s) {
 }
 
 void FileDrop::probesArrived() {
-  if (pendingCommit_) {
-    if (view_.context().fileProbes().ready(audio_)) commit();
-    return;
-  }
   if (!hovering_) return;
   replan();
   damageGhosts();
+}
+
+void FileDrop::placeDropped(uint64_t document) {
+  ViewContext& ctx = view_.context();
+  FileProbes& probes = ctx.fileProbes();
+  probes.setListener(nullptr);
+  // With the probes as they are now: while the edit waits another drag may clear them.
+  (void)ctx.applyFromBackground([this, alive = std::weak_ptr<char>(alive_), document, files = probes.snapshot(audio_)] {
+    if (alive.expired()) return;
+    if (view_.context().store().serial() == document) return commit(files);
+    pendingCommit_ = false;  // (its tracks and its place were the other project's)
+    view_.context().setStatus("The dropped files were not imported: another project was opened meanwhile");
+  });
 }
 
 DropEffect FileDrop::drop(EditSurface& s, const DragPayload& p, Vec2 pos, Mods mods) {
@@ -284,24 +293,27 @@ DropEffect FileDrop::drop(EditSurface& s, const DragPayload& p, Vec2 pos, Mods m
     ctx.setStatus(msg);
     return made.empty() ? DropEffect::None : DropEffect::Copy;
   }
+  // The clips go in when every probe is there and no gesture is open (a Transform preview can be): as a rule now.
   FileProbes& probes = ctx.fileProbes();
+  const uint64_t document = ctx.store().serial();
+  pendingCommit_ = true;
+  ctx.setStatus("Importing " + plural(static_cast<uint32_t>(audio_.size()), "file", "files") + "\xE2\x80\xA6");
   if (!probes.ready(audio_)) {
-    if (ctx.uiPoster()) {  // commit when the last probe arrives (probesArrived)
-      pendingCommit_ = true;
-      ctx.setStatus("Importing " + plural(static_cast<uint32_t>(audio_.size()), "file", "files") + "\xE2\x80\xA6");
+    if (ctx.uiPoster()) {
+      probes.setListener([this, document] {
+        if (view_.context().fileProbes().ready(audio_)) placeDropped(document);
+      });
       return DropEffect::Copy;
     }
     (void)probes.wait(audio_, std::chrono::seconds(30));  // no UI poster (tests, scenes): wait here
   }
-  commit();
+  placeDropped(document);
   return DropEffect::Copy;
 }
 
-void FileDrop::commit() {
+void FileDrop::commit(const std::vector<ProbedFile>& all) {
   pendingCommit_ = false;
   ViewContext& ctx = view_.context();
-  ctx.fileProbes().setListener(nullptr);
-  const std::vector<ProbedFile> all = ctx.fileProbes().snapshot(audio_);
   std::vector<ProbedFile> ok;
   std::string failed;
   uint32_t nFailed = 0;

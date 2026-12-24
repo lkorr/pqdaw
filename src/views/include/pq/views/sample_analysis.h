@@ -9,8 +9,9 @@
 //
 //   get(id)                 the analysis of a project sample, or null while it is missing / running. The first call
 //                           requests it.
-//   whenAnalysed(id, fn)    runs fn(analysis) once it is there (at once when it is; fn gets null if it failed). The
-//                           drop's auto-warp waits on this.
+//   whenAnalysed(id, fn)    runs fn(analysis) once it is there (at once when it is; fn gets null if it failed), for an edit
+//                           that waits on it (a drop's auto-warp, a sampler's root and slices): when it comes from the worker,
+//                           through ViewContext::applyFromBackground, so never inside a gesture.
 //
 // Caches: the process-wide memory caches of media (the playback link's Beats job shares them: whichever analyses a
 // file first, the other finds it), and on disk the project's `cache/analysis/` when the project has a directory and
@@ -89,7 +90,7 @@ private:
   struct Inbox;
   Entry& entry(doc::SampleId id);
   void request(doc::SampleId id, Entry& e);
-  void finish(Entry& e);  // runs the waiting callbacks
+  void finish(Entry& e);  // runs the waiting callbacks, here (no worker)
   void drain();
 
   ViewContext& ctx_;

@@ -18,8 +18,6 @@
 #include <cmath>
 #include <chrono>
 #include <filesystem>
-#include <functional>
-#include <mutex>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -37,6 +35,7 @@
 #include "pq/views/view_context.h"
 #include "pq/document/edit_clips.h"
 #include "../support/blocks.h"
+#include "../support/ui_queue.h"
 #include "pq/document/edit_devices.h"
 #include "pq/document/edit_panels.h"
 #include "pq/document/edit_tracks.h"
@@ -596,7 +595,7 @@ TEST_CASE("BR25 render edits: a Bounce that is done during a drag waits for its 
     CHECK_FALSE(a.svc->start(bounceLead(a)));  // still one at a time: no second result can wait behind it
     if (cancel) REQUIRE(st.cancelGesture().ok());
     else REQUIRE(st.commitGesture().ok());
-    CHECK(a.svc->poll());
+    a.ctx->applyWaitingEdits();  // (no poster here: what the app's does after the gesture)
     CHECK_FALSE(a.svc->busy());
     INFO(a.ctx->status());
     REQUIRE(named(a, "Lead Bounce") != nullptr);
@@ -625,7 +624,7 @@ TEST_CASE("BR25 render edits: what waits is dropped when the drag changed or rem
       CHECK(fs::exists(bouncedFile(a)));  // not judged by a document that may be taken back
       if (cancel) REQUIRE(st.cancelGesture().ok());
       else REQUIRE(st.commitGesture().ok());
-      REQUIRE(a.svc->poll());
+      a.ctx->applyWaitingEdits();
       INFO(a.ctx->status());
       CHECK((named(a, "Lead Bounce") != nullptr) == cancel);
       CHECK(fs::exists(bouncedFile(a)) == cancel);
@@ -651,7 +650,7 @@ TEST_CASE("BR25 render edits: a Flatten waits too; a tempo drag that is taken ba
   CHECK_FALSE(a.svc->poll());
   CHECK(a.track(a.f.lead).frozen);
   REQUIRE(st.cancelGesture().ok());
-  REQUIRE(a.svc->poll());
+  a.ctx->applyWaitingEdits();
   INFO(a.ctx->status());
   CHECK(a.track(a.f.lead).kind == TrackKind::Audio);
   CHECK_FALSE(a.track(a.f.lead).frozen);
@@ -664,7 +663,7 @@ TEST_CASE("BR25 render edits: Cancel, or the end of the project, while a result 
   auto wait = [&] {  // a result that waits in an open drag
     REQUIRE(a.svc->start(bounceLead(a)));
     REQUIRE(a.svc->waitIdle());
-    REQUIRE(st.beginGesture("Drag").ok());
+    if (!st.inGesture()) REQUIRE(st.beginGesture("Drag").ok());
     a.dispatch(RenameTrack{a.f.mos, "Dragged"});
     REQUIRE_FALSE(a.svc->poll());
     REQUIRE(fs::exists(bouncedFile(a)));
@@ -677,64 +676,36 @@ TEST_CASE("BR25 render edits: Cancel, or the end of the project, while a result 
   CHECK(a.ctx->status().find("cancelled") != std::string::npos);
   CHECK(st.inGesture());  // the drag goes on
   CHECK(a.track(a.f.mos).name == "Dragged");
+  wait();  // another in the same drag: only that one is left to go in ...
+  a.ctx->runStatusAction();
   REQUIRE(st.cancelGesture().ok());
+  a.ctx->applyWaitingEdits();  // ... and it was cancelled too
   CHECK_FALSE(a.svc->poll());
   CHECK(a.ctx->doc() == before);
   wait();
   a.svc = std::make_unique<app::RenderEditService>(*a.link, *a.ctx, false);  // the old one goes, as with its tab
   CHECK_FALSE(fs::exists(bouncedFile(a)));
   REQUIRE(st.cancelGesture().ok());
+  a.ctx->applyWaitingEdits();
   CHECK(a.ctx->doc() == before);
 }
 
-// In the app nobody calls poll(): the worker's thread asks for it until the result is taken. A drag that changed nothing
-// ends without a word from the store, so its end is no event to wait for.
-TEST_CASE("BR25 render edits: a result that waits goes in by itself soon after the drag, also after one that changed nothing") {
+// In the app nobody calls poll(): the worker posts it once, and the end of the gesture posts what waits.
+TEST_CASE("BR25 render edits: a result that waits goes in by itself after the drag, also after one that changed nothing; nothing runs for it until then") {
   App a("held_alone");
   DocumentStore& st = a.ctx->store();
-  std::mutex m;
-  std::vector<std::function<void()>> posted;
-  a.ctx->setUiPoster([&](std::function<void()> fn) {
-    std::lock_guard lock(m);
-    posted.push_back(std::move(fn));
-  });
-  size_t ran = 0;
-  auto pump = [&] {
-    std::vector<std::function<void()>> now;
-    {
-      std::lock_guard lock(m);
-      now.swap(posted);
-    }
-    for (const auto& fn : now) fn();
-    ran += now.size();
-  };
-  auto until = [&](const auto& done, double seconds) {
-    const auto end = std::chrono::steady_clock::now() + std::chrono::duration<double>(seconds);
-    while (!done() && std::chrono::steady_clock::now() < end) {
-      pump();
-      std::this_thread::sleep_for(std::chrono::milliseconds(2));
-    }
-    return done();
-  };
-  auto never = [] { return false; };
+  pq::test_support::UiQueue ui;
+  a.ctx->setUiPoster(ui.poster());
   REQUIRE(a.svc->start(bounceLead(a)));
   REQUIRE(st.beginGesture("Drag").ok());
-  REQUIRE(until([&] { return a.ctx->status().find("rendered") != std::string::npos; }, 30.0));
-  pump();
-  ran = 0;
-  const auto from = std::chrono::steady_clock::now();
-  (void)until(never, 0.5);
-  const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - from).count();
+  REQUIRE(ui.until([&] { return a.ctx->status().find("rendered") != std::string::npos; }));
+  (void)ui.pump();
+  std::this_thread::sleep_for(std::chrono::milliseconds(300));
+  CHECK(ui.pump() == 0);
   CHECK(named(a, "Lead Bounce") == nullptr);
-  CHECK(ran >= 1);
-  CHECK(static_cast<double>(ran) <= 2.0 + seconds * 11.0);  // about ten looks a second, no more
   REQUIRE(st.commitGesture().ok());
-  CHECK(until([&] { return named(a, "Lead Bounce") != nullptr; }, 5.0));
+  CHECK(ui.until([&] { return named(a, "Lead Bounce") != nullptr; }, 5.0));
   CHECK_FALSE(a.svc->busy());
-  pump();
-  ran = 0;
-  (void)until(never, 0.3);
-  CHECK(ran == 0);  // taken: nobody asks any more
   a.svc.reset();
   a.ctx->setUiPoster({});
 }

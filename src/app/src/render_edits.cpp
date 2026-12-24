@@ -17,7 +17,6 @@
 #include <cmath>
 #include <condition_variable>
 #include <system_error>
-#include <utility>
 
 #include "pq/app/export_render.h"
 #include "pq/app/freeze_service.h"
@@ -177,8 +176,7 @@ struct RenderEditService::Job {
   // Written by the worker before `done` (release).
   bool cancelled = false;
   std::string error;
-  bool held = false;   // UI thread: done, and waiting for the open gesture to end (the status line says so)
-  bool taken = false;  // under `m`: poll() or the destructor has the result; the worker's thread asks for it until then
+  bool held = false;  // UI thread: done, its edit handed to ViewContext::applyFromBackground
   // The worker's wake for waitIdle.
   std::mutex m;
   std::condition_variable cv;
@@ -303,15 +301,6 @@ void runJob(RenderEditService::Job& j, ProjectLink& link) {
   j.cv.notify_all();
 }
 
-// The worker's thread may end.
-void take(RenderEditService::Job& j) {
-  {
-    std::lock_guard lock(j.m);
-    j.taken = true;
-  }
-  j.cv.notify_all();
-}
-
 }  // namespace
 
 RenderEditService::RenderEditService(ProjectLink& link, views::ViewContext& ctx, bool jit)
@@ -323,7 +312,6 @@ RenderEditService::~RenderEditService() {
   // VP.5: Bounce's plugin calls wait for the main thread: drain until the worker is done.
   if (job_ && worker_.joinable() && link_.pluginMainThread().onOwnerThread())
     link_.pluginMainThread().drainWhile([j = job_] { return !j->done.load(std::memory_order_acquire); });
-  if (job_) take(*job_);
   if (worker_.joinable()) worker_.join();
   if (job_ && job_->done.load(std::memory_order_acquire) && !job_->cancelled && job_->error.empty())
     for (const Job::Item& it : job_->items) removeQuietly(it.file);  // rendered, never applied
@@ -334,7 +322,7 @@ bool RenderEditService::busy() const { return job_ != nullptr; }
 void RenderEditService::cancel() {
   if (!job_) return;
   job_->cancel.store(true, std::memory_order_relaxed);
-  if (job_->done.load(std::memory_order_acquire)) (void)poll();  // rendered already: the worker looks no more
+  if (job_->done.load(std::memory_order_acquire)) apply();  // rendered already: the worker looks no more
 }
 
 bool RenderEditService::start(const RenderEditJob& req) {
@@ -430,17 +418,10 @@ bool RenderEditService::start(const RenderEditJob& req) {
     finished.store(true, std::memory_order_release);
     j->cv.notify_all();
     if (ticker.joinable()) ticker.join();
-    if (!post) return;
-    // Asked for until it is taken: a result waits while a gesture is open, and the store says nothing at the end of one
-    // that changed nothing.
-    for (std::unique_lock lock(j->m); !j->taken;) {
-      lock.unlock();
+    if (post)
       post([this, alive] {
         if (!alive.expired()) (void)poll();
       });
-      lock.lock();
-      j->cv.wait_for(lock, std::chrono::milliseconds(100), [&] { return j->taken; });
-    }
   });
   showProgress();
   return true;
@@ -474,32 +455,39 @@ bool RenderEditService::waitIdle(double timeoutSeconds) {
 }
 
 bool RenderEditService::poll() {
-  if (!job_ || !job_->done.load(std::memory_order_acquire)) return false;
-  const std::string label = labelOf(job_->req.kind);
-  const bool cancelled = job_->cancel.load(std::memory_order_relaxed);
-  // A render is an undo step of its own (as a recorded take, ProjectLink::commitTakes). Dispatched now it would belong to
-  // the open gesture (a drag, a Transform preview) and go with it when that is taken back; nor is the document in the middle of
-  // one the document to judge below whether the render still fits. It waits for the end, in job_: no other starts meanwhile.
-  if (!cancelled && job_->error.empty() && ctx_.store().inGesture()) {
-    if (!std::exchange(job_->held, true))  // (once: what the drag itself says on the status line stays)
-      ctx_.setStatus(label + ": rendered. It goes in when the edit in progress ends", views::StatusAction{"Cancel", [this] { cancel(); }});
-    return false;
+  if (!job_ || !job_->done.load(std::memory_order_acquire) || job_->held) return false;
+  if (job_->cancel.load(std::memory_order_relaxed) || !job_->error.empty()) {  // no edit comes of it
+    apply();
+    return true;
   }
-  take(*job_);
+  // While its edit waits for the end of a gesture it stays in job_: no other starts, and Cancel or the end of the service drops it
+  // (then nobody has the job any more, and what waits does nothing).
+  job_->held = true;
+  const std::string label = labelOf(job_->req.kind);
+  const bool now = ctx_.applyFromBackground([this, job = std::weak_ptr<Job>(job_)] {
+    if (const std::shared_ptr<Job> j = job.lock(); j != nullptr && j == job_) apply();
+  });
+  if (!now)
+    ctx_.setStatus(label + ": rendered. It goes in when the edit in progress ends", views::StatusAction{"Cancel", [this] { cancel(); }});
+  return now;
+}
+
+void RenderEditService::apply() {
   if (worker_.joinable()) worker_.join();
   std::shared_ptr<Job> j = std::move(job_);
   job_.reset();
+  const std::string label = labelOf(j->req.kind);
   auto dropFiles = [&] {
     for (const Job::Item& it : j->items) removeQuietly(it.file);
   };
-  if (cancelled) {
+  if (j->cancel.load(std::memory_order_relaxed)) {
     if (!j->cancelled && j->error.empty()) dropFiles();  // after the render was done: the worker left them
     ctx_.setStatus(label + ": cancelled");
-    return true;
+    return;
   }
   if (!j->error.empty()) {
     ctx_.setStatus(label + ": " + j->error);
-    return true;
+    return;
   }
   // The document must still hold what was rendered.
   const doc::Snapshot cur = ctx_.settledDoc();
@@ -533,7 +521,7 @@ bool RenderEditService::poll() {
   if (stale) {
     dropFiles();
     ctx_.setStatus(label + ": cancelled (the track changed while it rendered)");
-    return true;
+    return;
   }
   // L6: the project was saved elsewhere while it rendered (an untitled project's Save As): the files move into the folder
   // the document now belongs to, so its refs are made there, never as absolute paths into a folder that may go. A file
@@ -606,13 +594,12 @@ bool RenderEditService::poll() {
   if (!st) {
     dropFiles();
     ctx_.setStatus(label + ": " + st.error().message);
-    return true;
+    return;
   }
   const std::string what = j->items.size() == 1 ? j->items[0].name : std::to_string(j->items.size()) + " tracks";
   ctx_.setStatus(j->req.kind == RenderEditJob::Kind::Flatten  ? "Flattened " + what + ": it plays its render as audio clips"
                  : j->req.kind == RenderEditJob::Kind::Bounce ? "Bounced " + what + " to a new track"
                                                               : "Consolidated " + what);
-  return true;
 }
 
 }  // namespace pq::app

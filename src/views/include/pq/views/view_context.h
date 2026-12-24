@@ -24,6 +24,7 @@
 // UI thread only. Nothing here is RT-safe.
 
 #include <cstdint>
+#include <deque>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -427,6 +428,16 @@ public:
   const doc::Snapshot& doc() const noexcept { return store_.current(); }
   // VS.5: the same, with what is still being worked out finished first (doc::LateEdits): for what saves, renders or exports it.
   const doc::Snapshot& settledDoc() { return store_.settled(); }
+  // BR25: THE way for an edit that comes from the background: what something that went on beside the user comes to when it is
+  // done (a render, the probes of dropped files, an analysis). Dispatched while a gesture is open (a drag, a Transform preview)
+  // it would belong to that: no undo step of its own, and gone when the gesture is taken back. `edit` runs now when none is open
+  // (true), else (false) after the gesture has ended, kept or taken back, in the order the edits came. While one waits nothing
+  // runs for it. It judges the document when it runs: what it was for may be gone, the project another one (store().serial()).
+  bool applyFromBackground(std::function<void()> edit);
+  // Runs those that wait, unless a gesture is open: posted when one ends; also what closing does before it asks anything (and
+  // tests without a poster).
+  void applyWaitingEdits();
+  size_t waitingEdits() const noexcept { return waitingEdits_.size(); }
   // SW.P1: doc::findDevice(*doc(), id), the same answer. A view rebuild asks it thousands of times (a panel element's
   // face, a cable end), each a walk of every device of the project: after a few lookups on one document the context
   // indexes it (one walk; kept until the document changes).
@@ -1758,6 +1769,8 @@ private:
   std::optional<std::vector<doc::TrackId>> listening_;  // VS.19
   std::vector<doc::TrackId> selectedTracks_;            // VS.33
   std::vector<ViewSteps*> viewSteps_;                   // VS.32
+  std::deque<std::function<void()>> waitingEdits_;      // BR25: applyFromBackground
+  Subscription waitingSub_;                             // ... while some wait: the ends of gestures
 };
 
 }  // namespace pq::views

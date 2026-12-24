@@ -64,11 +64,12 @@ bool NotePreviews::flatten(doc::Snapshot doc, doc::TrackId track) {
   req.flatten = true;
   req.config = config();
   req.cancel = &cancel_;
-  post(Job{std::move(doc), track, req, 0});
+  post(Job{std::move(doc), track, req, 0, ctx_.store().serial()});
   return true;
 }
 
 bool NotePreviews::flattening() const {
+  if (flattensWait_ > 0) return true;
   std::lock_guard lock(m_);
   if (!flattens_.empty()) return true;
   for (const Done& d : done_)
@@ -103,6 +104,7 @@ void NotePreviews::run() {
     d.track = j.track;
     d.flatten = j.req.flatten;
     d.retries = j.retries;
+    d.document = j.document;
     if (r) d.result = std::make_shared<const NotePreview>(std::move(r.value()));
     else d.error = r.error().message;
     if (!d.result && !d.flatten) d.result = std::make_shared<const NotePreview>();
@@ -133,7 +135,12 @@ bool NotePreviews::pump() {
   bool previews = false;
   for (Done& d : got) {
     if (d.flatten) {
-      finishFlatten(d);
+      ++flattensWait_;
+      (void)ctx_.applyFromBackground([this, alive = std::weak_ptr<bool>(alive_), done = std::move(d)]() mutable {
+        if (alive.expired()) return;
+        --flattensWait_;
+        finishFlatten(done);
+      });
       continue;
     }
     latest_[d.track.value] = std::move(d);
@@ -151,6 +158,10 @@ bool NotePreviews::pump() {
 }
 
 void NotePreviews::finishFlatten(Done& d) {
+  if (d.document != ctx_.store().serial()) {  // (rendered again it would be a track of the project that is open now)
+    ctx_.setStatus("Flatten to Clip: another project was opened meanwhile");
+    return;
+  }
   if (d.error) {
     ctx_.setStatus("Flatten to Clip: " + *d.error);
     return;
@@ -172,7 +183,7 @@ void NotePreviews::finishFlatten(Done& d) {
       ctx_.setStatus("Flatten to Clip: the project kept changing while it rendered; try again");
       return;
     }
-    Job j{now, d.track, {}, d.retries + 1};
+    Job j{now, d.track, {}, d.retries + 1, d.document};
     j.req.until = doc::kMaxTicks;
     j.req.flatten = true;
     j.req.config = config();

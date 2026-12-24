@@ -251,6 +251,34 @@ ViewContext::Subscription ViewContext::subscribe(doc::Listener listener) {
   return Subscription([this, id] { store_.unsubscribe(id); });
 }
 
+bool ViewContext::applyFromBackground(std::function<void()> edit) {
+  if (waitingEdits_.empty() && !store_.inGesture()) {
+    edit();
+    return true;
+  }
+  if (waitingEdits_.empty()) {
+    const doc::ListenerId id = store_.subscribeToEnds([this](const doc::StoreEvent&) {
+      if (store_.inGesture() || !post_) return;
+      // Posted: not from inside whoever ended the gesture, nor among the store's other listeners.
+      post_([this, life = std::weak_ptr<char>(life_)] {
+        if (!life.expired()) applyWaitingEdits();
+      });
+    });
+    waitingSub_ = Subscription([this, id] { store_.unsubscribe(id); });
+  }
+  waitingEdits_.push_back(std::move(edit));
+  return false;
+}
+
+void ViewContext::applyWaitingEdits() {
+  while (!waitingEdits_.empty() && !store_.inGesture()) {
+    const std::function<void()> edit = std::move(waitingEdits_.front());
+    waitingEdits_.pop_front();
+    if (waitingEdits_.empty()) waitingSub_.reset();
+    edit();
+  }
+}
+
 ViewContext::Subscription ViewContext::observe(std::function<void(uint32_t)> fn) {
   const uint32_t id = nextObserver_++;
   observers_.emplace_back(id, std::move(fn));

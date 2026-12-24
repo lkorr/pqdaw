@@ -22,6 +22,7 @@
 #include "pq/app/audio_manager.h"
 #include "pq/app/autosave.h"
 #include "pq/app/project_link.h"
+#include "pq/app/render_edits.h"
 #include "pq/app/user_settings.h"
 #include "pq/document/commands.h"
 #include "pq/document/edit_clips.h"
@@ -811,14 +812,9 @@ TEST_CASE("TB.5 tabs: closing or quitting cancels a running export only after a 
   CHECK(fs::is_empty(a.home / "export"));
 }
 
-// BR25: a Bounce that is done during a drag waits for its end. Closing ends the drag, so what waited goes in before
-// anything is asked, as a recorded take does: it is not "still rendering", and the question to save is about it.
-TEST_CASE("BR25 tabs: closing or quitting during a drag takes the Bounce that waited for it into the project") {
-  App a;
-  a.app->openNow(a.saved("Song"));
-  a.pump();
-  views::ViewContext& c = a.ctx();
-  REQUIRE(hasTrack(c, "Song"));
+namespace {
+
+views::RenderEditJob bounceOfSong(const views::ViewContext& c) {
   views::RenderEditJob job;
   job.kind = views::RenderEditJob::Kind::Bounce;
   doc::forEachTrack(*c.doc(), [&](const doc::Track& t, const doc::Track*) {
@@ -826,7 +822,16 @@ TEST_CASE("BR25 tabs: closing or quitting during a drag takes the Bounce that wa
   });
   job.range = true;
   job.to = kPpq;
-  REQUIRE(c.renderEditPort()->start(job));
+  return job;
+}
+
+// "Song" in front, a drag open in it, and a Bounce of its track rendered: it waits for the drag's end.
+void bounceDuringDrag(App& a) {
+  a.app->openNow(a.saved("Song"));
+  a.pump();
+  views::ViewContext& c = a.ctx();
+  REQUIRE(hasTrack(c, "Song"));
+  REQUIRE(c.renderEditPort()->start(bounceOfSong(c)));
   REQUIRE(c.store().beginGesture("Drag").ok());
   for (int k = 0; k < 20000 && c.status().find("rendered") == std::string::npos; ++k) {
     a.pump();
@@ -834,6 +839,16 @@ TEST_CASE("BR25 tabs: closing or quitting during a drag takes the Bounce that wa
   }
   REQUIRE_MESSAGE(c.status().find("rendered") != std::string::npos, c.status());
   CHECK_FALSE(hasTrack(c, "Song Bounce"));
+}
+
+}  // namespace
+
+// BR25: what comes from the background during a drag waits for its end (ViewContext::applyFromBackground). Closing ends the
+// drag, so what waited goes in before anything is asked, as a recorded take does: it is not "still rendering", and the question
+// to save is about it.
+TEST_CASE("BR25 tabs: closing or quitting during a drag takes the Bounce that waited for it into the project") {
+  App a;
+  bounceDuringDrag(a);
   const uint32_t id = a.app->front().id();
   SUBCASE("closed") { a.app->closeNow(id); }
   SUBCASE("quit") { CHECK_FALSE(a.askQuit()); }
@@ -844,6 +859,47 @@ TEST_CASE("BR25 tabs: closing or quitting during a drag takes the Bounce that wa
   CHECK(a.app->front().working() == nullptr);
   REQUIRE(a.ctx().store().undo());
   CHECK_FALSE(hasTrack(a.ctx(), "Song Bounce"));
+}
+
+// The post of a finished render may not have run yet: the question about another project blocks the event queue.
+TEST_CASE("BR25 tabs: a Bounce that is done is taken in by closing and quitting, also before anybody has looked at it") {
+  App a;
+  a.app->openNow(a.saved("Song"));
+  a.pump();
+  views::ViewContext& c = a.ctx();
+  auto* service = dynamic_cast<RenderEditService*>(c.renderEditPort());
+  REQUIRE(service != nullptr);
+  REQUIRE(service->start(bounceOfSong(c)));
+  REQUIRE(service->waitIdle());  // (nothing is pumped here)
+  REQUIRE(service->busy());
+  REQUIRE_FALSE(hasTrack(c, "Song Bounce"));
+  const uint32_t id = a.app->front().id();
+  SUBCASE("closed") { a.app->closeNow(id); }
+  SUBCASE("quit") {
+    SDL_Event e{};
+    e.type = SDL_EVENT_QUIT;
+    e.common.timestamp = SDL_GetTicksNS();
+    CHECK(a.app->handleEvent(e, false));  // Cancel: it stays
+  }
+  CHECK(a.dialogs.questions.empty());
+  CHECK(a.dialogs.asked == std::vector<std::string>{"Song"});
+  REQUIRE(a.app->indexOf(id) != ShellApp::kNone);
+  CHECK(hasTrack(a.ctx(), "Song Bounce"));
+}
+
+TEST_CASE("BR25 tabs: another project put in front ends the drag; the Bounce that waited goes into its own, which stays behind") {
+  App a;
+  bounceDuringDrag(a);
+  views::ViewContext& c = a.ctx();
+  a.app->openTab(a.saved("Other"));
+  a.pump();
+  REQUIRE(&a.ctx() != &c);
+  CHECK_FALSE(c.store().inGesture());
+  a.pump();
+  CHECK(hasTrack(c, "Song Bounce"));
+  CHECK_FALSE(hasTrack(a.ctx(), "Song Bounce"));
+  CHECK(c.dirty());
+  CHECK_FALSE(a.ctx().dirty());
 }
 
 TEST_CASE("app-8 tabs: an unchanged untitled project with a take in its folder is asked about, once; its take goes to the Recycle Bin") {

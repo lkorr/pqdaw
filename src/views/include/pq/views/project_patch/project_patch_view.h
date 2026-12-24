@@ -1785,7 +1785,8 @@ private:
   uint32_t sampleHoverNode_ = kNone;                       // DR.1: the scene node whose face shows the drop place
   void sampleDragLeave();
   ui::DropEffect sampleDropAt(const ui::DragPayload& p, ui::Vec2 pos);
-  void commitSampleDrop();
+  void placeSampleDrop(uint64_t document);  // ... into the document (store serial) it was dropped on
+  void commitSampleDrop(const std::vector<ProbedFile>& files);
   SampleDropHover sampleHover_;
   struct PendingSampleDrop {
     std::vector<std::string> audio;
