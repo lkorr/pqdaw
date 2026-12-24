@@ -146,6 +146,7 @@ std::string paintRefusal(const Project& p, const PaintTarget& target);
 // A new band's controls: units ↔ knob position (Frequency: Hz, Q, Gain: dB, Threshold: dB; any other role: 0).
 double paintPosition(BandRole role, double units) noexcept;
 double paintUnits(BandRole role, double position) noexcept;
+const dsp::Curve* paintCurve(BandRole role) noexcept;  // … by this one
 
 // `p` without what is known of the exact() EQs of `track`: the ones that are told() gone, their blocks, lanes and wires, and what
 // they joined joined directly; of the others the bands, the Output and the Mix that are known. The main links into the track's
@@ -170,6 +171,7 @@ struct PaintBandEdit {
                                     // its Frequency, Q, Gain and Threshold; what is given below goes over that
   bool remove = false;              // the band and its lanes
   std::optional<uint32_t> type;     // a dsp::SvfMode (a new band: Bell)
+  std::optional<uint32_t> stages;   // VS.42 (a new band: 1)
   bool strokes = false;             // VS.5: a new band is marked as the brush's
   std::optional<double> hz, q, gainDb;  // the knobs (a new band: 1 kHz, Q 0.71, 0 dB)
   std::optional<bool> dynamic;          // VS.11: it answers to the sound, or not (a new band: not)

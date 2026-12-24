@@ -56,7 +56,7 @@ TickSpan bandsDiffer(const doc::PaintEq& a, const doc::PaintEq& b) noexcept;
 // is another one, or everywhere (another type, a knob, switched off).
 TickSpan bandDiffers(const doc::PaintBand& a, const doc::PaintBand& b) noexcept;
 TickSpan laneDiffers(const doc::PaintParam& a, const doc::PaintParam& b) noexcept;  // … of one of its controls
-// Where a band does anything: not while its gain is 0 dB.
+// Where a band does anything: not while its gain is 0 dB, nor while a High Pass or Low Pass that is drawn (VS.42) is open.
 TickSpan bandActs(const doc::PaintBand& b) noexcept;
 // |H|² of a band at `tick` for the middle of every row, multiplied into `rows` (kRows, 32-byte aligned).
 void timesBand(const doc::PaintBand& b, double tick, double sampleRate, float* rows) noexcept;

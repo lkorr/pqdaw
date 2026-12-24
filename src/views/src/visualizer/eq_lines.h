@@ -9,6 +9,10 @@
 //                    click selects it (±kSlip: it does not move yet): the strip shows its strength and width, and changes them
 //   Cut | Boost      turns the line that was picked up; a line just drawn keeps its sign and is let go: the button was
 //                    pressed for the next one
+//   the shape        (VS.42) a click draws that kind of filter: a shelf with the strip's strength, a High or Low Pass with its slope, a Band
+//                    Pass with its width and slope. Another shape turns the line that was picked up into it; one just drawn is let go, as above.
+//                    What is picked up shows its own kind, and does not change what is drawn next. Of a High Pass and a Low Pass there is
+//                    one each (below): a click with the shape in hand moves the one there is. The wheel over them is their slope
 //   Static | Dynamic (VS.11, modules_eq.h "DYNAMIC BAND")  turns the selected line, also one just drawn, and is what the next one
 //                    is. A line that becomes dynamic for the first time, and one that is drawn, gets its Threshold from the
 //                    sound under it (thresholdAt), while it is being placed too; from then on it is the user's.
@@ -39,6 +43,7 @@
 #include <functional>
 #include <optional>
 #include <string>
+#include <span>
 #include <utility>
 #include <vector>
 
@@ -73,6 +78,8 @@ public:
   void documentChanged();
   // The strip's controls were turned (ToolStrip::onSettings, while this tool is in hand).
   void settingsTurned(ToolStrip::Phase p);
+  // … another shape was picked (ToolStrip::onShape).
+  void shapePicked(uint32_t type);
 
   const std::optional<doc::PaintEq>& eq() const noexcept { return eq_; }
   doc::DeviceId selected() const noexcept { return selected_; }
@@ -80,11 +87,12 @@ public:
   doc::DeviceId hovered() const noexcept { return hover_; }
 
   // ---- editing the target's bands ----
-  // The strip shows its strength and width, and turns them; the kinds without a gain have their strength off (invalid: none).
+  // The strip shows its kind and that kind's controls, and turns them (invalid: none).
   void select(doc::DeviceId band);
   // One edit of the target's EQ, which it makes when there is none: a new band is selected. An undo step called `label`; inside
   // begin … end part of that one; with a `key`, part of the last one with the same. False: refused, the status line says why.
-  bool edit(const doc::ops::PaintBandEdit& e, const char* label, uint64_t key = 0);
+  bool edit(std::span<const doc::ops::PaintBandEdit> edits, const char* label, uint64_t key = 0);
+  bool edit(const doc::ops::PaintBandEdit& e, const char* label, uint64_t key = 0) { return edit(std::span(&e, 1), label, key); }
   // A gesture: one undo step, end(false) leaves nothing of it. Begin: true too when it is open already.
   bool begin(const char* label);
   void end(bool keep);
@@ -142,7 +150,7 @@ private:
   const doc::PaintBand* hit(float y, const PlotMap& map) const noexcept;
   bool shown(const doc::PaintBand& b) const noexcept;  // drawn, and there to be taken
   double does(const doc::PaintBand& b) const;          // dB: its gain, a dynamic one's now
-  std::optional<double> threshold(const doc::PaintBand* b, double hz, double q, double db) const;
+  std::optional<double> threshold(uint32_t type, double hz, double q, double db) const;
   void hoverAt(ui::Vec2 p, const PlotMap& map);
   void paintBand(ui::PaintContext& ctx, const PlotMap& map, const doc::PaintBand& b, bool filled);
   void redraw() {
@@ -186,15 +194,16 @@ private:
   bool gone_ = false;
   double notches_ = 0.0;      // of the wheel, not a whole one yet
   uint32_t wheelStages_ = 0;  // what its last step made
-  std::optional<double> lineWidth_;  // the strip's, while it shows a filter's: the next line drawn has it again
   Hand hand_;
 };
 
 // Whose sound is painted on, in a sentence: the track's name, "Master" for the master's (no such track: empty).
 std::string paintedName(const doc::Project& p, doc::TrackId t);
 
-// The width in octaves between a bell's half-gain places, and its Q (a bell's do not depend on its gain).
-double widthOfQ(double q) noexcept;
-double qOfWidth(double octaves) noexcept;
+// The width in octaves between a bell's half-gain places, and its Q (a bell's do not depend on its gain). `stages`: of a Band Pass, which has as
+// many in series: between the places where it is 3 dB down.
+double widthOfQ(double q, uint32_t stages = 1) noexcept;
+double qOfWidth(double octaves, uint32_t stages = 1) noexcept;
+std::string frequencyText(double hz);  // "820 Hz", "8.20 kHz", "12.0 kHz"
 
 }  // namespace pq::views::visualizer

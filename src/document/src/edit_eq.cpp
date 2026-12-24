@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <charconv>
 #include <cmath>
+#include <limits>
 #include <memory>
 #include <string>
 #include <vector>
@@ -413,6 +414,10 @@ EditResult detail::withStrokes(const Project& p, IdSource& ids, DeviceId eq, Edi
   return e;
 }
 
+namespace {
+uint32_t typeOf(const Device& block) { return static_cast<uint32_t>(std::lround(std::clamp(valueBlockUnits(block), 0.0, 7.0))); }
+}  // namespace
+
 Result<PresetBlocks> presetBlocks(const Project& p, std::span<const DeviceId> devices) {
   Result<BlockSet> all = copyBlocks(p, devices);
   if (!all) return all.error();
@@ -432,8 +437,11 @@ Result<PresetBlocks> presetBlocks(const Project& p, std::span<const DeviceId> de
   if (track.frozen) PQ_DOC_TRY(k.add(SetTrackFrozen{track.id, false}));
   for (const DeviceId band : marked) {
     const std::optional<BandInfo> b = bandInfo(k.doc(), band);
-    const Device* gain = b ? findDevice(k.doc(), b->gain).device : nullptr;
-    const auto plays = [&](const LanePtr& l) { return b && l->param == ParamRef::device(b->gain, kValueParam) && !l->points.empty(); };
+    // (VS.42: a drawn High Pass or Low Pass has its strokes in its Frequency.)
+    const Device* type = b ? findDevice(k.doc(), b->type).device : nullptr;
+    const bool cuts = type != nullptr && bandTypeOpenAt(typeOf(*type)).has_value();
+    const Device* gain = b && !cuts ? findDevice(k.doc(), b->gain).device : nullptr;
+    const auto plays = [&](const LanePtr& l) { return b && l->param == ParamRef::device(cuts ? b->frequency : b->gain, kValueParam) && !l->points.empty(); };
     const bool strokes = std::any_of(track.lanes.begin(), track.lanes.end(), plays);
     out.strokes = out.strokes || strokes;
     // (edit_eq_brush.h: without its lane and turned up it is the user's. One by itself, in no EQ, stays as a band.)
@@ -457,6 +465,7 @@ struct StrokesLane {
   BandRole role;
   double tick;
   bool before;  // a step follows at `tick`: it is what comes before it that does the most (Delete Time leaves such, and the hand)
+  uint32_t type;  // VS.42: of a filter without a gain (bandTypeOpenAt) the strokes are its Frequency
 
   // What the lane says there, `pts` being its points, or those turned.
   double value(const std::vector<Breakpoint>& pts) const noexcept {
@@ -481,9 +490,12 @@ std::optional<StrokesLane> strokesLane(const Project& p, DeviceId block) {
       if (x->param == ParamRef::device(knob, kValueParam) && !x->points.empty()) return x.get();
     return nullptr;
   };
-  const AutomationLane *own = on(block), *gain = on(band->gain);
+  const Device* kind = findDevice(p, band->type).device;
+  const uint32_t type = kind != nullptr ? typeOf(*kind) : 4u;
+  const std::optional<float> open = bandTypeOpenAt(type);
+  const AutomationLane *own = on(block), *gain = on(open ? band->frequency : band->gain);
   if (own == nullptr || gain == nullptr) return std::nullopt;
-  const auto away = [](const Breakpoint& b) { return std::fabs(b.value - 0.5f); };  // (0 dB is the middle)
+  const auto away = [&](const Breakpoint& b) { return std::fabs(b.value - open.value_or(0.5f)); };  // (0 dB is the middle)
   const std::vector<Breakpoint>& pts = gain->points;
   size_t most = 0;
   for (size_t i = 1; i < pts.size(); ++i) {
@@ -491,7 +503,7 @@ std::optional<StrokesLane> strokesLane(const Project& p, DeviceId block) {
     if (away(pts[i]) > away(pts[most])) most = i;
   }
   if (away(pts[most]) * 48.0 <= 0.01) return std::nullopt;  // (edit_eq_brush.h kBrushLeastDb: no strokes)
-  return StrokesLane{l.track->id, own, l.device, role, static_cast<double>(pts[most].tick), most + 1 < pts.size() && pts[most + 1].tick == pts[most].tick};
+  return StrokesLane{l.track->id, own, l.device, role, static_cast<double>(pts[most].tick), most + 1 < pts.size() && pts[most + 1].tick == pts[most].tick, type};
 }
 }  // namespace
 
@@ -510,8 +522,13 @@ EditResult turnStrokes(const Project& p, DeviceId block, double position) {
   const std::vector<Breakpoint>& pts = s->lane->points;
   const dsp::Curve& c = *s->block->curve(kValueParam);
   const auto units = [&](double at) { return dsp::evalCurveUnits(c, std::clamp(at, 0.0, 1.0)); };
-  const auto [low, high] = std::minmax_element(pts.begin(), pts.end(), [](const Breakpoint& a, const Breakpoint& b) { return a.value < b.value; });
-  const double was = s->value(pts), from = units(was), lo = units(low->value), hi = units(high->value);
+  // (Where a filter without a gain is open there is no stroke: that stays, and is none of its frequencies.)
+  const bool cuts = s->role == BandRole::Frequency && bandTypeOpenAt(s->type).has_value();
+  const auto open = [&](const Breakpoint& b) { return cuts && bandOpen(s->type, b.value); };
+  double was = s->value(pts), lo = std::numeric_limits<double>::infinity(), hi = -lo;
+  for (const Breakpoint& b : pts)
+    if (!open(b)) lo = std::min(lo, units(b.value)), hi = std::max(hi, units(b.value));
+  const double from = units(was);
   double to = units(position), by = 1.0;
   const bool same = std::fabs(position - was) < 1e-6;  // (a drag back to where it began: exactly as it was)
   if (s->role == BandRole::Threshold) {
@@ -523,14 +540,14 @@ EditResult turnStrokes(const Project& p, DeviceId block, double position) {
   // (a lane that goes beyond what can be heard already may stay there)
   const bool factor = (s->role == BandRole::Frequency || s->role == BandRole::Q) && from > 0.0 && lo > 0.0;
   const double least = !factor ? 1.0 : (s->role == BandRole::Frequency ? std::min(20.0, lo) : units(0.0)) / lo;
-  const double most = !factor ? 1.0 : (s->role == BandRole::Frequency ? std::max(20000.0, hi) : units(1.0)) / hi;
+  const double most = !factor ? 1.0 : (s->role == BandRole::Frequency ? std::max(cuts ? kPathHighHz : 20000.0, hi) : units(1.0)) / hi;
   if (factor && !same) by = std::clamp(to / from, least, most);
   UpdateBreakpoints turned{s->track, s->lane->id, {}};
   turned.points.reserve(pts.size());
   for (int pass = 0; pass < 3; ++pass) {
     turned.points.clear();
     for (const Breakpoint& b : pts) {
-      if (s->role == BandRole::Gain && b.value == 0.5f) continue;  // (0 dB stays)
+      if ((s->role == BandRole::Gain && b.value == 0.5f) || open(b)) continue;  // (0 dB stays)
       turned.points.push_back(b);
       if (same) continue;
       const double v = units(b.value), x = s->role == BandRole::Threshold ? v + by : v * by;
@@ -609,7 +626,7 @@ EditResult setBandDynamic(const Project& p, IdSource& ids, DeviceId band, bool o
     if (n != 1 || last->fromNoteSource() || last->from == band || !b->q.valid() || !b->gain.valid() || !b->type.valid())
       return invalid("This band was rebuilt inside: it can't be made dynamic.");
     const Device* type = findDevice(p, b->type).device;
-    if (!bandTypeHasGain(static_cast<uint32_t>(std::lround(std::clamp(valueBlockUnits(*type), 0.0, 7.0)))))
+    if (!bandTypeHasGain(typeOf(*type)))
       return invalid("Only a Bell, a Low Shelf or a High Shelf can be dynamic.");
     const BlockSet set = bandDynamicsBlocks(ids, *b, last->from, last->port);
     PQ_DOC_TRY(k.add(RemoveWire{last->id}));

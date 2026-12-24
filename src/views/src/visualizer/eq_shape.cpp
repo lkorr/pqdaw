@@ -10,6 +10,7 @@
 #include <utility>
 
 #include "pq/core/automation_curve.h"
+#include "pq/document/modules_eq.h"
 #include "pq/dsp/band_dynamics.h"
 #include "pq/dsp/curve.h"
 #include "pq/dsp/svf_design.h"
@@ -44,6 +45,7 @@ const RowGrid& grid(double rate) {
 
 // rows[r] *= |H(row r)|² of the design.
 void times(const dsp::SvfParams& p, float* rows) noexcept {
+  if (dsp::svfOpen(p.mode, p.cutoffHz)) return;
   std::array<dsp::SvfSection, dsp::kSvfMaxStages> sections;
   const uint32_t n = dsp::svfDesign(p, sections.data());
   const RowGrid& g = grid(p.sampleRate);
@@ -71,6 +73,7 @@ void times(const dsp::SvfParams& p, float* rows) noexcept {
 
 // (re, im)[r] *= H(row r): the same sections with their phase, for a Mix, which adds the sound as it came in.
 void timesComplex(const dsp::SvfParams& p, float* re, float* im) noexcept {
+  if (dsp::svfOpen(p.mode, p.cutoffHz)) return;
   std::array<dsp::SvfSection, dsp::kSvfMaxStages> sections;
   const uint32_t n = dsp::svfDesign(p, sections.data());
   const RowGrid& g = grid(p.sampleRate);
@@ -89,9 +92,13 @@ void timesComplex(const dsp::SvfParams& p, float* re, float* im) noexcept {
 
 struct Moment {
   double hz = 0.0, q = 0.0, db = 0.0;
+  bool open = false;  // VS.42: a High Pass or a Low Pass where it takes nothing away (dsp::svfOpen)
   friend bool operator==(const Moment&, const Moment&) noexcept = default;
 };
-Moment momentOf(const doc::PaintBand& b, double tick) noexcept { return {b.frequency.at(tick), b.q.at(tick), b.gain.at(tick)}; }
+Moment momentOf(const doc::PaintBand& b, double tick) noexcept {
+  return {b.frequency.at(tick), b.q.at(tick), b.gain.at(tick), doc::bandOpen(b.type, b.frequency.positionAt(tick))};
+}
+bool rests(const doc::PaintBand& b, const Moment& m) noexcept { return doc::bandTypeHasGain(b.type) ? std::abs(m.db) < kFlatDb : m.open; }
 
 // What the svf atom makes of its float inputs (the same rounding as in the sound).
 dsp::SvfParams paramsOf(const doc::PaintBand& b, const Moment& m, double rate) noexcept {
@@ -142,10 +149,13 @@ TickSpan bandDiffers(const doc::PaintBand& a, const doc::PaintBand& b) noexcept 
 TickSpan bandActs(const doc::PaintBand& b) noexcept {
   constexpr double kInf = std::numeric_limits<double>::infinity();
   if (!b.active) return {};
-  if (!doc::bandTypeHasGain(b.type)) return TickSpan::all();
-  const auto flat = [&](double position) { return std::abs(dsp::evalCurveUnits(b.gain.curve, position)) < kFlatDb; };
-  if (!b.gain.lane) return flat(b.gain.position) ? TickSpan{} : TickSpan::all();
-  const Points p = b.gain.lane->points;
+  // (VS.42: a High Pass or a Low Pass does nothing where it is open.)
+  const bool gains = doc::bandTypeHasGain(b.type);
+  if (!gains && !doc::bandTypeOpenAt(b.type)) return TickSpan::all();
+  const auto flat = [&](double position) { return gains ? std::abs(dsp::evalCurveUnits(b.gain.curve, position)) < kFlatDb : doc::bandOpen(b.type, position); };
+  const doc::PaintParam& acting = gains ? b.gain : b.frequency;
+  if (!acting.lane) return flat(acting.position) ? TickSpan{} : TickSpan::all();
+  const Points p = acting.lane->points;
   size_t f = 0, l = 0;
   while (f < p.size() && flat(p[f].value)) ++f;
   if (f == p.size()) return {};
@@ -176,7 +186,8 @@ Through throughStill(const doc::PaintEq& e, double tick, double sampleRate) noex
   if (!e.active) return out;
   out.re.fill(static_cast<float>(std::pow(10.0, outputOf(e) / 20.0)));
   for (const doc::PaintBand& b : e.bands)
-    if (const TickSpan on = actsOf(b); tick >= on.from && tick <= on.to) timesComplex(paramsOf(b, momentOf(b, tick), sampleRate), out.re.data(), out.im.data());
+    if (const TickSpan on = actsOf(b); tick >= on.from && tick <= on.to)
+      if (const Moment m = momentOf(b, tick); !m.open) timesComplex(paramsOf(b, m, sampleRate), out.re.data(), out.im.data());
   return out;
 }
 
@@ -201,6 +212,7 @@ void timesBandAt(const doc::PaintBand& b, double tick, double sampleRate, std::s
   if (!b.active) return;
   std::array<dsp::SvfSection, dsp::kSvfMaxStages> sections;
   const dsp::SvfParams p = paramsOf(b, momentOf(b, tick), sampleRate);
+  if (dsp::svfOpen(p.mode, p.cutoffHz)) return;
   const uint32_t n = dsp::svfDesign(p, sections.data());
   std::array<dsp::SvfSectionPoly, dsp::kSvfMaxStages> polys;
   for (uint32_t s = 0; s < n; ++s) polys[s] = dsp::svfSectionPoly(dsp::svfKernelCoefs(sections[s]));
@@ -305,10 +317,10 @@ uint32_t EqShape::over(double tick0, double tick1, float* out) const noexcept {
     if (!m.acts.overlaps(tick0, tick1) || count == here.size()) continue;
     Here& h = here[count];
     h.band = &eq_.bands[m.band];
-    bool on = !doc::bandTypeHasGain(h.band->type);
+    bool on = false;
     for (uint32_t i = 0; i < moments; ++i) {
       h.at[i] = momentOf(*h.band, tick0 + (i + 0.5) * step);
-      on = on || std::abs(h.at[i].db) >= kFlatDb;
+      on = on || !rests(*h.band, h.at[i]);
     }
     if (!on) continue;
     for (uint32_t i = 1; i < moments; ++i) holds = holds && h.at[i] == h.at[0];
@@ -323,7 +335,7 @@ uint32_t EqShape::over(double tick0, double tick1, float* out) const noexcept {
     for (uint32_t i = 0; i < n; ++i) {
       std::copy_n(through_.data(), wet.size(), wet.data());
       for (uint32_t b = 0; b < count; ++b) {
-        if (doc::bandTypeHasGain(here[b].band->type) && std::abs(here[b].at[i].db) < kFlatDb) continue;
+        if (rests(*here[b].band, here[b].at[i])) continue;
         timesComplex(paramsOf(*here[b].band, here[b].at[i], rate_), wet.data(), wet.data() + kRows);
         cells += 2 * kBandCells;
       }
@@ -336,7 +348,7 @@ uint32_t EqShape::over(double tick0, double tick1, float* out) const noexcept {
   for (uint32_t i = 0; i < n; ++i) {
     one.fill(1.0f);
     for (uint32_t b = 0; b < count; ++b) {
-      if (doc::bandTypeHasGain(here[b].band->type) && std::abs(here[b].at[i].db) < kFlatDb) continue;
+      if (rests(*here[b].band, here[b].at[i])) continue;
       times(paramsOf(*here[b].band, here[b].at[i], rate_), one.data());
       cells += kBandCells;
     }

@@ -333,6 +333,11 @@ void VisualizerWindow::addTools() {
     if (m != PlotMode::Find && tools_->mode() == m && turn().mode() == TurnMode::Turned)
       ctx_.setStatus(m == PlotMode::EqLine ? "EQ Line: the left button draws on the land, the right one turns it." : "EQ Brush: the left button raises or lowers the land, the right one turns it.");
   };
+  tools_->onShape = [this](uint32_t type) {
+    if (tools_->mode() == PlotMode::EqLine) lines_->shapePicked(type);
+    if (tools_->mode() == PlotMode::EqBrush) brush_->shapePicked();
+    if (turn().on()) turn().markDirty();
+  };
   tools_->onEq = [this](Vec2 at) { openEqMenu(at); };
   constexpr const char* kTurns[3][3] = {
       {"flat", "Flat", "The spectrogram from above: time runs to the right, pitch upwards. The view to paint in exactly. Drag with the "

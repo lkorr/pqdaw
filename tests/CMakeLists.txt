@@ -322,6 +322,7 @@ pq_add_test(pq_tests_views PERF  # T4.13: the project patch view's wall-clock ch
     views/test_visualizer_eq_target.cpp  # VS.4b: whose EQ is drawn on when what is shown changes under the hand (a solo let go, one while a line is held, a frozen track)
     views/test_mark_lines.cpp  # VS.37: what the EQ tools draw over the spectrogram themselves, as pixels, flat and turned: nothing with the marks off but the one that is pointed at, selected or dragged; a line along each with the Lines switch; the menu
     views/test_edge_filter.cpp  # VS.35: a high-pass and a low-pass dragged in from the spectrogram's edges (real dispatch, every tool in hand: pulled in, a click, back out, taken again, undo, Esc, the slope, where nothing can be drawn)
+    views/test_eq_shapes.cpp  # VS.42: the shapes of the EQ tools (real dispatch): the strip's menu and controls, lines, a filter's movement drawn with the brush, flat and in 3D, the pen; pictures
     views/test_eq_brush_tool.cpp  # VS.5: the EQ brush in the spectrogram (real dispatch: paint, size, Alt + drag, Esc; strokes selected, moved, made stronger, removed), the preview's gain, pictures, costs
     views/test_eq_eraser_tool.cpp  # VS.41: the eraser in the spectrogram (real dispatch, Flat and 3D: rubbed, clicked, Esc, undone), live, the strip
     views/test_spectrogram_display.cpp  # TX.spectrogram: the feed's columns, the Spectrogram face, its ring texture, scenes, 4-spectrogram frame
@@ -876,6 +877,7 @@ pq_add_test(pq_tests_document PERF  # FD.8: a chip's op + dispatch at 16 lanes (
     document/test_dynamic_band.cpp  # VS.11: the band's dynamic part (made at the first switch-on, folded away when off, the listening cable, how the input is read, stages, panels, save / load)
     document/test_eq_brush.cpp  # VS.5: a brush stroke as bells (exact cases, a table of shapes against the EQ's real response), strokes in an EQ's lanes: written, read back, moved, scaled, removed, edited by hand
     document/test_eq_brush_over.cpp  # VS.16: the brush builds up: passes, strokes over strokes against their exact sum, bands after a hundred, what is never taken over
+    document/test_eq_path.cpp  # VS.42: filters drawn over time: the cutoff is the line, open outside, drawn again, a Band Pass as one stroke, shelves, the preview
     document/test_eq_eraser.cpp  # VS.41: the eraser: gone with its band, half of it, a hole in a wide one, what stands beside it, set by hand, 32 bands taken
     document/test_eq_brush_dynamic.cpp  # VS.11: dynamic strokes (bands of their own, thresholds over their stretch, moved, turned static and back)
     document/test_eq_copies.cpp  # copies of a painted EQ take its strokes along (Duplicate, paste, cut, groups, racks, another project), presets leave them out

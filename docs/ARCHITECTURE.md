@@ -1456,6 +1456,17 @@ drew and repaints only on a change; `PanelTarget::transportPlaying`); the readou
   `PaintTarget` names. Such a band is marked (`kBandStrokesSetting`); nothing else about a stroke is stored: it is the stretch
   between two zeros of a marked band's gain (`paintedStrokes`). Strokes that do not overlap in time share bands. Until its
   lanes are there a stroke is a late edit, and its tint breathes after 0.3 s.
+- **Shapes (VS.42: `shape_chip.h`, `eq_path.h`, `pq/document/edit_eq_path.h`)**: one choice for both tools (`PaintSettings::shape`, a
+  `dsp::SvfMode` by the EQ's own names). *EQ Line* draws that kind of band, and turns a picked-up line into it
+  (`EqLines::shapePicked`); one High Pass and one Low Pass, the ones that are dragged in from the edges (a line that is turned into one takes the place of the one there is). *EQ Brush*, for anything but a Bell:
+  the line drawn (`PathPen`) is the filter's Frequency over time (`EqPath`, `ops::paintPath`), one band of the brush's, one undo step. Outside its
+  strokes a High or Low Pass stands open (`bandTypeOpenAt`: the end of the knob where it takes nothing away), a shelf at 0 dB, with
+  `kPathEdge` before and after the line to get there (on the way in it is there within an eighth of that and waits: a param's ramp, 20 ms, never ends
+  while its goal moves; after a jump in the song it is up to 113 ms late, VS.47); what makes a stretch of such a band a stroke is its Frequency (`strokeLanes`), as it is the Gain of
+  a bell. A drawn Band Pass is a High Pass and a Low Pass from the same tick to the same, as the EQ's own has no place where it is open. At a moment
+  there is one drawn filter of a kind: drawn again it moves (`tryPath` is the same edit without the document, for the picture under the hand).
+  Open means open: the kernel passes the input through there (VS.40), and who draws a response draws none (`dsp::svfOpen`, `svf_design.h`).
+  A clip that takes its automation along takes a line's way in and out along too (`edit_clips.cpp` `withWays`).
 - **The brush builds up (VS.16)**: its strength is what *one pass* gives, however fast or slow the hand; to and fro adds each time
   (`BrushMask`: every cell remembers how much of the pass that is going on it has had already, and forgets it as the brush goes
   away: by a quarter of its radius, and 6 px at least, so that a trembling hand adds nothing with a thin one either:

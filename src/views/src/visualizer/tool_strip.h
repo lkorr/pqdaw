@@ -3,9 +3,10 @@
 // VS.4 / VS.4b: the strip over the spectrogram that says what the pointer does there, and to which EQ:
 //
 //   [Find] [EQ Line] [EQ Brush]  [■ Drums EQ  ≈ ▾]                                   (the window's: EQ Marks, Flat | 3D | Front)
-//   ( Static | Dynamic )  ( Cut | Boost )  Strength ─●── −12.0 dB  Width 0.50 oct
-//                         ( Cut | Boost | Erase )                                                  Size 40 px  Softness 100 %
+//   ( Static | Dynamic )  [~ Bell ▾]  ( Cut | Boost )  Strength ─●── −12.0 dB  Width 0.50 oct
+//                                     ( Cut | Boost | Erase )                                      Size 40 px  Softness 100 %
 //                                                                                  … when Dynamic:  Threshold −24.0 dB  [No sidechain ▾]
+//                         [~ Low Pass ▾]  Slope 24 dB/oct                          … a shape without a gain
 //   … or, with Find in hand:  ( Brush | Region )  Size 24 px
 //
 //   Find       the plain pointer and the highlight (VS.3), drawn with a brush of its own size or as a region (VS.39). In the stereo image
@@ -20,17 +21,23 @@
 //              is over Threshold. That is set from the sound under it when it is drawn; it and the sidechain (another track's
 //              sound that is listened to instead) are the selected line's. While there is none they are off and say what a
 //              new one gets: Auto, No sidechain.
+//   the shape          which kind of filter is drawn, for both EQ tools (VS.42, shape_chip.h), and the kind of the line or stroke that is
+//              selected. The controls are that kind's: a High or Low Pass has its Slope, a Band Pass its Width too, a shelf its strength.
+//              Drawn with the brush none of them has a size: the line is the filter's movement. Nor are they dynamic there.
 // Where the picture is a mix that has no chain of its own the EQ tools are off and their info text says why (setRefusal); one
 // that was in hand is put away. Only the controls the tool in hand has are there.
 //
 // The controls are beside the tools where all of them fit with their names, else in a row under them, still with their names; what
-// Dynamic adds comes after them, or has a row of its own. Without names, the strength without its slider, only in a window too narrow
-// for that row. Which of them depends on the width, on what is offered and on Dynamic, never on what is selected else. Find's take a
+// Dynamic adds comes after them, or has a row of its own. Where that is tight the shape is its curve alone and the rest stands closer; without
+// names, the strength without its slider, only in a window too narrow for that row. Which of them depends on the width, on what is offered and
+// on Dynamic, never on the shape or on what is selected: a Bell's take the most room. Find's take a
 // row of their own only where they do not fit either: the picture under the strip can move by one when an EQ tool is picked up, no
 // button does.
 //
 // UI thread.
 
+#include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <functional>
 #include <optional>
@@ -38,6 +45,7 @@
 #include <utility>
 
 #include "pq/ui/controls.h"
+#include "shape_chip.h"
 
 namespace pq::views::visualizer {
 
@@ -51,6 +59,11 @@ struct PaintSettings {
   static constexpr double kMinSize = 4.0, kMaxSize = 200.0;       // logical px
   static constexpr double kMinThreshold = -80.0;                  // dB, the band's
   static constexpr double kMinRub = 0.1;
+  static constexpr double kStageDb = 12.0, kMaxSlope = 768.0;     // VS.42: dB per octave: a stage of the EQ's, all it has
+  static constexpr double kMinRange = 0.25, kMaxRange = 8.0;      // octaves
+  uint32_t shape = kBell;  // VS.42: what is drawn next, one of kShapes
+  double slope = 24.0;     // … of one without a gain, dB per octave; of a Band Pass on either side
+  double range = 2.0;      // … a Band Pass', in octaves
   bool dynamic = false;    // only above a threshold (VS.11)
   double threshold = -30.0;  // … of the line that is selected
   bool boost = false;
@@ -61,6 +74,7 @@ struct PaintSettings {
   bool erase = false;      // VS.41: the brush is an eraser …
   double rub = 1.0;        // … that takes this share of what is there with each pass
   double db() const noexcept { return boost ? strength : -strength; }
+  uint32_t stages() const noexcept { return static_cast<uint32_t>(std::max(1.0, std::round(slope / kStageDb))); }
   friend bool operator==(const PaintSettings&, const PaintSettings&) = default;
 };
 
@@ -128,8 +142,11 @@ public:
   void setDynamicOffered(bool on);
   // Whether the EQ that is painted on has something dynamic. `other`: it is another track's than before.
   void setDynamicThere(bool on, bool other);
-  // What is selected is of a kind that has no gain (a low cut): Strength and Cut | Boost are off.
-  void setHasGain(bool on);
+  // VS.42: the kind of what is selected (nothing is: what is drawn next): the shape says it, and the controls are that kind's.
+  void setKind(std::optional<uint32_t> type);
+  uint32_t kind() const noexcept { return kind_.value_or(settings_.shape); }
+  // The user picked a shape (settings().shape has it): what is drawn next. Whether it is what is selected too is the tool's business.
+  std::function<void(uint32_t)> onShape;
   // VS.16: the strength is what one pass of the brush gives, not all that the selected one does: it is named so, and its slider has most
   // of its way for the small ones.
   void setPerPass(bool on);
@@ -160,8 +177,9 @@ private:
   struct Fit {
     bool wide = true;    // the EQ has room for its name
     bool below = false;  // the controls are under the tools, in a row of their own
-    bool named = true;   // they have their names, the strength its slider
+    uint8_t size = 0;    // 0: with their names, the strength with its slider; 1: the same, closer; 2: the numbers alone
     bool own = false;    // Threshold has a row of its own
+    bool named() const noexcept { return size < 2; }
     int rows() const noexcept { return 1 + below + own; }
   };
   Fit fitOf(float width) const noexcept;  // logical px; an EQ tool's
@@ -179,7 +197,8 @@ private:
   bool erasing() const noexcept { return mode_ == PlotMode::EqBrush && settings_.erase; }
   bool dynamicOffered_ = false, dynamicThere_ = false, roomForDynamic_ = false;
   float free_ = 0.0f;
-  bool hasGain_ = true, answers_ = false, listens_ = false, perPass_ = false;
+  bool answers_ = false, listens_ = false, perPass_ = false;
+  std::optional<uint32_t> kind_;
   ui::Toggle* tools_[3] = {};
   EqChip* eq_ = nullptr;
   ui::Toggle *static_ = nullptr, *dynamic_ = nullptr;
@@ -192,6 +211,9 @@ private:
   ui::Label *strengthName_ = nullptr, *strengthText_ = nullptr, *widthName_ = nullptr, *sizeName_ = nullptr, *softnessName_ = nullptr;
   ui::DragBox* strengthBox_ = nullptr;  // the strength where there is no room for the slider
   ui::DragBox *width_ = nullptr, *size_ = nullptr, *softness_ = nullptr;
+  ShapeChip* shape_ = nullptr;
+  ui::Label* slopeName_ = nullptr;
+  ui::DragBox *slope_ = nullptr, *range_ = nullptr;  // range_: in width_'s place for a Band Pass
   ui::Label *thresholdName_ = nullptr, *thresholdShort_ = nullptr;
   ui::DragBox* threshold_ = nullptr;
   EqChip* listensTo_ = nullptr;

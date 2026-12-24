@@ -229,10 +229,11 @@ struct Shown {
         r.off = gd != nullptr && !gd->active;
         const doc::DeviceValue* solo = gd != nullptr ? gd->setting(doc::kBandSoloSetting) : nullptr;
         r.solo = solo != nullptr && solo->value >= 0.5;
-        r.painted = found[c][i].painted && doc::ops::strokesPosition(*s, r.gain.device).has_value();
         r.hz = r.hz0 = units(r.freq.device, 1000.0);
         r.db = r.db0 = units(r.gain.device, 0.0);
         r.typeV = static_cast<uint32_t>(std::clamp<long>(std::lround(units(r.type.device, 4.0)), 0, 7));
+        // (VS.42: a drawn High Pass or Low Pass has its strokes in its Frequency.)
+        r.painted = found[c][i].painted && doc::ops::strokesPosition(*s, doc::bandTypeOpenAt(r.typeV) ? r.freq.device : r.gain.device).has_value();
         r.stagesV = static_cast<uint32_t>(std::clamp<long>(std::lround(units(r.stages.device, 1.0)), 1, 64));
       }
       members[c].clear();
@@ -549,7 +550,7 @@ public:
           const BandRef& b = band(n);
           select(n, t);
           if (e.clicks >= 2) {
-            if (b.painted) t.reset(b.gain);  // (0 dB would be the end of its strokes: the target says so)
+            if (b.painted && b.hasGain()) t.reset(b.gain);  // (0 dB would be the end of its strokes: the target says so)
             else if (b.hasGain()) t.setOnce(b.gain, positionOf(t, b.gain, 0.0), "Reset Band Gain");
             return true;
           }
@@ -956,7 +957,11 @@ private:
   }
   // A painted band whose strokes do nothing at the playhead: faint, on the 0 dB line, where a dozen of them may lie. Only its dot is
   // taken hold of there: a double click between them still makes a band.
-  static bool still(const BandRef& b) noexcept { return b.painted && std::fabs(b.db) < 0.05; }
+  static bool still(const BandRef& b) noexcept {
+    if (!b.painted || b.hasGain()) return b.painted && std::fabs(b.db) < 0.05;
+    const std::optional<float> open = doc::bandTypeOpenAt(b.typeV);
+    return open && std::fabs(b.hz - *open * kTopHz) < 1e-3;
+  }
   int32_t nodeAt(Vec2 l, float pxPerUnit) const {
     const auto& v = shown_.bands[shown_.active];
     for (const bool painted : {false, true}) {  // (the user's own first: painted ones may lie all around it)

@@ -43,6 +43,12 @@
 // kind only. A dynamic one writes the Threshold over its stretch too, as it writes Frequency and Q; each of its parts has its own,
 // since each hears what is at its own frequency.
 //
+// FILTERS AND SHELVES (VS.42, edit_eq_path.h). A band of the brush's may be of another type than a bell. A shelf has a gain, and its strokes
+// are as above. A High Pass and a Low Pass have none: their stroke is the stretch where the Frequency is not at the end of the knob where they
+// are open (modules_eq.h bandTypeOpenAt). A High Pass and a Low Pass from the same tick to the same are the two sides of a Band Pass
+// (strokeType 2). All of it is moved, removed and copied as a bell is; it has a slope (setStrokeStages) instead of a strength
+// (kCutStrokeDb stands for one where there has to be a number). Paint does not add up with them, and THE CEILING does not count them.
+//
 // OVER OTHERS (VS.16). Paint adds up: a new stroke over strokes of its kind (static | dynamic) becomes one with them. What they do and the
 // new paint are fitted together (eq_brush.h BrushUnder) from the new stroke's beginning to its end, and up to ten radii of the brush further
 // where one of them ends there. The song outside stays as it is: every point of its lanes (a segment is cut where the fit begins or ends).
@@ -83,12 +89,15 @@ inline constexpr double kBrushZeroDb = 0.00001;  // a gain this small is 0 dB. (
                                                   // weak as it may be, are 0.000017, and it is still one stroke.)
 inline constexpr float kStrokeRest = 0.5f;       // … and as a point of a gain lane: where there is no stroke
 inline constexpr double kBrushLeastDb = 0.02;     // one that would be weaker goes
+inline constexpr double kCutStrokeDb = -12.0;     // VS.42: what a filter without a gain counts as (its marks, finding it)
+inline constexpr double kPathLowHz = 20.0, kPathHighHz = 19000.0;  // … how far its cutoff goes: beyond is where it is open
 
 struct PaintedStroke {
   struct Part {
     DeviceId band;
     double hz = 0.0, q = 0.0, db = 0.0;  // where its gain is largest
     std::optional<double> threshold;     // … dB; none: a static band
+    Ticks first = 0, last = 0;           // where its line runs: the stroke's ends; of a filter without its way in and out
     friend bool operator==(const Part&, const Part&) noexcept = default;
   };
   Ticks from = 0, to = 0;    // its two zeros (endless: `to` is the lane's last point)
@@ -102,13 +111,20 @@ struct PaintedStroke {
 };
 // All strokes of the EQ, by their beginning.
 std::vector<PaintedStroke> paintedStrokes(const PaintEq& eq);
-// The gain lanes of the bands on `track` that hold strokes: what leaves a gap in them leaves 0 dB (a clip that takes its automation
-// along: ops::moveClips).
-std::vector<LaneId> strokeGainLanes(const Project& p, TrackId track);
+// Its kind, a dsp::SvfMode; 2 (Band Pass): the two sides of one that was drawn. Of bells and shelves together the lowest one's.
+uint32_t strokeType(const PaintEq& eq, const PaintedStroke& s) noexcept;
+// The lanes of the bands on `track` that say where their strokes are (a Gain; of a High Pass or a Low Pass the Frequency), and where one stands
+// when there is none: what leaves a gap in them leaves that (a clip that takes its automation along: ops::moveClips).
+struct StrokeLane {
+  LaneId lane;
+  float rest = kStrokeRest;
+  std::vector<LaneId> others;  // of the same band: what a stroke is while it is there
+};
+std::vector<StrokeLane> strokeLanes(const Project& p, TrackId track);
 // What the parts of `s` do at (tick, hz), dB; moved by `octaves` and scaled by `gain` (what an edit would make of it).
 double strokeDb(const PaintEq& eq, const PaintedStroke& s, double tick, double hz, double octaves = 0.0, double gain = 1.0) noexcept;
 // The stroke a click at (tick, hz) means: the one that does the most there, if that is at least a third of its own largest
-// (nullptr: none).
+// (nullptr: none). A drawn filter or shelf goes first on its line, and last elsewhere.
 const PaintedStroke* strokeAt(const PaintEq& eq, std::span<const PaintedStroke> strokes, double tick, double hz) noexcept;
 
 // What a new stroke of that paint becomes one with.
@@ -194,7 +210,7 @@ EditResult paintStroke(const Project& p, IdSource& ids, const PaintTarget& targe
 // own bands where they are free there, else in others that are set like them (MOVING, above). Refused for an endless one. Where it comes to
 // lie on others and all of them together would be beyond THE CEILING it is weaker from then on: *weaker.
 EditResult moveStroke(const Project& p, IdSource& ids, const PaintTarget& target, const PaintedStroke& s, Ticks dt, double octaves, bool* weaker = nullptr);
-// Its largest dB becomes `db` (within ±24, the sign too: a cut turned into a boost), every part in proportion; less where THE CEILING does
+// Not of a filter without a gain. Its largest dB becomes `db` (within ±24, the sign too: a cut turned into a boost), every part in proportion; less where THE CEILING does
 // not allow it. Of less than kBrushLeastDb nothing is left: deleteStroke.
 EditResult setStrokeDb(const Project& p, IdSource& ids, const PaintTarget& target, const PaintedStroke& s, double db);
 // Dynamic with these thresholds, one for each of its parts; none: static. One that is of that kind already keeps its bands; one that was not
@@ -202,7 +218,10 @@ EditResult setStrokeDb(const Project& p, IdSource& ids, const PaintTarget& targe
 // come in: its gains stay as they are. (A cut that is dynamic from now on does not hold down at rest what others boost there: as if it was
 // moved away.)
 EditResult setStrokeThreshold(const Project& p, IdSource& ids, const PaintTarget& target, const PaintedStroke& s, std::span<const double> thresholds);
-// Its gains are 0 dB again; a band of the brush's without any stroke left is removed (it would cost CPU for nothing).
+// VS.42: another slope (12 dB per octave for each stage) for a shelf or a filter without a gain, of a Band Pass on both sides: in its own bands where
+// it is alone in them, else in others, as the slope is a band's. Refused for a bell.
+EditResult setStrokeStages(const Project& p, IdSource& ids, const PaintTarget& target, const PaintedStroke& s, uint32_t stages);
+// Its bands do nothing there any more; a band of the brush's without any stroke left is removed (it would cost CPU for nothing).
 EditResult deleteStroke(const Project& p, IdSource& ids, const PaintTarget& target, const PaintedStroke& s);
 // VS.41: `what` was worked out for the same `p`. As one undo step, however many bands it is; those without any stroke left are removed, and of the
 // others the points on Frequency, Q and Threshold that are far from any stroke now. Empty when `what` is.

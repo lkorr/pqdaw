@@ -1926,6 +1926,11 @@ uint32_t bandChainOf(const Device& d) noexcept {
 }
 bool bandTypeHasGain(uint32_t type) noexcept { return type == 4 || type == 5 || type == 6; }
 bool bandTypeHasStages(uint32_t type) noexcept { return type != 3 && type != 4 && type <= 7; }
+std::optional<float> bandTypeOpenAt(uint32_t type) noexcept { return type == 0 ? std::optional(1.0f) : type == 1 ? std::optional(0.0f) : std::nullopt; }
+bool bandOpen(uint32_t type, double position) noexcept {
+  const std::optional<float> open = bandTypeOpenAt(type);
+  return open && std::fabs(position - static_cast<double>(*open)) < 1e-6;
+}
 
 dsp::Curve bandFrequencyCurve() {
   // One Exp segment from 0 of bend ln(1 + 20 kHz / 10 Hz): f = 20 kHz · (2001^t − 1) / 2000 = 10 Hz · (2001^t − 1), so

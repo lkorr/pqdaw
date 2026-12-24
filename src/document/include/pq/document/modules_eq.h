@@ -83,6 +83,10 @@ uint32_t bandChainOf(const Device& d) noexcept;  // 1 / 2, 0: not a chain group
 // Whether a svf mode has a gain (Bell, Low Shelf, High Shelf) / honours Stages (not Bell, Notch).
 bool bandTypeHasGain(uint32_t type) noexcept;
 bool bandTypeHasStages(uint32_t type) noexcept;
+// VS.42: where the Frequency knob of a kind without a gain stands for doing nothing (its position): a Low Pass at the top, a High Pass at the
+// bottom. The others have no such place.
+std::optional<float> bandTypeOpenAt(uint32_t type) noexcept;
+bool bandOpen(uint32_t type, double position) noexcept;  // it stands there
 dsp::Curve bandFrequencyCurve();
 // VS.11: a dynamic band's curves and what it starts with.
 inline constexpr double kBandThresholdMinDb = -80.0, kBandThresholdDb = -30.0, kBandRatio = 4.0;

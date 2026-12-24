@@ -249,7 +249,7 @@ ResponseKind svf(ResponseArgs& a) noexcept {
     const dsp::SvfParams p =
         dsp::svfParamsFromInputs(a.value[1], a.value[2], a.value[3], a.value[4], a.value[5], a.value[6], a.sampleRate);
     dsp::SvfSection s[dsp::kSvfMaxStages];
-    c->count = dsp::svfDesign(p, s);
+    c->count = dsp::svfOpen(p.mode, p.cutoffHz) ? 0 : dsp::svfDesign(p, s);  // (VS.42: open, it passes its input through)
     for (uint32_t k = 0; k < c->count; ++k) c->polys[k] = dsp::svfSectionPoly(dsp::svfKernelCoefs(s[k]));
   }
   g(a, 0, 0) = dsp::svfCascadeResponseAt(c->polys, c->count, a.ejw1);  // = dsp::svfResponse, operation for operation

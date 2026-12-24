@@ -19,7 +19,7 @@ namespace {
 constexpr uint32_t kReadCells = 30, kColumnCells = 60;  // a group's rows at a tick; a column's texels
 constexpr uint32_t kErasedColumnCells = 40;              // what an eraser leaves at a tick
 constexpr double kFlatDb = 0.05;                        // (EqShape's)
-constexpr double kCutDb = -12.0;                        // what a kind without a gain counts as: a low cut, a notch
+constexpr double kCutDb = doc::kCutStrokeDb;            // what a kind without a gain counts as: a low cut, a notch
 constexpr float kLeast = 0.02f;                         // of its dB: less leaves no mark
 constexpr uint32_t kMoments = 4;                        // of a coarse column in which a dynamic band is looked at
 // What a mark does to the sound under it, as much of it as there is (0 … 1). The colour there says whose the sound is, and has to go on
@@ -53,6 +53,9 @@ constexpr float kInkDarker = 0.22f, kInkBrighter = 0.17f, kInkFull = 0.17f, kInk
 // How near they are: the parts of the two colours, each as bright as it can be, are this far from each other in sum (from … on; all of it).
 constexpr ui::Rgba kInkOnBlue = ui::rgba(217, 230, 255), kInkOnGold = ui::rgba(255, 255, 255);
 constexpr float kInkOwnDarker = 0.32f, kInkOwnFaint = 0.15f, kInkUnlike = 0.60f, kInkAlike = 0.25f;
+// VS.42: a drawn filter takes away more the further in one looks, of half the picture often. Its colour is along its cutoff: all of it at the dB
+// it counts as (kCutDb), and from kGone times that on, where the sound is gone, only so much that one sees whose doing that is.
+constexpr float kGone = 3.0f, kGoneLeft = 0.25f;
 // A dynamic one that did nothing there (yet) has it in stripes too, but between them there is some as well: it has to be seen where it was painted.
 constexpr float kInkGap = 0.45f;
 // … Outline: at 0 and at 24 dB (it has its line).
@@ -487,11 +490,15 @@ uint32_t EqMarks::cloud(double tick0, double tick1, uint32_t* texels, uint32_t* 
     const bool brief = !g.still && g.span.to - g.span.from < 3.0 * (to - from);
     if (brief) cells += read(g, 0.5 * (std::max(g.span.from, from) + std::min(g.span.to, to)), mid, kOverdone);
     const __m256 half = _mm256_set1_ps(0.5f), most = _mm256_set1_ps(g.db), one = _mm256_set1_ps(1.0f), is = _mm256_set1_ps(did), isNot = _mm256_set1_ps(1.0f - did);
+    const bool pass = !g.still && g.growing == nullptr && !g.bands.empty() && !doc::bandTypeHasGain(g.eq->eq().bands[g.bands.front()].type);
+    const __m256 gone = _mm256_set1_ps(kGone), perGone = _mm256_set1_ps(1.0f / (kGone - 1.0f)), goneLeft = _mm256_set1_ps(kGoneLeft);
     for (uint32_t r = 0; r < kRows; r += 8) {
       __m256 s = _mm256_load_ps(a + r);
       if (!g.still) s = _mm256_mul_ps(half, _mm256_add_ps(s, _mm256_load_ps(b + r)));
       if (brief) s = _mm256_max_ps(s, _mm256_load_ps(mid + r));
-      const __m256 full = _mm256_mul_ps(s, most), part = _mm256_min_ps(s, one);
+      const __m256 full = _mm256_mul_ps(s, most);
+      __m256 part = _mm256_min_ps(s, one);
+      if (pass) part = _mm256_mul_ps(part, _mm256_max_ps(goneLeft, _mm256_min_ps(one, _mm256_mul_ps(perGone, _mm256_sub_ps(gone, s)))));
       if (did > 0.0f) {
         _mm256_store_ps(db + r, _mm256_fmadd_ps(full, is, _mm256_load_ps(db + r)));
         if (g.still) _mm256_store_ps(lines + r, _mm256_fmadd_ps(full, is, _mm256_load_ps(lines + r)));

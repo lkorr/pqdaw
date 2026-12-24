@@ -8,6 +8,7 @@
 #include <cstdlib>
 #include <utility>
 
+#include "eq_brush_gain.h"
 #include "eq_shape.h"
 #include "pq/core/aligned_buffer.h"
 #include "pq/core/fast_math.h"
@@ -108,9 +109,14 @@ RowGainPtr cutsOf(const RowGainPtr& gain) {
     cuts.outputDb = 0.0;
     out.push_back(std::make_shared<const EqShape>(std::move(cuts), e->sampleRate() / e->eq().oversample));
   };
-  const std::span<const RowGainPtr> parts = gain->parts();
-  if (parts.empty()) take(gain);
-  else std::for_each(parts.begin(), parts.end(), take);
+  const std::span<const RowGainPtr> parts = gain->parts().empty() ? std::span<const RowGainPtr>(&gain, 1) : gain->parts();
+  // (VS.42: of a cut that is being drawn or moved the EQ as it will be stands for the one that is there.)
+  const GainInstead* instead = nullptr;
+  for (const RowGainPtr& p : parts)
+    if (const auto* i = dynamic_cast<const GainInstead*>(p.get()); i != nullptr) instead = i;
+  for (const RowGainPtr& p : parts)
+    if (instead == nullptr || instead->is() == nullptr || !p->pairs(*instead->is())) take(p);
+  if (instead != nullptr && instead->will() != nullptr) take(instead->will());
   return out.empty() ? nullptr : out.size() == 1 ? out.front() : gainProduct(std::move(out));
 }
 

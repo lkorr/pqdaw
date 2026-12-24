@@ -413,12 +413,14 @@ MenuItem MenuItem::sep() {
 namespace {
 struct MenuMetrics {
   int32_t pad, item, sep, gutter, gap, right, arrow;
+  int32_t icon;  // of the gutter, before the labels
 };
 MenuMetrics menuMetrics(const UiScale& s, const Theme* th, const std::vector<MenuItem>& items) {
   const float item = th ? th->size.menuItem : 20.0f;
   // BR22.H: with colour dots the gutter holds the tick and the dot, and room before the labels (they touched the dots).
   const bool dots = std::any_of(items.begin(), items.end(), [](const MenuItem& i) { return (i.swatch >> 24) != 0; });
-  return {s.px(4), s.px(item), s.px(9), s.px(dots ? 29.0f : 24.0f), s.px(28), s.px(12), s.px(14)};
+  const int32_t icon = std::any_of(items.begin(), items.end(), [](const MenuItem& i) { return i.icon != nullptr; }) ? s.px(24.0f) : 0;
+  return {s.px(4), s.px(item), s.px(9), s.px(dots ? 29.0f : 24.0f) + icon, s.px(28), s.px(12), s.px(14), icon};
 }
 }  // namespace
 
@@ -852,9 +854,10 @@ void Menu::paint(PaintContext& ctx) {
     }
     if ((it.swatch >> 24) != 0) {  // right of the tick, inside the gutter
       const float dot = ctx.scale.exact(3.5f);
-      ctx.dl.addCircleFilled({static_cast<float>(ir.x + m.gutter) - ctx.scale.exact(8.5f), static_cast<float>(ir.y) + 0.5f * static_cast<float>(ir.h)},
+      ctx.dl.addCircleFilled({static_cast<float>(ir.x + m.gutter - m.icon) - ctx.scale.exact(8.5f), static_cast<float>(ir.y) + 0.5f * static_cast<float>(ir.h)},
                              dot, ok || (!it.onChoose && it.action.empty() && it.submenu.empty()) ? it.swatch : th->text.disabled);  // (a heading is not a choice that is greyed)
     }
+    if (it.icon) it.icon(ctx, {ir.x + m.gutter - m.icon, ir.y, m.icon - ctx.scale.px(6.0f), ir.h}, ink);
     if (f) {
       const int32_t rightPad = m.right + (it.submenu.empty() ? 0 : m.arrow);
       if (!it.shortcut.empty())

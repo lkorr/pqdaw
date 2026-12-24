@@ -29,7 +29,7 @@ using End = EqLines::End;
 
 namespace {
 
-constexpr uint32_t kLow = static_cast<uint32_t>(dsp::SvfMode::Highpass), kHigh = static_cast<uint32_t>(dsp::SvfMode::Lowpass), kBell = 4;
+constexpr uint32_t kLow = static_cast<uint32_t>(dsp::SvfMode::Highpass), kHigh = static_cast<uint32_t>(dsp::SvfMode::Lowpass);
 
 struct Edges : vtest::Stage {
   doc::TrackId pad;
@@ -406,10 +406,12 @@ TEST_CASE("VS.35 edges: with EQ Line in hand a bell at the edge is taken back fr
   REQUIRE(s.w->lines().selectedBand() != nullptr);
   CHECK(s.w->lines().selectedBand()->type == kBell);
   CHECK(widthOfQ(s.w->lines().selectedBand()->q.at(0.0)) == doctest::Approx(width).epsilon(0.02));
-  // … and has it again once the filter is let go of.
+  // … and a filter that is taken shows its slope and leaves that alone (VS.42).
   s.d.click(s.at(100.0));
   REQUIRE(s.w->lines().selected() == s.the(kLow).id);
-  CHECK(s.w->tools().settings().width != doctest::Approx(width).epsilon(0.02));
+  CHECK(s.w->tools().find("slope")->visible());
+  CHECK_FALSE(s.w->tools().find("width")->visible());
+  CHECK(s.w->tools().settings().width == doctest::Approx(width).epsilon(0.02));
   s.d.press("Escape");
   CHECK(s.w->tools().settings().width == doctest::Approx(width).epsilon(0.02));
 }

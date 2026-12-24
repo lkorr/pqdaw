@@ -157,7 +157,7 @@ uint32_t ErasedGain::over(double tick0, double tick1, float* out) const noexcept
     if (!at.any()) continue;  // (1 of the n is 1 already)
     db.fill(0.0f);
     for (const doc::PaintBand& b : is_->eq().bands) {
-      if (!b.strokes || !b.active || b.dynamic || !(std::fabs(b.gain.at(tick)) > doc::kBrushZeroDb)) continue;
+      if (!b.strokes || !b.active || b.dynamic || !doc::bandTypeHasGain(b.type) || !(std::fabs(b.gain.at(tick)) > doc::kBrushZeroDb)) continue;
       at.of(b, is_->sampleRate(), was.data(), left.data());
       cells += kErasedCells;
       for (uint32_t r = 0; r < kRows; r += 8) _mm256_store_ps(db.data() + r, _mm256_add_ps(_mm256_load_ps(db.data() + r), _mm256_sub_ps(_mm256_load_ps(left.data() + r), _mm256_load_ps(was.data() + r))));

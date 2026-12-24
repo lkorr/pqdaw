@@ -357,6 +357,7 @@ double paintUnits(BandRole role, double position) noexcept {
   const dsp::Curve* c = curveOf(role);
   return c != nullptr ? dsp::evalCurveUnits(*c, position) : 0.0;
 }
+const dsp::Curve* paintCurve(BandRole role) noexcept { return curveOf(role); }
 
 namespace {
 
@@ -873,6 +874,7 @@ EditResult paintBands(const Project& p, IdSource& ids, const PaintTarget& target
       if (e.hz) PQ_DOC_TRY(setUnits(k, b->frequency, std::clamp(*e.hz, 0.0, kBandMaxHz)));
       if (e.gainDb && b->gain.valid()) PQ_DOC_TRY(setUnits(k, b->gain, std::clamp(*e.gainDb, -24.0, 24.0)));
     }
+    if (e.stages) PQ_DOC_TRY(k.add(setBandStages(k.doc(), band, *e.stages)));
     if (e.q && b->q.valid()) PQ_DOC_TRY(setUnits(k, b->q, std::clamp(*e.q, 0.1, 40.0)));
     if (e.dynamic) {
       PQ_DOC_TRY(k.add(setBandDynamic(k.doc(), ids, band, *e.dynamic)));

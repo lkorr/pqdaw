@@ -505,7 +505,7 @@ TEST_CASE("VS.4b lines: a hand that slips moves nothing; past that the line is w
   CHECK(s.ctx.store().history().cursor() == before + 1);
 }
 
-TEST_CASE("VS.4b lines: a kind without a gain has its strength off; its width is there") {
+TEST_CASE("VS.4b lines: a kind without a gain has no strength, but its slope (VS.42)") {
   Lines s;
   doc::ops::PaintBandEdit e;
   e.hz = 80.0, e.q = 0.71, e.type = static_cast<uint32_t>(dsp::SvfMode::Highpass);
@@ -513,9 +513,8 @@ TEST_CASE("VS.4b lines: a kind without a gain has its strength off; its width is
   s.d.click(s.at(80.0));
   REQUIRE(s.w->lines().selected() == low);
   for (const char* c : {"strength", "cut", "boost"}) CHECK_FALSE(s.control(c)->enabled());
-  CHECK(s.control("width")->enabled());
-  s.press("boost");
-  CHECK(s.of(low).gain.at(0.0) == doctest::Approx(0.0));
+  for (const char* c : {"strength", "cut", "boost", "width"}) CHECK_FALSE(s.control(c)->visible());
+  CHECK((s.control("slope")->visible() && s.control("slope")->enabled()));
   s.d.press("Escape");
   CHECK_FALSE(s.w->lines().selected().valid());
   CHECK(s.control("strength")->enabled());
@@ -1458,7 +1457,7 @@ TEST_CASE("VS.4b strip: everything is to be had in the narrowest window, whateve
       strip.setMode(m);
       s.d.tree().layoutNow();
       std::vector<const char*> there{"find", "eq-line", "eq-brush", "eq"};
-      if (m != PlotMode::Find) there.insert(there.end(), {"static", "dynamic", "cut", "boost"});
+      if (m != PlotMode::Find) there.insert(there.end(), {"static", "dynamic", "shape", "cut", "boost"});
       if (m == PlotMode::EqLine) there.push_back("width");
       if (m == PlotMode::EqBrush) there.insert(there.end(), {"size", "softness"});
       for (const char* n : there) {

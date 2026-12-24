@@ -22,12 +22,14 @@ set(PQ_VIEWS_VISUALIZER_SOURCES
   src/visualizer/source_set.cpp
   src/visualizer/stereo_pane.cpp
   src/visualizer/sum_compose.cpp
+  src/visualizer/shape_chip.cpp  # VS.42: the shape the EQ tools draw: its button and menu
   src/visualizer/tool_strip.cpp
   src/visualizer/turn_land.cpp
   src/visualizer/turn_view.cpp
   src/visualizer/edge_filter.cpp
   src/visualizer/eq_brush_gain.cpp
   src/visualizer/eq_brush_tool.cpp
+  src/visualizer/eq_path.cpp  # VS.42: a filter's movement drawn with the brush: the pen, what the pointer shows
   src/visualizer/eq_lines.cpp
   src/visualizer/eq_marks.cpp
   src/visualizer/eq_outline.cpp

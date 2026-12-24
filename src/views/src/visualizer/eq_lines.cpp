@@ -10,6 +10,7 @@
 #include "eq_marks.h"
 #include "eq_shape.h"
 #include "pq/document/edit_modules.h"
+#include "pq/document/modules_eq.h"
 #include "pq/dsp/svf_design.h"
 
 namespace pq::views::visualizer {
@@ -31,12 +32,6 @@ Reach reachOf(uint32_t type) noexcept {
   }
 }
 
-std::string frequency(double hz) {
-  char t[32];
-  if (hz < 1000.0) std::snprintf(t, sizeof t, "%.0f Hz", hz);
-  else std::snprintf(t, sizeof t, hz < 10000.0 ? "%.2f kHz" : "%.1f kHz", hz / 1000.0);
-  return t;
-}
 std::string decibels(double db) {
   char t[32];
   std::snprintf(t, sizeof t, "%s%.1f dB", db < 0.0 ? "\xE2\x88\x92" : "+", std::fabs(db));
@@ -56,9 +51,19 @@ Rgba tintOf(const doc::PaintBand& b) noexcept {
   return db < 0.0 ? kCut : db > 0.0 ? kBoost : kPlain;
 }
 
+constexpr double kFlatQ = 0.70710678118654752;  // a shelf's and a filter's without a hump
+constexpr double kSideDb = 6.0;                 // per octave: on either side of one stage of the EQ's Band Pass
+double widthOf(const doc::PaintBand& b) noexcept { return widthOfQ(b.q.at(0.0), b.type == kBandPass ? b.stages : 1); }
+uint32_t stagesOf(uint32_t type, double slope) noexcept { return static_cast<uint32_t>(std::clamp(std::round(slope / (type == kBandPass ? kSideDb : PaintSettings::kStageDb)), 1.0, 64.0)); }
+// What the strip says of a line of this kind: its Q, its stages.
+double qFor(uint32_t type, const PaintSettings& s) noexcept {
+  if (type == kBandPass) return qOfWidth(s.range, stagesOf(type, s.slope));
+  return type < kBandPass || doc::bandTypeHasStages(type) ? kFlatQ : qOfWidth(s.width);
+}
+
 // Its lower and upper edge, device px (top < bottom), within the picture's.
 std::pair<float, float> edges(const doc::PaintBand& b, const PlotMap& map) noexcept {
-  const double hz = b.frequency.at(0.0), half = std::exp2(0.5 * widthOfQ(b.q.at(0.0)));
+  const double hz = b.frequency.at(0.0), half = std::exp2(0.5 * widthOf(b));
   const Reach r = reachOf(b.type);
   const float top = r == Reach::Above ? static_cast<float>(map.rect.y) : map.yOfHz(static_cast<float>(r == Reach::Below ? hz : hz * half));
   const float bottom = r == Reach::Below ? static_cast<float>(map.rect.bottom()) : map.yOfHz(static_cast<float>(r == Reach::Above ? hz : hz / half));
@@ -66,7 +71,6 @@ std::pair<float, float> edges(const doc::PaintBand& b, const PlotMap& map) noexc
 }
 
 constexpr uint32_t kFilterType[2] = {static_cast<uint32_t>(dsp::SvfMode::Highpass), static_cast<uint32_t>(dsp::SvfMode::Lowpass)};  // [EqLines::End]
-constexpr double kStageDb = 12.0;  // per octave
 constexpr uint8_t kSoftFill = 18;
 
 }  // namespace
@@ -77,8 +81,17 @@ std::string paintedName(const doc::Project& p, doc::TrackId t) {
   return at != nullptr ? at->name : std::string();
 }
 
-double widthOfQ(double q) noexcept { return 2.0 * std::asinh(0.5 / std::max(q, 1e-3)) / std::log(2.0); }
-double qOfWidth(double octaves) noexcept { return 0.5 / std::sinh(0.5 * std::log(2.0) * std::max(octaves, 1e-3)); }
+// (By how much the Q of each of `stages` in series is less, for all of them to be as wide as one.)
+static double narrower(uint32_t stages) noexcept { return stages <= 1 ? 1.0 : std::sqrt(std::exp2(1.0 / stages) - 1.0); }
+double widthOfQ(double q, uint32_t stages) noexcept { return 2.0 * std::asinh(0.5 * narrower(stages) / std::max(q, 1e-3)) / std::log(2.0); }
+double qOfWidth(double octaves, uint32_t stages) noexcept { return 0.5 * narrower(stages) / std::sinh(0.5 * std::log(2.0) * std::max(octaves, 1e-3)); }
+
+std::string frequencyText(double hz) {
+  char t[32];
+  if (hz < 1000.0) std::snprintf(t, sizeof t, "%.0f Hz", hz);
+  else std::snprintf(t, sizeof t, hz < 10000.0 ? "%.2f kHz" : "%.1f kHz", hz / 1000.0);
+  return t;
+}
 
 // ---- the document ----------------------------------------------------------------------------------------------------------
 
@@ -127,10 +140,9 @@ void EqLines::select(doc::DeviceId id) {
   const doc::PaintBand* b = band(id);
   if (b != nullptr && !b->still()) b = nullptr;  // (VS.24: a stroke has gone into it, or somebody's automation: no line any more)
   if (const doc::DeviceId now = b != nullptr ? id : doc::DeviceId{}; std::exchange(selected_, now) != now) redraw(), drawn_ = {};
-  const bool gains = b == nullptr || doc::bandTypeHasGain(b->type);
   if (strip_.mode() == PlotMode::EqBrush) return;  // (a band taken in the turned view's front edge: the strip is the brush's)
-  if (b != nullptr && endOf(*b) && !inHand()) return;  // (VS.35: a filter pulled in with another tool: the strip's width is the next line's)
-  strip_.setHasGain(gains);
+  if (b != nullptr && endOf(*b) && !inHand()) return;  // (VS.35: a filter pulled in with another tool)
+  strip_.setKind(b != nullptr ? std::optional(b->type) : std::nullopt);
   std::optional<EqChip::Text> source;
   if (b != nullptr && b->dynamic) {
     const panel::CableSourceText from = panel::cableSourceText(*ctx_.doc(), ctx_.deviceLibrary(), b->sidechain, {});
@@ -140,21 +152,17 @@ void EqLines::select(doc::DeviceId id) {
                           false, from.any};
   }
   strip_.setAnswers(source.has_value(), source, source.has_value());
-  PaintSettings s = strip_.settings();
-  if (b != nullptr && endOf(*b)) {
-    if (!lineWidth_) lineWidth_ = s.width;
-  } else if (const std::optional<double> own = std::exchange(lineWidth_, std::nullopt); own && b == nullptr) {
-    s.width = *own;
-    strip_.setSettings(s);
-    seen_ = strip_.settings();
-  }
   if (b == nullptr) return;
-  if (gains) {
+  PaintSettings s = strip_.settings();
+  if (doc::bandTypeHasGain(b->type)) {
     const double db = b->gain.at(0.0);
     if (std::fabs(db) >= PaintSettings::kMinDb - 0.05) s.boost = db > 0.0, s.strength = std::fabs(db);
   }
-  s.width = widthOfQ(b->q.at(0.0));
-  s.dynamic = b->dynamic;
+  // (Only what this kind has a control for: the Q of a Low Pass is not the next bell's width.)
+  if (b->type == kBandPass) s.range = widthOf(*b), s.slope = kSideDb * b->stages;
+  else if (endOf(*b)) s.slope = PaintSettings::kStageDb * b->stages;
+  else if (!doc::bandTypeHasGain(b->type) || b->type == kBell) s.width = widthOf(*b);
+  if (!endOf(*b) && b->type != kBandPass) s.dynamic = b->dynamic;
   if (b->dynamic) s.threshold = b->threshold.at(0.0);
   strip_.setSettings(s);
   seen_ = strip_.settings();
@@ -165,9 +173,7 @@ double EqLines::does(const doc::PaintBand& b) const {
   return b.dynamic ? nowDb ? static_cast<double>(nowDb(b.id)) : 0.0 : b.gain.at(0.0);
 }
 
-std::optional<double> EqLines::threshold(const doc::PaintBand* b, double hz, double q, double db) const {
-  return thresholdAt ? thresholdAt(hz, q, b != nullptr ? b->type : 4u, db) : std::nullopt;
-}
+std::optional<double> EqLines::threshold(uint32_t type, double hz, double q, double db) const { return thresholdAt ? thresholdAt(hz, q, type, db) : std::nullopt; }
 
 void EqLines::moved() {
   if (!eq_ || !damage) return;
@@ -176,14 +182,15 @@ void EqLines::moved() {
       damage(d.at);
 }
 
-bool EqLines::edit(const doc::ops::PaintBandEdit& e, const char* label, uint64_t key) {
+bool EqLines::edit(std::span<const doc::ops::PaintBandEdit> edits, const char* label, uint64_t key) {
   // VS.24: held as a line while a stroke that was let go before went into it: its knobs would switch the stroke off.
-  if (const doc::PaintBand* b = band(e.band); b != nullptr && !b->still() && !e.remove) {
-    ctx_.setStatus(std::string(label) + ": this band has automation now, its knobs are not what plays.");
-    return false;
-  }
+  for (const doc::ops::PaintBandEdit& e : edits)
+    if (const doc::PaintBand* b = band(e.band); b != nullptr && !b->still() && !e.remove) {
+      ctx_.setStatus(std::string(label) + ": this band has automation now, its knobs are not what plays.");
+      return false;
+    }
   const ViewContext::NoTouch still(ctx_);
-  const doc::ops::EditResult r = doc::ops::paintBands(*ctx_.doc(), ctx_.store().ids(), target_, std::span(&e, 1), label);
+  const doc::ops::EditResult r = doc::ops::paintBands(*ctx_.doc(), ctx_.store().ids(), target_, edits, label);
   if (!r.ok()) {
     ctx_.setStatus(std::string(label) + ": " + r.error().message);
     return false;
@@ -200,7 +207,7 @@ bool EqLines::edit(const doc::ops::PaintBandEdit& e, const char* label, uint64_t
     if (onEq) onEq(target_.eq);
   }
   documentChanged();  // (the window tells it too; not everybody has a window)
-  if (!e.remove && !e.band.valid() && r->devices.size() > 1) select(r->devices[1]), drawn_ = selected_;
+  if (!edits.front().remove && !edits.front().band.valid() && r->devices.size() > 1) select(r->devices[1]), drawn_ = selected_;
   return true;
 }
 
@@ -237,8 +244,8 @@ std::optional<EqLines::End> EqLines::endOf(const doc::PaintBand& b) noexcept {
 std::string EqLines::filterText(const doc::PaintBand& b) {
   const std::optional<End> e = endOf(b);
   char slope[32] = "";
-  if (doc::bandTypeHasStages(b.type)) std::snprintf(slope, sizeof slope, "  %.0f dB/oct", kStageDb * b.stages);
-  return (e ? std::string(nameOf(*e)) + "  " : std::string()) + frequency(b.frequency.at(0.0)) + slope;
+  if (doc::bandTypeHasStages(b.type)) std::snprintf(slope, sizeof slope, "  %.0f dB/oct", PaintSettings::kStageDb * b.stages);
+  return (e ? std::string(nameOf(*e)) + "  " : std::string()) + frequencyText(b.frequency.at(0.0)) + slope;
 }
 
 const doc::PaintBand* EqLines::filterAt(End e) const noexcept {
@@ -378,14 +385,52 @@ void EqLines::settingsTurned(ToolStrip::Phase p) {
     else if (s.boost != was.boost) e.gainDb = s.boost ? std::fabs(b->gain.at(0.0)) : -std::fabs(b->gain.at(0.0));
     if (s.dynamic != b->dynamic) {
       e.dynamic = s.dynamic;
-      if (s.dynamic && !b->threshold.block.valid()) e.thresholdDb = threshold(b, b->frequency.at(0.0), b->q.at(0.0), b->gain.at(0.0));
+      if (s.dynamic && !b->threshold.block.valid()) e.thresholdDb = threshold(b->type, b->frequency.at(0.0), b->q.at(0.0), b->gain.at(0.0));
     } else if (b->dynamic && s.threshold != was.threshold) {
       e.thresholdDb = s.threshold;
     }
   }
-  if (s.width != was.width) e.q = qOfWidth(s.width);
-  if (!e.gainDb && !e.q && !e.dynamic && !e.thresholdDb) return;
+  if (s.width != was.width && b->type != kBandPass) e.q = qOfWidth(s.width);
+  if (const uint32_t stages = stagesOf(b->type, s.slope); s.slope != was.slope && doc::bandTypeHasStages(b->type) && stages != b->stages) e.stages = stages;
+  if (b->type == kBandPass && (e.stages || s.range != was.range)) e.q = qFor(kBandPass, s);  // (another slope, as wide as it was)
+  if (!e.gainDb && !e.q && !e.dynamic && !e.thresholdDb && !e.stages) return;
   if (begin("EQ Line")) (void)edit(e, "EQ Line");
+}
+
+void EqLines::shapePicked(uint32_t type) {
+  wheelKey_ = 0;
+  const doc::PaintBand* b = band(selected_);
+  if (b == nullptr || holding()) return;
+  if (b->id == drawn_) {
+    select({});
+    return;
+  }
+  if (b->type == type) return;
+  // The same line as another kind: with what the strip has for that, and the gain it has if it had one.
+  const PaintSettings& s = strip_.settings();
+  doc::ops::PaintBandEdit e;
+  e.band = b->id, e.type = type, e.q = qFor(type, s);
+  if (type <= kBandPass) e.stages = stagesOf(type, s.slope);
+  else if (doc::bandTypeHasStages(b->type)) e.stages = 1;
+  if (!doc::bandTypeHasGain(type)) {
+    if (b->dynamic) e.dynamic = false;
+  } else if (!doc::bandTypeHasGain(b->type) || std::fabs(b->gain.at(0.0)) < PaintSettings::kMinDb) {
+    e.gainDb = s.db();
+  }
+  // (There is one High Pass and one Low Pass: that one comes here, and the line is no more.)
+  const doc::PaintBand* one = nullptr;
+  for (const End end : {End::Low, End::High})
+    if (type == kFilterType[static_cast<size_t>(end)]) one = filterAt(end);
+  if (one != nullptr) {
+    doc::ops::PaintBandEdit both[2];
+    both[0].band = one->id, both[0].hz = b->frequency.at(0.0), both[0].q = e.q, both[0].stages = e.stages;
+    both[1].band = b->id, both[1].remove = true;
+    const doc::DeviceId id = one->id;
+    if (edit(both, "EQ Line Shape")) select(id), ctx_.setStatus("There is one " + shapeName(type) + ": it is here now, in place of the line.");
+    return;
+  }
+  const doc::DeviceId id = b->id;
+  if (edit(e, "EQ Line Shape")) select(id), ctx_.setStatus("The selected line is a " + shapeName(type) + " now. To draw one beside it, press Esc and click.");
 }
 
 // ---- the pointer -------------------------------------------------------------------------------------------------------------
@@ -419,14 +464,21 @@ bool EqLines::pointer(const PointerEvent& e, const PlotMap& map) {
         const PaintSettings& s = strip_.settings();
         doc::ops::PaintBandEdit add;
         add.hz = std::clamp(static_cast<double>(map.hzAt(e.pos.y)), kMinHz, kMaxHz);
-        add.q = qOfWidth(lineWidth_.value_or(s.width));
-        add.gainDb = s.db();
-        if (s.dynamic) add.dynamic = true, add.thresholdDb = threshold(nullptr, *add.hz, *add.q, *add.gainDb);
+        if (s.shape != kBell) add.type = s.shape;
+        add.q = qFor(s.shape, s);
+        if (s.shape <= kBandPass) add.stages = stagesOf(s.shape, s.slope);
+        else add.gainDb = s.db();
+        if (s.dynamic && add.gainDb) add.dynamic = true, add.thresholdDb = threshold(s.shape, *add.hz, *add.q, *add.gainDb);
+        // (There is one High Pass and one Low Pass: it comes here.)
+        for (const End end : {End::Low, End::High})
+          if (s.shape == kFilterType[static_cast<size_t>(end)])
+            if (const doc::PaintBand* there = filterAt(end); there != nullptr) add.band = there->id, add.type.reset();
         if (!begin("EQ Line")) return true;
         if (!edit(add, "EQ Line")) {
           end(false);
           return true;
         }
+        if (add.band.valid()) select(add.band), drawn_ = selected_;
       } else {
         select(b->id);
         drawn_ = {};
@@ -454,7 +506,7 @@ bool EqLines::pointer(const PointerEvent& e, const PlotMap& map) {
       doc::ops::PaintBandEdit move;
       move.band = dragged_;
       move.hz = std::clamp(static_cast<double>(dsp::sourceRowHz(static_cast<float>(row_))), kMinHz, kMaxHz);
-      if (placing_ && b->dynamic) move.thresholdDb = threshold(b, *move.hz, b->q.at(0.0), b->gain.at(0.0));
+      if (placing_ && b->dynamic) move.thresholdDb = threshold(b->type, *move.hz, b->q.at(0.0), b->gain.at(0.0));
       if (begin("Move EQ Line")) (void)edit(move, "Move EQ Line");
       return true;
     }
@@ -472,16 +524,18 @@ bool EqLines::pointer(const PointerEvent& e, const PlotMap& map) {
       if (endOf(*b)) return slope(b->id, static_cast<double>(e.wheel.y));
       const doc::DeviceId id = b->id;
       // A new run also where the width is not what the last step made of it: an undo, the EQ's own panel.
-      if (wheelKey_ == 0 || wheeled_ != id || std::fabs(widthOfQ(b->q.at(0.0)) / wheelWidth_ - 1.0) > 0.01) {
+      if (wheelKey_ == 0 || wheeled_ != id || std::fabs(widthOf(*b) / wheelWidth_ - 1.0) > 0.01) {
         // (steps never read back: what the knob rounds does not add up)
         wheelKey_ = uint64_t{0x4551} << 32 | ctx_.store().ids().device().value;
         wheeled_ = id;
-        wheelWidth_ = widthOfQ(b->q.at(0.0));
+        wheelWidth_ = widthOf(*b);
       }
-      wheelWidth_ = std::clamp(wheelWidth_ * std::exp2(kWidthPerNotch * static_cast<double>(e.wheel.y)), PaintSettings::kMinWidth, PaintSettings::kMaxWidth);
+      const bool passes = b->type == kBandPass;
+      wheelWidth_ = std::clamp(wheelWidth_ * std::exp2(kWidthPerNotch * static_cast<double>(e.wheel.y)), passes ? PaintSettings::kMinRange : PaintSettings::kMinWidth,
+                               passes ? PaintSettings::kMaxRange : PaintSettings::kMaxWidth);
       doc::ops::PaintBandEdit w;
       w.band = id;
-      w.q = qOfWidth(wheelWidth_);
+      w.q = qOfWidth(wheelWidth_, passes ? b->stages : 1);
       if (dragged_.valid()) {
         if (begin("EQ Line")) (void)edit(w, "EQ Line");
       } else {
@@ -651,7 +705,7 @@ void EqLines::paintBand(PaintContext& ctx, const PlotMap& map, const doc::PaintB
   const bool pointed = b.id == hand_.band;
   if (!lit || (pointed && !hand_.named) || ctx.res.text == nullptr || font == kNoFont) return;
   // What it is, over the line at the left (a filter that is pointed at: beside the pointer), or under it where there is no room.
-  std::string text = endOf(b) ? filterText(b) : frequency(hz);
+  std::string text = endOf(b) ? filterText(b) : b.type == kBell ? frequencyText(hz) : shapeName(b.type) + "  " + frequencyText(hz);
   if (gains) text += "  " + decibels(db);
   if (b.dynamic) text += "  over " + decibels(b.threshold.at(0.0));
   const int32_t h = ctx.scale.px(15.0f), pad = ctx.scale.px(5.0f), gap = ctx.scale.px(3.0f), w = ctx.res.text->measure(font, text) + 2 * pad;

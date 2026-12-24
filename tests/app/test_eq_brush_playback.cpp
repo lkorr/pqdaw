@@ -25,6 +25,7 @@
 #include "pq/core/denormal_guard.h"
 #include "pq/core/rt_scope.h"
 #include "pq/document/edit_eq_brush.h"
+#include "pq/document/edit_eq_path.h"
 #include "pq/document/edit_modules.h"
 #include "pq/document/edit_tracks.h"
 #include "pq/document/eq_brush.h"
@@ -76,22 +77,36 @@ struct Strokes {
     return db;
   }
   // A tone's level from beat 0 on, dB against what it is in the first beat, every kHop frames. `first`, `second`: how loud it goes into the
-  // two input channels; `at`: the side that is listened to.
-  std::vector<double> level(double hz, double beats, double first = 1.0, double second = 1.0, int at = 0) const {
+  // two input channels; `at`: the side that is listened to. `click`: what is at `away` Hz at the same moments, dB against the tone.
+  std::vector<double> level(double hz, double beats, double first = 1.0, double second = 1.0, int at = 0, double away = 0.0, std::vector<double>* click = nullptr) const {
+    const auto tone = [&](int64_t t) { return 0.25 * std::sin(2.0 * std::numbers::pi * hz / kSr * static_cast<double>(t)); };
+    const std::vector<float> out = heard(tone, beats, first, second, at);
+    std::vector<double> db = levels(out, hz);
+    const double still = db[static_cast<size_t>(0.5 * kBeatFrames) / kHop];
+    for (double& x : db) x -= still;
+    if (click != nullptr) {
+      *click = levels(out, away, hz);
+      for (double& x : *click) x -= still;
+    }
+    return db;
+  }
+  // What comes out from beat 0 on while `sound` (its value in a frame of the device's time) goes in.
+  std::vector<float> heard(const std::function<double(int64_t)>& sound, double beats, double first = 1.0, double second = 1.0, int at = 0, bool jit = false) const {
     app::LinkConfig c;
-    c.compileThread = false, c.jit = false, c.sleepAfterMs = 0.0f;
+    c.compileThread = false, c.jit = jit, c.sleepAfterMs = 0.0f;
     auto made = app::ProjectLink::create(c, store.current());
     REQUIRE_MESSAGE(made.ok(), (made.ok() ? std::string() : made.error().message));
     const std::unique_ptr<app::ProjectLink> link = std::move(made.value());
     link->flush();
+    if (jit) REQUIRE(link->waitForJit(120.0));
     std::vector<float> in(kBlock), other(kBlock), l(kBlock), r(kBlock), out;
     int64_t time = 0;
     const auto run = [&](int blocks, bool keep) {
       for (int k = 0; k < blocks; ++k, time += kBlock) {
-        for (uint32_t f = 0; f < kBlock; ++f)
-          in[f] = static_cast<float>(0.25 * first * std::sin(2.0 * std::numbers::pi * hz / kSr * static_cast<double>(time + f)));
-        for (uint32_t f = 0; f < kBlock; ++f)
-          other[f] = static_cast<float>(0.25 * second * std::sin(2.0 * std::numbers::pi * hz / kSr * static_cast<double>(time + f)));
+        for (uint32_t f = 0; f < kBlock; ++f) {
+          const double x = sound(time + f);
+          in[f] = static_cast<float>(first * x), other[f] = static_cast<float>(second * x);
+        }
         const float* ins[2] = {in.data(), other.data()};
         float* outs[2] = {l.data(), r.data()};
         {
@@ -102,17 +117,15 @@ struct Strokes {
         if (keep) out.insert(out.end(), at == 0 ? l.begin() : r.begin(), at == 0 ? l.end() : r.end());
       }
     };
+    if (loop.enabled) link->setLoop(loop);
     run(100, false);
-    link->play(0);
+    link->play(start);
     run(static_cast<int>(beats * kBeatFrames / kBlock) + 2, true);
-    std::vector<double> db = levels(out, hz);
-    const double still = db[static_cast<size_t>(0.5 * kBeatFrames) / kHop];
-    for (double& x : db) x -= still;
-    return db;
+    return out;
   }
-  // A tone's level in a recording, dB, every kHop frames.
-  std::vector<double> levels(const std::vector<float>& out, double hz) const {
-    const size_t win = static_cast<size_t>(std::max(96.0, 2.0 * kSr / hz));
+  // A tone's level in a recording, dB, every kHop frames; `as`: with the window of a tone at that many Hz.
+  std::vector<double> levels(const std::vector<float>& out, double hz, double as = 0.0) const {
+    const size_t win = static_cast<size_t>(std::max(96.0, 2.0 * kSr / (as > 0.0 ? as : hz)));
     std::vector<double> db;
     for (size_t f = 0; f + win <= out.size(); f += kHop) {
       std::complex<double> sum = 0.0;
@@ -129,6 +142,8 @@ struct Strokes {
   }
   double beatOf(size_t i) const { return (static_cast<double>(i * kHop) + middle_ - kLag) / kBeatFrames; }
   mutable double middle_ = 0.0;
+  Ticks start = 0;            // heard() plays from here on
+  views::TransportLoop loop;  // … round this
 };
 
 }  // namespace
@@ -169,6 +184,142 @@ TEST_CASE("VS.5 playback: from one hard stroke to the next the bell is not heard
       if (s.beatOf(i) > 1.0) most = std::max(most, std::fabs(is[i]));
     CHECK(most < 0.6);
   }
+}
+
+TEST_CASE("VS.42 playback: a drawn filter is heard along its line; before and after it nothing is, and it comes and goes without a click") {
+  // `away`: a frequency far from the tone, where a click would be.
+  struct Drawn {
+    uint32_t type;
+    std::vector<EqPath::Point> line;  // beats, Hz
+    double tone, away;
+  };
+  const Drawn drawn[] = {
+      {0, {{3.0, 8000.0}, {7.0, 500.0}}, 1000.0, 9000.0},  // a Low Pass that closes
+      {0, {{3.0, 8000.0}, {7.0, 500.0}}, 15000.0, 4000.0},  // … and what it is the first to take
+      {1, {{3.0, 60.0}, {7.0, 1500.0}}, 300.0, 6000.0},    // a High Pass that thins it out
+      {1, {{3.0, 1500.0}, {7.0, 1500.0}}, 300.0, 6000.0},  // … and one that is far up at once
+      {1, {{3.0, 60.0}, {7.0, 1500.0}}, 50.0, 1000.0},     // … a bass that comes back all at once where it opens
+      {2, {{3.0, 300.0}, {7.0, 3000.0}}, 1000.0, 9000.0},
+      {6, {{3.0, 6000.0}, {7.0, 500.0}}, 1000.0, 9000.0},
+  };
+  for (const Drawn& x : drawn) {
+    CAPTURE(x.type);
+    Strokes s;
+    EqPath path;
+    path.type = x.type, path.stages = 2, path.gainDb = -12.0, path.width = 2.0;
+    path.pieces.emplace_back();
+    for (const EqPath::Point& at : x.line) path.pieces[0].push_back({at.tick * static_cast<double>(kPpq), at.hz});
+    const auto r = ops::paintPath(*s.store.current(), s.store.ids(), s.track, path);
+    REQUIRE_MESSAGE(r.ok(), (r.ok() ? std::string() : r.error().message));
+    s.dispatch(r->command);
+    const PaintEq eq = s.eq();
+    const std::vector<PaintedStroke> strokes = paintedStrokes(eq);
+    REQUIRE(strokes.size() == 1);
+    std::vector<double> click;
+    const std::vector<double> is = s.level(x.tone, 9.0, 1.0, 1.0, 0, x.away, &click);
+    double worst = 0.0, where = 0.0, outside = 0.0, loudest = -200.0;
+    const double wide = s.middle_ / kBeatFrames;  // (half of what one place is measured from: 20 ms of a tone at 50 Hz)
+    for (size_t i = 0; i < is.size(); ++i) {
+      const double beat = s.beatOf(i);
+      if (beat < 1.0) continue;
+      loudest = std::max(loudest, click[i]);
+      if (beat + wide < 2.87 || beat - wide > 7.15) outside = std::max(outside, std::fabs(is[i]));
+      // (Down to 30 dB; beyond that the ramp of 20 ms and the window say more than the filter. From 3.05 on: it is there when the line begins,
+      // also from 20 kHz down.)
+      if (const double should = strokeDb(eq, strokes[0], beat * static_cast<double>(kPpq), x.tone); beat - wide > 3.05 && beat + wide < 6.95 && should > -30.0)
+        if (const double off = std::fabs(is[i] - should); off > worst) worst = off, where = beat;
+    }
+    MESSAGE("type " << x.type << ": at most " << worst << " dB off its line (at beat " << where << "), " << outside << " dB outside it; at " << x.away << " Hz never more than " << loudest << " dB of the tone");
+    CHECK(worst < 1.0);
+    CHECK(outside < 0.1);
+    CHECK(loudest < -60.0);
+  }
+}
+
+TEST_CASE("VS.42 playback: a drawn Low Pass is on its line when that begins: played into, from the middle, at the start of a loop") {
+  // A line that goes on moving, at 4 kHz: how long after the song is on it does the sound stay within 3 dB of what the line says?
+  const auto beats = [](double b) { return static_cast<Ticks>(b * static_cast<double>(kPpq)); };
+  struct Way {
+    const char* name;
+    double start;             // the song is played from here
+    views::TransportLoop loop;
+    double heard, line;       // beats after that: it comes onto the line, and where on the line that is
+  };
+  const Way ways[] = {
+      {"into it", 2.0, {}, 1.0, 3.0},
+      {"from its middle", 5.0, {}, 0.0, 5.0},
+      {"a loop that begins with it, open before", 8.0, {beats(3.0), beats(9.0), true}, 1.0, 3.0},
+      {"a loop that is all line", 6.0, {beats(3.0), beats(7.0), true}, 1.0, 3.0},
+  };
+  for (const Way& w : ways) {
+    Strokes s;
+    EqPath path;
+    path.type = 0, path.stages = 2;
+    path.pieces = {{{3.0 * static_cast<double>(kPpq), 600.0}, {7.0 * static_cast<double>(kPpq), 1200.0}}};
+    const auto r = ops::paintPath(*s.store.current(), s.store.ids(), s.track, path);
+    REQUIRE_MESSAGE(r.ok(), (r.ok() ? std::string() : r.error().message));
+    s.dispatch(r->command);
+    const PaintEq eq = s.eq();
+    const std::vector<PaintedStroke> strokes = paintedStrokes(eq);
+    REQUIRE(strokes.size() == 1);
+    s.start = beats(w.start), s.loop = w.loop;
+    constexpr double kHz = 4000.0;
+    const std::vector<double> is = s.levels(s.heard([](int64_t t) { return 0.25 * std::sin(2.0 * std::numbers::pi * kHz / kSr * static_cast<double>(t)); }, w.heard + 1.5), kHz);
+    const double full = 20.0 * std::log10(0.25);
+    double late = 0.0;
+    for (size_t i = 0; i < is.size(); ++i) {
+      const double on = (static_cast<double>(i * kHop) + s.middle_) / kBeatFrames - w.heard;  // beats on the line
+      if (on < 0.0 || on > 1.0) continue;
+      const double should = strokeDb(eq, strokes[0], (w.line + std::max(0.0, on - kLag / kBeatFrames)) * static_cast<double>(kPpq), kHz);
+      if (std::fabs(is[i] - full - should) > 3.0) late = on * kBeatFrames / kSr * 1000.0;
+    }
+    MESSAGE(std::string(w.name) << ": " << late << " ms until it is there");
+    // After a jump the cutoff comes from where it was, by the param's ramp of 20 ms, which begins anew with every step of a line that moves on:
+    // the engine's, for all that is automated; no lane can come before a jump.
+    CHECK(late < (w.start == 2.0 ? 10.0 : 130.0));
+  }
+}
+
+TEST_CASE("VS.42 playback: outside its line a drawn filter leaves the track as it is, up to 20 kHz") {
+  // Against the same track without an EQ, not against its own first beat: a filter that colours while it is open does so there too. Eight tones at
+  // once, all of them whole periods in what is measured (a quarter of a second).
+  constexpr double kTones[] = {20.0, 100.0, 1000.0, 5000.0, 10000.0, 15000.0, 18000.0, 20000.0};
+  constexpr double kAmp = 0.05;
+  constexpr size_t kLong = 12000;
+  const auto sound = [&](int64_t t) {
+    double sum = 0.0;
+    for (const double hz : kTones) sum += std::sin(2.0 * std::numbers::pi * hz / kSr * static_cast<double>(t));
+    return kAmp * sum;
+  };
+  const auto toneAt = [](const std::vector<float>& x, double beat, double hz) {
+    std::complex<double> sum = 0.0;
+    for (size_t k = 0, f = static_cast<size_t>(beat * kBeatFrames); k < kLong; ++k) sum += static_cast<double>(x[f + k]) * std::polar(1.0, -2.0 * std::numbers::pi * hz / kSr * static_cast<double>(k));
+    return std::abs(sum) / static_cast<double>(kLong) * (hz > 0.0 ? 2.0 : 1.0);
+  };
+  const std::vector<float> plain = Strokes().heard(sound, 8.0);
+  for (const uint32_t type : {0u, 1u, 2u})
+    for (const uint32_t stages : {1u, 4u}) {
+      CAPTURE(type);
+      CAPTURE(stages);
+      Strokes s;
+      EqPath path;
+      path.type = type, path.stages = stages, path.width = 2.0;
+      path.pieces = {{{3.0 * static_cast<double>(kPpq), 200.0}, {5.0 * static_cast<double>(kPpq), 2000.0}}};
+      const auto r = ops::paintPath(*s.store.current(), s.store.ids(), s.track, path);
+      REQUIRE_MESSAGE(r.ok(), (r.ok() ? std::string() : r.error().message));
+      s.dispatch(r->command);
+      const std::vector<float> is = s.heard(sound, 8.0, 1.0, 1.0, 0, stages == 4);
+      // (It does something along its line.)
+      CHECK(20.0 * std::log10(toneAt(is, 3.5, type == 1 ? 20.0 : 15000.0) / kAmp) < -20.0);
+      double worst = 0.0, offset = 0.0;
+      for (const double beat : {1.0, 2.4, 5.2, 6.5}) {  // (it begins a twelfth before the line and ends one after it, 30 ms later: 2.92 … 5.14)
+        for (const double hz : kTones) worst = std::max(worst, std::fabs(20.0 * std::log10(toneAt(is, beat, hz) / toneAt(plain, beat, hz))));
+        offset = std::max(offset, toneAt(is, beat, 0.0));
+      }
+      MESSAGE("type " << type << ", " << stages << " stages: at most " << worst << " dB from the track without it, an offset of " << 20.0 * std::log10(offset / kAmp + 1e-9) << " dB");
+      CHECK(worst < 0.05);
+      CHECK(offset < 1e-3 * kAmp);  // (a High Pass that stops at 0 Hz with what it held would leave one)
+    }
 }
 
 TEST_CASE("VS.20 playback: a scribble is heard no louder than it was painted") {

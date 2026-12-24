@@ -111,6 +111,14 @@ constexpr SvfPrewarp svfPrewarpFromInput(float prewarp) noexcept {  // RT-safe
   return prewarp >= 0.5f ? SvfPrewarp::Bilinear : SvfPrewarp::Matched;
 }
 
+// VS.42: a filter that is open takes nothing away: a Low Pass at the top of hearing, a High Pass at 0 Hz, where the EQ's Frequency knob ends (just
+// under 20 kHz: its curve may round). An EQ passes its input through there (VS.40, the kernel's one-lane calls), so whoever draws a
+// response draws none. RT-safe.
+inline constexpr double kSvfOpenHz = 19999.0;
+constexpr bool svfOpen(SvfMode mode, double cutoffHz) noexcept {
+  return (mode == SvfMode::Lowpass && cutoffHz >= kSvfOpenHz) || (mode == SvfMode::Highpass && cutoffHz <= 0.0);
+}
+
 // Sections of a mode at `stages` (1 … 64; Bell, Notch: 1). RT-safe.
 constexpr uint32_t svfSectionCount(SvfMode mode, uint32_t stages) noexcept {
   if (mode == SvfMode::Bell || mode == SvfMode::Notch) return 1;

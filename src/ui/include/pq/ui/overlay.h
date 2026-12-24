@@ -161,6 +161,9 @@ struct MenuItem {
   // MenuHelp for its label, else the help of the submenu item that opened its menu (a list of names under "Route to"
   // says what choosing one does).
   std::string info;
+  // VS.42: a small picture before the label, painted into the box it is given with the label's ink. (With one item that has one, all
+  // labels stand behind that place.)
+  std::function<void(PaintContext&, const IRect&, Rgba)> icon;
 
   static MenuItem item(std::string label, std::function<void()> onChoose = {}, std::string shortcut = {});
   static MenuItem sub(std::string label, std::vector<MenuItem> items);

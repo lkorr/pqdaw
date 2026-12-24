@@ -4,6 +4,10 @@
 // wanted (docs/plans/VS.md "EQ: brush mode", "VS.4b"; pq/document/eq_brush.h how paint becomes bands, edit_eq_brush.h the strokes in
 // their lanes, and whose bands are whose: the user's own on that EQ are neither shown nor touched here).
 //
+//   the shape        (VS.42) a Bell is painted, as below; with another one in hand a drag draws a line: where the filter's cutoff, the shelf's corner or
+//                    the middle of the Band Pass is at each moment (eq_path.h, pq/document/edit_eq_path.h). Before and after it the filter does
+//                    nothing. Drawn over the same time once more the movement is another one there. The wheel is its slope, a Band Pass' width,
+//                    a shelf's strength. The picture shows what it does as it is drawn, and it is in the document as soon as the button is up
 //   drag             paints with the strip's strength (Cut | Boost), size and softness. Each pass over a place adds that strength, within
 //                    a stroke and over strokes that are there (VS.16, eq_brush.h "the mask", edit_eq_brush.h OVER OTHERS). One undo step per
 //                    stroke, written after the button is let go
@@ -65,6 +69,7 @@
 #include <vector>
 
 #include "eq_brush_gain.h"
+#include "eq_path.h"
 #include "plot_tool.h"
 #include "pq/document/edit_eq_brush.h"
 #include "pq/document/eq_eraser.h"
@@ -105,6 +110,8 @@ public:
   void documentChanged();
   // The strip's controls were turned (ToolStrip::onSettings, while this tool is in hand).
   void settingsTurned(ToolStrip::Phase p);
+  // … another shape was picked (ToolStrip::onShape): what is drawn next, so nothing is selected any more.
+  void shapePicked();
   // The strokes of that EQ play again, where a control of theirs was moved by hand (whoever paints one is to hear it).
   void letStrokesOn(const doc::PaintTarget& t);
   // As if Ctrl were held.
@@ -114,8 +121,8 @@ public:
   const std::vector<doc::PaintedStroke>& strokes() const noexcept { return strokes_; }
   const doc::PaintedStroke* selected() const noexcept { return selected_ ? &*selected_ : nullptr; }
   // What one pass gives, dB, whatever the strip shows now: remembered by the window.
-  double perPass() const noexcept { return pass_ ? *pass_ : target_.track.valid() ? strip_.settings().strength : mine_.strength; }
-  void setPerPass(double db) noexcept { mine_.strength = db; }  // (before the tool is in hand)
+  double perPass() const noexcept { return says_ != Says::Pass ? pass_ : target_.track.valid() ? strip_.settings().strength : mine_.strength; }
+  void setPerPass(double db) noexcept { mine_.strength = pass_ = db; }  // (before the tool is in hand)
   bool painting() const noexcept { return state_ == State::Painting; }
   bool holding() const noexcept { return state_ != State::Idle || open_; }  // a gesture is going on
 
@@ -145,13 +152,14 @@ public:
   void told(ui::Vec2 p, const PlotMap& map, std::vector<std::string>& lines) const override;
   Word says(ui::Vec2 p, const PlotMap& map) const override;
   std::optional<float> tells(const PlotMap& map) const override {
+    if (state_ == State::Drawing) return 18.0f * map.scale;
     return state_ == State::Painting ? std::optional(static_cast<float>(strip_.settings().size) * map.scale) : std::nullopt;
   }
   void held(const std::function<void(const Held&)>& f) const override;
   bool sizing() const override { return state_ == State::Sizing; }
-  bool leaps() const override { return state_ == State::Painting; }
+  bool leaps() const override { return state_ == State::Painting || state_ == State::Drawing; }
   bool foremost() const override { return erasing(); }
-  bool timing() const override { return state_ == State::Painting || state_ == State::Pressed || state_ == State::Moving; }
+  bool timing() const override { return state_ == State::Painting || state_ == State::Drawing || state_ == State::Pressed || state_ == State::Moving; }
   ui::Cursor cursorAt(ui::Vec2 p, const PlotMap& map) const override;
   std::shared_ptr<const RowGain> preview() const override { return preview_; }
 
@@ -161,7 +169,9 @@ private:
     s.strength = PaintSettings::kPerPassDb;
     return s;
   }
-  enum class State : uint8_t { Idle, Painting, Sizing, Pressed, Moving };
+  enum class State : uint8_t { Idle, Painting, Drawing, Sizing, Pressed, Moving };
+  // VS.42: whose strength the strip shows: one pass's, a shelf's that is drawn next, the selected stroke's.
+  enum class Says : uint8_t { Pass, Shelf, Stroke };
   // What strokes left over (doc::BrushFit::rest), of the static ones and of the dynamic ones: neither kind makes good what the other lacks.
   using Rests = std::array<doc::BrushRest, 2>;
   struct Waiting {
@@ -212,6 +222,16 @@ private:
   void land();
   // This EQ was made: the strokes that wait for a new one on that track go into it, so that one is made.
   void made(const doc::PaintTarget& t);
+  // An edit on `t` is done by `eq`: a new one is the one that is painted on from now on.
+  void took(doc::DeviceId eq, doc::PaintTarget& t);
+  // VS.42: with another shape than a Bell, and not the eraser.
+  bool draws() const noexcept { return strip_.settings().shape != kBell && !strip_.settings().erase && !rubs_; }
+  bool beginPath(const ui::PointerEvent& e, const PlotMap& map);
+  void showPath();
+  void finishPath();
+  void turnFilter(uint32_t type);
+  uint32_t stagesOf(const doc::PaintedStroke& s) const noexcept;
+  bool opened(const char* label);  // the store's gesture for the strip's
   void moveTo(const ui::PointerEvent& e, const PlotMap& map);
   void showMove();
   void finishMove();
@@ -252,8 +272,9 @@ private:
   std::vector<doc::PaintedStroke> strokes_;
   std::optional<doc::PaintedStroke> selected_, hover_;
   PaintSettings mine_ = first(), lines_;  // the strip's, while the tool is in hand and while it is not
-  std::optional<double> pass_;            // while a stroke is selected: the strength of a pass
-  bool rubs_ = false;                     // … and the eraser is what is in hand (the strip is the stroke's)
+  Says says_ = Says::Pass;                // what the strip's strength is, and what the others were when it was theirs
+  double pass_ = PaintSettings::kPerPassDb, shelf_ = PaintSettings{}.strength;
+  bool rubs_ = false;                     // while a stroke is selected: the eraser is what is in hand (the strip is the stroke's)
   bool selecting_ = false, ctrl_ = false;
 
   State state_ = State::Idle;
@@ -270,6 +291,9 @@ private:
   bool gone_ = false;                      // … the pointer has been where there is nothing to paint since (leave)
   bool swept_ = false;                     // … it went further than a click
   double wentBack_ = 0.0;                  // … how far the picture has gone back under it since it last went on
+  PathPen pen_;                            // Drawing (is_: the EQ without it, will_: with it)
+  bool due_ = false;                       // … the line has gone on since it was shown
+  double notches_ = 0.0;                   // of the wheel, less than one yet
   std::vector<Waiting> waiting_;           // in the order they were painted
   std::shared_ptr<const EqShape> erased_;  // VS.41: the EQ an eraser is over
   doc::DeviceId overLine_;                 // … the line that is lit: its click would take it

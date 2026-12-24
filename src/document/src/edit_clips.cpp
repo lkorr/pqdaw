@@ -1,12 +1,14 @@
 // Clip edit operations (T3.6).
 
 #include <algorithm>
+#include <cmath>
 #include <unordered_set>
 
 #include "edit_common.h"
 #include "pq/document/clip_mode.h"
 #include "pq/document/edit_clips.h"
 #include "pq/document/edit_eq_brush.h"
+#include "pq/document/edit_eq_path.h"
 
 namespace pq::doc::ops {
 
@@ -28,15 +30,38 @@ struct RangeMove {
   Ticks length = 0;
 };
 
+// VS.42: a stroke that begins or ends with the clip has its way in and out beside it (edit_eq_path.h kPathEdge). That goes along; left
+// behind it would be a stroke of its own. `points`: of the lane that says where the strokes are.
+RangeMove withWays(RangeMove m, const Points& points, float rest) {
+  const auto rests = [&](const Breakpoint& b) { return std::fabs(b.value - rest) < 1e-6f; };
+  const Ticks end = m.from + m.length;
+  auto in = std::lower_bound(points.begin(), points.end(), m.from, [](const Breakpoint& b, Ticks t) { return b.tick < t; });
+  const auto out = std::upper_bound(points.begin(), points.end(), end, [](Ticks t, const Breakpoint& b) { return t < b.tick; });
+  Ticks before = 0, after = 0;
+  if (in != points.begin() && in != points.end() && in[-1].value == in->value) --in;  // (it waits there for its line)
+  if (in != points.begin() && in != points.end() && rests(in[-1]) && !rests(*in)) before = std::min(m.from - in[-1].tick, m.to);
+  if (out != points.begin() && out != points.end() && rests(*out) && !rests(out[-1])) after = out->tick - end;
+  if (before > kPathEdge) before = 0;
+  if (after > kPathEdge) after = 0;
+  return {m.from - before, m.to - before, before + m.length + after};
+}
+
 // Moves (or copies) each lane envelope of `t` over the source ranges to the destinations (exact, see
 // automation_curve.h).
-void followAutomation(const Project& p, const Track& t, const std::vector<RangeMove>& moves, bool copy, IdSource& ids,
+void followAutomation(const Project& p, const Track& t, const std::vector<RangeMove>& clips, bool copy, IdSource& ids,
                       uint32_t firstNew, Batch& out) {
-  const std::vector<LaneId> strokes = copy || t.lanes.empty() ? std::vector<LaneId>{} : strokeGainLanes(p, t.id);
+  const std::vector<StrokeLane> strokes = copy || t.lanes.empty() ? std::vector<StrokeLane>{} : strokeLanes(p, t.id);
   for (const LanePtr& lp : t.lanes) {
     const AutomationLane& lane = *lp;
     if (lane.points.empty()) continue;
-    const bool stroke = std::find(strokes.begin(), strokes.end(), lane.id) != strokes.end();
+    const auto stroke = std::find_if(strokes.begin(), strokes.end(), [&](const StrokeLane& s) { return s.lane == lane.id; });
+    std::vector<RangeMove> moves = clips;
+    for (const StrokeLane& s : strokes)
+      if (s.lane == lane.id || std::find(s.others.begin(), s.others.end(), lane.id) != s.others.end()) {
+        const auto acts = std::find_if(t.lanes.begin(), t.lanes.end(), [&](const LanePtr& l) { return l->id == s.lane; });
+        if (acts != t.lanes.end())
+          for (RangeMove& m : moves) m = withWays(m, (*acts)->points, s.rest);
+      }
     std::vector<Points> slices;
     slices.reserve(moves.size());
     for (size_t i = 0; i < moves.size(); ++i) {
@@ -50,11 +75,11 @@ void followAutomation(const Project& p, const Track& t, const std::vector<RangeM
     Points r = lane.points;
     if (!copy) {
       // The vacated range holds the value it had on its left (then the envelope after it resumes). The gain of brush strokes
-      // is 0 dB there (VS.5): half of one that lay across the clip's edge would be a cut as long as the clip.
+      // is 0 dB there (VS.5; VS.42: a drawn filter is open): half of one that lay across the clip's edge would be a cut as long as the clip.
       for (const RangeMove& m : moves) {
         Points next = envBefore(r, m.from, ids, true);
         Points tail = envFrom(r, m.from + m.length, ids);
-        if (stroke && !next.empty()) next.push_back(Breakpoint{m.from, kStrokeRest, 0.0f, ids.breakpoint()});
+        if (stroke != strokes.end() && !next.empty()) next.push_back(Breakpoint{m.from, stroke->rest, 0.0f, ids.breakpoint()});
         if (!next.empty() && !tail.empty())
           next.push_back(Breakpoint{m.from + m.length, next.back().value, 0.0f, ids.breakpoint()});
         append(next, tail);
