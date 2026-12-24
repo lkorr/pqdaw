@@ -252,7 +252,7 @@ TEST_CASE("FZ.4: Bounce to New Track — Lead's own render on a new audio track 
   REQUIRE(a.history() == h + 1);
   CHECK(a.ctx->store().history().entries()[h].label == "Bounce to New Track");
   CHECK(a.track(a.f.lead) == *findTrackPtr(*before, a.f.lead));  // TA.1: Lead as it was
-  // The new track: right after Lead, audio, Lead's colour and mixer.
+  // The new track: right after Lead, audio, Lead's mixer, a colour of its own (BR25.B).
   const std::vector<TrackPtr>& top = a.doc().tracks;
   size_t at = 0;
   while (at < top.size() && top[at]->id != a.f.lead) ++at;
@@ -260,7 +260,7 @@ TEST_CASE("FZ.4: Bounce to New Track — Lead's own render on a new audio track 
   const Track& n = *top[at + 1];
   CHECK(n.kind == TrackKind::Audio);
   CHECK(n.name == "Lead Bounce");
-  CHECK(n.colour == a.track(a.f.lead).colour);
+  CHECK_FALSE(n.colour == a.track(a.f.lead).colour);
   CHECK(n.mixer.volumeDb == a.track(a.f.lead).mixer.volumeDb);
   CHECK(n.mixer.sends == a.track(a.f.lead).mixer.sends);
   REQUIRE_FALSE(n.clips.empty());
