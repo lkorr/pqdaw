@@ -706,10 +706,11 @@ void HighlightReadout::paint(PaintContext& ctx) {
     const Source* s = row.source >= 0 ? &sources_[static_cast<size_t>(row.source)] : nullptr;
     const bool alone = only_.valid() && s != nullptr && s->track == only_, off = only_.valid() && !alone, hovered = hover_ == static_cast<int>(i);
     if (alone || hovered) dl.addRectFilled(at.toRect(), rgba(255, 255, 255, hovered ? 30 : 20));
-    const Rgba colour = s != nullptr ? setAlpha(packed(rgbOf(shade(rampAt(s->colour, mid), row.outdated, false))), off ? 0.4f : 1.0f) : kFaint;
+    const auto inkOf = [&](bool outdated) { return setAlpha(packed(rgbOf(shade(rampAt(s->colour, mid), outdated, false))), off ? 0.4f : 1.0f); };
+    const Rgba colour = s != nullptr ? inkOf(row.outdated) : kFaint;  // (of the bar: an outdated one is dull; its square is the list's)
     const Rgba ink = off ? kSoft : kInk;
     const int32_t q = px(kSwatch), x = r.x + pad;
-    if (s != nullptr) dl.addRectFilled(IRect{x, at.y + (at.h - q) / 2, q, q}.toRect(), colour);
+    if (s != nullptr) dl.addRectFilled(IRect{x, at.y + (at.h - q) / 2, q, q}.toRect(), inkOf(false));
     const int32_t nameX = x + px(kNameX), percentR = right - px(kEqW) - px(kSoloW) - px(kBelowW), barX = nameX + nameW_, barR = percentR - px(kPercentW);
     if (s != nullptr) {
       const IRect eq = eqRect(i);

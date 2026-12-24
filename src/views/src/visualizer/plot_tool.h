@@ -122,6 +122,12 @@ public:
     bool chosen = false;
   };
   virtual void held(const std::function<void(const Held&)>&) const {}
+  // What a click there would do, for the box beside the pointer (no text: nothing that would have to be said).
+  struct Word {
+    std::string text;
+    ui::Rgba ink = 0;
+  };
+  virtual Word says(ui::Vec2, const PlotMap&) const { return {}; }
   // The gesture that goes on is about how far the pointer goes on the screen, not about places in the picture.
   virtual bool sizing() const { return false; }
   // … is about a place in time. While the song plays, the picture moves on under a gesture (VS.23: turned always, flat once the playhead

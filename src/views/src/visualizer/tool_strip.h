@@ -2,7 +2,7 @@
 
 // VS.4 / VS.4b: the strip over the spectrogram that says what the pointer does there, and to which EQ:
 //
-//   [Find] [EQ Line] [EQ Brush]  [EQ · Drums  ≈ ▾]                                       (the window's: Marks, Flat | 3D | Front)
+//   [Find] [EQ Line] [EQ Brush]  [■ Drums EQ  ≈ ▾]                                   (the window's: EQ Marks, Flat | 3D | Front)
 //   ( Static | Dynamic )  ( Cut | Boost )  Strength ─●── −12.0 dB  Width 0.50 oct
 //                                                                                                  Size 40 px  Softness 100 %
 //                                                                                  … when Dynamic:  Threshold −24.0 dB  [No sidechain ▾]
@@ -51,7 +51,7 @@ struct PaintSettings {
   bool dynamic = false;    // only above a threshold (VS.11)
   double threshold = -30.0;  // … of the line that is selected
   bool boost = false;
-  double strength = 12.0;  // dB: a line's, a selected stroke's; of the brush what one pass gives
+  double strength = 6.0;   // dB: a line's, a selected stroke's; of the brush what one pass gives
   double width = 0.5;      // a line's, in octaves, between the two places where half its dB are left
   double size = 28.0;      // the brush's radius
   double softness = 1.0;   // the brush's: 0 … 1
@@ -67,19 +67,25 @@ struct FindSettings {
 };
 
 // The EQ in the strip: its name, and a click for the others. The same for the sidechain of a dynamic line.
+// A colour that is named beside it is seen on every theme: a thin edge where it hardly differs from `ground`.
+void paintSwatchEdge(ui::PaintContext& ctx, const ui::IRect& swatch, ui::Rgba colour, ui::Rgba ground);
+
 class EqChip final : public ui::Control {
 public:
   struct Text {
-    std::string name;       // "EQ · Drums"
+    std::string name;       // "EQ", "new EQ"
     std::string info;       // which one it is, in a sentence, and what about it is to be known
     bool estimate = false;  // what the picture shows of an edit is one
     bool live = true;       // it is switched on
+    std::string track = {};  // whose it is, before the name: what is cut short last
+    ui::Rgba colour = 0;    // … with its colour (0: none, the master's)
     friend bool operator==(const Text&, const Text&) = default;
   };
   explicit EqChip(std::string name, std::string title = "EQ") : Control(std::move(name)), title_(std::move(title)) { setFocusable(false); }
   std::function<void(ui::Vec2)> onOpen;  // the menu goes there
   const Text& text() const noexcept { return text_; }
   void set(Text t);
+  void setQuiet(bool on);  // nothing that is in hand is about it
   void paint(ui::PaintContext& ctx) override;
   bool onPointer(const ui::PointerEvent& e) override;
   ui::Cursor cursorAt(ui::Vec2) const override { return ui::Cursor::Pointer; }
@@ -87,13 +93,14 @@ public:
 private:
   std::string title_;
   Text text_;
+  bool quiet_ = false;
 };
 
 class ToolStrip final : public ui::Widget {
 public:
   static constexpr float kH = 22.0f;  // logical px, a row
   ToolStrip();
-  static constexpr float kLeast = 292.0f;  // logical px: the tools and the EQ, in the first row
+  static float least() noexcept;  // logical px: the tools and the EQ, in the first row
   // device px. As many rows as the tool's controls need, whatever is selected, and one more where an EQ tool's Threshold does
   // not fit beside them, once it is needed: Dynamic is chosen, or something dynamic is there to be picked up. Only a button of the
   // strip, or another track, takes that row away again: the picture never moves under a pointer that picks something up in it.

@@ -5,6 +5,7 @@
 #include <utility>
 
 #include "../common/paint.h"
+#include "tool_strip.h"
 #include "print_picture.h"
 
 namespace pq::views::visualizer {
@@ -189,6 +190,7 @@ void Legend::paint(PaintContext& ctx) {
     const Rgba lo = setAlpha(packed(rgbOf(rampAt(it.colour, 0.1f))), k), hi = setAlpha(packed(rgbOf(rampAt(it.colour, 0.9f))), k);
     const int32_t h = px(kSwatch), y = r.y + (r.h - h) / 2, x = r.x + px(kPadX);
     ctx.dl.addRectFilledMultiColor(IRect{x, y, h, h}.toRect(), lo, hi, hi, lo);
+    if (!off) paintSwatchEdge(ctx, {x, y, h, h}, setAlpha(packed(rgbOf(rampAt(it.colour, 0.5f))), k), th->menu.fill);
     const Rgba text = off || !it.sounds ? th->text.disabled : th->text.primary;
     const int32_t right = px(kPadX) - 1 + (it.group ? px(kArrow) : 0);
     paint::text(ctx, font, r, it.name, hovered ? th->text.primary : text, TextAlign::Left, px(kPadX + kSwatch + 5.0f), right);

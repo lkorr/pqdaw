@@ -83,9 +83,10 @@ std::string VisualizerWindow::stepName(const ViewState& from, const ViewState& t
   const bool twice = by != nullptr && by->type == PointerType::Down && by->button == PointerButton::Middle && by->clickCount == 2;
   if (b.turn.mode != a.turn.mode) return b.turn.mode == TurnMode::Flat ? "Flat View" : b.turn.mode == TurnMode::Front ? "Front View" : b.turn.atHome ? "3D View" : "Turn View";
   constexpr const char* kSwitched[Seen::kSwitches] = {"Stereo Image", "Spectrogram", "Summed", "After", "Cancelled", "EQ Plane", "Ahead", "Follow", "Mixer", "Lines"};
+  if (b.on_[Seen::Cancelled] && !a.on_[Seen::Cancelled]) return kSwitched[Seen::Cancelled];  // (it brings Summed)
   for (size_t i = 0; i < Seen::kSwitches; ++i)
     if (a.on_[i] != b.on_[i]) return kSwitched[i];
-  if (a.marks != b.marks) return "Marks";
+  if (a.marks != b.marks) return "EQ Marks";
   if (a.slope != b.slope) return "Tilt";
   for (const auto& [was, is] : {std::pair{a.song.get(), b.song.get()}, std::pair{a.stereo.get(), b.stereo.get()}}) {
     if (*was == *is) continue;

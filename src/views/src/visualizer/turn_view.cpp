@@ -243,8 +243,7 @@ void TurnView::setEdited(const Edited& e) {
     if (on_ && e.lines != nullptr && (e.lines->eq().has_value() != eq_.has_value() || (eq_ && !sameBands(*eq_, *e.lines->eq())))) wake(), changed();
     return;
   }
-  if (std::exchange(dragged_, {}).valid() && edited_.lines != nullptr) edited_.lines->end(false);  // (a drag of the picture goes on)
-  if (pulls() && e.lines != edited_.lines) (void)edited_.lines->cancel();
+  letGo();  // (a drag of the picture goes on)
   hover_ = {};
   if (!pulls()) pullsAt_.reset();  // (the first pull makes the EQ, and comes by here)
   if (on_ && mode_ == TurnMode::Flat && e.lines == nullptr) {  // on the way back: it stays, in nobody's hands, and fades with all the rest
@@ -1577,7 +1576,7 @@ void TurnView::paint(PaintContext& ctx) {
     if (!alone) front(1.0f);
     if (facingAll > 0.0f && stands_) {
       const uint32_t from = dl.vtxCurrentIdx();
-      panel::paintDbLabels(p, *th, wide, plane_.axis(), yOfDb);
+      panel::paintDbLabels(p, *th, wide, plane_.axis(), [&](double db) { return yOfDb(db) - (std::fabs(db) < 1e-9 ? 5.0f : 0.0f); });  // (the EQ's line lies on that one)
       dl.fadeSince(from, facingAll);
     }
     paintLevels(ctx, facingAll, true);
@@ -2169,10 +2168,13 @@ void TurnView::onCaptureLost() {
   pane_.over_ = false;
 }
 
+void TurnView::letGo() {
+  if (std::exchange(dragged_, {}).valid() && edited_.lines != nullptr) edited_.lines->end(false);
+}
+
 bool TurnView::cancel() {
   const bool any = dragged_.valid() || pulls() || turning_ || shifting_, pulled = std::exchange(pulled_, false) && turning_;
-  if (std::exchange(dragged_, {}).valid() && edited_.lines != nullptr) edited_.lines->end(false);
-  if (pulls()) (void)edited_.lines->cancel(), pullsAt_.reset(), wake();
+  letGo();
   armed_ = false;
   turning_ = lifts_ = false;
   if (std::exchange(shifting_, false)) pane_.panEnd();

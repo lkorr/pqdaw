@@ -226,6 +226,11 @@ public:
   // What the chain does to a source there, by its prints in the grid columns [c0, c1), dB; to the sum: its EQ's edits since.
   float chainDb(const dsp::PrintStore& store, const dsp::PrintStore::View& view, int64_t c0, int64_t c1, uint32_t row);
   float sumChangeDb(uint32_t revision, double t0, double t1, uint32_t row);
+  // How many dB less comes out of the sum than goes in, where that is shown (Chain::in): the most of the patch around row `row` at the grid
+  // column `column` of the prints. Nothing: it is not marked there.
+  std::optional<float> cancelled(dsp::PrintStore& store, int64_t column, uint32_t row);
+  // No patch of it is shorter than this, device px.
+  void setLeastPatch(float px) noexcept { leastPatchPx_ = px; }
   // How many columns of `ticks` each the prints of what goes into the sum are read before the place `tick` in the picture.
   int64_t earlier(double tick, double ticks) const noexcept { return chain_.late.none() ? 0 : std::llround((tick - chain_.late.lane(tick)) / ticks); }
   struct Stats {
@@ -391,9 +396,20 @@ private:
   std::vector<SumMixer::Part> sumParts_;
   AlignedBuffer<float> chained_;       // chainGain's; its ratio; the ratio of the sum
   RowHeights by_;
-  AlignedBuffer<uint8_t> marks_;       // of the ring's columns, kRows each (SumMixer::lost), while they are wanted
-  std::array<uint8_t, kRows> lost_{};  // of the coarse column lostAt_, for the columns composed together
-  int64_t lostAt_ = INT64_MIN;
+  AlignedBuffer<SumMixer::Patch> marks_;  // of the ring's columns, kRows each, while they are wanted
+  // SumMixer::lost() of coarse columns, for the columns composed together, by their number.
+  struct Lost {
+    int64_t at = INT64_MIN;
+    std::array<uint8_t, kRows> rows{};
+  };
+  static constexpr size_t kLostKept = 32, kMostBefore = 15;
+  std::vector<Lost> lost_;
+  float leastPatchPx_ = 8.0f;
+  int patchBefore_ = 0;  // so many coarse columns before one are still in its patch
+  void forgetLost() noexcept { for (Lost& l : lost_) l.at = INT64_MIN; }
+  uint32_t lostLevel() const noexcept { return std::max(SumMixer::kLostLevel, static_cast<uint32_t>(std::max(0, level_))); }
+  const uint8_t* lostAt(const dsp::PrintStore& store, const dsp::PrintStore::View& view, int64_t at, uint32_t& cells);
+  uint32_t lostOf(const dsp::PrintStore& store, const dsp::PrintStore::View& view, int64_t at, uint8_t* out, float* down);
   std::vector<size_t> sumPlaces_;      // front(): whose the parts are
   AlignedBuffer<float> shares_;
   std::vector<uint32_t> scratch_;   // texels nobody sees, and a mix (front)

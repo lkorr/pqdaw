@@ -627,9 +627,12 @@ std::optional<uint32_t> PrintPane::tell(Vec2 at, const PlotMap& map, std::vector
   }
   const double row = map.rowAt(at.y);
   const float hz = dsp::sourceRowHz(static_cast<float>(row));
+  // Cancelled: how much of what goes in does not come out, then who goes in. (Not how loud the sum is: it is next to nothing.)
+  const std::optional<float> lost = picture_.cancelled(port_.prints(), static_cast<int64_t>(std::max(0.0, std::floor(map.tickAt(at.x) / kColumn))) - picture_.earlier(map.tickAt(at.x), kColumn), here);
+  if (lost) lines.push_back({"Cancelled", rgba(255, 255, 255), rgba(255, 255, 255, 235), decibels(*lost)});
   // Summed: how loud the sum is, then what it is made of.
   float seen = first.db, other = 0.0f;
-  if (picture_.summed()) {
+  if (picture_.summed() && !lost) {
     uint32_t revision = 0;
     const uint8_t most = loudest(chain.sum, revision, c0, c1);
     seen = most == 0 ? -1e9f : PrintStore::levelDb(most) + picture_.sumChangeDb(revision, t0, t1, here);
@@ -653,7 +656,7 @@ std::optional<uint32_t> PrintPane::tell(Vec2 at, const PlotMap& map, std::vector
       lines.push_back(std::move(l));
     };
     say(first, rgba(255, 255, 255, 235));
-    if (second.source != nullptr && first.db - second.db <= kRunnerDb) say(second, rgba(255, 255, 255, 190));
+    if (second.source != nullptr && (lost || first.db - second.db <= kRunnerDb)) say(second, rgba(255, 255, 255, 190));
     if (other >= 0.1f && other <= 0.5f) sayOther();
   }
   if (tool_ != nullptr) said(*tool_, at, map, lines);  // (what is painted there)
@@ -663,6 +666,8 @@ std::optional<uint32_t> PrintPane::tell(Vec2 at, const PlotMap& map, std::vector
   const std::string_view where(bar, formatRulerPosition(rulerPosition(ctx_.doc()->timeline->sigMap, static_cast<Ticks>(std::max(0.0, map.tickAt(at.x)))), bar));
   std::snprintf(text, sizeof text, "%s   %s   %.*s", freq, note, static_cast<int>(where.size()), where.data());
   lines.push_back({text, 0, rgba(255, 255, 255, lines.empty() ? 210 : 165), {}});
+  if (tool_ != nullptr && holder_ == nullptr)
+    if (PlotTool::Word w = tool_->says(at, map); !w.text.empty()) lines.push_back({std::move(w.text), 0, w.ink, {}});
   return strongest;
 }
 
@@ -776,24 +781,41 @@ std::pair<const char*, const char*> PrintPane::hint() const {
   return {nullptr, nullptr};
 }
 
+void PrintPane::setAfter(std::string of) {
+  if (of == after_) return;
+  after_ = std::move(of);
+  damagePlot({});
+}
+
+// (Nothing played at all, or no sum of it: hint() says it.)
+std::string PrintPane::note() const {
+  const PrintPicture::Chain& c = picture_.chain();
+  if (after_.empty() || c.after == PrintPicture::Chain::kNone || hint().first != nullptr) return {};
+  if (!port_.prints().any(c.after)) return "After " + after_ + ": play the song once.";
+  return picture_.summed() ? std::string() : "Each track is an estimate.";
+}
+
 void PrintPane::paintHint(PaintContext& ctx, const IRect& in) {
   const auto [say, more] = hint();
   if (say == nullptr || ctx.res.uiFonts == nullptr) return;
   const int32_t line = ctx.scale.px(18.0f), pad = ctx.scale.px(12.0f);
-  IRect row{in.x, in.y - line / 2, in.w, in.h};
-  paint::text(ctx, ctx.res.uiFonts->body, row, say, rgba(255, 255, 255, 120), TextAlign::Center, pad, pad);
+  const bool nothing = port_.prints().bytes() == 0;  // (the very first thing that is seen of it: what it is for as well)
+  IRect row{in.x, in.y - (nothing ? line : line / 2), in.w, in.h};
+  paint::text(ctx, ctx.res.uiFonts->body, row, say, rgba(255, 255, 255, 165), TextAlign::Center, pad, pad);
   row.y += line;
-  paint::text(ctx, ctx.res.uiFonts->body, row, more, rgba(255, 255, 255, 80), TextAlign::Center, pad, pad);
+  paint::text(ctx, ctx.res.uiFonts->body, row, more, rgba(255, 255, 255, 120), TextAlign::Center, pad, pad);
+  if (!nothing) return;
+  row.y += line;
+  paint::text(ctx, ctx.res.uiFonts->body, row, "Then paint over a sound to read whose it is.", rgba(255, 255, 255, 120), TextAlign::Center, pad, pad);
 }
 
 void PrintPane::paintLift(PaintContext& ctx, const IRect& in) {
-  const std::string text = lift_.text();
-  if (text.empty() || ctx.res.text == nullptr || ctx.res.uiFonts == nullptr) return;
-  if (lift_.state() == PrintLift::State::Nothing) {
-    paint::text(ctx, ctx.res.uiFonts->body, in, text, rgba(255, 255, 255, 120), TextAlign::Center);
-    return;
-  }
-  const std::vector<PointerLine> line{{text, 0, rgba(255, 255, 255, 210), {}}};
+  if (ctx.res.text == nullptr || ctx.res.uiFonts == nullptr) return;
+  std::vector<PointerLine> line;
+  if (std::string text = note(); !text.empty()) line.push_back({std::move(text), 0, rgba(255, 255, 255, 210), {}});
+  if (std::string text = lift_.text(); lift_.state() == PrintLift::State::Nothing && !text.empty()) paint::text(ctx, ctx.res.uiFonts->body, in, text, rgba(255, 255, 255, 120), TextAlign::Center);
+  else if (!text.empty()) line.push_back({std::move(text), 0, rgba(255, 255, 255, 210), {}});
+  if (line.empty()) return;
   const IRect box = pointerBox(*ctx.res.text, *ctx.res.uiFonts, ctx.scale, line, {0.0f, 0.0f}, in);
   const int32_t gap = ctx.scale.px(8.0f);
   paintPointerBox(ctx, {in.x + gap, in.y + gap, box.w, box.h}, line);
@@ -830,6 +852,7 @@ void PrintPane::follow(PrintPicture::Look look, double from, double to) {
   const UiTree* t = tree();
   if (t == nullptr || t->resources() == nullptr || plot_->rect().empty()) return;
   if (const char* say = hint().first; std::exchange(said_, say) != say) plot_->markDirty();  // (the first print of it: all of the text goes)
+  if (std::string say = note(); say != noted_) noted_ = std::move(say), damagePlot({});
   if (look == PrintPicture::Look::All) {
     sinceFull_ = 0.0;
     if (lift_.on()) {

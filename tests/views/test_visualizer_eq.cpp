@@ -162,7 +162,7 @@ TEST_CASE("VS.4 lines: a band that does nothing is no line: a click beside it dr
   CHECK(s.of(idle).gain.at(0.0) == doctest::Approx(0.0));
   const doc::DeviceId drawn = s.w->lines().selected();
   CHECK(drawn != idle);
-  CHECK(s.of(drawn).gain.at(0.0) == doctest::Approx(-12.0).epsilon(0.01));
+  CHECK(s.of(drawn).gain.at(0.0) == doctest::Approx(-6.0).epsilon(0.01));  // (what a line begins with)
   // One that is turned down to nothing while it is in hand stays in hand.
   doc::ops::PaintBandEdit e;
   e.band = drawn, e.gainDb = 0.0;
@@ -1040,7 +1040,7 @@ struct Mix : vtest::Stage {
     FAIL("no name " << n);
   }
   Vec2 at(double hz) { return {vtest::centre(w->print().plotRect()).x, w->print().yOfRow(dsp::sourceRowOf(static_cast<float>(hz)))}; }
-  std::string chip() { return w->tools().eq().visible() ? w->tools().eq().text().name : std::string(); }
+  std::string chip() { return w->tools().eq().visible() ? w->tools().eq().text().track + ": " + w->tools().eq().text().name : std::string(); }
   std::vector<doc::PaintEq> eqs(doc::TrackId t) const { return doc::paintEqs(*ctx.doc(), t); }
   doc::TrackId master() const { return ctx.doc()->master->id; }
   Menu& menu() {
@@ -1064,20 +1064,20 @@ struct Mix : vtest::Stage {
 
 TEST_CASE("VS.4b window: you draw on what is shown: a track's EQ, a group's, the master's") {
   Mix s;
-  CHECK(s.chip() == "New EQ \xC2\xB7 Master");
+  CHECK(s.chip() == "Master: new EQ");
   s.tool("eq-line");
   s.d.click(s.at(1000.0));
   REQUIRE(s.eqs(s.master()).size() == 1);
   CHECK(s.eqs(s.master())[0].bands.size() == 1);
-  CHECK(s.chip() == "EQ \xC2\xB7 Master");
+  CHECK(s.chip() == "Master: EQ");
   s.name("Bass");
   CHECK(s.w->tools().mode() == PlotMode::EqLine);
-  CHECK(s.chip() == "New EQ \xC2\xB7 Bass");
+  CHECK(s.chip() == "Bass: new EQ");
   s.d.click(s.at(200.0));
   REQUIRE(s.eqs(s.bass).size() == 1);
-  CHECK(s.chip() == "EQ \xC2\xB7 Bass");
+  CHECK(s.chip() == "Bass: EQ");
   s.name("Bass");  // all of them again: the master's EQ, its line still there to be taken
-  CHECK(s.chip() == "EQ \xC2\xB7 Master");
+  CHECK(s.chip() == "Master: EQ");
   CHECK(s.w->tools().mode() == PlotMode::Find);
   s.tool("eq-line");
   s.d.drag(s.at(1000.0), s.at(3000.0));
@@ -1086,7 +1086,7 @@ TEST_CASE("VS.4b window: you draw on what is shown: a track's EQ, a group's, the
   // The members of a group: the group's.
   s.name("Drums", true);
   REQUIRE(s.w->drawn().size() == 2);
-  CHECK(s.chip() == "New EQ \xC2\xB7 Drums");
+  CHECK(s.chip() == "Drums: new EQ");
   s.d.click(s.at(500.0));
   CHECK(s.eqs(s.drums).size() == 1);
   CHECK(s.eqs(s.kick).empty());
@@ -1101,7 +1101,57 @@ TEST_CASE("VS.4b window: you draw on what is shown: a track's EQ, a group's, the
   // The soloed one alone is itself.
   REQUIRE(s.ctx.store().dispatch(doc::SetTrackSolo{s.bass, false}).ok());
   CHECK(line->enabled());
-  CHECK(s.chip() == "New EQ \xC2\xB7 Kick");
+  CHECK(s.chip() == "Kick: new EQ");
+}
+
+TEST_CASE("visualizer lines: before the click the line is seen as it will be, and the box says how much of whose sound it takes") {
+  Mix s;
+  const auto picture = [&] { return s.picture(); };
+  const auto last = [&] { return s.w->print().pointerLines().empty() ? std::string() : s.w->print().pointerLines().back().text; };
+  const auto changed = [&](const Image& a, const Image& b, double hz) {  // how much, in the row of `hz`, right of the pointer's box
+    const Vec2 p = s.at(hz);
+    const int32_t x = s.w->print().plotRect().right() - 12;
+    int most = 0;
+    for (int k = 0; k < 3; ++k) most = std::max(most, std::abs(a.pixel(static_cast<uint32_t>(x), static_cast<uint32_t>(p.y))[k] - b.pixel(static_cast<uint32_t>(x), static_cast<uint32_t>(p.y))[k]));
+    return most;
+  };
+  const Image before = picture();
+  s.tool("eq-line");
+  CHECK(s.w->tools().settings().strength == 6.0);
+  s.d.leave();
+  const Image without = picture();
+  (void)s.d.move(s.at(1000.0));
+  REQUIRE(s.w->lines().ghost().has_value());
+  CHECK(*s.w->lines().ghost() == doctest::Approx(1000.0).epsilon(0.02));
+  CHECK(last() == "Click: \xE2\x88\x92" "6 dB on Master");
+  const Image with = picture();
+  CHECK(changed(without, with, 1000.0) > 60);  // its middle
+  CHECK(changed(without, with, 1100.0) > 2);   // its colour
+  CHECK(changed(without, with, 5000.0) == 0);
+  s.d.leave();
+  CHECK_FALSE(s.w->lines().ghost().has_value());
+  CHECK(changed(without, picture(), 1000.0) == 0);  // (nothing of it is left behind)
+  // Whose, which way, and that a dynamic one is no more than that.
+  s.d.click(vtest::centre(s.w->tools().find("boost")->rect()));
+  s.name("Bass");
+  (void)s.d.move(s.at(500.0));
+  CHECK(last() == "Click: +6 dB on Bass");
+  s.d.click(vtest::centre(s.w->tools().find("dynamic")->rect()));
+  (void)s.d.move(s.at(500.0));
+  CHECK(last() == "Click: up to +6 dB on Bass");
+  s.d.click(vtest::centre(s.w->tools().find("static")->rect()));
+  // The click does it; over a line there is nothing to be said, a click would take that.
+  s.d.click(s.at(500.0));
+  REQUIRE(s.eqs(s.bass).size() == 1);
+  CHECK(s.eqs(s.bass)[0].bands[0].gain.at(0.0) == doctest::Approx(6.0));
+  CHECK(s.eqs(s.bass)[0].bands[0].frequency.at(0.0) == doctest::Approx(500.0).epsilon(0.02));
+  (void)s.d.move(s.at(500.0));
+  CHECK_FALSE(s.w->lines().ghost().has_value());
+  CHECK_FALSE(last().starts_with("Click"));
+  // Find says nothing of the kind.
+  s.tool("find");
+  (void)s.d.move(s.at(2000.0));
+  CHECK_FALSE(last().starts_with("Click"));
 }
 
 TEST_CASE("VS.4b window: the EQ that is there is used; the menu has the others, and a new one") {
@@ -1109,10 +1159,10 @@ TEST_CASE("VS.4b window: the EQ that is there is used; the menu has the others, 
   s.name("Pad");
   const doc::DeviceId first = test_blocks::addModule(s.ctx.store(), s.pad, "eq");
   const doc::DeviceId squeeze = test_blocks::addModule(s.ctx.store(), s.pad, "compressor");
-  CHECK(s.chip() == "New EQ \xC2\xB7 Pad");  // (that one is not at the end)
+  CHECK(s.chip() == "Pad: new EQ");  // (that one is not at the end)
   s.choose("EQ");
   CHECK(s.w->target().eq == first);
-  CHECK(s.chip() == "EQ \xC2\xB7 Pad");
+  CHECK(s.chip() == "Pad: EQ");
   CHECK(s.w->tools().mode() == PlotMode::EqLine);
   CHECK(s.w->tools().eq().text().estimate);
   CHECK(s.w->tools().eq().text().info.find("estimate until it is played") != std::string::npos);
@@ -1120,7 +1170,7 @@ TEST_CASE("VS.4b window: the EQ that is there is used; the menu has the others, 
   CHECK(s.eqs(s.pad).size() == 1);
   // A new one: made with the first line, also after that one was thought better of.
   s.choose("New EQ at the end");
-  CHECK(s.chip() == "New EQ \xC2\xB7 Pad");
+  CHECK(s.chip() == "Pad: new EQ");
   CHECK(s.eqs(s.pad).size() == 1);
   s.d.down(s.at(400.0));
   CHECK(s.eqs(s.pad).size() == 2);
@@ -1140,9 +1190,9 @@ TEST_CASE("VS.4b window: the EQ that is there is used; the menu has the others, 
   CHECK(s.w->target().eq == made);
   // Switched off: said, and switched on again in the menu.
   REQUIRE(s.ctx.store().dispatch(doc::SetDeviceActive{made, false}).ok());
-  CHECK(s.chip() == "EQ \xC2\xB7 Pad (off)");
+  CHECK(s.chip() == "Pad: EQ (off)");
   s.choose("Switch On");
-  CHECK(s.chip() == "EQ \xC2\xB7 Pad");
+  CHECK(s.chip() == "Pad: EQ");
   // One in M/S is listed, not to be had.
   REQUIRE(s.ctx.store().dispatch(doc::ops::setEqMode(*s.ctx.doc(), s.ctx.store().ids(), first, doc::EqMode::MidSide)->command).ok());
   Menu& m = s.menu();
@@ -1186,7 +1236,7 @@ TEST_CASE("VS.4b window: the EQ button of the highlight's card shows that track 
   REQUIRE(s.w->drawn().size() == 1);
   CHECK(s.port.list[s.w->drawn()[0]].name == "Bass");
   CHECK(s.w->tools().mode() == PlotMode::EqLine);
-  CHECK(s.chip() == "New EQ \xC2\xB7 Bass");
+  CHECK(s.chip() == "Bass: new EQ");
   CHECK(r.tool(HighlightReadout::On::Song).has());
   CHECK_FALSE(r.rows().empty());
   // The master's EQ counts in the numbers, as in the picture: what it takes away is taken from all of them.

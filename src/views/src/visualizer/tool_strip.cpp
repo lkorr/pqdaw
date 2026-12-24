@@ -15,7 +15,8 @@ using namespace pq::ui;
 namespace {
 constexpr const char* kNames[3] = {"Find", "EQ Line", "EQ Brush"};
 constexpr const char* kHelp[3] = {
-    "The pointer finds: click to set where playback starts, paint over a sound to read which tracks are in it, or draw around it with Region.",
+    "Point at a sound to read what it is: whose, how loud, which pitch. Paint over it to highlight it, or draw around it with Region: a card says which "
+    "tracks are in it, and how much of each. A click sets where playback starts.",
     ("Click in the spectrogram to cut or boost that frequency over the whole song. Drag a line to move it, turn the wheel over it to make it "
      "wider or narrower, right-click to remove it. The lines are the bands of the EQ that is named beside the tools."),
     "Paint in the spectrogram to cut or boost a sound where and when it is: every pass over a place adds to it. The strokes are automation of the EQ "
@@ -41,6 +42,7 @@ constexpr float kStrengthName = 50.0f, kSlider = 96.0f, kDb = 54.0f, kWidthName 
 constexpr float kFindBrush = 42.0f, kFindRegion = 48.0f, kFindControls = kFindBrush + 1.0f + kFindRegion + 14.0f + kSizeName + 2.0f + 48.0f;
 constexpr Wide kNamed{14.0f, 150.0f, {46.0f, 58.0f}, {38.0f, 44.0f}, kStrengthName + 2.0f + kSlider + 6.0f + kDb, 58.0f, 48.0f, 48.0f, 54.0f, 58.0f, 96.0f};
 constexpr Wide kBare{6.0f, 118.0f, {42.0f, 54.0f}, {33.0f, 40.0f}, 56.0f, 52.0f, 42.0f, 42.0f, 18.0f, 54.0f, 96.0f};
+float toolsWidth(bool line, bool brush) { return kFind + (line ? kBetween + kLine : 0.0f) + (brush ? kBetween + kBrush : 0.0f); }
 float modes(const Wide& w, bool dynamic) { return dynamic ? w.mode[0] + 1.0f + w.mode[1] + w.gap : 0.0f; }
 float controls(const Wide& w, bool named, bool brush) {
   const float line = (named ? kWidthName + 2.0f : 0.0f) + w.width;
@@ -59,6 +61,15 @@ void EqChip::set(Text t) {
   markDirty();
 }
 
+void paintSwatchEdge(PaintContext& ctx, const IRect& swatch, Rgba colour, Rgba ground) {
+  const Theme* th = ctx.res.theme;
+  if (th != nullptr && contrastRatio(colour, ground) < 3.0) paint::box(ctx.dl, swatch, 0.0f, 0, withAlpha(th->text.primary, 115));
+}
+
+void EqChip::setQuiet(bool on) {
+  if (std::exchange(quiet_, on) != on) markDirty();
+}
+
 void EqChip::paint(PaintContext& ctx) {
   const Theme* th = ctx.res.theme;
   if (th == nullptr || ctx.res.uiFonts == nullptr) return;
@@ -73,7 +84,20 @@ void EqChip::paint(PaintContext& ctx) {
   int32_t right = ctx.scale.px(16.0f);
   const FontId font = ctx.res.uiFonts->small;
   if (text_.estimate) right += paint::text(ctx, font, r, "\xE2\x89\x88", th->text.secondary, TextAlign::Right, 0, right) + ctx.scale.px(4.0f);
-  paint::text(ctx, font, r, text_.name, v.disabled ? th->text.disabled : text_.live ? th->text.primary : th->text.secondary, TextAlign::Left, ctx.scale.px(6.0f), right);
+  const bool dim = v.disabled || (quiet_ && !v.hover);
+  int32_t left = ctx.scale.px(6.0f);
+  if (!text_.track.empty()) {
+    if (text_.colour != 0) {
+      const int32_t q = ctx.scale.px(8.0f);
+      const IRect at{r.x + left, r.y + (r.h - q) / 2, q, q};
+      const Rgba colour = dim ? withAlpha(text_.colour, 128) : text_.colour;
+      ctx.dl.addRectFilled(at.toRect(), colour);
+      paintSwatchEdge(ctx, at, colour, fill);
+      left += q + ctx.scale.px(5.0f);
+    }
+    left += paint::text(ctx, ctx.res.uiFonts->bodyStrong, r, text_.track, dim ? th->text.disabled : text_.live ? th->text.primary : th->text.secondary, TextAlign::Left, left, right) + ctx.scale.px(6.0f);
+  }
+  paint::text(ctx, font, r, text_.name, dim ? th->text.disabled : text_.live && text_.track.empty() ? th->text.primary : th->text.secondary, TextAlign::Left, left, right);
 }
 
 bool EqChip::onPointer(const PointerEvent& e) {
@@ -335,6 +359,7 @@ void ToolStrip::show() {
     tools_[i]->setEnabled(i == 0 || why.empty());
     tools_[i]->setInfo(kNames[i], i != 0 && !why.empty() ? why : i == 0 || hint_.empty() ? std::string(kHelp[i]) : std::string(kHelp[i]) + " " + hint_);
   }
+  eq_->setQuiet(!eq);
   static_->setOn(!settings_.dynamic), dynamic_->setOn(settings_.dynamic);
   static_->setVisible(eq && dynamicOffered_), dynamic_->setVisible(eq && dynamicOffered_);
   cut_->setOn(!settings_.boost), boost_->setOn(settings_.boost);
@@ -371,7 +396,7 @@ void ToolStrip::show() {
 // Names before rows: numbers alone are only for a window in which the named controls do not even fit under the tools.
 ToolStrip::Fit ToolStrip::fitOf(float width) const noexcept {
   const bool brush = offered_[2];
-  const float first = width - free_, tools = kFind + (offered_[1] ? kBetween + kLine : 0.0f) + (brush ? kBetween + kBrush : 0.0f);
+  const float first = width - free_, tools = toolsWidth(offered_[1], brush);
   const float all = modes(kNamed, dynamicOffered_) + controls(kNamed, true, brush), lead = tools + kNamed.gap + kNamed.chip + kNamed.gap;
   Fit f;
   f.below = lead + all > first;
@@ -384,9 +409,10 @@ ToolStrip::Fit ToolStrip::fitOf(float width) const noexcept {
   return f;
 }
 
+float ToolStrip::least() noexcept { return toolsWidth(true, true) + kBare.gap + kBare.chip; }
+
 bool ToolStrip::findBelow(float width) const noexcept {
-  const float tools = kFind + (offered_[1] ? kBetween + kLine : 0.0f) + (offered_[2] ? kBetween + kBrush : 0.0f);
-  return tools + kNamed.gap + kNamed.chip + kNamed.gap + kFindControls > width - free_;
+  return toolsWidth(offered_[1], offered_[2]) + kNamed.gap + kNamed.chip + kNamed.gap + kFindControls > width - free_;
 }
 
 int32_t ToolStrip::heightFor(int32_t width, float scale) const noexcept {

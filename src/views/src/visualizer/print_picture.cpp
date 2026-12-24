@@ -233,7 +233,7 @@ void PrintPicture::setChain(Chain chain) {
     for (Shown& s : shown_) makeColours(s);
   if (!mixes()) mixLevels_ = {}, mixColours_ = {};
   if (chain_.in == Chain::kNone) marks_ = {};
-  lostAt_ = INT64_MIN;
+  forgetLost();
   for (Column& c : ring_) c.mixed = false, c.lit = true;
   ++looks_;
 }
@@ -407,33 +407,74 @@ uint32_t PrintPicture::mixSum(const PrintStore& store, std::span<const SumMixer:
   return mixer_.column(parts, store.levelPowers(), whole != nullptr ? whole : kNoLevels, edited ? by : nullptr, chained ? chained_.data() : nullptr, levels, colours, shares);
 }
 
-// What cancels out in column `node`, into its place in marks_: once for a stretch of SumMixer::kLostLevel.
-uint32_t PrintPicture::marksOf(const PrintStore& store, const PrintStore::View& view, int64_t node, int64_t from) {
-  const uint32_t level = std::max(SumMixer::kLostLevel, static_cast<uint32_t>(level_));
-  const int64_t at = (from << (2 * level_)) >> (2 * level);
-  uint32_t cells = 1;
-  if (at != lostAt_) {
-    lostAt_ = at;
-    bool sumOld = false, partOld = false;
-    const auto read = [&](uint32_t number, uint32_t revision, const StillRights* still, bool& old) {
-      const uint8_t* out = kNoLevels;
-      view.blocks(number, at << (2 * level), (at + 1) << (2 * level), level, [&](const PrintStore::Block& b) {
-        const auto k = static_cast<size_t>(((at << (2 * level)) - b.column) >> (2 * b.level));
-        if (b.cells) out = b.levels + k * kRows;
-        constexpr auto kColumn = static_cast<double>(PrintStore::kColumnTicks);
-        if (const uint32_t r = b.revisions[k].load(std::memory_order_acquire); r != 0)
-          old = old || outdatedPrint(r, revision, still, static_cast<double>(at << (2 * level)) * kColumn, static_cast<double>((at + 1) << (2 * level)) * kColumn);
-      });
-      return out;
-    };
-    sumParts_.clear();
-    for (const Shown& s : shown_) sumParts_.push_back({read(s.source.number, s.source.revision, s.source.still.get(), partOld), nullptr, nullptr, s.source.number == chain_.added, s.source.over});
-    cells += mixer_.lost(sumParts_, store.levelPowers(), read(chain_.in, chain_.inRevision, chain_.inStill.get(), sumOld), lost_.data());
-    // The sum is from before an edit, and no part is any more (it was played soloed): they are not of the same sound.
-    if (sumOld && !partOld) lost_.fill(0);
-  }
-  std::copy(lost_.begin(), lost_.end(), marks_.data() + slotOf(node) * kRows);
+// What of the sum of what goes in is missing in the coarse column `at` (of lostLevel()).
+uint32_t PrintPicture::lostOf(const PrintStore& store, const PrintStore::View& view, int64_t at, uint8_t* out, float* down) {
+  const uint32_t level = lostLevel();
+  bool sumOld = false, partOld = false;
+  const auto read = [&](uint32_t number, uint32_t revision, const StillRights* still, bool& old) {
+    const uint8_t* cells = kNoLevels;
+    view.blocks(number, at << (2 * level), (at + 1) << (2 * level), level, [&](const PrintStore::Block& b) {
+      const auto k = static_cast<size_t>(((at << (2 * level)) - b.column) >> (2 * b.level));
+      if (b.cells) cells = b.levels + k * kRows;
+      constexpr auto kColumn = static_cast<double>(PrintStore::kColumnTicks);
+      if (const uint32_t r = b.revisions[k].load(std::memory_order_acquire); r != 0)
+        old = old || outdatedPrint(r, revision, still, static_cast<double>(at << (2 * level)) * kColumn, static_cast<double>((at + 1) << (2 * level)) * kColumn);
+    });
+    return cells;
+  };
+  sumParts_.clear();
+  for (const Shown& s : shown_) sumParts_.push_back({read(s.source.number, s.source.revision, s.source.still.get(), partOld), nullptr, nullptr, s.source.number == chain_.added, s.source.over});
+  const uint32_t cells = mixer_.lost(sumParts_, store.levelPowers(), read(chain_.in, chain_.inRevision, chain_.inStill.get(), sumOld), out, down);
+  // The sum is from before an edit, and no part is any more (it was played soloed): they are not of the same sound.
+  if (sumOld && !partOld) std::fill_n(out, kRows, uint8_t{0});
   return cells;
+}
+
+const uint8_t* PrintPicture::lostAt(const PrintStore& store, const PrintStore::View& view, int64_t at, uint32_t& cells) {
+  if (lost_.empty()) lost_.resize(kLostKept);
+  Lost& l = lost_[static_cast<size_t>(at) % kLostKept];
+  if (l.at != at) {
+    if (at < 0) l.rows.fill(0);
+    else cells += lostOf(store, view, at, l.rows.data(), nullptr);
+    l.at = at;
+  }
+  return l.rows.data();
+}
+
+// What cancels out in column `node`, into its place in marks_: what is lost is looked at once for a stretch of SumMixer::kLostLevel.
+uint32_t PrintPicture::marksOf(const PrintStore& store, const PrintStore::View& view, int64_t node, int64_t from) {
+  const uint32_t level = lostLevel();
+  const int64_t column = from << (2 * level_), at = column >> (2 * level);
+  uint32_t cells = 2;
+  alignas(32) std::array<uint8_t, kRows> now, before;
+  const auto most = [&](int64_t upTo, std::array<uint8_t, kRows>& out) {
+    std::copy_n(lostAt(store, view, upTo, cells), kRows, out.data());
+    for (int i = 1; i <= patchBefore_; ++i) {
+      const uint8_t* more = lostAt(store, view, upTo - i, cells);
+      for (uint32_t r = 0; r < kRows; r += 32) _mm256_store_si256(reinterpret_cast<__m256i*>(out.data() + r), _mm256_max_epu8(_mm256_load_si256(reinterpret_cast<const __m256i*>(out.data() + r)), _mm256_loadu_si256(reinterpret_cast<const __m256i*>(more + r))));
+    }
+  };
+  most(at, now);
+  const bool begins = (column & ((int64_t{1} << (2 * level)) - 1)) == 0;
+  if (begins) most(at - 1, before);
+  SumMixer::patches(now.data(), begins ? before.data() : nullptr, marks_.data() + slotOf(node) * kRows);
+  return cells;
+}
+
+std::optional<float> PrintPicture::cancelled(PrintStore& store, int64_t column, uint32_t row) {
+  if (chain_.in == Chain::kNone || level_ < 0 || column < 0) return std::nullopt;
+  const PrintStore::View view = store.view(false);
+  const int64_t at = column >> (2 * lostLevel());
+  std::array<uint8_t, kRows> rows;
+  std::array<float, kRows> down;
+  std::optional<float> out;
+  const uint32_t r0 = row - std::min(row, SumMixer::kReach), r1 = std::min(row + SumMixer::kReach, kRows - 1);
+  for (int64_t i = std::max<int64_t>(0, at - patchBefore_); i <= at; ++i) {
+    (void)lostOf(store, view, i, rows.data(), down.data());
+    for (uint32_t r = r0; r <= r1; ++r)
+      if (rows[r] >= SumMixer::kPatchFrom) out = std::max(out.value_or(0.0f), down[r]);
+  }
+  return out;
 }
 
 float PrintPicture::chainDb(const PrintStore& store, const PrintStore::View& view, int64_t c0, int64_t c1, uint32_t row) {
@@ -460,7 +501,7 @@ float PrintPicture::sumChangeDb(uint32_t revision, double t0, double t1, uint32_
 
 void PrintPicture::reset() {
   for (Column& c : ring_) c.node = -1;
-  lostAt_ = INT64_MIN;
+  forgetLost();
 }
 
 void PrintPicture::drop() noexcept {
@@ -494,6 +535,11 @@ PrintPicture::Change PrintPicture::sync(ui::TexturePool* pool, PrintStore& store
     level_ = level;
     reset();
   }
+  if (chain_.in != Chain::kNone) {
+    const double stretch = columnPx * PrintStore::span(lostLevel());
+    const int before = std::clamp(static_cast<int>(std::ceil(static_cast<double>(leastPatchPx_) / stretch)) - 1, 0, static_cast<int>(kMostBefore));
+    if (std::exchange(patchBefore_, before) != before) ++looks_;
+  }
   const double node = nodeTicks();
   // One column more on each side: the filter reads half a column past the edges.
   tiles_.clear();
@@ -523,7 +569,7 @@ PrintPicture::Change PrintPicture::sync(ui::TexturePool* pool, PrintStore& store
     pool_.reset();
   }
   if (chain_.in != Chain::kNone && marks_.size() != ring_.size() * kRows) {
-    marks_ = AlignedBuffer<uint8_t>(ring_.size() * kRows);
+    marks_ = AlignedBuffer<SumMixer::Patch>(ring_.size() * kRows);
     ++looks_;
   }
   if (mixes() && mixLevels_.size() != ring_.size() * kRows) {  // (a larger ring is empty)
@@ -670,7 +716,7 @@ uint32_t PrintPicture::compose(const PrintStore& store, const PrintStore::View& 
   levels_.assign(prints * kTile, nullptr);
   outdated_.assign(prints * kTile, 0);
   printedAt_.assign(prints * kTile, 0);
-  lostAt_ = INT64_MIN;
+  forgetLost();
   layers_.resize(count);
   if (moved_.size() < (count + 1) * kRows) moved_ = AlignedBuffer<float>((count + 1) * kRows);
   const auto shift = static_cast<uint32_t>(2 * level_);

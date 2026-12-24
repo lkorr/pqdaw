@@ -130,7 +130,7 @@ TEST_CASE("VS.11 lines: a dynamic line gets its threshold from the sound under i
   CHECK(low > -40.0);
   CHECK(middle < low - 10.0);
   CHECK(std::fabs(b.threshold.at(0.0) - low) < 6.0);
-  CHECK(b.gain.at(0.0) == doctest::Approx(-12.0));
+  CHECK(b.gain.at(0.0) == doctest::Approx(-6.0));
   CHECK_FALSE(b.known);
   CHECK_FALSE(b.moved);
   CHECK(s.w->tools().settings().threshold == doctest::Approx(b.threshold.at(0.0)).epsilon(0.01));
@@ -147,7 +147,7 @@ TEST_CASE("VS.11 lines: a dynamic line gets its threshold from the sound under i
   b = s.line(s.bass);
   CHECK(s.steps() == steps + 1);
   CHECK(b.threshold.at(0.0) > was + 1.0);
-  CHECK(b.gain.at(0.0) == doctest::Approx(-12.0));
+  CHECK(b.gain.at(0.0) == doctest::Approx(-6.0));
   // Static and dynamic again: its own threshold is still there.
   s.press("static");
   CHECK_FALSE(s.line(s.bass).dynamic);
@@ -699,6 +699,9 @@ TEST_CASE("VS.11 picture: a dynamic line is as strong as what its band does at t
   });
   s.only("Bass");
   s.press("eq-line");
+  PaintSettings twelve = s.w->tools().settings();
+  twelve.strength = 12.0;
+  s.w->tools().setSettings(twelve);
   s.d.click(s.at(3000.0));
   CHECK_FALSE(s.w->bands().following());
   CHECK_FALSE(ring->wanted());

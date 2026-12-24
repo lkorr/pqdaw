@@ -484,7 +484,7 @@ TEST_CASE("VS.4 lines: click, drag, wheel, right click: one undo step each, hear
   REQUIRE(s.bands().size() == 1);
   CHECK(s.steps() == before + 1);
   CHECK(std::fabs(s.hz(0) / 1000.0 - 1.0) < 0.03);  // (a pixel)
-  CHECK(std::fabs(s.db(0) + 12.0) < 0.05);
+  CHECK(std::fabs(s.db(0) + 6.0) < 0.05);
   CHECK(std::fabs(s.width(0) - 0.5) < 0.01);
   CHECK(s.eq(s.a)->exact());
   CHECK_FALSE(s.eq(s.b).has_value());
@@ -598,7 +598,7 @@ TEST_CASE("VS.4 lines: the strip's controls set the next line and change the sel
   const double wide = width->value();
   CHECK(wide > 0.5);
   s.d.click(s.at(1000.0));
-  CHECK(std::fabs(s.db(0) - 12.0) < 0.05);
+  CHECK(std::fabs(s.db(0) - 6.0) < 0.05);
   CHECK(std::fabs(s.width(0) - wide) < 0.02);
   // The strength: one undo step for the drag, the document at every step.
   const Vec2 thumb = Stage::centre(strength->thumbRect());
@@ -607,22 +607,23 @@ TEST_CASE("VS.4 lines: the strip's controls set the next line and change the sel
   const double mid = s.db(0);
   s.d.move({thumb.x + 200.0f, thumb.y});
   s.d.up({thumb.x + 200.0f, thumb.y});
-  CHECK(mid > 12.5);
+  CHECK(mid > 6.5);
+  CHECK(mid < 23.5);
   CHECK(std::fabs(s.db(0) - 24.0) < 0.05);
   CHECK(s.steps() == before + 2);
   REQUIRE(s.ctx.store().undo());
-  CHECK(std::fabs(s.db(0) - 12.0) < 0.05);
-  CHECK(std::fabs(strength->value() - 12.0) < 0.06);  // the strip shows the line
+  CHECK(std::fabs(s.db(0) - 6.0) < 0.05);
+  CHECK(std::fabs(strength->value() - 6.0) < 0.06);  // the strip shows the line
   // Cut, for the next line: the one just drawn stays a boost.
   s.press("cut");
-  CHECK(std::fabs(s.db(0) - 12.0) < 0.05);
+  CHECK(std::fabs(s.db(0) - 6.0) < 0.05);
   CHECK(s.steps() == before + 1);
   CHECK(!s.w->lines().selected().valid());
   // Picked up again it is turned, in one step.
   s.d.click(s.at(1000.0));
   CHECK(s.w->lines().selected().valid());
   s.press("cut");
-  CHECK(std::fabs(s.db(0) + 12.0) < 0.05);
+  CHECK(std::fabs(s.db(0) + 6.0) < 0.05);
   CHECK(s.steps() == before + 2);
   // Another one, then the first again: the strip shows what is selected.
   s.d.click(s.at(100.0));

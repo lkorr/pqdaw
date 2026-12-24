@@ -168,7 +168,7 @@ uint32_t SumMixer::column(std::span<const Part> parts, const float* powers, cons
   return static_cast<uint32_t>(n + 2) * kRowGroups;
 }
 
-uint32_t SumMixer::lost(std::span<const Part> parts, const float* powers, const uint8_t* whole, uint8_t* out) {
+uint32_t SumMixer::lost(std::span<const Part> parts, const float* powers, const uint8_t* whole, uint8_t* out, float* down) {
   const size_t n = parts.size();
   room(n);
   float *const sum = line(n), *const total = line(n + 1);
@@ -184,29 +184,48 @@ uint32_t SumMixer::lost(std::span<const Part> parts, const float* powers, const 
     _mm256_store_ps(in.data(), soft(total + r)), _mm256_store_ps(is.data(), soft(sum + r));
     for (uint32_t k = 0; k < 8; ++k) {
       const float hz = dsp::sourceRowHz(static_cast<float>(r + k) + 0.5f), db = 10.0f * std::log10(std::max(in[k], kTiny));
-      const float down = db - 10.0f * std::log10(std::max(is[k], kTiny));
+      const float less = db - 10.0f * std::log10(std::max(is[k], kTiny));
+      if (down != nullptr) down[r + k] = less;
       const float seen = (db + kTiltDb * std::log2(hz / 1000.0f) - floorDbAt(hz) - 10.0f) * (1.0f / 12.0f);  // (of what would hardly be seen nothing is missed)
-      const float x = std::clamp((down - kLostDb) / (kGoneDb - kLostDb), 0.0f, 1.0f) * std::clamp(seen, 0.0f, 1.0f);
+      const float x = std::clamp((less - kLostDb) / (kGoneDb - kLostDb), 0.0f, 1.0f) * std::clamp(seen, 0.0f, 1.0f);
       out[r + k] = static_cast<uint8_t>(255.0f * x + 0.5f);
     }
   }
   return static_cast<uint32_t>(n + 8) * kRowGroups;
 }
 
-void SumMixer::hatch(const uint8_t* lost, int64_t node, uint32_t* texels) noexcept {
-  constexpr uint32_t kEvery = 12, kWide = 3;
-  constexpr float kInk = 0.42f;
+void SumMixer::patches(const uint8_t* now, const uint8_t* before, Patch* out) noexcept {
+  // Whether anything within kReach rows is lost: how far the last one of these is, from below and from above.
+  const auto grown = [](const uint8_t* of, std::array<bool, kRows>& on) {
+    uint32_t since = kReach + 1;
+    for (uint32_t r = 0; r < kRows; ++r) on[r] = (since = of[r] >= kPatchFrom ? 0 : since + 1) <= kReach;
+    since = kReach + 1;
+    for (uint32_t r = kRows; r-- > 0;) on[r] = (since = of[r] >= kPatchFrom ? 0 : since + 1) <= kReach || on[r];
+  };
+  std::array<bool, kRows> on, was;
+  grown(now, on);
+  if (before != nullptr) grown(before, was);
+  for (uint32_t r = 0; r < kRows; ++r) {
+    const auto off = [&](uint32_t away) { return (r >= away && !on[r - away]) || (r + away < kRows && !on[r + away]); };
+    const bool side = before != nullptr && was[r] != on[r];
+    out[r] = side || (on[r] && (off(1) || off(2))) ? Patch::Edge : on[r] ? Patch::Inside : Patch::None;  // (two rows: a pixel)
+  }
+}
+
+void SumMixer::hatch(const Patch* patch, int64_t node, uint32_t* texels) noexcept {
+  constexpr uint32_t kEvery = 12, kWide = 4;
+  constexpr float kGround = 0.45f, kInk = 0.4f, kEdge = 0.75f;
   for (uint32_t r = 0; r < kRows; r += 8) {
     uint64_t any = 0;
-    std::memcpy(&any, lost + r, 8);
+    std::memcpy(&any, patch + r, 8);
     if (any == 0) continue;
     for (uint32_t k = r; k < r + 8; ++k) {
-      if (lost[k] == 0 || (k + 3u * static_cast<uint32_t>(node & 0xFFFF)) % kEvery >= kWide) continue;
-      const float a = kInk * static_cast<float>(lost[k]) / 255.0f;
+      if (patch[k] == Patch::None) continue;
+      const bool edge = patch[k] == Patch::Edge, line = (k + 3u * static_cast<uint32_t>(node & 0xFFFF)) % kEvery < kWide;
+      const float a = edge ? kEdge : line ? kInk : 0.0f, under = kGround * (1.0f - a);
       const uint32_t was = texels[k];
-      uint32_t is = 0;
-      for (const auto& [shift, ink] : {std::pair{0, 214.0f}, std::pair{8, 208.0f}, std::pair{16, 226.0f}, std::pair{24, 255.0f}})
-        is |= static_cast<uint32_t>(static_cast<float>((was >> shift) & 255u) * (1.0f - a) + ink * a + 0.5f) << shift;
+      uint32_t is = 255u << 24;
+      for (const auto& [shift, ink] : {std::pair{0, 236.0f}, std::pair{8, 236.0f}, std::pair{16, 240.0f}}) is |= static_cast<uint32_t>(static_cast<float>((was >> shift) & 255u) * under + ink * a + 0.5f) << shift;
       texels[k] = is;
     }
   }

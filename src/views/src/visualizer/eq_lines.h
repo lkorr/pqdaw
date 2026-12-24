@@ -13,6 +13,8 @@
 //                    is. A line that becomes dynamic for the first time, and one that is drawn, gets its Threshold from the
 //                    sound under it (thresholdAt), while it is being placed too; from then on it is the user's.
 //   Esc              while dragging: as if it had never been touched; else the selection goes, then the tool (the window's)
+// Before the click: where a new line would go it is seen as it will be, its edges and a dashed middle, and the box beside the pointer
+// says how much of whose sound it takes (says()): what is shown is what is painted on, and that may be the whole mix.
 // One undo step per gesture (a run of the wheel over one line is one). While dragging every step is an edit of the
 // document, so the sound follows; only the first one, a new band, costs a compile. It is the knobs that are turned, over the
 // whole song: also while automation is recorded, nothing goes into a lane (ViewContext::NoTouch).
@@ -132,6 +134,8 @@ public:
   void paint(ui::PaintContext& ctx, const PlotMap& map) override;
   void lines(const PlotMap& map, const std::function<void(const Line&)>& draw) const override;
   ui::Cursor cursorAt(ui::Vec2 p, const PlotMap& map) const override;
+  Word says(ui::Vec2 p, const PlotMap& map) const override;
+  std::optional<double> ghost() const noexcept { return ghost_; }  // where a click would put one, Hz
 
 private:
   const doc::PaintBand* band(doc::DeviceId id) const noexcept;
@@ -145,12 +149,18 @@ private:
     if (damage) damage({});
     if (onRedraw) onRedraw();
   }
+  std::pair<float, float> ghostEdges(const PlotMap& map) const noexcept;  // where half of its dB are left, device px
+  ui::IRect ghostRect(const PlotMap& map) const noexcept;   // device px, with its edges
+  void setGhost(std::optional<double> hz, const PlotMap& map);
+  void paintGhost(ui::PaintContext& ctx, const PlotMap& map) const;
 
   ViewContext& ctx_;
   ToolStrip& strip_;
   doc::PaintTarget target_;
   std::optional<doc::PaintEq> eq_;
   doc::DeviceId selected_, hover_;
+  std::optional<double> ghost_;
+  ui::IRect ghostAt_;         // as it was damaged last
   doc::DeviceId drawn_;       // this tool just made it, and it was not picked up since
   // The gesture: a press on a line, or a control of the strip.
   doc::DeviceId dragged_;     // valid: a press holds it
@@ -179,6 +189,9 @@ private:
   std::optional<double> lineWidth_;  // the strip's, while it shows a filter's: the next line drawn has it again
   Hand hand_;
 };
+
+// Whose sound is painted on, in a sentence: the track's name, "Master" for the master's (no such track: empty).
+std::string paintedName(const doc::Project& p, doc::TrackId t);
 
 // The width in octaves between a bell's half-gain places, and its Q (a bell's do not depend on its gain).
 double widthOfQ(double q) noexcept;

@@ -7,6 +7,7 @@
 
 #include "../common/paint.h"
 #include "../panel/cable_source.h"
+#include "eq_marks.h"
 #include "eq_shape.h"
 #include "pq/document/edit_modules.h"
 #include "pq/dsp/svf_design.h"
@@ -70,6 +71,12 @@ constexpr uint8_t kSoftFill = 18;
 
 }  // namespace
 
+std::string paintedName(const doc::Project& p, doc::TrackId t) {
+  if (p.master && p.master->id == t) return "Master";
+  const doc::Track* at = doc::findTrackPtr(p, t);
+  return at != nullptr ? at->name : std::string();
+}
+
 double widthOfQ(double q) noexcept { return 2.0 * std::asinh(0.5 / std::max(q, 1e-3)) / std::log(2.0); }
 double qOfWidth(double octaves) noexcept { return 0.5 / std::sinh(0.5 * std::log(2.0) * std::max(octaves, 1e-3)); }
 
@@ -79,6 +86,7 @@ void EqLines::setTarget(const doc::PaintTarget& t) {
   if (t == target_) return;
   (void)cancel();
   target_ = t;
+  ghost_.reset();
   documentChanged();  // (what was selected in another EQ is not in this one)
 }
 
@@ -385,6 +393,7 @@ void EqLines::settingsTurned(ToolStrip::Phase p) {
 void EqLines::hoverAt(Vec2 p, const PlotMap& map) {
   const doc::PaintBand* b = hit(p.y, map);
   const doc::DeviceId id = b != nullptr ? b->id : doc::DeviceId{};
+  setGhost(b == nullptr && !dragged_.valid() ? std::optional(std::clamp(static_cast<double>(map.hzAt(p.y)), kMinHz, kMaxHz)) : std::nullopt, map);
   if (id != wheeled_) wheelKey_ = 0;
   if (id == hover_) return;
   hover_ = id;
@@ -397,6 +406,7 @@ bool EqLines::pointer(const PointerEvent& e, const PlotMap& map) {
     case PointerType::Down: {
       if (dragged_.valid()) return true;  // (another button during a drag)
       wheelKey_ = 0;
+      setGhost(std::nullopt, map);
       const doc::PaintBand* b = hit(e.pos.y, map);
       if (e.button == PointerButton::Right) {
         if (b == nullptr) return false;
@@ -487,6 +497,65 @@ bool EqLines::pointer(const PointerEvent& e, const PlotMap& map) {
 void EqLines::leave() {
   if (!hand_.band.valid()) wheelKey_ = 0;
   if (std::exchange(hover_, {}).valid()) redraw();
+  if (std::exchange(ghost_, std::nullopt) && damage) damage(ghostAt_);
+}
+
+// ---- the line before the click -------------------------------------------------------------------------------------------------
+
+std::pair<float, float> EqLines::ghostEdges(const PlotMap& map) const noexcept {
+  const double hz = ghost_.value_or(1000.0), half = std::exp2(0.5 * strip_.settings().width);
+  return {map.yOfHz(static_cast<float>(hz * half)), map.yOfHz(static_cast<float>(hz / half))};
+}
+
+IRect EqLines::ghostRect(const PlotMap& map) const noexcept {
+  if (!ghost_) return {};
+  const auto [top, bottom] = ghostEdges(map);
+  const auto a = static_cast<int32_t>(std::floor(top)) - 2, b = static_cast<int32_t>(std::ceil(bottom)) + 2;
+  return intersect({map.rect.x, a, map.rect.w, b - a}, map.rect);
+}
+
+void EqLines::setGhost(std::optional<double> hz, const PlotMap& map) {
+  if (hz == ghost_) return;
+  const IRect was = std::exchange(ghostAt_, {});
+  ghost_ = hz;
+  ghostAt_ = ghostRect(map);
+  if (!damage) return;
+  if (!was.empty()) damage(was);
+  if (!ghostAt_.empty()) damage(ghostAt_);
+}
+
+PlotTool::Word EqLines::says(Vec2 p, const PlotMap& map) const {
+  if (!target_.track.valid() || dragged_.valid() || hit(p.y, map) != nullptr) return {};
+  const PaintSettings& s = strip_.settings();
+  char db[24];
+  std::snprintf(db, sizeof db, "%s%.3g dB", s.boost ? "+" : "\xE2\x88\x92", s.strength);
+  return {std::string(s.dynamic ? "Click: up to " : "Click: ") + db + " on " + paintedName(*ctx_.doc(), target_.track), s.boost ? kMarkBoost : kMarkCut};
+}
+
+// Its edges are where half of its dB are left, as a line's are; between them as much colour as the marks will show there, but weaker.
+void EqLines::paintGhost(PaintContext& ctx, const PlotMap& map) const {
+  if (!ghost_) return;
+  const double db = strip_.settings().db();
+  const float x0 = static_cast<float>(map.rect.x), x1 = static_cast<float>(map.rect.right());
+  const float y0 = static_cast<float>(map.rect.y), y1 = static_cast<float>(map.rect.bottom());
+  const float px = std::max(1.0f, std::round(map.scale));
+  auto [top, bottom] = ghostEdges(map);
+  const float middle = map.yOfHz(static_cast<float>(*ghost_)), half = std::max(1.0f, 0.5f * (bottom - top));
+  constexpr int kSteps = 10;  // each way, to twice its width
+  const auto inkAt = [&](int i) {
+    const double x = 2.0 * std::abs(i) / kSteps;
+    return withAlpha(db < 0.0 ? kMarkCut : kMarkBoost, static_cast<uint8_t>(std::lround(110.0f * cloudOf(1.0 / (1.0 + x * x), std::fabs(db)))));
+  };
+  for (int i = -kSteps; i < kSteps; ++i) {
+    const float a = std::clamp(middle + 2.0f * half * static_cast<float>(i) / kSteps, y0, y1), z = std::clamp(middle + 2.0f * half * static_cast<float>(i + 1) / kSteps, y0, y1);
+    if (z > a) ctx.dl.addRectFilledMultiColor({x0, a, x1, z}, inkAt(i), inkAt(i), inkAt(i + 1), inkAt(i + 1));
+  }
+  constexpr Rgba kEdge = rgba(255, 255, 255, 120), kMiddle = rgba(255, 255, 255, 170);
+  top = std::round(top), bottom = std::round(bottom);
+  if (top > y0 && top < y1) ctx.dl.addRectFilled({x0, top, x1, top + px}, kEdge);
+  if (bottom < y1 && bottom > y0) ctx.dl.addRectFilled({x0, bottom - px, x1, bottom}, kEdge);
+  const float step = std::max(2.0f, std::round(9.0f * map.scale)), dash = std::round(5.0f * map.scale), y = std::round(middle - 0.5f * px);
+  for (float x = x0; x < x1; x += step) ctx.dl.addRectFilled({x, y, std::min(x + dash, x1), y + px}, kMiddle);
 }
 
 bool EqLines::cancel() {
@@ -513,7 +582,13 @@ Cursor EqLines::cursorAt(Vec2 p, const PlotMap& map) const {
 
 // VS.13: over the turned picture: a line across all of its time.
 void EqLines::lines(const PlotMap& map, const std::function<void(const Line&)>& draw) const {
-  if (!eq_ || eq_->form != doc::EqForm::Plain || map.rect.empty()) return;
+  if (map.rect.empty()) return;
+  if (ghost_) {
+    const float y = map.yOfHz(static_cast<float>(*ghost_));
+    const Vec2 ends[2] = {{static_cast<float>(map.rect.x), y}, {static_cast<float>(map.rect.right()), y}};
+    draw({ends, rgba(255, 255, 255, 170), map.scale, true, true, false});
+  }
+  if (!eq_ || eq_->form != doc::EqForm::Plain) return;
   for (const doc::PaintBand& b : eq_->bands) {
     if (!shown(b)) continue;
     const float y = map.yOfHz(static_cast<float>(b.frequency.at(0.0)));
@@ -529,7 +604,9 @@ void EqLines::lines(const PlotMap& map, const std::function<void(const Line&)>& 
 
 void EqLines::paint(PaintContext& ctx, const PlotMap& map) {
   dynamic_.clear();
-  if (!eq_ || eq_->form != doc::EqForm::Plain || map.rect.empty()) return;
+  if (map.rect.empty()) return;
+  paintGhost(ctx, map);
+  if (!eq_ || eq_->form != doc::EqForm::Plain) return;
   for (const bool front : {false, true})  // the ones that are pointed at or selected over the others
     for (const doc::PaintBand& b : eq_->bands)
       if (const bool lit = b.id == hover_ || b.id == selected_ || b.id == hand_.band; shown(b) && lit == front && (lit || middles)) paintBand(ctx, map, b, lit);  // (what the others do the picture has)

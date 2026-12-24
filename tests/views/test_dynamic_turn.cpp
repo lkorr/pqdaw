@@ -102,6 +102,9 @@ struct Turning : vtest::Stage {
   doc::DeviceId line(double hz) {
     press("eq-line");
     press("dynamic");
+    PaintSettings p = w->tools().settings();
+    p.strength = 12.0;  // (these cases are about a line of that much)
+    w->tools().setSettings(p);
     const IRect r = w->print().plotRect();
     d.click({static_cast<float>(r.x) + 0.25f * static_cast<float>(r.w), w->print().yOfRow(dsp::sourceRowOf(static_cast<float>(hz)))});
     const doc::PaintEq e = eq();

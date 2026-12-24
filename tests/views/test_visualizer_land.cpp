@@ -1730,10 +1730,15 @@ TEST_CASE("visualizer land: the words at the pointer are of the place where the 
     for (const PointerLine& l : lines) out += l.text + "|";
     return out;
   };
+  const auto where = [](std::span<const PointerLine> lines) {  // (after it: what a click would do)
+    const auto i = std::find_if(lines.begin(), lines.end(), [](const PointerLine& l) { return l.text.find("Hz ") != std::string::npos; });
+    return i != lines.end() ? i->text : std::string();
+  };
   const auto hzIn = [&](std::span<const PointerLine> lines) {  // "1.50 kHz   F#6 +23 c   6.2"
     REQUIRE_FALSE(lines.empty());
     char* end = nullptr;
-    const double v = std::strtod(lines.back().text.c_str(), &end);
+    const std::string at = where(lines);
+    const double v = std::strtod(at.c_str(), &end);
     return std::string(end).starts_with(" kHz") ? 1000.0 * v : v;
   };
   for (const auto& [tick, hz] : places) {
@@ -1749,7 +1754,8 @@ TEST_CASE("visualizer land: the words at the pointer are of the place where the 
     CAPTURE(words(land));
     CHECK(hzIn(flat) == doctest::Approx(hz).epsilon(0.03));
     CHECK(hzIn(land) == doctest::Approx(hz).epsilon(0.04));
-    CHECK(land.back().text.substr(land.back().text.rfind(' ')) == flat.back().text.substr(flat.back().text.rfind(' ')));  // the bar and beat
+    CHECK(where(land).substr(where(land).rfind(' ')) == where(flat).substr(where(flat).rfind(' ')));  // the bar and beat
+    CHECK(land.back() == flat.back());  // what a click would do
     // Nothing is said while the line is dragged, and again after.
     s.d.down(s.turn().onLand(tick, hz));
     CHECK(s.turn().pointerLines().empty());
@@ -3204,7 +3210,7 @@ TEST_CASE("visualizer marks: whose they are: strokes of all that is shown, of on
   CHECK(m.size() == 2);                                  // Bass: its stroke, its line
   s.alone("Bass");
   s.settle(0.2);
-  CHECK(s.w->tools().eq().text().name.find("Bass") == std::string::npos);
+  CHECK(s.w->tools().eq().text().track != "Bass");
   CHECK(m.size() == 2);                                  // both strokes; the line is not the named EQ's
   CHECK(m.at(6.0 * bar, rowAt(5000.0)) > 0.9f);
   CHECK(m.at(9.0 * bar, rowAt(5000.0)) > 0.9f);
@@ -3342,46 +3348,51 @@ TEST_CASE("visualizer marks: … and in 3D" * doctest::test_suite("slow")) {  //
 }
 
 TEST_CASE("visualizer land: the track goes, or its render is done, while a line is dragged: the line is let go and goes back") {
-  for (const char* view : {"turned", "front"})
-    for (const bool frozen : {false, true}) {
-      CAPTURE(std::string(view));
-      CAPTURE(frozen);
-      Turned s;
-      s.two();
-      s.show(4, 12);
-      s.ctx.setStartMarker(9 * kBar);
-      s.alone("Pad");
-      s.hold(PlotMode::EqLine);
-      s.to(view);
-      const doc::TrackId pad = s.w->target().track;
-      REQUIRE(pad.valid());
-      const Vec2 p = s.turn().onLand(9.0 * static_cast<double>(kBar), 500.0);
-      s.d.click(p);
-      s.settle(0.1);
-      REQUIRE(s.bandsOf("Pad").size() == 1);
-      const auto lines = [&] {
-        std::vector<std::pair<double, double>> out;
-        for (const doc::PaintBand& b : s.bandsOf("Pad")) out.push_back({b.frequency.at(0.0), b.gain.at(0.0)});
-        return out;
-      };
-      const std::vector<std::pair<double, double>> before = lines();
-      s.d.down(p);
-      const Vec2 to = s.turn().onLand(9.0 * static_cast<double>(kBar), 1000.0);
-      s.d.move({0.5f * (p.x + to.x), 0.5f * (p.y + to.y)});
-      s.d.move(to);
-      REQUIRE(s.w->lines().holding());
-      REQUIRE(s.ctx.store().inGesture());
-      REQUIRE(lines() != before);
-      if (frozen) REQUIRE(s.ctx.store().dispatch(doc::SetTrackFrozen{pad, true}).ok());
-      else REQUIRE(s.ctx.store().dispatch(doc::RemoveTrack{pad}).ok());
-      CHECK_FALSE(s.w->lines().holding());
-      CHECK_FALSE(s.ctx.store().inGesture());
-      s.d.up(to);
-      s.settle(0.1);
-      CHECK_FALSE(s.ctx.store().inGesture());
-      CHECK(s.w->print().tool() == nullptr);
-      if (frozen) CHECK(lines() == before);
-    }
+  for (int k = 0; k < 8; ++k) {
+    const char* view = (k & 1) != 0 ? "front" : "turned";
+    const bool frozen = (k & 2) != 0, node = (k & 4) != 0;  // node: taken by the one it has at the front edge
+    CAPTURE(std::string(view));
+    CAPTURE(frozen);
+    CAPTURE(node);
+    Turned s;
+    s.two();
+    s.show(4, 12);
+    s.ctx.setStartMarker(9 * kBar);
+    s.alone("Pad");
+    s.hold(PlotMode::EqLine);
+    s.to(view);
+    const doc::TrackId pad = s.w->target().track;
+    REQUIRE(pad.valid());
+    Vec2 p = s.turn().onLand(7.0 * static_cast<double>(kBar), 500.0);
+    s.d.click(p);
+    s.settle(0.1);
+    REQUIRE(s.bandsOf("Pad").size() == 1);
+    const auto lines = [&] {
+      std::vector<std::pair<double, double>> out;
+      for (const doc::PaintBand& b : s.bandsOf("Pad")) out.push_back({b.frequency.at(0.0), b.gain.at(0.0)});
+      return out;
+    };
+    const std::vector<std::pair<double, double>> before = lines();
+    const auto at = s.turn().nodeOf(s.bandsOf("Pad")[0].id);
+    REQUIRE(at.has_value());
+    if (node) p = *at;
+    s.d.down(p);
+    const Vec2 to = s.turn().onLand((node ? 9.0 : 7.0) * static_cast<double>(kBar), 1000.0);
+    s.d.move({0.5f * (p.x + to.x), 0.5f * (p.y + to.y)});
+    s.d.move(to);
+    REQUIRE(s.w->lines().holding());
+    REQUIRE(s.ctx.store().inGesture());
+    REQUIRE(lines() != before);
+    if (frozen) REQUIRE(s.ctx.store().dispatch(doc::SetTrackFrozen{pad, true}).ok());
+    else REQUIRE(s.ctx.store().dispatch(doc::RemoveTrack{pad}).ok());
+    CHECK_FALSE(s.w->lines().holding());
+    CHECK_FALSE(s.ctx.store().inGesture());
+    s.d.up(to);
+    s.settle(0.1);
+    CHECK_FALSE(s.ctx.store().inGesture());
+    CHECK(s.w->print().tool() == nullptr);
+    if (frozen) CHECK(lines() == before);
+  }
 }
 
 TEST_CASE("visualizer land: behind a Track Delay a stroke that is painted in 3D, and its mark, are on the hit they were painted over, in 3D and in Flat (VS.15)") {

@@ -373,7 +373,7 @@ TEST_CASE("visualizer sum: two tracks in antiphase: both in Separate, nothing in
   CHECK(s.light(summed, 8.0, 1350.0, 8) <= black + 3);  // gone
   CHECK(s.light(summed, 8.0, 300.0) > 100);             // what only one has is there, in its colour
   CHECK(distance(s.colour(summed, 8.0, 300.0), s.colour(separate, 8.0, 300.0)) < 0.02f);
-  // The marks: a hatching where they cancel, nothing else moves.
+  // The marks: a hatched patch with an edge where they cancel, nothing else moves.
   s.press("cancelled");
   const Image marked = s.picture();
   int inked = 0, clean = 0;
@@ -386,8 +386,140 @@ TEST_CASE("visualizer sum: two tracks in antiphase: both in Separate, nothing in
   CHECK(inked > 30);
   CHECK(clean > 60);
   CHECK(s.light(marked, 8.0, 300.0) == s.light(summed, 8.0, 300.0));
+  // What the pointer says there: how much is missing, and of whose.
+  (void)s.d.move(s.at(8.0, 1350.0));
+  const auto lines = s.w->print().pointerLines();
+  REQUIRE(lines.size() == 4);
+  CHECK(lines[0].text == "Cancelled");
+  CHECK(std::atof(lines[0].value.c_str() + (lines[0].value.starts_with("\xE2\x88\x92") ? 3 : 0)) > 10.0);
+  CHECK((lines[1].text == "One" || lines[1].text == "Other"));
+  CHECK((lines[2].text == "One" || lines[2].text == "Other"));
+  CHECK(lines[1].text != lines[2].text);
+  (void)s.d.move(s.at(8.0, 300.0));
+  CHECK(s.w->print().pointerLines()[0].text == "Sum");
+  s.d.leave();
+  // It goes with the sum it is seen in, and brings it.
   s.press("summed");
+  CHECK_FALSE(s.w->soundToggle(Sound::Marks).on());
   CHECK(mostApart(s.picture(), separate, s.w->print().plotRect()) == 0);
+  s.press("cancelled");
+  CHECK(s.w->soundToggle(Sound::Summed).on());
+  CHECK(mostApart(s.picture(), marked, s.w->print().plotRect()) == 0);
+  // One track alone is no sum.
+  s.pick("One");
+  CHECK_FALSE(s.w->soundToggle(Sound::Marks).enabled());
+  CHECK(s.w->soundToggle(Sound::Marks).visible());
+}
+
+TEST_CASE("visualizer sum: what cancels is a patch that can be seen, however short or low it is, and its edge goes round it") {
+  constexpr uint32_t kReach = SumMixer::kReach;
+  std::array<uint8_t, kRows> now{}, before{};
+  std::array<SumMixer::Patch, kRows> out;
+  now[100] = 200, now[104] = 200, now[200] = 200, now[300] = SumMixer::kPatchFrom - 1;
+  // A single row is 2 * kReach + 1 high; two that are near each other are one; too little is none.
+  SumMixer::patches(now.data(), nullptr, out.data());
+  const auto on = [&](uint32_t r) { return out[r] != SumMixer::Patch::None; };
+  for (uint32_t r = 0; r < kRows; ++r) CHECK(on(r) == ((r + kReach >= 100 && r <= 104 + kReach) || (r + kReach >= 200 && r <= 200 + kReach)));
+  CHECK(out[100 - kReach] == SumMixer::Patch::Edge);
+  CHECK(out[104 + kReach] == SumMixer::Patch::Edge);
+  CHECK(out[102] == SumMixer::Patch::Inside);
+  // Where it begins or ends in time there is an edge from top to bottom.
+  SumMixer::patches(now.data(), before.data(), out.data());
+  for (uint32_t r = 100; r <= 104; ++r) CHECK(out[r] == SumMixer::Patch::Edge);
+  SumMixer::patches(before.data(), now.data(), out.data());
+  for (uint32_t r = 100; r <= 104; ++r) CHECK(out[r] == SumMixer::Patch::Edge);
+  // In the picture: two short clicks against each other, at several zooms.
+  Summing s;
+  const auto blip = [](double sign) { return [sign](double t) { return std::fmod(t, 2.0) < 0.03 ? sign * 0.3 * std::sin(vtest::kTau * 1350.0 * t) : 0.0; }; };
+  s.add("One", kRed, Signal(16).add(blip(1.0))), s.add("Other", kBlue, Signal(16).add(blip(-1.0)));
+  s.chain({}, {0, 1});
+  s.show(1.0, 2.0);
+  for (const double many : {1.0, 4.0}) {
+    CAPTURE(many);
+    s.bars(*s.w, 1.0, 1.0 + many);
+    s.w->setSound(Sound::Summed, true), s.w->setSound(Sound::Marks, false);
+    const Image plain = s.picture();
+    s.w->setSound(Sound::Marks, true);
+    const Image marked = s.picture();
+    const IRect in = s.w->print().plotRect();
+    int32_t x0 = in.right(), x1 = in.x, y0 = in.bottom(), y1 = in.y;
+    const Vec2 p = s.at(4.0, 1350.0);
+    for (int32_t y = in.y; y < in.bottom(); ++y)
+      for (int32_t x = static_cast<int32_t>(p.x) - 20; x < static_cast<int32_t>(p.x) + 60; ++x) {
+        if (x < in.x || x >= in.right()) continue;
+        const uint8_t *a = plain.pixel(static_cast<uint32_t>(x), static_cast<uint32_t>(y)), *b = marked.pixel(static_cast<uint32_t>(x), static_cast<uint32_t>(y));
+        if (std::abs(a[0] - b[0]) + std::abs(a[1] - b[1]) + std::abs(a[2] - b[2]) > 60) x0 = std::min(x0, x), x1 = std::max(x1, x + 1), y0 = std::min(y0, y), y1 = std::max(y1, y + 1);
+      }
+    MESSAGE("a click of 30 ms, " << many << " bars in view: marked " << x1 - x0 << " x " << y1 - y0 << " px");
+    CHECK(x1 - x0 >= 8);
+    CHECK(y1 - y0 >= 6);
+  }
+}
+
+TEST_CASE("visualizer sum: After says after what it is, and what is still to be done for it") {
+  Summing s;
+  const doc::TrackId drums = s.track("Drums", kRed, doc::TrackKind::Group);
+  s.signals.push_back(Signal(16));
+  s.add("Kick", kRed, Signal(16).add(sine(200.0, 0.2)), drums), s.add("Snare", kBlue, Signal(16).add(sine(900.0, 0.2)), drums);
+  s.chain(drums, {1, 2});
+  VisualizerChain& master = s.chain({}, {0});
+  s.show(0, 4);
+  CHECK(s.w->whereAfter() == "Master");
+  CHECK(s.w->print().note().empty());
+  s.press("after");
+  CHECK(s.w->print().note() == "Each track is an estimate.");
+  s.w->legend().onPick(drums, true);
+  s.d.advance(0.1);
+  CHECK(s.w->whereAfter() == "Drums");
+  s.press("summed");
+  CHECK(s.w->print().note().empty());
+  // Nothing of it was printed yet.
+  s.press("summed");
+  s.w->back().onBack();
+  s.port.store.clear(master.after);
+  s.w->refresh();
+  s.d.advance(0.1);
+  CHECK(s.w->print().note() == "After Master: play the song once.");
+}
+
+TEST_CASE("visualizer window: in a narrow one the sounds and the marks are in the menu of one button") {
+  Summing s;
+  s.add("One", kRed, Signal(16).add(sine(500.0, 0.2))), s.add("Other", kBlue, Signal(16).add(sine(500.0, -0.2)));
+  s.chain({}, {0, 1});
+  s.show(0, 4);
+  s.w->setGeometry({0, 0, 480.0f, 400.0f});
+  s.d.tree().layoutNow();
+  for (const char* gone : {"cancelled", "summed", "after", "marks", "marks-look", "eq-plane"}) CHECK(s.w->find(gone)->rect().empty());
+  const auto choose = [&](const std::string& label) {
+    s.press("view");
+    auto* m = dynamic_cast<Menu*>(s.layer->top());
+    REQUIRE(m != nullptr);
+    for (int32_t i = 0; i < static_cast<int32_t>(m->items().size()); ++i)
+      if (m->items()[static_cast<size_t>(i)].label == label) {
+        const bool was = m->items()[static_cast<size_t>(i)].checked;
+        s.d.click(centre(m->itemRect(i)));
+        return was;
+      }
+    FAIL("no item " << label);
+    return false;
+  };
+  CHECK_FALSE(choose("Cancelled"));
+  CHECK(s.w->soundToggle(Sound::Summed).on());
+  CHECK(s.w->print().picture().summed());
+  CHECK(choose("Summed"));
+  CHECK_FALSE(s.w->soundToggle(Sound::Marks).on());
+  CHECK_FALSE(choose("After Master"));
+  CHECK(s.w->soundToggle(Sound::After).on());
+  s.press("turned");
+  CHECK(choose("EQ Plane"));
+  CHECK_FALSE(s.ctx.viewPrefs().visualizerPlane);
+  s.press("flat");
+  // In a wide one they are buttons again, as they were left.
+  s.w->setGeometry({0, 0, 1000.0f, 400.0f});
+  s.d.tree().layoutNow();
+  CHECK(s.w->find("view")->rect().empty());
+  s.press("after");
+  CHECK_FALSE(s.w->soundToggle(Sound::After).on());
 }
 
 TEST_CASE("visualizer sum: two partials 2 Hz apart beat, in level and in colour; in Separate they do not") {
@@ -899,7 +1031,7 @@ TEST_CASE("visualizer sum: painting before and after the chain, on tracks and on
     s.w->tools().setSettings(brush);
     const doc::TrackId whose = how.alone != nullptr ? s.port.byName(how.alone)->track : s.ctx.doc()->master->id;
     CHECK(s.w->target().track == whose);
-    CHECK(s.w->tools().eq().text().name.find(how.alone != nullptr ? how.alone : "Master") != std::string::npos);
+    CHECK(s.w->tools().eq().text().track == (how.alone != nullptr ? how.alone : "Master"));
     s.d.down(s.at(6.0, 500.0));
     for (int i = 1; i <= 16; ++i) s.d.move(s.at(6.0 + 0.25 * i, 500.0));
     s.d.advance(0.1);
@@ -1304,7 +1436,7 @@ TEST_CASE("visualizer sum: the switches are remembered, there in every window an
   CHECK(s.ctx.viewPrefs().visualizerSummed);
   CHECK(s.ctx.viewPrefs().visualizerAfter);
   CHECK(s.ctx.viewPrefs().visualizerCancelled);
-  for (const float wide : {VisualizerWindow::kMinW, 500.0f, 530.0f, 560.0f, 570.0f, VisualizerWindow::kSoundsBeside - 1.0f, VisualizerWindow::kSoundsBeside, 700.0f, 1000.0f}) {
+  for (const float wide : {VisualizerWindow::kMinW, 500.0f, 530.0f, 560.0f, VisualizerWindow::kViewBelow - 1.0f, VisualizerWindow::kViewBelow, 640.0f, 700.0f, 1000.0f}) {
     CAPTURE(wide);
     s.w->setGeometry({0, 0, wide, VisualizerWindow::kMinH});
     s.d.tree().layoutNow();
@@ -1313,7 +1445,9 @@ TEST_CASE("visualizer sum: the switches are remembered, there in every window an
     CHECK(s.w->print().rect().h >= 105);
     CHECK(s.w->legend().rect().w >= 170);  // (names are to be read there)
     CHECK(s.w->print().rect().bottom() <= s.w->rect().bottom());
-    for (const char* name : {"cancelled", "summed", "after", "marks", "eq-plane", "flat", "turned", "front", "show-stereo", "show-spectrogram"}) {
+    const bool tight = wide < VisualizerWindow::kViewBelow;
+    for (const char* name : tight ? std::vector{"view", "flat", "turned", "front", "show-stereo", "show-spectrogram"}
+                                  : std::vector{"cancelled", "summed", "after", "marks", "eq-plane", "flat", "turned", "front", "show-stereo", "show-spectrogram"}) {
       CAPTURE(std::string(name));
       const IRect r = s.w->find(name)->rect();
       CHECK(r.w >= 20);
@@ -1488,6 +1622,10 @@ TEST_CASE("visualizer sum pictures" * doctest::test_suite("slow")) {
       for (const bool after : {false, true}) {
         s.w->setSound(Sound::Summed, summed), s.w->setSound(Sound::After, after);
         s.save("sum_" + name + (summed ? "_summed" : "_separate") + (after ? "_after" : ""));
+        if (!summed) continue;
+        s.w->setSound(Sound::Marks, true);
+        s.save("sum_" + name + "_cancelled" + (after ? "_after" : ""));
+        s.w->setSound(Sound::Marks, false);
       }
   };
   {  // Eight instruments; the chain turns the highs up and adds echoes.
@@ -1521,8 +1659,12 @@ TEST_CASE("visualizer sum pictures" * doctest::test_suite("slow")) {
     const uint32_t one = s.add("One", kRed, Signal(16).add(chord)), other = s.add("Other", kBlue, Signal(16).add([&](double t) { return t < 4.0 ? chord(t) : -chord(t); }));
     s.chain({}, {one, other});
     s.show(0, 4);
-    s.w->setSound(Sound::Marks, true);
     save(s, "antiphase");
+    s.w->setSound(Sound::After, false);
+    s.press("cancelled");
+    (void)s.d.move(s.at(9.6, 690.0));  // (it says how much is missing, and of whose)
+    s.save("sum_antiphase_pointed");
+    s.d.leave();
   }
   {  // Summed for the first time, over what was played without it.
     Summing s;

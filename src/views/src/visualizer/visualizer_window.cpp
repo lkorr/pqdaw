@@ -219,7 +219,7 @@ void VisualizerWindow::applyViews() {
   for (Toggle* t : {marks_, plane_, turns_[0], turns_[1], turns_[2]}) t->setVisible(printToggle_->on());
   marksMenu_->setVisible(printToggle_->on());
   for (Toggle* t : sounds_) t->setVisible(printToggle_->on());
-  sounds_[static_cast<size_t>(Sound::Marks)]->setVisible(printToggle_->on() && summing_);
+  view_->setVisible(printToggle_->on());
   split_->invalidateArrange();
   invalidateArrange();
 }
@@ -348,8 +348,8 @@ void VisualizerWindow::addTools() {
     };
   }
   addSounds();
-  marks_ = &add<Toggle>("marks", "Marks", ToggleStyle::Accent, ctx_.viewPrefs().visualizerMarks != MarkLook::Off);
-  marks_->setInfo("Marks",
+  marks_ = &add<Toggle>("marks", "EQ Marks", ToggleStyle::Accent, ctx_.viewPrefs().visualizerMarks != MarkLook::Off);
+  marks_->setInfo("EQ Marks",
                   "Shows where the EQ acts: every EQ line and brush stroke leaves a mark in the spectrogram, however it is turned, blue for a cut and amber "
                   "for a boost. A dynamic one is hatched and fills up as far as it works. Off: only the one you point at or have selected is seen. The arrow "
                   "beside it has other looks, and a line along each.");
@@ -360,9 +360,12 @@ void VisualizerWindow::addTools() {
   };
   look_ = ctx_.viewPrefs().visualizerMarks != MarkLook::Off ? ctx_.viewPrefs().visualizerMarks : ctx_.viewPrefs().visualizerMarkLook;
   markLines_ = ctx_.viewPrefs().visualizerMarkLines;
-  marksMenu_ = &add<EqChip>("marks-look", "Marks");
+  marksMenu_ = &add<EqChip>("marks-look", "EQ Marks");
   marksMenu_->set({{}, "How the marks of the EQ lines and strokes look: as a cloud, with an outline, or as lines of equal gain.", false, true});
   marksMenu_->onOpen = [this](Vec2 at) { openMarksMenu(at); };
+  view_ = &add<EqChip>("view", "View");
+  view_->set({"View", "What is seen in the spectrogram: which sound it is, and what of the EQ. In a wider window each of them has a button.", false, true, {}, 0});
+  view_->onOpen = [this](Vec2 at) { openViewMenu(at); };
   plane_ = &add<Toggle>("eq-plane", "EQ Plane", ToggleStyle::Accent, ctx_.viewPrefs().visualizerPlane);
   plane_->setFocusable(false);
   plane_->onToggle = [this](bool on) {
@@ -409,27 +412,29 @@ constexpr const char* kAfterInfo =
     "Shows the sound behind the effects and the volume of the group, or of the master track at the top level, instead of in front of them. \"Added\" among the "
     "names is what the effects put in themselves, such as a reverb's tail. What leaves them is only listened to while this is on: play the song for it.";
 constexpr const char* kEstimateInfo =
-    " \xE2\x89\x88 The effects only ever hear the tracks together, so how loud one track is behind them is an estimate: its own sound, times what they do to all of them. "
+    " The effects only ever hear the tracks together, so how loud one track is behind them is an estimate: its own sound, times what they do to all of them. "
     "Summed shows the real sound.";
 constexpr const char* kMarksInfo =
-    "Hatches the places where tracks cancel each other out: clearly more goes in than is left in the sum. It compares them in front of the effects, so an effect, "
-    "a volume or a muted track is never taken for it.";
+    "Marks the places where tracks cancel each other out: clearly more goes in than is left in the sum, which is shown with it (Summed). Point at one to read how "
+    "much is missing and whose it is. It compares them in front of the effects, so an effect, a volume or a muted track is never taken for it.";
 }  // namespace
 
 void VisualizerWindow::addSounds() {
   const ViewPrefs& p = ctx_.viewPrefs();
-  const bool on[3] = {p.visualizerSummed, p.visualizerAfter, p.visualizerCancelled};
-  constexpr const char* kNames[3][2] = {{"summed", "Summed"}, {"after", "After"}, {"cancelled", "\xC3\x98"}};
+  const bool on[3] = {p.visualizerSummed, p.visualizerAfter, p.visualizerCancelled && p.visualizerSummed};
+  constexpr const char* kNames[3][2] = {{"summed", "Summed"}, {"after", "After"}, {"cancelled", "Cancelled"}};
   for (size_t i = 0; i < 3; ++i) {
     sounds_[i] = &add<Toggle>(kNames[i][0], kNames[i][1], ToggleStyle::Accent, on[i]);
     sounds_[i]->setFocusable(false);
     sounds_[i]->onToggle = [this, i](bool to) { setSound(static_cast<Sound>(i), to); };
   }
-  sounds_[static_cast<size_t>(Sound::Marks)]->setInfo("Cancelled", kMarksInfo);
 }
 
 void VisualizerWindow::setSound(Sound s, bool on) {
   sounds_[static_cast<size_t>(s)]->setOn(on);
+  // What cancels is seen in the sum: the one brings the other, and goes with it.
+  if (s == Sound::Marks && on) soundToggle(Sound::Summed).setOn(true);
+  if (s == Sound::Summed && !on) soundToggle(Sound::Marks).setOn(false);
   refresh();
   remember();
 }
@@ -476,9 +481,13 @@ void VisualizerWindow::readChain() {
   summed.setEnabled(noSum.empty());
   summed.setInfo("Summed", noSum.empty() ? kSummedInfo : noSum);
   after.setEnabled(noAfter.empty());
-  after.setText(summing_ ? "After" : "\xE2\x89\x88 After");
-  after.setInfo("After", noAfter.empty() ? std::string(kAfterInfo) + (summing_ ? "" : kEstimateInfo) : noAfter);
-  soundToggle(Sound::Marks).setVisible(printToggle_->on() && summing_);
+  whereAfter_ = into.valid() ? paintedName(*ctx_.doc(), into) : std::string();
+  const std::string name = whereAfter_.empty() ? "After" : "After " + whereAfter_;
+  after.setText(name);
+  after.setInfo(name, noAfter.empty() ? std::string(kAfterInfo) + (summing_ ? "" : kEstimateInfo) : noAfter);
+  print_->setAfter(after_ ? whereAfter_ : std::string());
+  soundToggle(Sound::Marks).setEnabled(noSum.empty());
+  soundToggle(Sound::Marks).setInfo("Cancelled", noSum.empty() ? kMarksInfo : noSum);
 }
 
 doc::PaintTarget VisualizerWindow::target() const {
@@ -523,6 +532,7 @@ void VisualizerWindow::applyTool() {
   followBands();
   const bool turned = turn().mode() != TurnMode::Flat;
   tools_->setRefusal(refusal);
+  if (!refusal.empty()) turn().letGo();  // (its track went, or its render is done, while a node of it was dragged)
   tools_->setRefusal(PlotMode::EqBrush, turn().mode() == TurnMode::Front ? "Seen from the front there is no time to paint in. Press 3D or Flat for the brush; EQ Line works here too." : "");
   if (refusal.empty() && !keepTool_) refused_ = PlotMode::Find;  // (it could be taken again, and was not)
   tools_->setHint(turned ? "Here the left button works on the land, the right one turns it, the middle one, or Shift and the right one, moves it, and the wheel zooms." : "");
@@ -555,11 +565,6 @@ std::string blockName(const doc::Project& p, doc::DeviceId id, const char* none)
   const doc::Device* d = doc::findDevice(p, id).device;
   return d == nullptr || d->name.empty() ? std::string(none) : d->name;
 }
-std::string trackName(const doc::Project& p, doc::TrackId t) {
-  if (p.master && p.master->id == t) return "Master";
-  const doc::Track* at = doc::findTrackPtr(p, t);
-  return at != nullptr ? at->name : std::string();
-}
 // Where in the chain, for a sentence and for the menu.
 std::string placeOf(const doc::Project& p, const doc::PaintEq& e) {
   if (e.nested) return "in " + blockName(p, doc::findDevice(p, e.id).device->group, "a group");
@@ -575,16 +580,19 @@ const char* whyNot(doc::EqForm f) {
 std::optional<EqChip::Text> VisualizerWindow::eqText(const doc::PaintTarget& t, const std::string& refusal) const {
   if (!t.track.valid()) return std::nullopt;
   const doc::Project& p = *ctx_.doc();
-  const std::string of = trackName(p, t.track);
+  const std::string of = paintedName(p, t.track);
   const std::optional<doc::PaintEq> e = doc::paintEq(p, t);
   EqChip::Text out;
+  out.track = of;
+  for (size_t i = 0; i < shownTracks_.size(); ++i)
+    if (shownTracks_[i] == t.track) out.colour = packed(rgbOf(rampAt(shownColours_[i], 0.5f)));
   if (!e) {
-    out.name = "New EQ \xC2\xB7 " + of;
+    out.name = "new EQ";
     out.info = refusal.empty() ? "What you draw makes a new EQ on " + of + ". Click to pick one that is there." : refusal;
     return out;
   }
   out.live = e->active;
-  out.name = blockName(p, e->id, "EQ") + " \xC2\xB7 " + of + (e->active ? "" : " (off)");
+  out.name = blockName(p, e->id, "EQ") + (e->active ? "" : " (off)");
   out.info = "The EQ that is drawn on: " + placeOf(p, *e) + (e->nested ? " on " : e->next.valid() ? " on " : " of ") + of + ". Click to pick another one, or to make a new one.";
   if (!refusal.empty()) out.info += " " + refusal;
   if (!e->active) out.info += " It is switched off: nothing of it is heard.";
@@ -596,7 +604,7 @@ std::optional<EqChip::Text> VisualizerWindow::eqText(const doc::PaintTarget& t, 
     out.info += container ? " \xE2\x89\x88 What comes after it answers to its sound, and that is not in the picture."
                           : " \xE2\x89\x88 What comes after it answers to its sound, so the picture of an edit is an estimate until it is played.";
   const bool dynamic = std::any_of(e->bands.begin(), e->bands.end(), [](const doc::PaintBand& b) { return b.active && b.dynamic; });
-  if (dynamic) out.info += container ? " \xE2\x89\x88 Its dynamic bands answer to the sound: what they do is not in the levels of the flat picture. Marks, 3D and Front show it." : " \xE2\x89\x88 Its dynamic bands answer to the sound: the picture shows what they do once it is played.";
+  if (dynamic) out.info += container ? " \xE2\x89\x88 Its dynamic bands answer to the sound: what they do is not in the levels of the flat picture. EQ Marks, 3D and Front show it." : " \xE2\x89\x88 Its dynamic bands answer to the sound: the picture shows what they do once it is played.";
   if (!e->outputKnown || !e->mixKnown || std::any_of(e->bands.begin(), e->bands.end(), [](const doc::PaintBand& b) { return b.active && b.moved; }))
     out.info += " A cable or automation moves a part of it: the picture leaves that part out.";
   out.estimate = !e->exact() || !e->told();
@@ -717,7 +725,7 @@ void VisualizerWindow::listenTo(const doc::PaintBand& b, const std::optional<pan
   else if (!end.ok()) ctx_.setStatus(end.error().message);
 }
 
-void VisualizerWindow::openMarksMenu(Vec2 at) {
+std::vector<MenuItem> VisualizerWindow::markLooks() {
   constexpr const char* kLooks[][2] = {
       {"Cloud", "As much colour as the EQ changes there: it fades to its edges as the band does."},
       {"Outline", "A tint and a line around each, where half of its dB are left."},
@@ -737,6 +745,26 @@ void VisualizerWindow::openMarksMenu(Vec2 at) {
   MenuItem m = MenuItem::item("Lines", [this, lines] { setMarkLines(!lines); });
   m.checked = lines, m.info = "A line along the middle of every EQ line and brush stroke too. Without them only the one you point at or have selected has its line.";
   items.push_back(std::move(m));
+  return items;
+}
+
+void VisualizerWindow::openMarksMenu(Vec2 at) { (void)openContextMenu(*this, at, markLooks()); }
+
+void VisualizerWindow::openViewMenu(Vec2 at) {
+  std::vector<MenuItem> items;
+  const auto put = [&](const Toggle& t, std::function<void()> press) {
+    InfoText of = t.info();  // (it has the button's whole name)
+    MenuItem m = MenuItem::item(std::move(of.title), std::move(press));
+    m.checked = t.on(), m.enabled = t.enabled(), m.info = std::move(of.body);
+    items.push_back(std::move(m));
+  };
+  for (const Sound sound : {Sound::Marks, Sound::Summed, Sound::After}) put(soundToggle(sound), [this, sound] { setSound(sound, !soundToggle(sound).on()); });
+  items.push_back(MenuItem::sep());
+  items.push_back(MenuItem::sub("EQ Marks", markLooks()));
+  put(*plane_, [this] {
+    plane_->setOn(!plane_->on());
+    plane_->onToggle(plane_->on());
+  });
   (void)openContextMenu(*this, at, std::move(items));
 }
 
@@ -1070,9 +1098,9 @@ InfoText VisualizerWindow::info() const {
 }
 
 // The buttons are in three groups. What is seen: [Stereo Image] [Spectrogram], in the top row, left of them [Mixer], and at its left [Follow] and
-// the way back. From where, and with what in it: [Marks]
-// [EQ Plane] [Flat] [3D] [Front], at the right of the tools. Which sound it is: [Ø] [Summed] [After], left of the first group. In a window too
-// narrow for that the last one, then the second one too, get a line of their own under the first. [EQ Plane] goes into the last line before that, by a shorter name: it takes no line of its own.
+// the way back. From where, and with what in it: [EQ Marks] [EQ Plane] [Flat] [3D] [Front], at the right of the tools. Which sound it is:
+// [Cancelled] [Summed] [After Master], left of the first group. In a window too narrow for that (kViewBelow) which sound it is and what of the EQ
+// is seen are the menu of one button, [View], left of [Flat]; and where that does not fit beside the tools either it has a line of its own.
 // All of this goes by the width alone, and the tools' own controls are under the tools: no button moves when one is pressed.
 void VisualizerWindow::fitViews(LayoutPass& pass, int32_t left) {
   const int32_t low = pass.px(StereoPane::kMinH), least = printToggle_->on() ? pass.px(PrintPane::kMinH) : low;
@@ -1097,9 +1125,9 @@ void VisualizerWindow::arrangeBody(LayoutPass& pass, const IRect& b) {
   };
   const Button seen[] = {{stereoToggle_, 88.0f}, {printToggle_, 88.0f}};
   const Button mix{mixer_, 44.0f};
-  const Button sounds[] = {{&soundToggle(Sound::Marks), 22.0f}, {&soundToggle(Sound::Summed), 58.0f}, {&soundToggle(Sound::After), 52.0f}};
-  const Button all[] = {{marks_, 42.0f, 1.0f}, {marksMenu_, 17.0f, 3.0f}, {plane_, 54.0f, 7.0f}, {turns_[0], 40.0f}, {turns_[1], 32.0f}, {turns_[2], 46.0f}};
-  const Button few[] = {{marks_, 42.0f, 1.0f}, {marksMenu_, 17.0f, 7.0f}, {turns_[0], 40.0f}, {turns_[1], 32.0f}, {turns_[2], 46.0f}}, last[] = {{plane_, 36.0f}};
+  const Button sounds[] = {{&soundToggle(Sound::Marks), 66.0f}, {&soundToggle(Sound::Summed), 58.0f}, {&soundToggle(Sound::After), 92.0f}};
+  const Button wide[] = {{marks_, 60.0f, 1.0f}, {marksMenu_, 17.0f, 3.0f}, {plane_, 54.0f, 7.0f}, {turns_[0], 40.0f}, {turns_[1], 32.0f}, {turns_[2], 46.0f}};
+  const Button narrow[] = {{view_, 48.0f, 7.0f}, {turns_[0], 40.0f}, {turns_[1], 32.0f}, {turns_[2], 46.0f}};
   const auto widthOf = [](std::span<const Button> group) {
     float w = 0.0f;
     for (const Button& x : group) w += x.width + (&x != &group.back() ? x.after : 0.0f);
@@ -1117,21 +1145,22 @@ void VisualizerWindow::arrangeBody(LayoutPass& pass, const IRect& b) {
     }
     return begin;
   };
-  const bool shows = tools_->visible();
   const int32_t right = b.right() - m, whole = std::max(0, b.w - 2 * m), line = b.y + top;
-  const bool tight = whole < pass.px(ToolStrip::kLeast + widthOf(all) + kGroupGap);
-  const std::span<const Button> from = tight ? std::span<const Button>(few) : std::span<const Button>(all);
-  plane_->setText(tight ? "Plane" : "EQ Plane");
+  // The switches are in a menu where they do not all fit: not beside the sounds and the views, or not beside the tools and the EQ. (What the tool in
+  // hand has to set has its own row there: no button moves with it.)
+  const bool shows = tools_->visible(), menu = b.w < pass.px(kViewBelow) || whole < pass.px(ToolStrip::least() + widthOf(wide) + kGroupGap);
+  const std::span<const Button> from = menu ? std::span<const Button>(narrow) : std::span<const Button>(wide);
+  const auto away = [&](Control& c) { pass.place(c, {b.x, b.y, 0, 0}); };
+  if (menu) {
+    for (const Button& x : sounds) away(*x.toggle);
+    for (Control* c : {static_cast<Control*>(marks_), static_cast<Control*>(marksMenu_), static_cast<Control*>(plane_)}) away(*c);
+  } else away(*view_);
   const float kept = widthOf(from) + kGroupGap;  // of the tools' row
-  const bool under = shows && whole < pass.px(ToolStrip::kLeast + kept), soundsUnder = shows && b.w < pass.px(kSoundsBeside);
-  const int32_t rows = 1 + (under ? 1 : 0) + (soundsUnder ? 1 : 0);
+  const bool under = shows && whole < pass.px(ToolStrip::least() + kept);
+  const int32_t rows = under ? 2 : 1;
   int32_t free = put(seen, right, line);  // where the room at the left of the top row ends
-  if (shows) {
-    const int32_t end = tight ? put(last, right, line + (rows - 1) * row) - pass.px(kGroupGap) : right;
-    if (soundsUnder) (void)put(sounds, end, line + (rows - 1) * row);
-    else free = put(sounds, free - pass.px(kGroupGap), line);
-    if (under) (void)put(from, right, line + row);
-  }
+  if (shows && !menu) free = put(sounds, free - pass.px(kGroupGap), line);
+  if (under) (void)put(from, right, line + row);
   mixer_->setVisible(bar_->hasMixer());
   if (mixer_->visible()) free = put(std::span(&mix, 1), free - pass.px(kGroupGap), line);
   const int32_t beside = b.x + m + pass.px(kFollowW), h = rows * row;
@@ -1145,11 +1174,11 @@ void VisualizerWindow::arrangeBody(LayoutPass& pass, const IRect& b) {
   const int32_t y = line + h + gap + strip;
   const int32_t room = b.bottom() - 1 - y - gap - pass.px(3.0f);  // of the pictures and the bar
   const float pictures = stereoToggle_->on() && printToggle_->on() ? 270.0f : 190.0f;
-  const int32_t wide = b.right() - pass.px(kGrip) - b.x - m;  // (the window's corner, to size it by, is beside the last control, not over it)
-  const int32_t bar = std::max(bar_->heightFor(wide, room, pass.px(pictures), pass.scale()), kept_ != nullptr ? kept_->barH : 0), left = room - bar;
+  const int32_t across = b.right() - pass.px(kGrip) - b.x - m;  // (the window's corner, to size it by, is beside the last control, not over it)
+  const int32_t bar = std::max(bar_->heightFor(across, room, pass.px(pictures), pass.scale()), kept_ != nullptr ? kept_->barH : 0), left = room - bar;
   fitViews(pass, left);
   pass.place(*split_, {b.x + 1, y, std::max(0, b.w - 2), std::max(0, left)});
-  pass.place(*bar_, {b.x + m, y + std::max(0, left) + gap, wide, bar});
+  pass.place(*bar_, {b.x + m, y + std::max(0, left) + gap, across, bar});
   pass.place(*readout_, split_->rect());
   updateLooking();
 }

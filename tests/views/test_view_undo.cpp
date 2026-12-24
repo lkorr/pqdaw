@@ -539,12 +539,14 @@ TEST_CASE("view undo, Visualizer: the switches: each a step, there and back") {
   s.step("Summed", [&] { s.press("summed"); });
   s.step("After", [&] { s.press("after"); });
   s.step("Cancelled", [&] { s.press("cancelled"); });
-  s.step("Marks", [&] { s.press("marks"); });
-  s.step("Marks", [&] { s.press("marks"); });
-  s.step("Marks", [&] { s.markMenu("Outline"); });
+  s.step("Summed", [&] { s.press("summed"); });        // (it takes Cancelled with it,
+  s.step("Cancelled", [&] { s.press("cancelled"); });  // … which brings it: one step each)
+  s.step("EQ Marks", [&] { s.press("marks"); });
+  s.step("EQ Marks", [&] { s.press("marks"); });
+  s.step("EQ Marks", [&] { s.markMenu("Outline"); });
   s.step("Lines", [&] { s.markMenu("Lines"); });
   s.step("Lines", [&] { s.markMenu("Lines"); });
-  s.step("Marks", [&] { s.markMenu("Off"); });
+  s.step("EQ Marks", [&] { s.markMenu("Off"); });
   s.step("Lines", [&] { s.markMenu("Lines"); });  // (it brings the marks with it: one step, back they are off again)
   CHECK(s.look().marks == MarkLook::Outline);
   CHECK(s.w->edges().middles);

@@ -1193,7 +1193,7 @@ TEST_CASE("visualizer window: at every width all is there and apart, and no butt
   s.two();
   s.show(4, 12);
   s.alone("Pad");
-  constexpr const char* kButtons[] = {"cancelled", "summed", "after", "show-stereo", "show-spectrogram", "marks", "flat", "turned", "front"};
+  using Names = std::vector<const char*>;
   for (const float wide : {static_cast<float>(VisualizerWindow::kMinW), 480.0f, 520.0f, 560.0f, 599.0f, 600.0f, 640.0f, 700.0f, 780.0f, 860.0f, 900.0f, 1000.0f, 1100.0f, 1180.0f, 1400.0f}) {
     CAPTURE(wide);
     s.w->setGeometry({0.0f, 0.0f, wide, 420.0f});
@@ -1205,16 +1205,22 @@ TEST_CASE("visualizer window: at every width all is there and apart, and no butt
       REQUIRE(c != nullptr);
       return *c;
     };
+    const bool tight = wide < VisualizerWindow::kViewBelow;  // (the sounds and the marks are in one button's menu)
+    CHECK(widget("view").rect().empty() == !tight);
+    CHECK(widget("cancelled").rect().empty() == tight);
+    const Names buttons = tight ? Names{"view", "show-stereo", "show-spectrogram", "flat", "turned", "front"}
+                                : Names{"cancelled", "summed", "after", "show-stereo", "show-spectrogram", "marks", "flat", "turned", "front"};
     const auto rects = [&](std::span<const char* const> names) {
       std::vector<IRect> out;
       for (const char* n : names) out.push_back(widget(n).rect());
       return out;
     };
-    constexpr const char* kStay[] = {"find", "eq-line", "eq-brush", "eq", "cancelled", "summed", "after", "show-stereo", "show-spectrogram", "marks", "flat", "turned", "front"};
+    Names kStay{"find", "eq-line", "eq-brush", "eq"};
+    kStay.insert(kStay.end(), buttons.begin(), buttons.end());
     const std::vector<IRect> stay = rects(kStay);
     const auto apartAndWhole = [&] {
       std::vector<IRect> all = vtest::placesOf(strip);
-      for (const char* n : kButtons) all.push_back(widget(n).rect());
+      for (const char* n : buttons) all.push_back(widget(n).rect());
       all.push_back(s.w->legend().rect()), all.push_back(s.w->print().rect());
       for (size_t i = 0; i < all.size(); ++i) {
         CHECK(all[i].w >= 14);
