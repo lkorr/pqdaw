@@ -218,7 +218,7 @@ plane::Stand EqPlane::stand(float away, float front, float perDb, float deeper) 
   plane::Stand s;
   const float depth = plane::kDepth * deeper, at = plane::kAt - plane::kDepth + depth;  // (a full cut goes as far down in any pane)
   s.at = at * up;
-  s.perDb = mix(perDb * plane::kFronts[0] / axis_.is, depth / scale_.is, up);
+  s.perDb = mix(perDb * (plane::kFronts[0] / axis_.is), depth / scale_.is, up);
   s.there = rise * turn::smooth((away - 0.25f) / 0.6f) * (1.0f - turn::smooth(1.6f * front));
   s.top = mix(turn::kHeight, at + mix(1.04f * depth, depth + plane::kRoomUsed * plane::kRoom, room_.is), up);
   s.half = mix(turn::kHeight, 1.04f * depth, up);

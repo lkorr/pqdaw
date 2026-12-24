@@ -455,6 +455,7 @@ struct Undo : vtest::Turned {
     bool lines;  // (VS.37: as they are remembered: with the marks off they are not seen)
     std::vector<uint32_t> drawn;      // (none: only what the effects add)
     std::vector<doc::TrackId> names;
+    float slope = 0.0f;  // (VS.43: Tilt)
     bool operator==(const Look&) const = default;
   };
   Look look() const {
@@ -463,6 +464,7 @@ struct Undo : vtest::Turned {
     l.on = {w->shown(VisualizerWindow::View::Stereo), w->shown(VisualizerWindow::View::Spectrogram), w->soundToggle(Sound::Summed).on(), w->soundToggle(Sound::After).on(), w->soundToggle(Sound::Marks).on(),
             on("eq-plane"), turn().ahead()};
     l.drawn = w->drawn();
+    l.slope = turn().slope();
     for (const auto& i : w->legend().items()) l.names.push_back(i.track);
     return l;
   }
