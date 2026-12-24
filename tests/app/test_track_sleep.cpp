@@ -667,7 +667,7 @@ TEST_CASE("CP.6a sleep: laps that do not settle keep a track live while it is he
     r.settle();
     CHECK(r.sleep().state == State::Live);
     CHECK_FALSE(r.sleep().asked);
-    CHECK_MESSAGE(r.sleep().why.find("do not settle") != std::string::npos, r.sleep().why);
+    CHECK_MESSAGE(r.sleep().why.find("different every time around") != std::string::npos, r.sleep().why);
     CHECK(r.sleep().stats.laps > 8);
   }
   r.edit(SetTrackMute{r.f.lead, true});
