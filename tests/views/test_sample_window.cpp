@@ -793,6 +793,51 @@ TEST_CASE("sample window (ZW.5, real dispatch): a track's highlighted clips side
   CHECK(f.window().view().grouped());
 }
 
+TEST_CASE("sample window (BR25.D): a reversed clip in the group shows its samples mirrored") {
+  Fixture f;
+  const doc::ClipRef a = f.clip("Drums", 1), rev = f.clip("Drums", 2);
+  REQUIRE(f.get(rev).reverse);
+  f.d.click(f.title(a, kBar / 2));
+  f.d.click(f.title(rev, kBar / 4), mod::kCtrl);
+  f.settle();
+  REQUIRE(f.d.enableGpu().ok());
+  REQUIRE(f.window().view().grouped());
+  // Per column of the reversed clip's tile, how many of its lower half's pixels are the waveform's.
+  const Rgba ink = lerp(hex(f.get(rev).colour.rgb), rgba(255, 255, 255), 0.16f);
+  const auto profile = [&] {
+    f.settle();
+    auto img = f.d.render();
+    REQUIRE(img.ok());
+    const Widget* t = f.window().view().find("group/tile-2");
+    REQUIRE(t != nullptr);
+    const IRect r = t->rect();
+    REQUIRE(r.w > 60);
+    std::vector<int> n(static_cast<size_t>(r.w), 0);
+    for (int32_t x = 0; x < r.w; ++x)
+      for (int32_t y = r.y + r.h / 2; y < r.bottom(); ++y) {
+        const uint8_t* px = img->pixel(static_cast<uint32_t>(r.x + x), static_cast<uint32_t>(y));
+        if (std::abs(int(px[0]) - int(redOf(ink))) + std::abs(int(px[1]) - int(greenOf(ink))) + std::abs(int(px[2]) - int(blueOf(ink))) < 60)
+          ++n[static_cast<size_t>(x)];
+      }
+    return n;
+  };
+  const std::vector<int> back = profile();
+  REQUIRE(clip_edits::setReverse(f.ctx, rev, false));
+  const std::vector<int> fwd = profile();
+  REQUIRE(back.size() == fwd.size());
+  int lit = 0, same = 0, straight = 0;
+  const size_t n = back.size();
+  for (size_t i = 3; i + 3 < n; ++i) {  // (the ends: the region's edge lines)
+    lit += fwd[i] > 3 ? 1 : 0;
+    same += std::abs(back[n - 1 - i] - fwd[i]) <= 2 ? 1 : 0;
+    straight += std::abs(back[i] - fwd[i]) <= 2 ? 1 : 0;
+  }
+  MESSAGE("mirrored ", same, ", not mirrored ", straight, " of ", n - 6, " columns; ", lit, " with sound");
+  CHECK(lit > 20);
+  CHECK(static_cast<double>(same) > 0.93 * static_cast<double>(n - 6));
+  CHECK(static_cast<double>(straight) < 0.9 * static_cast<double>(n - 6));
+}
+
 TEST_CASE("sample window (ZW.4, real dispatch): clips on two tracks with a MIDI clip among them: one window, the audio ones edited "
           "together") {
   Fixture f;

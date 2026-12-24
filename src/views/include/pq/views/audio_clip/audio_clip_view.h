@@ -9,8 +9,8 @@
 //     Warp   the Warp toggle and the six modes as a chip grid; BPM box with :2 and ×2 chips; Loop chip
 //     <mode> the warp mode's settings (Beats / Tones / Texture / Complex Pro; hidden for the others)
 //   sample (right): the loop strip (start marker, loop brace), the time ruler (bar.beat of the content for warped clips,
-//     seconds of the file for Off), the warp strip (warped: the markers, each segment's speed), the waveform (filled:
-//     the peak body with a brighter RMS body inside, per channel) on a dark field, the clip's region lit and the rest
+//     seconds of the file for Off), the warp strip (warped: the markers, each segment's speed), the waveform (the
+//     sample's values in one ink, per channel) on a dark field, the clip's region lit and the rest
 //     dimmed; a warped clip on its CONTENT axis (beats of the clip, each segment between markers stretched as it plays)
 //     with the beat grid, each segment tinted by its speed against the source (faster / slower: two hues, stronger the
 //     further from 1x); faint lines at the sample's transients (SampleAnalysis); the fades as curves over the ends.
@@ -185,13 +185,11 @@ public:
   // ZW.1: [x0, x1] of the highlighted part (nullopt: none, or it is the whole clip).
   std::optional<std::pair<float, float>> highlightX() const noexcept;
   // WF.1: the time ruler under the strip (a drag on it scrolls and zooms the view, a double-click shows everything), and
-  // the view: the fractions z0 … z1 of the whole sample (a warped clip: of its content axis) the display shows, how much
-  // of the last paint's waveform is the signal itself (0: the peak / RMS body alone … 1: the signal alone: ≤ 8 frames
-  // per px) and that draw's stats (the samples, the curve, the dots).
+  // the view: the fractions z0 … z1 of the whole sample (a warped clip: of its content axis) the display shows, and
+  // the stats of the last paint's waveform (the level or the samples, the curve, the dots).
   ui::IRect timeRulerRect() const noexcept;
   struct SampleView {
     double z0 = 0.0, z1 = 1.0;
-    float signalMix = 0.0f;
     ui::WaveformStats signal;
   };
   SampleView sampleView() const noexcept;

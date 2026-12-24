@@ -174,12 +174,7 @@ namespace audio_clip {
 
 namespace {
 constexpr float kWarpStripH = 16.0f;     // logical px: the warp markers' strip (warped clips)
-constexpr double kEnvelopeSeconds = 0.025;  // AC.look: the waveform body's window (a solid body, not a trace)
-// WF.1: zoomed in, the body (an envelope: peak and RMS over that window) gives way to the signal itself (ui::drawWaveform:
-// sample columns, the curve, a dot per sample) — the body alone from kBodyFramesPerPx frames per px up, the signal alone
-// from kSignalFramesPerPx down, cross-faded between (nothing pops). The deepest zoom: kMaxPxPerSample px per sample.
-constexpr double kBodyFramesPerPx = 16.0, kSignalFramesPerPx = 8.0;
-constexpr double kMaxPxPerSample = 64.0;
+constexpr double kMaxPxPerSample = 64.0;  // WF.1: the deepest zoom
 }  // namespace
 
 // An Off clip shows its whole file on a frame axis; a warped one its content on a content-tick axis
@@ -531,9 +526,7 @@ public:
     return t.h > 0 && p.y >= static_cast<float>(t.y) && p.y < static_cast<float>(t.bottom()) && p.x >= static_cast<float>(t.x) &&
            p.x < static_cast<float>(t.right());
   }
-  // What the last paint drew of the waveform (tests): how much of it is the signal (0: the body alone, 1: the signal
-  // alone) and the signal's draw.
-  float signalMix() const noexcept { return signalMix_; }
+  // What the last paint drew of the waveform (tests).
   const WaveformStats& signalStats() const noexcept { return signalStats_; }
   float xOfContent(double t) const noexcept {
     const IRect w = wave();
@@ -644,25 +637,6 @@ private:
   void pick(TickRange r);
   void pinAround(double content);
   bool forwardKey(const KeyEvent& e);
-  // AC.look: the waveform's columns (per channel: the peak body's [lo, hi] and the RMS, full scale 1), recomputed only
-  // when what they depend on changes (the clip, the axis, the width, the overview / window revision): painting reads
-  // them, it never rescans the sample.
-  struct Columns {
-    doc::AudioClipPtr clip;  // a shared pointer: a freed clip's address can never match a new one
-    uint64_t revision = ~uint64_t{0};
-    int32_t x = 0, w = -1;
-    double a0 = 0.0, a1 = 0.0;
-    double f0 = 0.0, f1 = 0.0;       // ZW.5: an Off clip's axis
-    bool samples = false;
-    uint32_t channels = 0;
-    double z0 = 0.0, z1 = 1.0;       // WF.1: the view
-    std::vector<float> lo, hi, rms;  // channel c's column i at [c · w + i]; lo > hi: no audio there
-    std::vector<float> rlo, rhi;     // WF.1: the RMS core as columns (inside lo … hi; rlo > rhi: none)
-    std::vector<float> sq, sq2;      // scratch: each column's mean square before the window; copies
-    std::vector<float> lo0, hi0;     // scratch: the columns' own extremes
-    std::vector<uint8_t> half;       // each column's window: ± this many columns (its own frames per column)
-  };
-  const Columns* columns(const WaveformData& data, bool samples);
   void paintWaveform(PaintContext& ctx, float xa, float xb, Rgba colour);
   void paintTimeline(PaintContext& ctx);
   void paintStretch(PaintContext& ctx);
@@ -673,14 +647,12 @@ private:
   doc::ClipRef ref_{};
   doc::AudioClipPtr clip_;
   std::optional<Tile> tile_;
-  Columns cols_;
   // WF.1: the view (fractions of the whole axis), a view drag's press, the last paint's waveform.
   double z0_ = 0.0, z1_ = 1.0;
   Vec2 pressPos_{0.0f, 0.0f};
   double pressZ0_ = 0.0, pressZ1_ = 1.0;
-  float signalMix_ = 0.0f;
   WaveformStats signalStats_;
-  std::vector<double> cuts_;  // (scratch: a warped view's linear pieces)
+  std::vector<double> cuts_;  // (scratch: the ends of the painted view's linear pieces)
   Drag drag_ = Drag::None;
   float pressX_ = 0.0f;
   // WF.2: what was under the pointer at the press (content ticks / source frame): the drag is measured from there, so
@@ -702,195 +674,9 @@ private:
   bool gestureOpen_ = false;
 };
 
-const SampleDisplay::Columns* SampleDisplay::columns(const WaveformData& data, bool samples) {
-  const IRect w = wave();
-  double a0 = 0, a1 = 1;
-  if (warped()) axis(a0, a1);
-  double af0 = 0.0, af1 = 0.0;
-  if (!warped()) frameAxis(af0, af1);
-  Columns& k = cols_;
-  const uint64_t rev = v_.ctx_.waveforms().revision();
-  if (k.clip == clip_ && k.revision == rev && k.x == w.x && k.w == w.w && k.a0 == a0 && k.a1 == a1 && k.samples == samples &&
-      k.channels == data.channels && k.z0 == z0_ && k.z1 == z1_ && k.f0 == af0 && k.f1 == af1)
-    return &k;
-  k.f0 = af0;
-  k.f1 = af1;
-  k.z0 = z0_;
-  k.z1 = z1_;
-  k.clip = clip_;
-  k.revision = rev;
-  k.x = w.x;
-  k.w = w.w;
-  k.a0 = a0;
-  k.a1 = a1;
-  k.samples = samples;
-  k.channels = data.channels;
-  const auto cw = static_cast<size_t>(std::max(0, w.w));
-  const size_t n = cw * data.channels;
-  k.lo.assign(n, 1.0f);  // assign keeps the capacity: no allocation once grown
-  k.hi.assign(n, -1.0f);
-  k.rms.assign(n, 0.0f);
-  k.rlo.assign(n, 1.0f);
-  k.rhi.assign(n, -1.0f);
-  k.sq.assign(n, 0.0f);
-  k.sq2.assign(n, 0.0f);
-  k.lo0.assign(n, 1.0f);
-  k.hi0.assign(n, -1.0f);
-  k.half.assign(cw, 0);
-  if (n == 0) return &k;
-  const double total = static_cast<double>(data.frames);
-  constexpr float kFull = 1.0f / 32767.0f;
-  // Pass 1: each column's [min, max] and mean square over the source frames under it (warped: through the warp law).
-  const double envFrames = kEnvelopeSeconds * rate();
-  for (size_t i = 0; i < cw; ++i) {
-    const float x = static_cast<float>(w.x) + static_cast<float>(i);
-    double f0 = frameAt(x), f1 = frameAt(x + 1.0f);
-    if (f1 < f0) std::swap(f0, f1);
-    // The window in this column's own columns (a stretched segment has fewer frames per column).
-    k.half[i] = static_cast<uint8_t>(std::clamp(std::ceil(0.5 * envFrames / std::max(1e-9, f1 - f0)) - 1.0, 0.0, 64.0));
-    if (f1 <= 0.0 || f0 >= total) continue;
-    f0 = std::max(0.0, f0);
-    f1 = std::min(total, std::max(f1, f0 + 1.0));
-    const auto a = static_cast<int64_t>(std::floor(f0));
-    const int64_t b = std::max(a + 1, static_cast<int64_t>(std::ceil(f1)));
-    // The coarsest level whose buckets are no wider than the column (the finest one at least).
-    size_t lvl = 0;
-    for (size_t L = 0; L < data.levels.size(); ++L)
-      if (static_cast<double>(data.levels[L].framesPerBucket) <= std::max(1.0, f1 - f0)) lvl = L;
-    for (uint32_t c = 0; c < data.channels; ++c) {
-      float mn = 1.0f, mx = -1.0f;
-      double s2 = 0.0;
-      int64_t cnt = 0;
-      if (samples && a >= data.samples.frame0 && b <= data.samples.frame0 + data.samples.frames) {
-        const float* p = data.samples.channel[c] + (a - data.samples.frame0);
-        for (int64_t j = 0; j < b - a; ++j) {
-          mn = std::min(mn, p[j]);
-          mx = std::max(mx, p[j]);
-          s2 += static_cast<double>(p[j]) * p[j];
-        }
-        cnt = b - a;
-      } else if (!data.levels.empty() && data.levels[lvl].framesPerBucket > 0 && data.levels[lvl].minMax[c]) {
-        // The overview keeps no RMS: each bucket counts as a sine over its range (mean square = half range² / 2).
-        const WaveformLevel& L = data.levels[lvl];
-        const auto fpb = static_cast<int64_t>(L.framesPerBucket);
-        const int64_t ka = a / fpb, kb = std::min<int64_t>(static_cast<int64_t>(L.buckets), (b + fpb - 1) / fpb);
-        for (int64_t q = ka; q < kb; ++q) {
-          const float lo = static_cast<float>(L.minMax[c][2 * q]) * kFull, hi = static_cast<float>(L.minMax[c][2 * q + 1]) * kFull;
-          mn = std::min(mn, lo);
-          mx = std::max(mx, hi);
-          const double h = 0.5 * static_cast<double>(hi - lo);
-          s2 += 0.5 * h * h;
-          ++cnt;
-        }
-      }
-      if (cnt == 0 || mn > mx) continue;
-      const size_t at = c * cw + i;
-      k.lo[at] = mn;
-      k.hi[at] = mx;
-      k.sq[at] = static_cast<float>(s2 / static_cast<double>(cnt));
-    }
-  }
-  // Pass 2: a window of kEnvelopeSeconds of source around each column (at least the column itself), so the peak body is
-  // solid where the columns are narrower than a cycle of the sound, and the RMS is that window's.
-  const uint8_t* hw = k.half.data();
-  auto span = [&](size_t i, size_t h, size_t& j0, size_t& j1) {
-    j0 = i >= h ? i - h : 0;
-    j1 = std::min(cw - 1, i + h);
-  };
-  for (uint32_t c = 0; c < data.channels; ++c) {
-    float* lo = k.lo.data() + c * cw;
-    float* hi = k.hi.data() + c * cw;
-    float* rm = k.rms.data() + c * cw;
-    float* sq = k.sq.data() + c * cw;
-    float* t = k.sq2.data() + c * cw;
-    size_t j0 = 0, j1 = 0;
-    // RMS over the window (sq: the mean squares), then smoothed over half of it (t: a copy).
-    for (size_t i = 0; i < cw; ++i) {
-      if (lo[i] > hi[i]) continue;  // no audio under this column: stays empty
-      double sum = 0.0;
-      size_t m = 0;
-      span(i, hw[i], j0, j1);
-      for (size_t j = j0; j <= j1; ++j)
-        if (lo[j] <= hi[j]) {
-          sum += sq[j];
-          ++m;
-        }
-      rm[i] = static_cast<float>(std::sqrt(sum / static_cast<double>(m)));
-    }
-    for (size_t i = 0; i < cw; ++i) t[i] = rm[i];
-    for (size_t i = 0; i < cw; ++i) {
-      if (lo[i] > hi[i]) continue;
-      double sum = 0.0;
-      size_t m = 0;
-      span(i, std::max<size_t>(1, hw[i] / 2u), j0, j1);
-      for (size_t j = j0; j <= j1; ++j)
-        if (lo[j] <= hi[j]) {
-          sum += t[j];
-          ++m;
-        }
-      rm[i] = static_cast<float>(sum / static_cast<double>(m));
-    }
-    // The windowed extremes (empty columns hold lo = 1, hi = −1 and so never widen a body): from copies (sq, t; the
-    // originals also in lo0 / hi0).
-    float* lo0 = k.lo0.data() + c * cw;
-    float* hi0 = k.hi0.data() + c * cw;
-    for (size_t i = 0; i < cw; ++i) {
-      sq[i] = lo0[i] = lo[i];
-      t[i] = hi0[i] = hi[i];
-    }
-    for (size_t i = 0; i < cw; ++i) {
-      if (sq[i] > t[i] || hw[i] == 0) continue;
-      float mn = sq[i], mx = t[i];
-      span(i, hw[i], j0, j1);
-      for (size_t j = j0; j <= j1; ++j) {
-        mn = std::min(mn, sq[j]);
-        mx = std::max(mx, t[j]);
-      }
-      lo[i] = mn;
-      hi[i] = mx;
-    }
-    for (size_t i = 0; i < cw; ++i) {
-      sq[i] = lo[i];
-      t[i] = hi[i];
-    }
-    // A mean over the window turns the running extremes' steps (a cycle's peak entering or leaving) into a smooth
-    // outline. It is capped by the extremes of the columns BEFORE it (2 windows back), so nothing grows ahead of an
-    // attack (a warp marker lines up with the transient as drawn), and each column keeps at least its own extremes.
-    for (size_t i = 0; i < cw; ++i) {
-      if (sq[i] > t[i] || hw[i] == 0) continue;
-      double sl = 0.0, sh = 0.0;
-      size_t m = 0;
-      span(i, hw[i], j0, j1);
-      for (size_t j = j0; j <= j1; ++j)
-        if (sq[j] <= t[j]) {
-          sl += sq[j];
-          sh += t[j];
-          ++m;
-        }
-      float pastLo = lo0[i], pastHi = hi0[i];
-      for (size_t j = i >= 2u * hw[i] ? i - 2u * hw[i] : 0; j < i; ++j)
-        if (lo0[j] <= hi0[j]) {
-          pastLo = std::min(pastLo, lo0[j]);
-          pastHi = std::max(pastHi, hi0[j]);
-        }
-      lo[i] = std::min(lo0[i], std::max(pastLo, static_cast<float>(sl / static_cast<double>(m))));
-      hi[i] = std::max(hi0[i], std::min(pastHi, static_cast<float>(sh / static_cast<double>(m))));
-    }
-    // WF.1: full scale at most, and the RMS core as columns of its own (inside the peak body).
-    float* rl = k.rlo.data() + c * cw;
-    float* rh = k.rhi.data() + c * cw;
-    for (size_t i = 0; i < cw; ++i) {
-      if (lo[i] > hi[i]) continue;
-      lo[i] = std::clamp(lo[i], -1.0f, 1.0f);
-      hi[i] = std::clamp(hi[i], -1.0f, 1.0f);
-      const float r = std::min(rm[i], std::max(std::abs(lo[i]), std::abs(hi[i])));
-      rl[i] = std::max(lo[i], -r);
-      rh[i] = std::min(hi[i], r);
-    }
-  }
-  return &k;
-}
-
+// BR25.D: the waveform is the sample's own values at every zoom, in one ink: each column's min and max, closer in the curve
+// through the samples and a dot on each (ui::drawWaveform, as the arrangement's clips and the Sampler draw theirs). It makes
+// the columns of the painted rect only, so nothing is kept between paints.
 void SampleDisplay::paintWaveform(PaintContext& ctx, float xa, float xb, Rgba colour) {
   const Theme& th = *ctx.res.theme;
   DrawList& dl = ctx.dl;
@@ -903,25 +689,34 @@ void SampleDisplay::paintWaveform(PaintContext& ctx, float xa, float xb, Rgba co
   }
   WaveformLevel lv[kMaxOverviewLevels];
   WaveformData data = waveformData(*ov, nullptr, lv);
+  // The view's linear pieces: from warp marker to warp marker (content ticks from a0; an Off clip: the view, in frames).
+  double a0 = 0.0, a1 = 1.0;
+  if (warped()) axis(a0, a1);
+  else frameAxis(a0, a1);
+  cuts_.clear();
+  cuts_.push_back(std::min(a0, a1));
+  const double last = std::max(a0, a1), pxPerUnit = static_cast<double>(w.w) / (a1 - a0);
+  if (warped())
+    for (const doc::WarpMarker& m : clip_->markers) {
+      const auto t = static_cast<double>(m.content);
+      if (t > cuts_.back() && t < last) cuts_.push_back(t);
+    }
+  cuts_.push_back(last);
+  const auto frameOfCut = [&](size_t i) { return warped() ? frameOf(cuts_[i]) : cuts_[i]; };
   // WF.1: the frames in view, and below the overview's resolution their samples (read in the background; the overview
-  // meanwhile).
-  double vf0 = frameAt(static_cast<float>(w.x)), vf1 = frameAt(static_cast<float>(w.right()));
+  // meanwhile). The piece with the fewest frames a px decides, as in the arrangement: the view's average would leave a
+  // stretched one in steps.
+  double vf0 = frameOfCut(0), vf1 = frameOfCut(cuts_.size() - 1), fpp = 1e300;
+  for (size_t i = 0; i + 1 < cuts_.size(); ++i)
+    if (const double px = (cuts_[i + 1] - cuts_[i]) * std::abs(pxPerUnit); px >= 1.0)
+      fpp = std::min(fpp, std::abs(frameOfCut(i + 1) - frameOfCut(i)) / px);
   if (vf1 < vf0) std::swap(vf0, vf1);
   vf0 = std::clamp(vf0, 0.0, frames());
   vf1 = std::clamp(vf1, 0.0, frames());
-  const double fpp = (vf1 - vf0) / std::max(1, w.w);
-  bool samples = false;
   if (vf1 > vf0 && waveformLevelFor(data, fpp) < 0)
     if (const media::SampleWindow* sw = v_.ctx_.waveforms().window(clip_->sample, static_cast<int64_t>(std::floor(vf0)) - kWaveformSampleMargin,
-                                                                   static_cast<int64_t>(std::ceil(vf1)) + kWaveformSampleMargin)) {
+                                                                   static_cast<int64_t>(std::ceil(vf1)) + kWaveformSampleMargin))
       data = waveformData(*ov, sw, lv);
-      samples = true;
-    }
-  // The body (the peak / RMS envelope) down to kBodyFramesPerPx, the signal itself from kSignalFramesPerPx, both
-  // cross-faded between.
-  const bool backwards = tile_ && tile_->pos1 < tile_->pos0;  // (a reversed clip in the group: its body at every zoom)
-  const float mix = vf1 > vf0 && !backwards ? static_cast<float>(std::clamp((kBodyFramesPerPx - fpp) / (kBodyFramesPerPx - kSignalFramesPerPx), 0.0, 1.0)) : 0.0f;
-  signalMix_ = mix;
   signalStats_ = {};
   const uint32_t channels = std::max<uint32_t>(1, data.channels);
   const float wy0 = static_cast<float>(w.y), wy1 = static_cast<float>(w.bottom());
@@ -929,8 +724,7 @@ void SampleDisplay::paintWaveform(PaintContext& ctx, float xa, float xb, Rgba co
   const float laneH = (wy1 - wy0) / static_cast<float>(channels);
   const float amp = 0.5f * laneH - static_cast<float>(ctx.scale.px(3.0f));
   const Rgba bg = th.face.body;
-  const Rgba peakIn = lerp(bg, colour, 0.5f), rmsIn = lerp(colour, rgba(255, 255, 255), 0.16f);
-  const Rgba peakOut = lerp(bg, colour, 0.17f), rmsOut = lerp(bg, colour, 0.3f);
+  const Rgba in = lerp(colour, rgba(255, 255, 255), 0.16f), out = lerp(bg, colour, 0.3f);  // the played part, the rest
   const float lw = std::max(1.0f, ctx.scale.factor);
   // The lanes' separators and zero lines (the zero line is the row ui::drawWaveform centres a lane on).
   for (uint32_t c = 0; c < channels; ++c) {
@@ -939,93 +733,44 @@ void SampleDisplay::paintWaveform(PaintContext& ctx, float xa, float xb, Rgba co
     if (c > 0) dl.addRectFilled({wx0, std::round(top), wx1, std::round(top) + 1.0f}, th.face.track);
     dl.addRectFilled({wx0, mid, wx1, mid + 1.0f}, withAlpha(th.face.tick, 90));
   }
-  if (mix < 1.0f) {
-    const Columns* k = columns(data, samples);
-    if (k && k->channels != 0 && k->w > 0) {
-      const auto cw = static_cast<size_t>(k->w);
-      const float a = 1.0f - mix;
-      for (uint32_t c = 0; c < k->channels; ++c) {
-        const float top = wy0 + laneH * static_cast<float>(c);
-        WaveformColumns wc;
-        wc.count = static_cast<uint32_t>(cw);
-        wc.x0 = wx0;
-        wc.y0 = top;
-        wc.y1 = top + laneH;
-        wc.centre = std::floor(top + 0.5f * laneH) + 0.5f;
-        wc.half = amp;
-        // WF.1: the shared renderer's columns (antialiased top and bottom edges; these were whole-pixel rects): the
-        // peak body, then the RMS core over it, each dim outside the played region [xa, xb).
-        const auto pass = [&](const float* lo, const float* hi, Rgba in, Rgba out) {
-          wc.lo = lo + c * cw;
-          wc.hi = hi + c * cw;
-          wc.colour = mulAlpha(out, a);
-          wc.clipX0 = -3.0e38f;
-          wc.clipX1 = xa;
-          if (xa > wx0) (void)drawWaveformColumns(dl, wc);
-          wc.clipX0 = xb;
-          wc.clipX1 = 3.0e38f;
-          if (xb < wx1) (void)drawWaveformColumns(dl, wc);
-          wc.colour = mulAlpha(in, a);
-          wc.clipX0 = xa;
-          wc.clipX1 = xb;
-          if (xb > xa) (void)drawWaveformColumns(dl, wc);
-        };
-        pass(k->lo.data(), k->hi.data(), peakIn, peakOut);
-        pass(k->rlo.data(), k->rhi.data(), rmsIn, rmsOut);
-      }
+  // Each piece (px pa … pb show frames fa … fb) over its whole columns. A reversed clip in the group's view runs backwards.
+  const auto piece = [&](double fa, double fb, double pa, double pb) {
+    if (pb < pa) {
+      std::swap(pa, pb);
+      std::swap(fa, fb);
     }
-  }
-  if (mix > 0.0f) {
-    // The signal: one linear piece (px [pa, pb) showing frames [fa, fb)) per stretch of the view between warp markers
-    // (an Off clip: the view), each through ui::drawWaveform over its whole columns.
-    const auto piece = [&](double fa, double fb, double pa, double pb) {
-      const double ia = std::ceil(pa - 0.5), ib = std::ceil(pb - 0.5);
-      if (ib <= ia || !(fb > fa)) return;
-      const double s = (fb - fa) / (pb - pa);
-      WaveformDraw d;
-      d.frame0 = fa + (ia - pa) * s;
-      d.frame1 = fa + (ib - pa) * s;
-      d.rect = {static_cast<float>(ia), wy0, static_cast<float>(ib), wy1};
-      d.gain = amp / (0.5f * laneH);
-      d.lineWidth = lw;
-      const auto part = [&](float c0, float c1, Rgba col) {
-        if (!(c1 > c0)) return;
-        d.clipX0 = c0;
-        d.clipX1 = c1;
-        d.colour = mulAlpha(col, mix);
-        const WaveformStats st = drawWaveform(dl, data, d);
-        if (st.columns > signalStats_.columns || signalStats_.level == -2) {
-          const uint32_t dots = signalStats_.dots;
-          signalStats_ = st;
-          signalStats_.dots += dots;
-        } else {
-          signalStats_.dots += st.dots;
-        }
-      };
-      part(wx0, xa, rmsOut);
-      part(xb, wx1, rmsOut);
-      part(xa, xb, rmsIn);
+    const double ia = std::ceil(pa - 0.5), ib = std::ceil(pb - 0.5);
+    if (ib <= ia || fa == fb) return;
+    const double s = (fb - fa) / (pb - pa);
+    const double ga = fa + (ia - pa) * s, gb = fa + (ib - pa) * s;
+    WaveformDraw d;
+    d.reverse = gb < ga;
+    d.frame0 = std::min(ga, gb);
+    d.frame1 = std::max(ga, gb);
+    d.rect = {static_cast<float>(ia), wy0, static_cast<float>(ib), wy1};
+    d.gain = amp / (0.5f * laneH);
+    d.lineWidth = lw;
+    const auto part = [&](float c0, float c1, Rgba col) {
+      if (!(c1 > c0)) return;
+      d.clipX0 = c0;
+      d.clipX1 = c1;
+      d.colour = col;
+      const WaveformStats st = drawWaveform(dl, data, d);
+      if (st.columns > signalStats_.columns || signalStats_.level == -2) {
+        const uint32_t dots = signalStats_.dots;
+        signalStats_ = st;
+        signalStats_.dots += dots;
+      } else {
+        signalStats_.dots += st.dots;
+      }
     };
-    if (!warped()) {
-      double f0 = 0.0, f1 = 1.0;
-      frameAxis(f0, f1);
-      piece(f0, f1, static_cast<double>(w.x), static_cast<double>(w.right()));
-    } else {
-      double a0 = 0, a1 = 1;
-      axis(a0, a1);
-      cuts_.clear();
-      cuts_.push_back(a0);
-      for (const doc::WarpMarker& m : clip_->markers) {
-        const auto t = static_cast<double>(m.content);
-        if (t > cuts_.back() && t < a1) cuts_.push_back(t);
-      }
-      cuts_.push_back(a1);
-      const double pxPerTick = static_cast<double>(w.w) / (a1 - a0);
-      for (size_t i = 0; i + 1 < cuts_.size(); ++i)
-        piece(frameOf(cuts_[i]), frameOf(cuts_[i + 1]), static_cast<double>(w.x) + (cuts_[i] - a0) * pxPerTick,
-              static_cast<double>(w.x) + (cuts_[i + 1] - a0) * pxPerTick);
-    }
-  }
+    part(wx0, xa, out);
+    part(xb, wx1, out);
+    part(xa, xb, in);
+  };
+  for (size_t i = 0; i + 1 < cuts_.size(); ++i)
+    piece(frameOfCut(i), frameOfCut(i + 1), static_cast<double>(w.x) + (cuts_[i] - a0) * pxPerUnit,
+          static_cast<double>(w.x) + (cuts_[i + 1] - a0) * pxPerUnit);
 }
 
 // The time ruler: warped, bar.beat of the content (1 = content tick 0, 4/4 as the beat grid); Off, seconds of the file.
@@ -2955,7 +2700,6 @@ ui::IRect AudioClipView::timeRulerRect() const noexcept { return display_->timel
 AudioClipView::SampleView AudioClipView::sampleView() const noexcept {
   SampleView v;
   display_->viewRange(v.z0, v.z1);
-  v.signalMix = display_->signalMix();
   v.signal = display_->signalStats();
   return v;
 }

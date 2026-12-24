@@ -10,16 +10,23 @@
 
 #include <algorithm>
 #include <cmath>
+#include <filesystem>
+#include <memory>
 #include <string>
+#include <vector>
 
 #include "../ui/golden_check.h"
 #include "pq/document/audio_clip.h"
 #include "pq/document/commands.h"
+#include "pq/document/samples.h"
+#include "pq/media/waveform.h"
+#include "pq/media/wav_file.h"
 #include "pq/tuning/edo.h"
 #include "pq/ui/image.h"
 #include "pq/ui/overlay.h"
 #include "pq/ui/test_driver.h"
 #include "pq/ui/theme.h"
+#include "pq/ui/waveform.h"
 #include "pq/views/arrangement/arrangement.h"
 #include "pq/views/audio_clip/audio_clip_view.h"
 #include "pq/views/audio_clip/clip_edits.h"
@@ -29,6 +36,7 @@
 #include "pq/views/sample_analysis.h"
 #include "pq/views/shell/shell.h"
 #include "pq/views/view_scenes.h"
+#include "pq/views/waveforms.h"
 #include "views_test_util.h"
 
 using namespace pq;
@@ -513,6 +521,108 @@ TEST_CASE("AC.look: a percentage knob lights its arc in proportion to its value 
   CHECK(none < full / 20);
 }
 
+// BR25.D (ticket 12-23_22-36-58): the view drew 25 ms envelopes of the sample, a pale peak body and an RMS core over it.
+TEST_CASE("audio clip view: the waveform is the sample's own values in one ink, whole and zoomed in, warp Off and stretched "
+          "between markers: what ui::drawWaveform makes of the file's samples and nothing else") {
+  Fixture f;
+  REQUIRE(f.d.enableGpu().ok());
+  REQUIRE(clip_edits::setFadesMs(f.ctx, f.beat, 0.0, 0.0));  // (a fade's shade lies over the waveform)
+  const doc::SampleRef* s = doc::findSample(*f.ctx.doc(), f.clip().sample);
+  REQUIRE(s != nullptr);
+  const double rate = s->rate;
+  const media::SampleWindow* read = f.ctx.waveforms().window(s->id, 0, s->frames);
+  REQUIRE(read != nullptr);
+  const media::SampleWindow file = *read;  // a copy: the view reads windows of its own
+  REQUIRE(file.channels == 2);
+  REQUIRE(file.frames == s->frames);
+  WaveformData data;
+  data.channels = 2;
+  data.frames = static_cast<uint64_t>(file.frames);
+  data.samples = {0, file.frames, {file.channel(0), file.channel(1)}};
+
+  const auto check = [&](const char* what) {
+    f.d.tree().layoutNow();
+    f.d.step();
+    auto img = f.d.render();
+    REQUIRE(img.ok());
+    const AudioClipView& v = f.view();
+    const IRect w = v.sampleRect();
+    REQUIRE(w.w > 200);
+    REQUIRE(w.h > 60);
+    // What it should be: the shared renderer's coverage, a linear piece per stretch between the markers.
+    std::vector<uint8_t> want(static_cast<size_t>(w.w) * static_cast<size_t>(w.h), 0);
+    WaveformDraw d;
+    d.gain = (0.25f * static_cast<float>(w.h) - 3.0f) / (0.25f * static_cast<float>(w.h));
+    const auto piece = [&](double fa, double fb, double pa, double pb) {  // px in the rect
+      const double ia = std::ceil(pa - 0.5), ib = std::ceil(pb - 0.5);
+      if (ib <= ia) return;
+      const double k = (fb - fa) / (pb - pa);
+      d.rect = {static_cast<float>(ia), 0.0f, static_cast<float>(ib), static_cast<float>(w.h)};
+      d.frame0 = fa + (ia - pa) * k;
+      d.frame1 = fa + (ib - pa) * k;
+      (void)rasterWaveform(data, d, want.data(), static_cast<uint32_t>(w.w), static_cast<uint32_t>(w.h), static_cast<uint32_t>(w.w));
+    };
+    const doc::AudioClip& c = f.clip();
+    const auto width = static_cast<double>(w.w);
+    if (c.warp == doc::AudioWarp::Off) {
+      const AudioClipView::SampleView z = v.sampleView();
+      piece(z.z0 * static_cast<double>(file.frames), z.z1 * static_cast<double>(file.frames), 0.0, width);
+    } else {
+      const double x0 = static_cast<double>(v.xOfContent(0.0)) - w.x, x1 = static_cast<double>(v.xOfContent(static_cast<double>(c.length))) - w.x;
+      const double perPx = static_cast<double>(c.length) / (x1 - x0);
+      std::vector<double> cuts{-x0 * perPx};
+      for (const doc::WarpMarker& m : c.markers) cuts.push_back(static_cast<double>(m.content));
+      cuts.push_back((width - x0) * perPx);
+      for (size_t i = 0; i + 1 < cuts.size(); ++i)
+        piece(doc::warpFrameAt(c, rate, cuts[i]), doc::warpFrameAt(c, rate, cuts[i + 1]), x0 + cuts[i] / perPx, x0 + cuts[i + 1] / perPx);
+    }
+    // What it is: how far each pixel is from the field (0) towards the ink (1).
+    const Rgba field = f.d.resources().theme->face.body, ink = lerp(hex(c.colour.rgb), rgba(255, 255, 255), 0.16f);
+    const float r0 = static_cast<float>(redOf(field)), g0 = static_cast<float>(greenOf(field)), b0 = static_cast<float>(blueOf(field));
+    const float dr = static_cast<float>(redOf(ink)) - r0, dg = static_cast<float>(greenOf(ink)) - g0, db = static_cast<float>(blueOf(ink)) - b0;
+    int solid = 0, solidOk = 0, dark = 0, darkOk = 0;
+    for (int32_t y = 0; y < w.h; ++y) {
+      const float lane = 0.5f * static_cast<float>(w.h), fromZero = std::fmod(static_cast<float>(y) + 0.5f, lane) - 0.5f * lane;
+      if (std::abs(fromZero) < 2.0f || std::abs(fromZero) > 0.5f * lane - 2.0f) continue;  // the zero lines, the lanes' separator
+      for (int32_t x = 3; x + 3 < w.w; ++x) {  // (the region's edge lines)
+        const uint8_t* p = img->pixel(static_cast<uint32_t>(w.x + x), static_cast<uint32_t>(w.y + y));
+        const float at = ((static_cast<float>(p[0]) - r0) * dr + (static_cast<float>(p[1]) - g0) * dg + (static_cast<float>(p[2]) - b0) * db) /
+                         (dr * dr + dg * dg + db * db);
+        const uint8_t cov = want[static_cast<size_t>(y) * static_cast<size_t>(w.w) + static_cast<size_t>(x)];
+        if (cov >= 250) {
+          ++solid;
+          solidOk += at > 0.93f ? 1 : 0;
+        } else if (cov == 0) {
+          ++dark;
+          darkOk += at < 0.35f ? 1 : 0;  // (the field's tint, the grid's and the transients' lines are fainter than this)
+        }
+      }
+    }
+    MESSAGE(what, ": ", solidOk, " of ", solid, " px solid, ", darkOk, " of ", dark, " px dark");
+    CHECK(solid > 500);
+    CHECK(dark > 5000);
+    CHECK(static_cast<double>(solidOk) > 0.97 * solid);
+    CHECK(static_cast<double>(darkOk) > 0.98 * dark);
+  };
+  check("warp Off, whole");
+  const IRect w = f.view().sampleRect();
+  const Vec2 p{f.view().xOfFrame(0.27 * static_cast<double>(s->frames)), static_cast<float>(w.y) + 0.3f * static_cast<float>(w.h)};
+  for (int i = 0; i < 6; ++i) (void)f.d.wheel(p, 1.0f);
+  CHECK(f.view().sampleView().z1 - f.view().sampleView().z0 < 0.8);
+  check("warp Off, zoomed in");
+  for (int i = 0; i < 40; ++i) (void)f.d.wheel(p, -1.0f);
+  // Two markers on kicks, the second one dragged: the stretch between them at another speed.
+  f.pick("Beats");
+  f.d.doubleClick(f.wave(doc::warpContentAt(f.clip(), rate, 0.5 * rate)));
+  f.d.doubleClick(f.wave(doc::warpContentAt(f.clip(), rate, rate)));
+  REQUIRE(f.clip().markers.size() == 2);
+  const float mx = f.view().xOfContent(static_cast<double>(f.clip().markers[1].content));
+  f.d.drag(f.stripAt(mx), f.stripAt(mx + 90.0f), 6);
+  REQUIRE(f.clip().markers.size() == 2);
+  f.d.move({4.0f, 4.0f});
+  check("stretched between markers");
+}
+
 TEST_CASE("audio clip warp: markers through real dispatch — add at a transient, drag, Ctrl-drag, Esc, Delete, "
           "double-click remove; each one undo step") {
   Fixture f;
@@ -835,4 +945,50 @@ TEST_CASE("render: audio-clip-warp-markers (Complex Pro, three markers, the midd
 
 TEST_CASE("render: audio-clip-warp-short (Complex Pro at the default panel height: the cards in columns) matches the golden") {
   checkGolden("audio-clip-warp-short");
+}
+
+// BR25.D: far out the overview draws, but a stretch pulled long enough to be finer than it wants its samples: they were
+// asked for by the view's average, and it stood in steps of a bucket.
+TEST_CASE("audio clip view: one stretch between markers that is finer than the overview is drawn from the samples") {
+  Fixture f;
+  REQUIRE(f.d.enableGpu().ok());
+  const std::filesystem::path dir(views::test::tempDir("clip_view_long"));
+  const std::filesystem::path wav = dir / "long.wav";
+  std::vector<std::vector<float>> ch(1, std::vector<float>(960'000));  // 20 s
+  for (size_t i = 0; i < ch[0].size(); ++i) ch[0][i] = 0.6f * std::sin(static_cast<float>(i % 480) * 0.0130899694f);
+  REQUIRE(media::writeWav(wav, ch, 48000).ok());
+  const std::u8string w8 = wav.generic_u8string();
+  doc::SampleRef s;
+  s.path.assign(reinterpret_cast<const char*>(w8.data()), w8.size());
+  const auto ident = doc::fileIdentity(s.path);
+  REQUIRE(ident.ok());
+  s.id = f.ctx.store().ids().sample();
+  s.size = ident->size;
+  s.contentHash = ident->hash;
+  s.frames = static_cast<int64_t>(ch[0].size());
+  s.rate = 48000.0;
+  s.channels = 1;
+  s.displayName = "long";
+  REQUIRE(f.ctx.store().dispatch(doc::AddSample{s}).ok());
+  const auto show = [&](std::vector<doc::WarpMarker> markers) {
+    doc::AudioClip c = f.clip();
+    c.sample = s.id;
+    c.warp = doc::AudioWarp::Beats;
+    c.sourceBpm = 120.0;
+    c.markers = std::move(markers);
+    REQUIRE(f.ctx.store().dispatch(doc::SetAudioClip{f.beat, std::make_shared<const doc::AudioClip>(std::move(c))}).ok());
+    f.d.tree().layoutNow();
+    f.d.step();
+    const double fpp = static_cast<double>(s.frames) / f.view().sampleRect().w;
+    REQUIRE(fpp > 512.0);  // on average the overview is fine enough
+    auto img = f.d.render();
+    REQUIRE(img.ok());
+    return f.view().sampleView().signal;  // (of the widest piece)
+  };
+  // At one speed all along: 40 beats of 24000 frames.
+  CHECK(show({{0.0, 0}, {960'000.0, 40 * kPpq}}).level >= 0);
+  // The second beat pulled over 40, the others as they were: 24000 frames over half of the view.
+  const WaveformStats st = show({{0.0, 0}, {24'000.0, kPpq}, {48'000.0, 41 * kPpq}, {960'000.0, 79 * kPpq}});
+  CHECK(st.columns > 200);
+  CHECK(st.level == -1);
 }
