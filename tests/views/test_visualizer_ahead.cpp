@@ -1251,6 +1251,49 @@ TEST_CASE("visualizer ahead: the song jumps within its loop under a stroke that 
   }
 }
 
+// The ring is drawn over the seam: so is the paint, at the loop's end and at its beginning, with the hand still or quick.
+TEST_CASE("visualizer ahead: a brush whose ring lies over the seam paints both sides, and a quick one leaves no hole there") {
+  for (const double way : {0.0, 0.6, -0.6}) {  // a click; in one move over it, in either direction
+    CAPTURE(way);
+    Rounds s(1500, 700);
+    s.open(16.0, "Pad");
+    s.loop(8.0, 12.0);
+    s.press("ahead");
+    s.w->tools().setMode(PlotMode::EqBrush);
+    s.brushOf(18.0, 24.0, 0.3);
+    s.play(11.5, 3.0);  // at 10.5
+    const double seam = s.turn().window().now + (12.0 - s.at) * kB, off = way == 0.0 ? -0.03 : -0.5 * way;
+    std::optional<Vec2> p;
+    double hz = 300.0;
+    for (; hz < 3000.0 && !p; hz *= 1.01) p = s.seen(seam + off * kB, hz);
+    REQUIRE(p.has_value());
+    hz /= 1.01;
+    const auto from = s.turn().ground().under(*p);
+    REQUIRE(from.has_value());
+    // The same place of the plane it began on, further along the song (beside(), not to the last pixel: a brush is wide).
+    const Vec2 want = s.turn().projector()(from->F, from->H, from->T + s.depth(way * kB) - s.depth(0.0));
+    Vec2 q = *p;
+    for (int i = 0; i < 100 && way != 0.0; ++i) {
+      const auto got = s.turn().ground().led(q, *from);
+      const Vec2 there = s.turn().projector()(got.F, from->H, got.T);
+      q = {q.x + want.x - there.x, q.y + want.y - there.y};
+    }
+    const size_t steps = s.steps();
+    s.d.move(*p), s.d.down(*p);
+    if (way != 0.0) s.d.move(q);
+    s.d.up(q), s.landed(), s.frames(1);
+    CHECK(s.steps() == steps + 1);
+    const auto painted = [&](double bar) { return std::fabs(heardAt(s, bar, hz)); };
+    const double before = way == 0.0 ? 0.08 : 0.3, after = way == 0.0 ? 0.04 : 0.3;  // (bars that are under it on either side)
+    for (double b = 12.0 - before; b < 12.0; b += 0.02) CHECK(painted(b) > 3.0);
+    for (double b = 8.0; b < 8.0 + after; b += 0.02) CHECK(painted(b) > 3.0);
+    for (double b = 8.6; b < 11.4; b += 0.05) CHECK(painted(b) < 0.3);
+    REQUIRE(s.ctx.store().undo());
+    CHECK(s.strokesOf("Pad").empty());
+    s.ctx.togglePlay();
+  }
+}
+
 TEST_CASE("visualizer ahead pictures" * doctest::test_suite("slow")) {
   Rounds s(1300, 760);
   s.song();

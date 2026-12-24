@@ -1821,7 +1821,13 @@ PlotMap TurnView::mapOf(const Piece& p) const noexcept {
   m.ticksPerPx = (window_.t1 - window_.t0) / std::max(1, m.rect.w);
   m.row0 = pane_.row0(), m.row1 = pane_.row1();
   m.scale = tree() ? tree()->scale() : 1.0f;
-  m.run = (run_ << 16) ^ static_cast<uint32_t>(p.turn);
+  m.run = run_;
+  m.turn = p.turn;
+  for (size_t i = 0; i + 1 < pieces_.size(); ++i) {
+    const Piece &a = pieces_[i], &b = pieces_[i + 1];
+    if (a.turn == p.turn) m.ends = p.song(a.to), m.after = b.by - p.by;
+    if (b.turn == p.turn) m.begins = p.song(b.from), m.before = a.by - p.by;
+  }
   return m;
 }
 
