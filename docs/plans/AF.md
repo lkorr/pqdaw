@@ -49,8 +49,9 @@ Others, not cross-checked, for BR22.D: one moving lane makes every unit redo its
 MIDI keeps the groove, so it is applied twice (project_link_input.cpp 592-657).
 
 ## What AF.1 decides and found (2026-12-22)
-Code: `graph::songPosition` (rules in song_position.h), `ProjectLink::readTrackAwake` / `readTrackCosts`, survey case
-"AF.1 survey" in tests/app/test_track_awake.cpp (`PQ_AF_SURVEY=1`: all of the user's songs, else the three newest).
+Code: `graph::songPosition` (rules in song_position.h), `ProjectLink::readTrackAwake` / `readTrackCosts`. That what may sleep
+repeats is tested on songs built in tests/app/test_track_awake.cpp; the "AF.1 survey" there goes over the user's songs, by hand
+(`PQ_AF_SURVEY=1`), since tickets move and their songs' recordings go.
 - Not proven = stays live. Muted or not is not looked at: a muted track is judged as if it were heard (its `why` says why it
   must not be unmuted into a render; AF.2 may still let it sleep while muted).
 - Plugins are never eligible. Neither VST3 nor CLAP has a way for a plugin to promise that the same notes give the same

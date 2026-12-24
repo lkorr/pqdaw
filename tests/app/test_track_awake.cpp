@@ -1,6 +1,7 @@
 // AF.1: why a track must stay live (ProjectLink::readTrackAwake; docs/plans/AF.md), on the playback fixture: both answers
 // for each reason the document or the link knows (tests/graph/test_song_position.cpp has the signal graph's), what the
-// mixer does not change, what an edit costs; slow: the survey over the user's projects (cost and reasons per track).
+// mixer does not change, what an edit costs; slow: that what may sleep repeats, on songs built here. By hand only: the survey
+// over the user's projects (cost and reasons per track).
 #include <doctest/doctest.h>
 
 #include <algorithm>
@@ -13,11 +14,14 @@
 #include <iterator>
 #include <limits>
 #include <map>
+#include <numbers>
+#include <optional>
 #include <string>
 #include <thread>
 #include <vector>
 
 #include "../../src/app/src/note_starts.h"
+#include "../document/groove_util.h"
 #include "../support/blocks.h"
 #include "../user_projects.h"
 #include "playback_fixture.h"
@@ -26,10 +30,16 @@
 #include "pq/core/denormal_guard.h"
 #include "pq/compile/compile.h"
 #include "pq/core/tap_ring.h"
+#include "pq/document/drum_kit.h"
+#include "pq/document/edit_clips.h"
 #include "pq/document/edit_devices.h"
 #include "pq/document/edit_tracks.h"
+#include "pq/document/groove.h"
+#include "pq/document/main_path.h"
+#include "pq/document/note_devices.h"
 #include "pq/document/serialize.h"
 #include "pq/jit/compiler.h"
+#include "pq/media/wav_file.h"
 
 using namespace pq;
 using namespace pq::doc;
@@ -257,26 +267,57 @@ struct Seen {
   std::string details;
 };
 
-}  // namespace
+// How far two recordings of the same sound are apart, as a sleeping track's render is judged (freeze_service.h kSleepAgreeDb): the
+// energy of the difference against the sound's, over all of it and in the worst 50 ms. NaN: silent.
+struct Apart {
+  double whole = std::numeric_limits<double>::quiet_NaN(), worst = whole;
+  bool sounds() const { return !std::isnan(whole); }
+  bool agree() const { return whole <= app::kSleepAgreeDb && worst <= app::kSleepAgreeWorstDb; }
+};
+struct Collect final : engine::AudioSink {
+  std::vector<std::vector<float>> ch;
+  Status begin(uint32_t n, uint32_t, uint64_t) override {
+    ch.assign(n, {});
+    return Ok{};
+  }
+  Status write(const float* const* x, uint32_t frames) override {
+    for (size_t c = 0; c < ch.size(); ++c) ch[c].insert(ch[c].end(), x[c], x[c] + frames);
+    return Ok{};
+  }
+  Status end() override { return Ok{}; }
+};
+Apart apart(const Collect& x, size_t fromX, const Collect& y, size_t fromY, size_t frames) {
+  constexpr size_t kW = 2400;
+  constexpr double kFloor = 1e-11;  // -110 dBFS
+  const auto db = [](double e, double a) { return 10.0 * std::log10(std::max(e, 1e-30) / a); };
+  REQUIRE(x.ch.size() == y.ch.size());
+  double ee = 0.0, aa = 0.0, worst = -300.0;
+  for (size_t w = 0; w < frames; w += kW) {
+    const size_t n = std::min(kW, frames - w);
+    double e = 0.0, a = 0.0;
+    for (size_t c = 0; c < x.ch.size(); ++c)
+      for (size_t i = w; i < w + n; ++i) {
+        const double v = y.ch[c].at(fromY + i), d = x.ch[c].at(fromX + i) - v;
+        e += d * d, a += v * v;
+      }
+    ee += e, aa += a;
+    const double least = kFloor * static_cast<double>(n);
+    if (e > least) worst = std::max(worst, db(e, std::max(a, least)));
+  }
+  if (aa < 1e-9 * static_cast<double>(frames)) return {};
+  return {db(ee, aa), worst};
+}
 
-// What the analysis claims, by rendering: the second lap of a loop of 8 bars from `at` on the track's bus, on two links
-// that played something of another length before; as 20·log10(max |a − b| / max |a|); NaN: silent there.
-double repeatDb(const std::string& dir, const Snapshot& snap, Ticks at, const app::ProjectLink::TrackAwake& t, double& lapDb) {
-  struct Collect final : engine::AudioSink {
-    std::vector<std::vector<float>> ch;
-    Status begin(uint32_t n, uint32_t, uint64_t) override {
-      ch.assign(n, {});
-      return Ok{};
-    }
-    Status write(const float* const* x, uint32_t frames) override {
-      for (size_t c = 0; c < ch.size(); ++c) ch[c].insert(ch[c].end(), x[c], x[c] + frames);
-      return Ok{};
-    }
-    Status end() override { return Ok{}; }
-  };
+// What the analysis claims, by rendering.
+struct Repeats {
+  Apart links;  // the second lap of the loop [at, end) on the track's bus, on two links that played something of another length before
+  Apart laps;   // what a render of the second lap of [at, lapEnd) leaves out: the tails of the laps before it, by the eighth lap
+};
+Repeats repeats(const std::string& dir, const Snapshot& snap, Ticks at, Ticks end, Ticks lapEnd, const app::ProjectLink::TrackAwake& t) {
   const Project& p = *snap;
   const TimeSigMap& sig = p.timeline->sigMap;
-  const int64_t bar = sig.ticksToBarBeat(at).bar;
+  const Ticks bar = sig.barToTicks(sig.ticksToBarBeat(at).bar + 1);
+  Repeats out;
   Collect run[2];
   for (int k = 0; k < 2; ++k) {
     auto l = app::makeOfflineLink(snap, 48000.0, dir);
@@ -285,56 +326,217 @@ double repeatDb(const std::string& dir, const Snapshot& snap, Ticks at, const ap
     Collect before;
     app::PassSpec spec;
     spec.from = at;
-    spec.to = sig.barToTicks(bar + 1) + (k == 0 ? 0 : 1234567 * kPpq / 1000000);
+    spec.to = bar + (k == 0 ? 0 : 1234567 * kPpq / 1000000);
     spec.targets.push_back(app::PassTarget{bus, &before});
     REQUIRE(app::renderPass(**l, p, spec).ok());
     for (int rest = 0; rest < static_cast<int>(std::min(t.settle, 40.0) / 2.0); ++rest)  // (each pass first lets it ring out)
       REQUIRE((*l)->settleOffline(at, 2.0, 2.0).ok());
-    spec.to = sig.barToTicks(bar + 8);
+    spec.to = end;
     spec.loop = true;
     spec.targets[0].sink = &run[k];
     REQUIRE(app::renderPass(**l, p, spec).ok());
   }
-  // What a render of the second lap leaves out: the tails of the laps before it, by the eighth lap.
-  {
-    auto l = app::makeOfflineLink(snap, 48000.0, dir);
-    REQUIRE(l.ok());
-    const Ticks end = sig.barToTicks(bar + 4);
-    (*l)->setLoop(views::TransportLoop{at, end, true});
-    REQUIRE((*l)->settleOffline(at, 0.05, 30.0).ok());
-    const auto lap = static_cast<uint64_t>(p.timeline->tempoMap.ticksToSamples(end, 48000.0) - p.timeline->tempoMap.ticksToSamples(at, 48000.0));
-    Collect master, bus;
-    engine::BusCapture capture;
-    capture.buses = {(*l)->trackOutBus(t.track)};
-    capture.sinks = {&bus};
-    REQUIRE((*l)->renderOffline(at, lap * 8 + 4800, master, 0, &capture).ok());
-    double peak = 0.0, diff = 0.0;
-    for (const auto& x : bus.ch)
-      for (size_t i = 0; i < lap; ++i) {
-        const double b = x[lap * 7 + 4800 + i], a = x[lap + 4800 + i];
-        peak = std::max(peak, std::fabs(b));
-        diff = std::max(diff, std::fabs(a - b));
-      }
-    lapDb = peak > 1e-4 ? 20.0 * std::log10(std::max(diff, 1e-12) / peak) : std::numeric_limits<double>::quiet_NaN();
-  }
-  double peak = 0.0, diff = 0.0;
-  for (size_t c = 0; c < run[0].ch.size(); ++c) {
-    const auto &a = run[0].ch[c], &b = run[1].ch[c];
-    REQUIRE(a.size() == b.size());
-    for (size_t i = 0; i < a.size(); ++i) {
-      peak = std::max(peak, std::fabs(static_cast<double>(a[i])));
-      diff = std::max(diff, std::fabs(static_cast<double>(a[i]) - b[i]));
-    }
-  }
-  return peak > 1e-4 ? 20.0 * std::log10(std::max(diff, 1e-12) / peak) : std::numeric_limits<double>::quiet_NaN();
+  REQUIRE(run[0].ch.at(0).size() == run[1].ch.at(0).size());
+  out.links = apart(run[1], 0, run[0], 0, run[0].ch.at(0).size());
+  auto l = app::makeOfflineLink(snap, 48000.0, dir);
+  REQUIRE(l.ok());
+  (*l)->setLoop(views::TransportLoop{at, lapEnd, true});
+  REQUIRE((*l)->settleOffline(at, 0.05, 30.0).ok());
+  const TempoMap& tempo = p.timeline->tempoMap;
+  const auto lap = static_cast<uint64_t>(tempo.ticksToSamples(lapEnd, 48000.0) - tempo.ticksToSamples(at, 48000.0));
+  Collect master, bus;
+  engine::BusCapture capture;
+  capture.buses = {(*l)->trackOutBus(t.track)};
+  capture.sinks = {&bus};
+  REQUIRE((*l)->renderOffline(at, lap * 8 + 4800, master, 0, &capture).ok());
+  out.laps = apart(bus, lap + 4800, bus, lap * 7 + 4800, lap);
+  return out;
 }
+
+// ---- Songs built here: one track each --------------------------------------------------------------------------------
+
+constexpr Ticks kBar = 4 * kPpq;
+
+struct Song {
+  DocumentStore store;
+  std::filesystem::path dir;
+  TrackId track;
+  Song(const std::string& name, TrackKind kind) : dir(std::filesystem::temp_directory_path() / ("pq_test_awake_" + name)) {
+    std::error_code ec;
+    std::filesystem::remove_all(dir, ec);
+    std::filesystem::create_directories(dir);
+    store.setDeviceLibrary(&playback_fixture::unitsLibrary());
+    track = edit(ops::createTrack(doc(), store.ids(), kind)).tracks.at(0);
+  }
+  ~Song() {
+    std::error_code ec;
+    std::filesystem::remove_all(dir, ec);
+  }
+  const Project& doc() const { return *store.current(); }
+  ops::Edit edit(const ops::EditResult& e) {
+    REQUIRE_MESSAGE(e.ok(), (e.ok() ? std::string() : e.error().message));
+    must(e->command);
+    return *e;
+  }
+  void must(Command c) {
+    const Status st = store.dispatch(std::move(c));
+    REQUIRE_MESSAGE(st.ok(), (st.ok() ? std::string() : st.error().message));
+  }
+  // Three bars: a run and a chord held over the loop's seam.
+  void notes() {
+    IdSource& ids = store.ids();
+    std::vector<Note> n;
+    for (int i = 0; i < 8; ++i) n.push_back(playback_fixture::note(ids, i * kPpq + (i % 3) * kPpq / 5, kPpq / 2, (5 * i) % 12, i % 2));
+    n.push_back(playback_fixture::note(ids, 7 * kPpq, 3 * kPpq, 4, -1));
+    must(AddClip{track, playback_fixture::clip(ids, 0, 3 * kBar, std::move(n), "Notes")});
+  }
+  // The value block `name` of `module`, in its own units.
+  void set(DeviceId module, const char* name, double units) {
+    const DeviceId d = test_blocks::member(doc(), module, name);
+    REQUIRE_MESSAGE(d.valid(), name);
+    must(playback_fixture::inUnits(store, SetDeviceParam{d, std::string(kValueParam), units}));
+  }
+  // A tremolo: an LFO on a Utility's Gain. 1.37 Hz: no whole number of cycles in the loop, nor in a bar.
+  void tremolo(bool synced) {
+    const DeviceId util = test_blocks::addModule(store, track, "utility"), lfo = test_blocks::addModule(store, track, "lfo", ops::kOffPath);
+    const DeviceId gain = test_blocks::member(doc(), util, "Gain");
+    set(util, "Gain", -12.0);
+    if (synced) set(lfo, "Sync", 1.0);
+    else set(lfo, "Rate", 1.37);
+    edit(ops::connectDepthWire(doc(), store.ids(), lfo, "y", gain, std::string(kValueParam), 1.0));
+  }
+  SampleRef sample(const std::string& name, const std::vector<std::vector<float>>& ch) {
+    const std::filesystem::path wav = dir / (name + ".wav");
+    REQUIRE(media::writeWav(wav, ch, 48000).ok());
+    const std::u8string path = wav.generic_u8string();
+    SampleRef s;
+    s.id = store.ids().sample();
+    s.path.assign(reinterpret_cast<const char*>(path.data()), path.size());
+    s.size = std::filesystem::file_size(wav);
+    s.frames = static_cast<int64_t>(ch.at(0).size());
+    s.rate = 48000.0;
+    s.channels = static_cast<uint32_t>(ch.size());
+    s.displayName = name;
+    return s;
+  }
+  // A Drum Sequencer into a Drum Sampler of four blips, a note held over the clip.
+  void drums() {
+    std::vector<DeviceId> heads;
+    for (const Device* d : mainPath(doc(), *findTrackPtr(doc(), track)).blocks) heads.push_back(d->id);
+    if (!heads.empty()) edit(ops::deleteDevices(doc(), heads));
+    const DeviceId kit = test_blocks::addModule(store, track, "drum_sampler", 0);
+    const auto pad = [&](uint32_t k) {
+      const std::optional<DrumKit> x = drumKitOf(doc(), kit);
+      REQUIRE(x.has_value());
+      return x->pads.at(k);
+    };
+    const std::pair<double, DrumRole> pads[] = {{70.0, DrumRole::Kick}, {330.0, DrumRole::Snare}, {3000.0, DrumRole::Hat}, {1200.0, DrumRole::Crash}};
+    for (uint32_t k = 0; k < 4; ++k) {
+      std::vector<float> x(7200);
+      for (size_t i = 0; i < x.size(); ++i) {
+        const double at = static_cast<double>(i) / 48000.0;
+        x[i] = static_cast<float>(0.6 * std::exp(-at * 40.0) * std::sin(2.0 * std::numbers::pi * pads[k].first * at));
+      }
+      const SampleRef s = sample("pad" + std::to_string(k), {x});
+      must(AddSample{s});
+      edit(ops::setSamplerSample(doc(), pad(k).sampler, s.id, std::nullopt, {}));
+      edit(ops::setDrumRole(doc(), pad(k).chain, pads[k].second));
+    }
+    edit(ops::addDevice(doc(), store.ids(), track, noteDevicePatch("drum_sequencer"), DeviceKind::AudioEffect));
+    must(AddClip{track, playback_fixture::clip(store.ids(), 0, 3 * kBar, {playback_fixture::note(store.ids(), 0, 3 * kBar, 0)}, "Gate")});
+    const Groove g = grooveSetHardness(grooveSetMos(grooveDivide(kBar, 8), 3, 5), 1.0f / 3.0f);
+    (void)groove_test::trackGroove(store, track, {GrooveSection{{0, 3 * kBar}, GrooveLayers{g, Groove{}}}});
+  }
+  // A recording of six seconds, as a bounce leaves it: longer than the loop.
+  void bounce() {
+    std::vector<std::vector<float>> ch(2, std::vector<float>(6 * 48000));
+    for (size_t c = 0; c < 2; ++c)
+      for (size_t i = 0; i < ch[c].size(); ++i) {
+        const double at = static_cast<double>(i) / 48000.0;
+        ch[c][i] = static_cast<float>(0.3 * std::sin(2.0 * std::numbers::pi * (220.0 + 3.0 * static_cast<double>(c)) * at) * std::exp(-2.0 * std::fmod(at, 0.4)));
+      }
+    const SampleRef s = sample("bounce", ch);
+    const ops::NewAudioClip nc{track, 0, s.id, "Bounce"};
+    edit(ops::addAudioClips(doc(), store.ids(), std::span<const SampleRef>(&s, 1), std::span<const ops::NewAudioClip>(&nc, 1)));
+  }
+  app::ProjectLink::TrackAwake awake() const {
+    app::LinkConfig c;
+    c.compileThread = false;
+    c.sleepAfterMs = 0.0f;
+    c.jit = false;
+    c.freeze = false;
+    c.projectDir = dir.string();
+    auto l = app::ProjectLink::create(c, store.current());
+    REQUIRE_MESSAGE(l.ok(), (l.ok() ? std::string() : l.error().message));
+    std::vector<float> x(256), y(256);
+    float* out[2] = {x.data(), y.data()};
+    for (int i = 0; i < 400 && (*l)->readTrackAwake().empty(); ++i) {  // (none told: a compile's topology waits for the audio thread)
+      engine::AudioBlock b;
+      b.out = out;
+      b.numOut = 2;
+      b.frames = 256;
+      const DenormalGuard dg;
+      (*l)->engine().process(b);
+      if (i % 8 == 7) (*l)->flush();
+    }
+    for (const app::ProjectLink::TrackAwake& a : (*l)->readTrackAwake())
+      if (a.track == track) return a;
+    FAIL("the track is not told");
+    return {};
+  }
+};
+
+// The songs a user's tickets once stood for: what may sleep by the signal graph really repeats, and what it refuses for a
+// free phase really does not. The loop ends on no block's edge and at no beat.
+TEST_CASE("AF.1 awake: what may sleep repeats: a synth, an LFO in time, a room that stands still, drums, a bounce; a free LFO does not" *
+          doctest::test_suite("slow")) {
+  constexpr uint32_t kFree = bit(StayLive::FreePhase);
+  struct Row {
+    std::string name;
+    TrackKind kind;
+    void (*build)(Song&);
+    uint32_t why;  // these bits, and no other but `also`
+    uint32_t also;
+  };
+  const Row rows[] = {
+      {"synth", TrackKind::Midi, [](Song& s) { s.notes(); }, 0, 0},
+      {"lfo_free", TrackKind::Midi, [](Song& s) { s.notes(), s.tremolo(false); }, kFree, 0},
+      {"lfo_synced", TrackKind::Midi, [](Song& s) { s.notes(), s.tremolo(true); }, 0, 0},
+      {"room_still", TrackKind::Midi, [](Song& s) { s.notes(), s.set(test_blocks::addModule(s.store, s.track, "reverb"), "Mod", 0.0); }, 0, 0},
+      {"room", TrackKind::Midi, [](Song& s) { s.notes(), (void)test_blocks::addModule(s.store, s.track, "reverb"); }, kFree, bit(StayLive::Feedback)},
+      {"drums", TrackKind::Midi, [](Song& s) { s.drums(); }, 0, 0},
+      {"bounce", TrackKind::Audio, [](Song& s) { s.bounce(); }, 0, 0},
+  };
+  const Ticks end = 2 * kBar + kPpq / 7;
+  for (const Row& row : rows) {
+    CAPTURE(row.name);
+    Song s(row.name, row.kind);
+    row.build(s);
+    const app::ProjectLink::TrackAwake a = s.awake();
+    INFO(words(a.why));
+    CHECK((a.why & row.why) == row.why);
+    CHECK((a.why & ~(row.why | row.also)) == 0u);
+    const Repeats r = repeats(s.dir.string(), s.store.current(), 0, end, end, a);
+    MESSAGE(row.name << ": " << (a.why == 0 ? "may sleep" : words(a.why)) << "; two links " << r.links.whole << " dB apart, " << r.links.worst
+                     << " in the worst 50 ms; lap 2 from lap 8: " << r.laps.whole << " / " << r.laps.worst << " dB; settles in " << a.settle << " s");
+    REQUIRE(r.links.sounds());
+    REQUIRE(r.laps.sounds());
+    if (row.why == 0) CHECK(r.links.agree());
+    else if (row.also == 0) CHECK_FALSE(r.links.agree());  // (not the Reverb: how much its LFO moves the sound is a matter of its depth)
+  }
+}
+
+bool surveyAsked() { return std::getenv("PQ_AF_SURVEY") != nullptr || std::getenv("PQ_AF_ONLY") != nullptr; }
+
+}  // namespace
 
 // The survey behind AF.2 (docs/plans/AF.md "What AF.1 decides and found"): every user project that loads plays its own
 // song offline over bars with notes; per track its cost, every reason, and whether what may sleep really repeats. The
 // tickets hold many states of the same song: the newest of each counts (two are the same song when half of their clips
-// are); one that plays nothing is left out. As a test the 3 newest songs run; PQ_AF_SURVEY=1 runs every song,
-// PQ_AF_ONLY=<substring> the folders that hold it; PQ_AF_TRACK=<name> only the tracks of that name.
-TEST_CASE("AF.1 survey: which tracks of the user's projects may sleep, by cost and reason" * doctest::test_suite("slow")) {
+// are); one that plays nothing is left out. By hand (tickets move, and recordings a song was never saved with are gone, so
+// no test may rest on them): PQ_AF_SURVEY=1 runs every song, PQ_AF_ONLY=<substring> the folders that hold it;
+// PQ_AF_TRACK=<name> only the tracks of that name.
+TEST_CASE("AF.1 survey: which tracks of the user's projects may sleep, by cost and reason" * doctest::test_suite("slow") * doctest::skip(!surveyAsked())) {
   const std::vector<std::string> dirs = pq::test::userProjectDirs();
   if (dirs.empty()) {
     MESSAGE("no user projects (bug_reports/*/project.pqd): skipped");
@@ -344,7 +546,6 @@ TEST_CASE("AF.1 survey: which tracks of the user's projects may sleep, by cost a
   REQUIRE(made.ok());
   const char* only = std::getenv("PQ_AF_ONLY");
   const char* onlyTrack = std::getenv("PQ_AF_TRACK");
-  const bool every = std::getenv("PQ_AF_SURVEY") != nullptr || only != nullptr;
   auto folder = [](const std::string& d) { return std::filesystem::path(d).filename().string(); };
   std::vector<std::string> newest = dirs;
   std::stable_sort(newest.begin(), newest.end(), [&](const std::string& a, const std::string& b) { return folder(a) > folder(b); });
@@ -353,7 +554,6 @@ TEST_CASE("AF.1 survey: which tracks of the user's projects may sleep, by cost a
   uint32_t loadedCount = 0, silent = 0, older = 0;
   for (const std::string& dir : newest) {
     if (only != nullptr && dir.find(only) == std::string::npos) continue;
-    if (!every && loadedCount >= 3) break;
     auto loaded = loadProject(dir);
     if (!loaded.ok()) continue;
     std::vector<std::string> song;
@@ -446,12 +646,15 @@ TEST_CASE("AF.1 survey: which tracks of the user's projects may sleep, by cost a
       seen.push_back({name, d != nullptr ? d->name : "?", cost[t.track.value], weight, t.why & ~kNow, d != nullptr && d->mixer.mute, t.why & kNow, {}});
       std::map<std::string, int> times;
       for (const std::string& s : link.awakeDetails(t.track)) ++times[s];
-      double lapDb = 0.0;
-      const double db = repeatDb(dir, loaded->project, from, t, lapDb);
-      char text[120];
-      std::snprintf(text, sizeof text, "\n      repeats to %.1f dB, lap 2 to lap 8 %.1f dB, settles in %.2f s", db, lapDb, t.settle);
+      const TimeSigMap& sig = p.timeline->sigMap;
+      const int64_t bar = sig.ticksToBarBeat(from).bar;
+      const Repeats r = repeats(dir, loaded->project, from, sig.barToTicks(bar + 8), sig.barToTicks(bar + 4), t);
+      char text[160];
+      std::snprintf(text, sizeof text, "\n      repeats to %.1f dB (worst 50 ms %.1f), lap 2 to lap 8 %.1f dB (%.1f), settles in %.2f s", r.links.whole,
+                    r.links.worst, r.laps.whole, r.laps.worst, t.settle);
       seen.back().details += text;
-      if ((t.why & ~kNow) == 0 && !std::isnan(db)) CHECK_MESSAGE(db < -60.0, name << " / " << seen.back().name << ": " << db << " dB");
+      if ((t.why & ~kNow) == 0 && r.links.sounds())
+        CHECK_MESSAGE(r.links.agree(), name << " / " << seen.back().name << ": " << r.links.whole << " dB, worst " << r.links.worst);
       for (const auto& [s, n] : times) seen.back().details += "\n      " + s + (n > 1 ? " x" + std::to_string(n) : std::string());
     }
     std::printf("PROJECT %s rms %.1f dB, %zu tracks, tracks %.2f %%, everything %.2f %%, analysis %.2f ms first, %.3f ms again\n",
