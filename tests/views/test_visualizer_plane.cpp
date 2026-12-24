@@ -1086,9 +1086,11 @@ TEST_CASE("visualizer plane: seen from low down its far part lies behind the rid
   s.show(4, 12);
   s.ctx.setStartMarker(12 * kBar);
   s.alone("Pad");
+  // The land in front higher than the dent's lowest place, or nothing of it is behind a ridge: by bands and strokes, as all strokes together
+  // do no more than 24 dB (VS.16).
+  for (const double hz : {160.0, 500.0}) REQUIRE(s.bell("Pad", hz, 18.0, 0.7).valid());
   s.hold(PlotMode::EqBrush);
-  s.turn().setSlope(4.5f);
-  for (const double hz : {160.0, 500.0}) stroke(s, 8.2, 11.8, hz, 23.0, true);  // (the land in front as high as it gets)
+  for (const double hz : {160.0, 500.0}) stroke(s, 8.2, 11.8, hz, 23.0, true);
   s.hold(PlotMode::EqBrush);
   s.to("turned");
   s.w->setMarks(MarkLook::Off);
