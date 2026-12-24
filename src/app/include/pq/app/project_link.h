@@ -1152,7 +1152,7 @@ private:
   void pruneTuningSlots();  // mutex_ held: slots nothing holds let go of their table
   // UI thread (T2.6-fix2). *slot: the table slot whose live inputs it drives (L18).
   const float** liveTap(const doc::Project& p, const doc::ParamRef& ref, uint32_t* slot = nullptr);
-  void publishAutomation(const doc::Project& p);
+  void publishAutomation(const doc::Project& p, bool landed = false);
   // AP.2 (lower.h "Note devices"): each MIDI track's note chain (doc::lowerNoteChains) → an engine::NoteStageChain on its
   // event slot (Engine::setNoteStages), only where its structure changed (a knob drag never republishes: its slot
   // plays it); a track whose chain went away publishes null. UI thread.
@@ -1275,6 +1275,7 @@ private:
   LatencyJob planLatency(const doc::LoweredProject& lp);  // compile path (compileMutex_), after the build
   Status applyLatency(const LatencyJob& job);    // compile path, after the publishes it belongs to
   void takeLatencyShifts();                      // UI thread: republishes automation when the shifts changed
+  void trimLanes();                              // UI thread (CP.8): … when lanes nothing reads any more are still rendered
   // RT.2: the internal capture sources' offsets into the recording service (kept: the first compile runs before it).
   void applySourceOffsets(std::vector<std::pair<uint32_t, uint32_t>> offsets);
   std::vector<std::pair<uint32_t, uint32_t>> sourceOffsets_;  // compile path (init before the worker)
@@ -1947,6 +1948,13 @@ private:
   std::optional<LatencyJob> pendingLatency_;  // a plan the program had no room for yet (compileMutex_)
   std::vector<uint32_t> paramShift_;
   std::atomic<bool> shiftsChanged_{false};
+  // CP.8 (UI thread), per param slot: whether the newest document lowers it (applyParams), and whether the published image
+  // renders its lane (publishAutomation). A lane is rendered while something reads it: the lanes of a switched-off track or
+  // device rest, and one that is switched on has its values before the compile that brings it in. `laneExtra_`: some lane is
+  // rendered only because a unit from before the last edits may still read it (trimLanes); `laneMissing_`: one that is read
+  // now rests (applyParams; a structural edit publishes at once, anything else at the next trimLanes).
+  std::vector<uint8_t> paramRead_, laneRuns_;
+  bool laneExtra_ = false, laneMissing_ = false;
   // T6.6 (mutex_): Track Delay per track id (ms; tracks without one are absent), a replan it asks for, and the per-bus
   // latencies of the last plan handed over (frames) for the strips' readouts.
   std::unordered_map<uint32_t, float> trackDelayMs_;

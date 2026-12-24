@@ -24,6 +24,17 @@
 // graph::kMaxWidth). It is an upper estimate — where inference would refuse a mix of two widths it takes the larger —
 // and exact for every circuit inference accepts whose blocks are the ones above.
 //
+// SWITCHED-OFF BLOCKS (CP.8) count as what the lowering plays of them (lower.h "Free devices", "The main path"), not as what
+// their inside would give:
+//   on its track's main path   the path runs past it: the link into it is as wide as the link out of it; its other cables
+//                              carry nothing (a mono silence)
+//   anywhere else              its main input passes to its main output at any width, lanes too (a stereo cable that joins
+//                              lanes there is fanned out as at any block); its other cables carry nothing, and neither does
+//                              one whose main input takes no signal of that shape (main_path.h mainInputPasses)
+//   inside a switched-off group   nothing
+// (A Matrix switched off passes the stereo signal it got: the Merge behind it gets a stereo cable, fanned out to its lanes,
+// not the lanes the Matrix would have made.)
+//
 // Cost: nothing when the project has no pack block and no channel block reading past the second channel (no cable can
 // be wider than stereo and no group needs more: one pass over the devices); else linear in devices + wires per round,
 // a handful of rounds. Not RT code.

@@ -73,6 +73,19 @@ MainPath mainPath(const Track& t, const MainLinks& links);
 // The track's top-level blocks in FLOW order: the main path's in signal order, then every other block in list order.
 std::vector<DevicePtr> flowOrder(const Track& t, const MainPath& path);
 
+// BP.1 (lower.h "Free devices"): whether a switched-off device's MAIN INPUT takes the same signal shape as its main
+// output gives, so the bypass passes it on. Keyed on the declared signal, never on the module type:
+//   a meta module   its chain input is a real signal (meta::Reads::Signal) — not a gate, a phase or a frequency (an
+//                   envelope's or an oscillator's: what reaches it is not what it gives, so it gives its default)
+//   a group         every input its In terminal feeds inside passes (a meta input as above, a nested group's main input
+//                   followed, anything else is a signal); an In that feeds nothing: no main input (its default)
+//   any other       its root's first `in` and first `out` agree in kind (a bool gate is not a real signal) and in width
+//                   (CP.8: a `channel` block takes any and gives mono: a stereo signal or lanes passed on there would meet
+//                   what is built for one channel)
+// `root`: the patch any other device plays (atom and value blocks: devices.h builtinBlockPatch), null: false.
+// (CP.8: the width estimate of lanes.h asks as well: a cable behind a switched-off block that passes nothing is no lane cable.)
+bool mainInputPasses(const Project& p, const Device& d, const graph::Patch* root);
+
 // TX.all-free: `w` with kMainPort at each end that is its device's main port by name (so a cable drawn between two main
 // ports is a link of the path). `lib` resolves the patches (null: unchanged).
 Wire canonicalWire(const Project& p, Wire w, const DeviceLibrary* lib);

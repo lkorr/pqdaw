@@ -7,9 +7,11 @@
 #include <doctest/doctest.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <memory>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "../golden/golden_audio.h"
@@ -238,6 +240,104 @@ TEST_CASE("device automation: an automated gain jump is click-free; the wire amo
     CHECK(maxDiff(la, lb, 0, at(0.95)) <= 1e-6);
     CHECK(maxDiff(la, lb, at(1.1), at(2.0)) > 1e-2);  // modulated
   }
+}
+
+TEST_CASE("CP.8 device automation: the lanes of what is switched off rest; switched on, the first block has the value") {
+  Song s(8);
+  const DeviceId util = s.add("utility"), gain = s.control(util, "Gain");
+  const LaneId moving = s.lane(ParamRef::device(gain, std::string(kValueParam)), std::string(kValueParam),
+                               {{0, 0.0f, 0.0f, {}}, {8 * kBar, -24.0f, 0.0f, {}}});
+  auto link = makeLink(s.store.current());
+  [[maybe_unused]] const ListenerId sub = s.store.subscribe([&](const StoreEvent& e) { link->onDocumentChange(e); });
+  Driver d{*link};
+  const engine::Timeline& tl = link->engine().timeline();
+  const auto lanes = [&] { return tl.automation().numLanes(); };
+  std::string key;
+  forEachTrack(*s.store.current(), [&](const Track& t, const Track*) {
+    for (const LanePtr& l : t.lanes)
+      if (l->id == moving) key = paramKey(*s.store.current(), *l);
+  });
+  REQUIRE(!key.empty());
+  const uint32_t slot = link->paramSlot(key);
+  REQUIRE(slot < link->engine().program()->projectParamsView().size());
+  const auto value = [&] { return link->engine().program()->projectParamsView()[slot]; };
+  // The lane's knob position at the song sample the last block began with (0 … 1: Gain's curve of 0 and −24 dB).
+  const LanePtr* lane = nullptr;
+  const Track* track = findTrackPtr(*s.store.current(), s.t);
+  for (const LanePtr& l : track->lanes)
+    if (l->id == moving) lane = &l;
+  REQUIRE(lane != nullptr);
+  const std::vector<Breakpoint> points = (*lane)->points;
+  const auto due = [&] {
+    const double tick = pq::TempoMap().samplesToTicks(tl.songSample() - kBlock, kRate);  // (120 BPM)
+    return static_cast<float>(pq::evalAutomation(std::span<const Breakpoint>(points), tick));
+  };
+  // The next look of the UI's timer (it looks at most every 200 ms).
+  const auto untilLanes = [&](uint32_t n) {
+    for (int i = 0; i < 500 && lanes() != n; ++i) {
+      (void)link->playhead();
+      d.run(1);
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    return lanes() == n;
+  };
+  link->play(0);
+  d.run(40);
+  REQUIRE(lanes() == 1);
+  CHECK(value() == doctest::Approx(due()).epsilon(1e-6));
+
+  const auto rests = [&](Command off, Command on) {
+    s.must(std::move(off));
+    d.run(8);  // the unit before the edit still plays: its lane goes on
+    CHECK(lanes() == 1);
+    CHECK(value() == doctest::Approx(due()).epsilon(1e-6));
+    link->flush();
+    CHECK(untilLanes(0));
+    const float stood = value();
+    d.run(200);
+    CHECK(value() == stood);
+    CHECK(std::fabs(due() - stood) > 1e-3f);
+    s.must(std::move(on));
+    link->flush();
+    d.run(1);  // the block in which it plays again
+    CHECK(lanes() == 1);
+    CHECK(value() == doctest::Approx(due()).epsilon(1e-6));
+    CHECK(link->lastError().empty());
+  };
+  SUBCASE("a track") { rests(SetTrackActive{s.t, false}, SetTrackActive{s.t, true}); }
+  SUBCASE("a device") { rests(SetDeviceActive{util, false}, SetDeviceActive{util, true}); }
+}
+
+TEST_CASE("CP.8 device automation: a lane taken away while its track is off leaves the document's value when it is on again") {
+  Song s(8);
+  s.must(SetTrackVolume{s.t, -6.0f});
+  const LaneId l = s.lane(ParamRef::track(ParamKind::TrackVolume, s.t), "", {{0, -12.0f, 0.0f, {}}, {8 * kBar, -30.0f, 0.0f, {}}});
+  auto link = makeLink(s.store.current());
+  [[maybe_unused]] const ListenerId sub = s.store.subscribe([&](const StoreEvent& e) { link->onDocumentChange(e); });
+  Driver d{*link};
+  const auto value = [&] {  // (a slot nothing names any more is given back: asked for each time)
+    return link->engine().program()->projectParamsView()[link->paramSlot(paramKey(ParamRef::track(ParamKind::TrackVolume, s.t)))];
+  };
+  link->play(0);
+  d.run(40);
+  const float automated = value();
+  s.must(SetTrackActive{s.t, false});
+  link->flush();
+  d.run(8);
+  s.must(RemoveAutomationLane{s.t, l});
+  link->flush();
+  d.run(8);
+  s.must(SetTrackActive{s.t, true});
+  link->flush();
+  d.run(8);
+  Song plain(8);  // the same track that never had a lane
+  plain.must(SetTrackVolume{plain.t, -6.0f});
+  auto ref = makeLink(plain.store.current());
+  Driver r{*ref};
+  r.run(8);
+  const float want = ref->engine().program()->projectParamsView()[ref->paramSlot(paramKey(ParamRef::track(ParamKind::TrackVolume, plain.t)))];
+  CHECK(want != automated);
+  CHECK(value() == want);
 }
 
 TEST_CASE("device automation: automation owns its slot; a stopped project with device lanes stays idle") {

@@ -508,10 +508,10 @@ uint32_t nodeIdFor(NodeRole role, uint32_t entity, uint32_t k) noexcept;
 // (unplugged) or an output. Before fix1 a switched-off free device was silent: a project with a wire both into its chain
 // input and out of its main output now hears the pass-through (QUESTIONS Q?-TX.groups-fix1-a).
 // BP.1 (the Bypass button on every face): only where the main input takes the SAME SIGNAL SHAPE as the main output gives
-// (lower.cpp mainInputPasses, one rule keyed on declarations): a meta module's chain input a real Reads::Signal (not a
+// (main_path.h mainInputPasses, one rule keyed on declarations): a meta module's chain input a real Reads::Signal (not a
 // gate, phase or frequency: an oscillator or envelope switched off gives its default, silence); a group's In terminal
 // feeding only such inputs (nested groups followed; an In feeding nothing: no main input); any other block's first `in`
-// and `out` of one kind. A block inside a switched-off group is left out with it (no pass of its own), so the group's
+// and `out` of one kind and width (CP.8: not a `channel` block's: any width in, mono out). A block inside a switched-off group is left out with it (no pass of its own), so the group's
 // other outputs (a Multiband Split's band jacks) are Inactive. A bypassed block reports no latency (nothing of it runs).
 // NESTED GROUPS (GU.2; docs/plans/GU.md "Nesting and instrument groups"): only the OUTERMOST group fed notes is an
 // instrument group (instrument_groups.h); every device inside it at any depth is its member, a nested group too. A

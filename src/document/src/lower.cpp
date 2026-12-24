@@ -370,9 +370,10 @@ std::shared_ptr<const Cables> cablesOf(const Project& p00, const graph::PatchLib
   return c;
 }
 
-// AP.2 (lower.h "Note devices"): every note device's runtime params as knob positions (no track patch links them).
+// AP.2 (lower.h "Note devices"): every note device's runtime params as knob positions (no track patch links them). CP.8: of
+// the tracks that play (as `plan`: a switched-off track is left out with its members).
 void noteDeviceParams(const Project& p, std::vector<LoweredParam>& out) {
-  forEachDevice(p, [&](const Device& d, const Track&) {
+  auto add = [&](const Device& d) {
     const NoteDeviceType* t = noteDeviceTypeOf(d);
     if (t == nullptr) return;
     const std::string dev = std::to_string(d.id.value);
@@ -383,7 +384,18 @@ void noteDeviceParams(const Project& p, std::vector<LoweredParam>& out) {
       out.push_back(LoweredParam{"dev" + dev + ":" + s.name + std::string(kPositionKeySuffix), graph::kNone, s.name,
                                  static_cast<float>(pos), ParamRef::device(d.id, s.name), true});
     }
-  });
+  };
+  auto walk = [&](auto&& self, const std::vector<TrackPtr>& list) -> void {
+    for (const TrackPtr& t : list) {
+      if (!t->active) continue;
+      for (const DevicePtr& d : t->devices) add(*d);
+      self(self, t->children);
+    }
+  };
+  walk(walk, p.tracks);
+  walk(walk, p.returns);
+  if (p.master)
+    for (const DevicePtr& d : p.master->devices) add(*d);
 }
 
 // SI.4 (lower.h "Voice contexts"): what a member of an instrument group CARRIES out of its main output, read from its
@@ -693,57 +705,6 @@ private:
   const WiresTo& wiresTo_;
   std::optional<WiresTo> storedInto_;  // AQ.11: of Cables::base, made at the first device that asks
 };
-
-// BP.1 (lower.h "Free devices"): whether a switched-off device's MAIN INPUT takes the same signal shape as its main
-// output gives, so the bypass passes it on. Keyed on the declared signal, never on the module type:
-//   a meta module   its chain input is a real signal (meta::Reads::Signal) — not a gate, a phase or a frequency (an
-//                   envelope's or an oscillator's: what reaches it is not what it gives, so it gives its default)
-//   a group         every input its In terminal feeds inside passes (a meta input as above, a nested group's main input
-//                   followed, anything else is a signal); an In that feeds nothing: no main input (its default)
-//   any other       its root's first `in` and first `out` agree in kind (a bool gate is not a real signal)
-bool mainInputPasses(const Project& p, const Device& d, const graph::Patch* root, uint32_t depth = 0) {
-  if (isMetaDevice(d)) {
-    const meta::Type* type = meta::findType(metaDeviceType(d));
-    const int32_t i = type != nullptr ? metaChainInput(d, *type) : -1;
-    if (i < 0) return false;
-    const meta::InputSpec& s = type->inputs[static_cast<size_t>(i)];
-    return s.kind == graph::Kind::Real && s.reads == meta::Reads::Signal;
-  }
-  if (isGroupDevice(d)) {
-    if (depth > kMaxGroupDepth) return false;
-    bool any = false;
-    for (const Wire& w : wiresOf(p)) {
-      if (w.fromNoteSource() || w.toMixer() || w.from != d.id || w.port != kGroupInPort) continue;
-      any = true;
-      if (w.to == d.id) continue;  // In → Out
-      const Device* t = findDevice(p, w.to).device;
-      if (t == nullptr) continue;
-      if (isMetaDevice(*t)) {
-        const meta::Type* type = meta::findType(metaDeviceType(*t));
-        if (type == nullptr) continue;
-        for (const meta::InputSpec& s : type->inputs)
-          if (s.name == w.param && (s.kind != graph::Kind::Real || s.reads != meta::Reads::Signal)) return false;
-      } else if (isGroupDevice(*t) && w.param == kMainPort) {
-        if (!mainInputPasses(p, *t, nullptr, depth + 1)) return false;
-      }
-    }
-    return any;
-  }
-  if (root == nullptr) return false;
-  graph::Kind in = graph::Kind::Real, out = graph::Kind::Real;
-  bool hasIn = false, hasOut = false;
-  for (NodeIndex v = 0; v < root->nodeCount(); ++v) {
-    const graph::Node& n = root->node(v);
-    if (n.kind == graph::NodeKind::Input && !hasIn && root->outputType(v, 0).rate != graph::Rate::Const) {
-      in = root->outputType(v, 0).kind;
-      hasIn = true;
-    } else if (n.kind == graph::NodeKind::Output && !hasOut) {
-      out = root->inputType(v, 0).kind;
-      hasOut = true;
-    }
-  }
-  return hasIn && hasOut && (in == out || in == graph::Kind::Infer || out == graph::Kind::Infer);
-}
 
 // TX.all-free: `p` is the project as lowered (Cables::q), `cables` its main paths.
 UserCallees makeCallees(const Project& p, std::shared_ptr<const Cables> cables, const graph::PatchLibrary* base,

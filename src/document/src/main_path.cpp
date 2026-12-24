@@ -225,6 +225,66 @@ std::vector<DevicePtr> flowOrder(const Track& t, const MainPath& path) {
   return out;
 }
 
+namespace {
+
+bool passes(const Project& p, const Device& d, const graph::Patch* root, uint32_t depth) {
+  if (isMetaDevice(d)) {
+    const meta::Type* type = meta::findType(metaDeviceType(d));
+    const int32_t i = type != nullptr ? metaChainInput(d, *type) : -1;
+    if (i < 0) return false;
+    const meta::InputSpec& s = type->inputs[static_cast<size_t>(i)];
+    return s.kind == graph::Kind::Real && s.reads == meta::Reads::Signal;
+  }
+  if (isGroupDevice(d)) {
+    if (depth > kMaxGroupDepth) return false;
+    bool any = false;
+    for (const Wire& w : wiresOf(p)) {
+      if (w.fromNoteSource() || w.toMixer() || w.from != d.id || w.port != kGroupInPort) continue;
+      any = true;
+      if (w.to == d.id) continue;  // In → Out
+      const Device* t = findDevice(p, w.to).device;
+      if (t == nullptr) continue;
+      if (isMetaDevice(*t)) {
+        const meta::Type* type = meta::findType(metaDeviceType(*t));
+        if (type == nullptr) continue;
+        for (const meta::InputSpec& s : type->inputs)
+          if (s.name == w.param && (s.kind != graph::Kind::Real || s.reads != meta::Reads::Signal)) return false;
+      } else if (isGroupDevice(*t) && w.param == kMainPort) {
+        if (!passes(p, *t, nullptr, depth + 1)) return false;
+      }
+    }
+    return any;
+  }
+  if (root == nullptr) return false;
+  graph::Kind in = graph::Kind::Real, out = graph::Kind::Real;
+  bool hasIn = false, hasOut = false;
+  uint16_t inWidth = graph::kWidthInfer, outWidth = graph::kWidthInfer;
+  for (graph::NodeIndex v = 0; v < root->nodeCount(); ++v) {
+    const graph::Node& n = root->node(v);
+    if (n.kind == graph::NodeKind::Input && !hasIn && root->outputType(v, 0).rate != graph::Rate::Const) {
+      in = root->outputType(v, 0).kind;
+      inWidth = root->outputType(v, 0).width;
+      if (inWidth == graph::kWidthInfer)  // CP.8: (an atom block's ports declare none: its atom does)
+        for (const graph::Wire& w : root->wires())
+          if (w.from.node == v) inWidth = root->inputType(w.to.node, w.to.port).width;
+      hasIn = true;
+    } else if (n.kind == graph::NodeKind::Output && !hasOut) {
+      out = root->inputType(v, 0).kind;
+      outWidth = root->inputType(v, 0).width;
+      if (outWidth == graph::kWidthInfer)
+        for (const graph::Wire& w : root->wires())
+          if (w.to.node == v) outWidth = root->outputType(w.from.node, w.from.port).width;
+      hasOut = true;
+    }
+  }
+  return hasIn && hasOut && (in == out || in == graph::Kind::Infer || out == graph::Kind::Infer) &&
+         (outWidth == graph::kWidthInfer || outWidth == inWidth);
+}
+
+}  // namespace
+
+bool mainInputPasses(const Project& p, const Device& d, const graph::Patch* root) { return passes(p, d, root, 0); }
+
 Wire canonicalWire(const Project& p, Wire w, const DeviceLibrary* lib) {
   if (!w.port.empty() && !w.fromNoteSource())
     if (const Device* d = findDevice(p, w.from).device; d != nullptr)

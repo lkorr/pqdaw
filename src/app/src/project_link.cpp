@@ -1203,10 +1203,14 @@ void ProjectLink::applyParams(const doc::Project& p, bool forceAll) {
   // does not run at all), duplicate keys included: room for this whole pass and some.
   if (forceAll && engine_->paramRingCapacity() < params.size() + 1024)
     engine_->growParamRing(static_cast<uint32_t>(params.size() + 1024));
+  paramRead_.assign(automated_.size(), 0);  // CP.8
   for (const doc::LoweredParam& lp : params) {
     const uint32_t s = slotForParam(paramSlotKey(p, lp.key));  // L4: a tuning param per table slot
     if (s == kNone) continue;
     coverSlot(s);
+    paramRead_.resize(automated_.size(), 0);
+    paramRead_[s] = 1;
+    laneMissing_ |= automated_[s] && (s >= laneRuns_.size() || laneRuns_[s] == 0);
     if (automated_[s]) continue;  // automation owns an automated param
     if (!forceAll && written_[s] == lp.value) continue;
     if (tablesMoved_ && lp.key.starts_with("tuning:")) {  // with its new table (publishSequences)
@@ -1456,7 +1460,8 @@ doc::ParamRange ProjectLink::laneRange(const doc::Project& p, const doc::Automat
   return {0.0, 1.0};  // GU.1: a device param's lane holds knob positions
 }
 
-void ProjectLink::publishAutomation(const doc::Project& p) {
+// CP.8: `landed`: every edit has (trimLanes): what the document does not read, nothing reads.
+void ProjectLink::publishAutomation(const doc::Project& p, bool landed) {
   std::vector<engine::AutomationLaneDesc> lanes;
   std::vector<uint32_t> shift;  // T6.2: per param slot, its unit's compensation
   {
@@ -1465,6 +1470,8 @@ void ProjectLink::publishAutomation(const doc::Project& p) {
   }
   shiftsChanged_.store(false, std::memory_order_release);
   std::vector<uint32_t> automatedSlots;
+  std::vector<uint8_t> runs(automated_.size(), 0);  // CP.8
+  laneExtra_ = laneMissing_ = false;
   std::array<uint8_t, kTuningTables> tapped{};  // L18
   std::string inert;  // lanes on a tuning without a signal: nothing follows them (T3.17-fix3, M3 review M3)
   doc::forEachTrack(p, [&](const doc::Track& t, const doc::Track*) {
@@ -1481,11 +1488,18 @@ void ProjectLink::publishAutomation(const doc::Project& p) {
           inert = ts->name;
       const uint32_t s = slotForParam(paramSlotKey(p, key));  // L4: a tuning param per table
       if (s == kNone) continue;
+      automatedSlots.push_back(s);  // (rendered or not: the document's value is not the param's)
       engine::AutomationLaneDesc d;
       d.target = s;
       uint32_t table = kTuningTables;
       d.tap = liveTap(p, lane->param, &table);  // T2.6-fix2: a tuning param drives its node per sample
       if (d.tap != nullptr && table < kTuningTables) tapped[table] = 1;
+      // CP.8: nothing reads it (its track or device is switched off): not rendered, and its motion splits no block.
+      const bool read = d.tap != nullptr || (s < paramRead_.size() && paramRead_[s] != 0);
+      if (!read && (landed || s >= laneRuns_.size() || laneRuns_[s] == 0)) continue;
+      laneExtra_ |= !read;
+      if (s >= runs.size()) runs.resize(s + 1, 0);
+      runs[s] = 1;
       d.perSample = false;              // every other consumer reads the param (one value per block)
       d.shiftFrames = s < shift.size() ? shift[s] : 0u;  // T6.2
       // GR.6: the owner whose groove-region automation warp the lane follows (resolved by the sequence image).
@@ -1497,9 +1511,9 @@ void ProjectLink::publishAutomation(const doc::Project& p) {
       for (const doc::Breakpoint& b : lane->points)
         d.points.push_back({b.tick, static_cast<float>(std::clamp(static_cast<double>(b.value), range.min, range.max)), b.curve});
       lanes.push_back(std::move(d));
-      automatedSlots.push_back(s);
     }
   });
+  laneRuns_ = std::move(runs);
   for (uint32_t s : automatedSlots) coverSlot(s);
   std::vector<uint8_t> automated(automated_.size(), 0);
   for (uint32_t s : automatedSlots) automated[s] = 1;
@@ -1507,7 +1521,11 @@ void ProjectLink::publishAutomation(const doc::Project& p) {
     ctx_->setStatus("Automation of tuning '" + inert + "' has no effect: it is not an EDO or MOS tuning (no signal)");
   inertReported_ = inert;
   bool released = false;  // a param that lost its lane gets its document value again
-  for (size_t s = 0; s < automated_.size(); ++s) released |= automated_[s] && !automated[s];
+  for (size_t s = 0; s < automated_.size(); ++s) {
+    if (!automated_[s] || automated[s]) continue;
+    released = true;
+    written_[s] = std::numeric_limits<float>::quiet_NaN();  // CP.8: the engine holds the lane's last: one that is not lowered now is written when it is
+  }
   automated_ = std::move(automated);
   auto img = engine::AutomationImage::build(lanes);
   if (img.ok() && engine_->timeline().publishAutomation(std::move(img.value())).ok()) {
@@ -1517,6 +1535,11 @@ void ProjectLink::publishAutomation(const doc::Project& p) {
   }
   if (released) applyParams(p, true);
   engine_->wake();
+}
+
+void ProjectLink::trimLanes() {
+  if (!current_ || (!laneExtra_ && !laneMissing_)) return;
+  if (const bool landed = editsLanded(); landed || laneMissing_) publishAutomation(*current_, landed);
 }
 
 uint32_t ProjectLink::busValueIndex(doc::WireId w) {  // AP.2b: stable per wire while the wire exists
@@ -2242,6 +2265,7 @@ void ProjectLink::collectIdle() {
                     [&](const auto& q) { return !q.second.quiet && published > q.second.after; }))  // AF.0
       publishAudio(*current_);
   }
+  trimLanes();
   reportDisk();
   (void)reportNonFinite();  // SW.B4
 }

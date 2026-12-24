@@ -511,6 +511,42 @@ std::string mainInputName(const Device& d) {
       if (patch->node(v).kind == graph::NodeKind::Input && patch->outputType(v, 0).rate != graph::Rate::Const) return patch->nodeName(v);
   return {};
 }
+// CP.8 (lanes.h "SWITCHED-OFF BLOCKS"): the cables a switched-off block has in the lowered graph; every other one of its
+// cables carries nothing.
+struct OffBlock {
+  uint32_t dev = graph::kNone;
+  bool gone = false;    // none: inside a switched-off group (left out with it), or its main input takes no signal of the shape
+                        // its main output gives (main_path.h mainInputPasses: an oscillator)
+  bool onPath = false;  // on its track's main path: passed by along the path, `in` → `out`
+  WireId in, out;
+  std::string inPort, outPort;  // any other: its main input passes to its main output (the ports' own names)
+  bool takes(const Wire& w) const noexcept {
+    if (gone || onPath) return !gone && w.id == in;
+    // (TX.patching: a cable that adds to a param goes into its `<param>_add` input)
+    return w.param == kMainPort || w.param == inPort ||
+           (inPort.size() == w.param.size() + 4 && inPort.starts_with(w.param) && inPort.ends_with("_add"));
+  }
+  bool gives(const Wire& w) const noexcept {
+    if (gone || onPath) return !gone && w.id == out;
+    return w.port == kMainPort || w.port == outPort;
+  }
+};
+// What switched-off block `d` passes when it is neither on a main path nor inside a switched-off group.
+OffBlock offBlockOf(const Project& p, const Device& d) {
+  OffBlock o;
+  const bool named = isGroupDevice(d) || isMetaDevice(d) || isPluginDevice(d);
+  const graph::Patch* patch = named ? nullptr : builtinBlockPatch(d);
+  if (named) {
+    const MainPorts m = mainPortsOf(d, nullptr);
+    o.inPort = m.in, o.outPort = m.out;
+  } else if (patch != nullptr) {
+    o.inPort = mainInputName(d);
+    for (graph::NodeIndex v = 0; v < patch->nodeCount() && o.outPort.empty(); ++v)
+      if (patch->node(v).kind == graph::NodeKind::Output) o.outPort = patch->nodeName(v);
+  }
+  o.gone = !isPluginDevice(d) && (named || patch != nullptr) && !mainInputPasses(p, d, patch);
+  return o;
+}
 // Whether `param` of a block of fixed width (a native engine, a plugin, a Send node) is a signal input, not a control.
 bool signalInputOf(const Device& d, std::string_view param) {
   if (param == kMainPort) return true;
@@ -548,6 +584,8 @@ LaneWidths solve(const Project& p, DeviceId aheadTo, std::string_view aheadParam
   std::unordered_map<uint32_t, uint32_t> indexOf;  // device id → devs
   std::unordered_map<uint32_t, bool> midi;         // track id → a MIDI track
   bool anyStereoLanes = false;  // SL.1: some lane module is set to stereo lanes (else every lane cable is mono lanes)
+  std::vector<OffBlock> offs;             // CP.8: by devs index, ascending
+  std::optional<MainLinks> mainLinks;     // … made at the first switched-off block outside every group
   forEachTrack(p, [&](const Track& t, const Track*) {
     midi.emplace(t.id.value, t.kind == TrackKind::Midi);
     const size_t first = devs.size();
@@ -620,6 +658,29 @@ LaneWidths solve(const Project& p, DeviceId aheadTo, std::string_view aheadParam
     for (size_t k = first; k < devs.size(); ++k)
       if (const DeviceId g = t.devices[k - first]->group; g.valid())
         if (const auto it = indexOf.find(g.value); it != indexOf.end()) devs[k].parent = it->second;
+    // CP.8: what the switched-off blocks among them pass (lower.cpp: withGroupsOff, the main path, makeCallees' `bypass`).
+    std::optional<MainPath> path;
+    for (size_t k = first; k < devs.size(); ++k) {
+      bool gone = false;
+      for (uint32_t g = devs[k].parent, depth = 0; !gone && g != graph::kNone && depth <= kMaxGroupDepth; g = devs[g].parent, ++depth)
+        gone = !devs[g].active;
+      if (devs[k].active && !gone) continue;
+      OffBlock o;
+      o.gone = gone;
+      if (!gone && devs[k].parent == graph::kNone) {
+        if (!mainLinks) mainLinks.emplace(p);
+        if (!path) path = mainPath(t, *mainLinks);
+        if (const int32_t at = path->indexOf(devs[k].id); at >= 0) {
+          const size_t i = static_cast<size_t>(at);
+          o.onPath = true;
+          if (i < path->links.size()) o.in = path->links[i];
+          if (i + 1 < path->links.size()) o.out = path->links[i + 1];
+        }
+      }
+      if (!gone && !o.onPath) o = offBlockOf(p, *devs[k].device);
+      o.dev = static_cast<uint32_t>(k);
+      offs.push_back(std::move(o));
+    }
     for (size_t k = first; k < devs.size(); ++k)  // a group holding a plugin (at any depth) cannot be run per lane
       if (devs[k].fixed && devs[k].rule != Rule::Group)
         for (uint32_t g = devs[k].parent, depth = 0; g != graph::kNone && depth <= kMaxGroupDepth; g = devs[g].parent, ++depth)
@@ -635,9 +696,17 @@ LaneWidths solve(const Project& p, DeviceId aheadTo, std::string_view aheadParam
   // The wires by target device (CSR), and by source device (who to look at again when a width grows).
   const uint32_t nw = static_cast<uint32_t>(wires.size());
   std::vector<uint32_t> to(nw, graph::kNone), from(nw, graph::kNone);
+  auto offAt = [&](uint32_t k) -> const OffBlock* {  // CP.8
+    const auto it = std::lower_bound(offs.begin(), offs.end(), k, [](const OffBlock& o, uint32_t v) { return o.dev < v; });
+    return it != offs.end() && it->dev == k ? &*it : nullptr;
+  };
   for (uint32_t i = 0; i < nw; ++i) {
     to[i] = wires[i].normal && wires[i].port != kValueOutput && normalOverridden(p, wires[i]) ? graph::kNone : devOf(wires[i].to);  // (MX.5: a signal that another cable replaces brings no lanes)
     from[i] = wires[i].fromNoteSource() || wires[i].fromMixerOut() ? graph::kNone : devOf(wires[i].from);
+    if (!offs.empty()) {  // CP.8: a cable a switched-off block does not pass carries nothing
+      if (const OffBlock* o = to[i] != graph::kNone ? offAt(to[i]) : nullptr; o != nullptr && !o->takes(wires[i])) to[i] = graph::kNone;
+      if (const OffBlock* o = from[i] != graph::kNone ? offAt(from[i]) : nullptr; o != nullptr && !o->gives(wires[i])) from[i] = graph::kNone;
+    }
     if (to[i] != graph::kNone) ++devs[to[i]].wireCount;
   }
   std::vector<uint32_t> into(nw), outBegin(devs.size() + 1, 0), outOf(nw);
@@ -987,7 +1056,7 @@ LaneWidths solve(const Project& p, DeviceId aheadTo, std::string_view aheadParam
   for (uint32_t i = 0; i < nw; ++i) {
     if (to[i] == graph::kNone || wires[i].fromMixerOut() || carried(i) != graph::kWidthStereo) continue;
     const Dev& d = devs[to[i]];
-    if (d.control || !d.active || (d.rule != Rule::Group && d.rule != Rule::Join)) continue;
+    if (d.control || (d.rule != Rule::Group && d.rule != Rule::Join)) continue;  // (CP.8: a switched-off block passes the lanes on)
     const uint16_t want = d.rule == Rule::Group && wires[i].param != kGroupOutPort ? d.in : d.out;
     if (want == graph::kWidthStereo || (want == graph::kWidthMono && !d.oneLane)) continue;
     if (d.rule == Rule::Group && result.boundOf(d.id) != 0) continue;  // (refused as a whole)

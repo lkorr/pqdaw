@@ -15,12 +15,18 @@
 
 #include <cstring>
 #include <optional>
+#include <set>
+#include <string>
+#include <utility>
+#include <vector>
 
 #include "lanes_fixture.h"
+#include "../support/blocks.h"
 #include "pq/document/edit_devices.h"
 #include "pq/document/edit_lanes.h"
 #include "pq/document/modules.h"
 #include "pq/document/modules_effects.h"
+#include "pq/document/modules_imager.h"
 #include "pq/document/modules_lanes.h"
 
 using namespace pq;
@@ -597,7 +603,106 @@ double energyOf(const TicketOut& o, size_t from = 0) {
   return e;
 }
 
+// CP.8 (the project of 2026-12-24_00-01-36, its return "A Return"): Matrix → Merge → Compressor on the path, the loop
+// Matrix → VCA → Delay Tap → Stereo Imager → Matrix beside it; the Compressor's Sidechain fed from another track and from
+// the loop's lanes.
+struct LoopReturn {
+  DocumentStore store;
+  TrackId ret;
+  std::vector<DeviceId> top;  // Matrix, Merge, Compressor, VCA, Delay Tap, Stereo Imager
+  explicit LoopReturn(bool stereoLanes) {
+    store.setDeviceLibrary(&playback_fixture::unitsLibrary());
+    const TrackId key = edit(ops::createTrack(*store.current(), store.ids(), TrackKind::Audio, {}, "Key")).tracks.at(0);
+    ret = edit(ops::createTrack(*store.current(), store.ids(), TrackKind::Return, {}, "Return")).tracks.at(0);
+    const DeviceId tap = test_blocks::addModule(store, key, "utility", 0);
+    MatrixOptions mo;
+    mo.lanes = stereoLanes ? 3 : 8;
+    mo.stereo = stereoLanes;
+    mo.stages = 3;
+    LaneModuleOptions lo;
+    lo.lanes = mo.lanes;
+    lo.stereo = stereoLanes;
+    IdSource a, b, c;
+    const DeviceId matrix = paste(matrixBlocks(a, mo)), merge = paste(laneModuleBlocks(b, LaneModule::Merge, lo));
+    edit(ops::insertOnPath(*store.current(), store.ids(), matrix, 0));
+    edit(ops::insertOnPath(*store.current(), store.ids(), merge, 1));
+    const DeviceId comp = test_blocks::addModule(store, ret, "compressor", 2);
+    const DeviceId vca = test_blocks::addModule(store, ret, "vca", ops::kOffPath), delay = test_blocks::addModule(store, ret, "delay_tap", ops::kOffPath);
+    const DeviceId imager = paste(stereoImagerBlocks(c));
+    cable(matrix, vca);
+    cable(vca, delay);
+    cable(delay, imager);
+    cable(imager, matrix);
+    DeviceId on, sidechain;
+    for (const Device* d : groupMembers(findTrackPtr(*store.current(), ret)->devices, comp))
+      if (d->name == "Sidechain") (isValueDevice(*d) ? on : sidechain) = d->id;
+    REQUIRE(on.valid());
+    REQUIRE(sidechain.valid());
+    REQUIRE(store.dispatch(SetDeviceParam{on, std::string(kValueParam), 1.0}).ok());
+    cable(tap, sidechain);
+    cable(delay, sidechain);
+    top = {matrix, merge, comp, vca, delay, imager};
+  }
+  ops::Edit edit(const ops::EditResult& e) {
+    REQUIRE_MESSAGE(e.ok(), (e.ok() ? std::string() : e.error().message));
+    REQUIRE(store.dispatch(e->command).ok());
+    return *e;
+  }
+  DeviceId paste(const BlockSet& set) { return edit(ops::pasteBlocks(*store.current(), store.ids(), ret, set)).devices.at(0); }
+  void cable(DeviceId from, DeviceId to) {
+    edit(ops::connectWire(*store.current(), store.ids(), from, std::string(kMainPort), to, std::string(kMainPort)));
+  }
+  // The project with `off` switched off: does it compile, and what is cut?
+  std::vector<std::string> without(const std::vector<DeviceId>& off) {
+    for (const DeviceId d : off) REQUIRE(store.dispatch(SetDeviceActive{d, false}).ok());
+    const std::unique_ptr<app::ProjectLink> link = linkOn(store.current());  // (REQUIREs that it compiles)
+    std::vector<std::string> cut = cutsOf(*link, *store.current());          // (CHECKs that there is no error)
+    for (const DeviceId d : off) REQUIRE(store.dispatch(SetDeviceActive{d, true}).ok());
+    return cut;
+  }
+  std::string names(const std::vector<DeviceId>& off) {
+    std::string s;
+    for (const DeviceId d : off) s += (s.empty() ? "" : " + ") + findDevice(*store.current(), d).device->name;
+    return s;
+  }
+};
+
 }  // namespace
+
+TEST_CASE("CP.8: a return with a Matrix loop, a Merge and a keyed Compressor compiles with nothing cut, whichever of its devices is "
+          "switched off; the Matrix and the VCA together") {
+  LoopReturn r(true);
+  CHECK(r.without({}) == std::vector<std::string>{});
+  for (const DeviceId d : r.top) {
+    CAPTURE(r.names({d}));
+    CHECK(r.without({d}) == std::vector<std::string>{});
+  }
+  CHECK(r.without({r.top[0], r.top[3]}) == std::vector<std::string>{});
+}
+
+TEST_CASE("CP.8: … every set of its devices, mono lanes too, and one block of each kind inside them" * doctest::test_suite("slow")) {
+  for (const bool stereoLanes : {false, true}) {
+    LoopReturn r(stereoLanes);
+    CAPTURE(stereoLanes);
+    for (uint32_t set = 0; set < (1u << r.top.size()); ++set) {
+      std::vector<DeviceId> off;
+      for (size_t i = 0; i < r.top.size(); ++i)
+        if ((set >> i & 1u) != 0) off.push_back(r.top[i]);
+      if (!stereoLanes && off.size() > 2) continue;
+      CAPTURE(r.names(off));
+      CHECK(r.without(off) == std::vector<std::string>{});
+    }
+    std::vector<DeviceId> inside;
+    std::set<std::pair<DeviceId, std::string>> seen;  // (a module's lanes are built alike: one of each kind per group)
+    for (const DevicePtr& d : findTrackPtr(*r.store.current(), r.ret)->devices)
+      if (stereoLanes && d->group.valid() && seen.emplace(d->group, d->patch).second) inside.push_back(d->id);
+    for (const DeviceId d : inside) {
+      CAPTURE(d.value);
+      CAPTURE(r.names({d}));
+      (void)r.without({d});  // (it compiles; one lane's `pack` off is fewer lanes: a cable of that module may be refused)
+    }
+  }
+}
 
 // The project as the user filed it (a note added: it has no clip): mono Basic Synth → Matrix (8 lanes) → Delay Tap →
 // Merge → VCA 0.70 → back into the Matrix; the Matrix also → Stereo Imager → the mixer. Before BR.Z2 the cable VCA →

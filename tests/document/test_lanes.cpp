@@ -481,6 +481,94 @@ TEST_CASE("FD.2 laneWidths: a feedback loop converges; a stereo loop through a p
   }
 }
 
+TEST_CASE("CP.8 laneWidths: a switched-off block counts as what the lowering plays of it: what reaches its main input passes on, the "
+          "lanes made inside it do not") {
+  Doc d;
+  const auto power = [&](DeviceId id, bool on) { REQUIRE(d.store.dispatch(SetDeviceActive{id, on}).ok()); };
+  const auto lanesOf = [&](WireId w) { return laneWidths(d.doc()).of(w); };
+  const auto fanOf = [&](WireId w) { return laneWidths(d.doc()).fanOf(w); };
+  const auto linkBetween = [&](DeviceId a, DeviceId b) {
+    for (const Wire& w : wiresOf(d.doc()))
+      if (w.from == a && w.to == b && w.mainLink()) return w.id;
+    return WireId{};
+  };
+  SUBCASE("off the path: a Matrix, then a VCA between it and a Merge") {
+    const DeviceId src = d.module("utility"), matrix = d.module("matrix"), vca = d.module("vca"), merge = d.lanes(LaneModule::Merge, 8);
+    const WireId in = d.wire(src, kMainPort, matrix, kMainPort), a = d.wire(matrix, kMainPort, vca, kMainPort),
+                 b = d.wire(vca, kMainPort, merge, kMainPort);
+    CHECK(fanOf(in) == 8);
+    CHECK(lanesOf(a) == 8);
+    CHECK(lanesOf(b) == 8);
+    power(matrix, false);  // stereo passes it: the Merge gets a stereo cable, fanned out
+    CHECK(fanOf(in) == 0);
+    CHECK(lanesOf(a) == 0);
+    CHECK(lanesOf(b) == 0);
+    CHECK(fanOf(b) == 8);
+    CHECK(laneWidths(d.doc()).bound.empty());
+    for (const Wire& w : wiresOf(d.doc()))  // … and nothing inside it is a lane cable
+      if (const DeviceLoc l = findDevice(d.doc(), w.from); l.device != nullptr && l.device->group == matrix) CHECK(lanesOf(w.id) == 0);
+    (void)d.lowered();
+    power(matrix, true);
+    power(vca, false);  // the lanes pass it
+    CHECK(lanesOf(b) == 8);
+    CHECK(fanOf(b) == 0);
+    (void)d.lowered();
+    // A cable into its control reaches nothing (its main input alone passes).
+    d.edit(ops::deleteWires(d.doc(), std::vector<WireId>{a}));
+    d.wire(matrix, kMainPort, test_blocks::member(d.doc(), vca, std::string(kVcaValueName)), kValueParam);
+    CHECK(lanesOf(b) == 0);
+    power(vca, true);
+    CHECK(lanesOf(b) == 8);
+  }
+  SUBCASE("on the path: the path passes it, its side cable carries nothing") {
+    const DeviceId matrix = test_blocks::addModule(d.store, d.track, "matrix", 0), merge = d.lanes(LaneModule::Merge, 8);
+    d.edit(ops::insertOnPath(d.doc(), d.store.ids(), merge, 1));
+    const DeviceId vca = d.module("vca"), side = d.lanes(LaneModule::Merge, 8);
+    const WireId a = d.wire(matrix, kMainPort, vca, kMainPort), b = d.wire(vca, kMainPort, side, kMainPort);
+    const WireId path = linkBetween(matrix, merge);
+    REQUIRE(path.valid());
+    CHECK(lanesOf(path) == 8);
+    CHECK(lanesOf(b) == 8);
+    power(matrix, false);
+    CHECK(fanOf(path) == 8);
+    CHECK(lanesOf(path) == 0);
+    CHECK(lanesOf(a) == 0);
+    CHECK(lanesOf(b) == 0);
+    CHECK(fanOf(b) == 0);  // silence is mono: broadcast
+    (void)d.lowered();
+  }
+  SUBCASE("a stereo cable joining the lanes at a switched-off block is fanned out as at any block") {
+    const DeviceId fan = d.lanes(LaneModule::Lanes, 8), src = d.module("utility"), vca = d.module("vca"), merge = d.lanes(LaneModule::Merge, 8);
+    d.wire(fan, kMainPort, vca, kMainPort);
+    const WireId s = d.wire(src, kMainPort, vca, kMainPort), b = d.wire(vca, kMainPort, merge, kMainPort);
+    CHECK(fanOf(s) == 8);
+    power(vca, false);
+    CHECK(fanOf(s) == 8);
+    CHECK(lanesOf(b) == 8);
+    (void)d.lowered();
+  }
+  SUBCASE("inside a switched-off group nothing is on a lane cable; a module that gives what it does not take passes nothing") {
+    const DeviceId fan = d.lanes(LaneModule::Lanes, 8), osc = d.module("wavetable"), vca = d.module("vca"), sink = d.module("vca");
+    d.wire(fan, kMainPort, vca, kMainPort);
+    const WireId inner = d.wire(test_blocks::member(d.doc(), vca, "\xC3\x97"), "out", sink, kMainPort);
+    CHECK(lanesOf(inner) == 8);
+    power(vca, false);
+    CHECK(lanesOf(inner) == 0);
+    d.wire(fan, kMainPort, osc, kMainPort);  // (its phase, per lane)
+    const WireId o = d.wire(osc, kMainPort, sink, kMainPort);
+    CHECK(lanesOf(o) == 8);
+    power(osc, false);
+    CHECK(lanesOf(o) == 0);
+    const DeviceId pick = d.atom("channel");  // (any width in, mono out)
+    d.wire(fan, kMainPort, pick, "x");
+    const WireId c = d.wire(pick, "out", sink, kMainPort);
+    CHECK(lanesOf(c) == 0);
+    power(pick, false);
+    CHECK(lanesOf(c) == 0);
+    (void)d.lowered();
+  }
+}
+
 TEST_CASE("FD.2 setLaneCount: one undo step, save / load; the lanes that stay keep their blocks and cables; refusals") {
   Doc d;
   const DeviceId fan = d.lanes(LaneModule::Lanes, 8), un = d.lanes(LaneModule::Unpack, 8), pk = d.lanes(LaneModule::Pack, 8);
