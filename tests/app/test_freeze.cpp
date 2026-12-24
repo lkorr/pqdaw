@@ -797,12 +797,20 @@ TEST_CASE("AF.1: a track's cost: the dear track dearest, a frozen one its stream
   f.store.setDeviceLibrary(&playback_fixture::unitsLibrary());
   const TrackId dear = f.store.ids().track();
   REQUIRE(f.store.dispatch(playback_fixture::midiWithInstrument(f.store.ids(), dear, "Dear")).ok());
+  playback_fixture::wireSeries(f.store);  // (first: a device put on a track without cables takes the notes, and the instrument is beside it)
   for (int k = 0; k < 24; ++k) (void)test_blocks::addModule(f.store, dear, "saturator");
-  playback_fixture::wireSeries(f.store);
   std::vector<Note> notes;
   for (int n = 0; n < 64; ++n) notes.push_back(playback_fixture::note(f.store.ids(), n * kPpq / 4, kPpq / 8, n % 12, 0, 100.0f));
   REQUIRE(f.store.dispatch(AddClip{dear, playback_fixture::clip(f.store.ids(), 0, 16 * kPpq, std::move(notes), "c")}).ok());
   const fs::path dir = freshDir("cost");
+  {  // It sounds: what hears nothing rests and costs nothing (CP.7).
+    auto other = makeLink(f.snap(), dir, false);
+    const Channels own = busOf(*other, *f.snap(), 4 * kPpq, other->trackOutBus(dear));
+    float top = 0.0f;
+    for (const float x : own.at(0)) top = std::max(top, std::fabs(x));
+    MESSAGE("the dear track's peak: " << top);
+    CHECK(top > 0.01f);
+  }
   auto link = makeLink(f.snap(), dir);
   [[maybe_unused]] const ListenerId sub = f.store.subscribe([&](const StoreEvent& e) { link->onDocumentChange(e); });
   std::vector<float> l(256), r(256);
