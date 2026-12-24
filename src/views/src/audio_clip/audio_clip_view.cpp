@@ -214,6 +214,7 @@ public:
     }
     ref_ = ref;
     clip_ = std::move(clip);
+    if (!clip_) playhead_.reset(), insert_.reset();  // (the clip is gone, its lines with it: there is no place left to erase them at)
   }
   // ZW.5: a tile of the group (GroupDisplay): it shows one unbroken stretch of the clip where the song plays it, song0 … song1
   // over its width, from pos0 to pos1 on the clip's own axis (pos0 > pos1: a reversed clip). No strips but the warp

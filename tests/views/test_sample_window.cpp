@@ -539,6 +539,39 @@ TEST_CASE("sample window (ZW.6): its clip deleted, it stays up and says what to 
   CHECK(f.window().view().clipRef().clip == beat.clip);
 }
 
+TEST_CASE("sample view: docked, its clip goes while the start marker or the playhead lies in it: the lines go with it") {
+  for (const bool playing : {false, true}) {
+    CAPTURE(playing);
+    Fixture f(1280, 1000, false);  // (the detail panel: it goes on naming the clip that is gone)
+    const doc::ClipRef beat = f.clip("Drums", 0);
+    f.ctx.setDetailVisible(true);
+    f.ctx.setDetailMode(DetailMode::Clip);
+    f.ctx.setDetailClip(beat);
+    f.settle();
+    REQUIRE(f.panel->parent() == &f.shell->slot(ShellSlot::ClipDetail));
+    REQUIRE(f.panel->visible());
+    const Ticks start = f.get(beat).start, length = f.get(beat).length;
+    if (playing) {
+      CHECK(f.d.press("Space") == KeyResult::Action);
+      f.port.setPlayheadTick(start + length / 2);
+    } else {  // a click in the sample puts the marker there
+      const IRect s = f.panel->sampleRect();
+      f.d.click({static_cast<float>(s.x + s.w / 2), static_cast<float>(s.y + s.h / 2)});
+      CHECK(f.ctx.startMarker() > start);
+      CHECK(f.ctx.startMarker() < start + length);
+    }
+    f.settle();
+    REQUIRE(f.ctx.store().dispatch(doc::ops::deleteClips(*f.ctx.doc(), std::vector<doc::ClipRef>{beat})->command).ok());
+    CHECK_FALSE(f.panel->visible());
+    f.ctx.setStartMarker(0);  // (the transport's news: the old line would be erased)
+    f.settle();
+    REQUIRE(f.ctx.store().undo());
+    f.settle();
+    CHECK(f.panel->visible());
+    CHECK(f.panel->clipRef().clip == beat.clip);
+  }
+}
+
 TEST_CASE("sample window (ZW.6, real dispatch): open, it stays up through every press, highlight and drag, and changes over once, "
           "at the release") {
   Fixture f;
