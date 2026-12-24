@@ -31,13 +31,14 @@ template <class T, std::size_t HotLineSeparation = kHotLineSeparation>
 class SpscRing {
   static_assert(HotLineSeparation >= kCacheLineSize && std::has_single_bit(HotLineSeparation),
                 "SpscRing: HotLineSeparation must be a power of two >= the cache line size");
-  static_assert(std::is_default_constructible_v<T>, "SpscRing<T>: T must be default-constructible");
   static_assert(std::is_nothrow_move_assignable_v<T>, "SpscRing<T>: T move assignment must be noexcept (RT-safe)");
 
 public:
   // Allocates: construct off the audio thread. capacityPow2 must be a power of two in [2, 2^31].
   explicit SpscRing(uint32_t capacityPow2)
       : capacity_(capacityPow2), mask_(capacityPow2 - 1), slots_(capacityPow2) {
+    // (here, not in the class: a T nested in the class that holds the ring is complete only at the end of that class)
+    static_assert(std::is_default_constructible_v<T>, "SpscRing<T>: T must be default-constructible");
     assert(capacityPow2 >= 2 && capacityPow2 <= (1u << 31) && std::has_single_bit(capacityPow2));
   }
 
