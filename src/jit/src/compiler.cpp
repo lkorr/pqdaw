@@ -7,7 +7,9 @@
 #include <llvm/ExecutionEngine/Orc/JITTargetMachineBuilder.h>
 #include <llvm/ExecutionEngine/Orc/LLJIT.h>
 #include <llvm/ExecutionEngine/Orc/ObjectTransformLayer.h>
+#include <llvm/ExecutionEngine/Orc/RTDyldObjectLinkingLayer.h>
 #include <llvm/ExecutionEngine/Orc/ThreadSafeModule.h>
+#include <llvm/ExecutionEngine/SectionMemoryManager.h>
 #include <llvm/IR/LLVMContext.h>
 #include <llvm/IR/Module.h>
 #include <llvm/Object/COFF.h>
@@ -559,6 +561,18 @@ Result<std::unique_ptr<Compiler>> Compiler::create(const CompilerConfig& config)
   session->beforeCompileUser = config.beforeCompileUser;
   llvm::orc::LLJITBuilder builder;
   builder.setJITTargetMachineBuilder(std::move(*jtmb)).setSupportConcurrentCompilation(true);
+  // LLJIT's own layer for COFF, but every object in ONE block of memory. Its default takes a block per section, and an object's
+  // unwind records reach its code and its unwind info by 32-bit offsets: in a process of several GB the blocks could be more than
+  // 4 GB apart, for which LLVM ends the process (report_fatal_error: nothing to catch). It is less memory too, each block being
+  // a multiple of 64 KiB: 40 images of 15 KB of code committed 279 instead of 422 KB each.
+  builder.setObjectLinkingLayerCreator(
+      [](llvm::orc::ExecutionSession& es, llvm::jitlink::JITLinkMemoryManager&) -> llvm::Expected<std::unique_ptr<llvm::orc::ObjectLayer>> {
+        auto layer = std::make_unique<llvm::orc::RTDyldObjectLinkingLayer>(
+            es, [](const llvm::MemoryBuffer&) { return std::make_unique<llvm::SectionMemoryManager>(nullptr, true); });
+        layer->setOverrideObjectFlagsWithResponsibilityFlags(true);
+        layer->setAutoClaimResponsibilityForObjectSymbols(true);
+        return layer;
+      });
   if (auto err = builder.prepareForConstruction()) return llvmError("configuring LLJIT", std::move(err));
   session->jtmb = *builder.JTMB;  // as LLJIT has it (prepareForConstruction may adjust it)
   auto jit = builder.create();

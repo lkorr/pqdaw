@@ -12,6 +12,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#include <filesystem>
 #include <immintrin.h>
 #include <string>
 #include <thread>
@@ -1379,6 +1380,74 @@ void playsAsInterpreted(const Compiled& c, const jit::CompileOptions& jo, jit::C
   }
 }
 }  // namespace
+
+namespace {
+// While it lives, the lowest free address space is one gap of 64 KiB with everything within 8 GB of it taken (reserved only).
+struct SpaceInPieces {
+  static constexpr uintptr_t kGap = 64 * 1024, kSpan = uintptr_t{8} << 30;
+  std::vector<void*> taken;
+  bool apart = false;  // the system gives the gap first, then what is past the taken space
+  SpaceInPieces() {
+    taken.reserve(4096);
+    void* const gap = VirtualAlloc(nullptr, kGap, MEM_RESERVE, PAGE_NOACCESS);
+    const uintptr_t at0 = reinterpret_cast<uintptr_t>(gap), limit = at0 + kSpan;
+    for (uintptr_t at = at0 > kSpan ? at0 - kSpan : kGap; at < limit;) {
+      MEMORY_BASIC_INFORMATION m{};
+      if (VirtualQuery(reinterpret_cast<void*>(at), &m, sizeof m) == 0) break;
+      const uintptr_t base = reinterpret_cast<uintptr_t>(m.BaseAddress), end = base + m.RegionSize;
+      const uintptr_t from = (std::max(at, base) + kGap - 1) / kGap * kGap, to = std::min(end, limit);
+      if (m.State == MEM_FREE && to >= from + kGap)
+        if (void* r = VirtualAlloc(reinterpret_cast<void*>(from), (to - from) / kGap * kGap, MEM_RESERVE, PAGE_NOACCESS)) taken.push_back(r);
+      at = end;
+    }
+    VirtualFree(gap, 0, MEM_RELEASE);
+    void* const first = VirtualAlloc(nullptr, kGap, MEM_RESERVE, PAGE_NOACCESS);
+    void* const second = VirtualAlloc(nullptr, kGap, MEM_RESERVE, PAGE_NOACCESS);
+    const uintptr_t x = reinterpret_cast<uintptr_t>(first), y = reinterpret_cast<uintptr_t>(second);
+    apart = x != 0 && y != 0 && (x > y ? x - y : y - x) > (uintptr_t{4} << 30);
+    if (first != nullptr) VirtualFree(first, 0, MEM_RELEASE);
+    if (second != nullptr) VirtualFree(second, 0, MEM_RELEASE);
+  }
+  ~SpaceInPieces() {
+    for (void* r : taken) VirtualFree(r, 0, MEM_RELEASE);
+  }
+};
+}  // namespace
+
+TEST_CASE("jit: code linked where the free address space is in pieces more than 4 GB apart plays, compiled or from the cache") {
+  // An object's unwind records name its code and its unwind info as 32-bit offsets. With a block of memory per section they
+  // could be further apart than that in a process of several GB, and LLVM then ends the process ("relocation requires an
+  // ordered section layout": the fuzz of the song of ticket 2026-12-24_12-35-59).
+  const Compiled c = compileText(mixedChain(40)), other = compileText(mixedChain(5));
+  const std::filesystem::path dir = std::filesystem::temp_directory_path() / ("pq_jit_pieces_" + std::to_string(GetCurrentProcessId()));
+  std::error_code ec;
+  std::filesystem::remove_all(dir, ec);
+  jit::CompilerConfig cached;
+  cached.cache.dir = dir;
+  {
+    auto first = jit::Compiler::create(cached);
+    REQUIRE(first.ok());
+    REQUIRE(first.value()->compile(c.sched, {}).ok());  // (into the cache)
+  }
+  for (const bool disk : {false, true}) {
+    CAPTURE(disk);
+    auto open = jit::Compiler::create(disk ? cached : jit::CompilerConfig{});
+    REQUIRE(open.ok());
+    REQUIRE(open.value()->compile(other.sched, {}).ok());  // (its own allocations are made before the space is taken)
+    const uint64_t hits = open.value()->counters().diskHits;
+    bool apart = false;
+    auto img = [&] {
+      const SpaceInPieces pieces;
+      apart = pieces.apart;
+      return open.value()->compile(c.sched, {});
+    }();
+    CHECK(apart);
+    REQUIRE_MESSAGE(img.ok(), (img.ok() ? std::string() : img.error().message));
+    CHECK((open.value()->counters().diskHits > hits) == disk);
+    playsAsInterpreted(c, {}, *open.value());
+  }
+  std::filesystem::remove_all(dir, ec);
+}
 
 TEST_CASE("jit: a first image refused for its stack with its callees is compiled at the final level, not left to the interpreter") {
   // The unit of ticket 2026-12-24_12-35-59: its quick code kept the bound alone and passed it (131456 of 131072 bytes) with the
