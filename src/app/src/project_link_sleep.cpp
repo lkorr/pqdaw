@@ -90,6 +90,7 @@ struct ProjectLink::Sleeper {
   doc::Snapshot document;
   views::TransportLoop loop;
   bool unheard = false;
+  bool unsettled = false;     // CP.6a: no two laps of its last full render agreed: while nobody hears it any lap will do
   FreezeService::Render file;
   SleepRenderStats stats;
   bool cached = false;
@@ -334,8 +335,15 @@ void ProjectLink::pumpSleep() {
     s.stats = r.stats;
     s.cached = r.cached;
     s.renderSeconds = r.renderSeconds;
+    if (!s.unheard) s.unsettled = !r.ok && r.stats.unsettled;
     if (!r.ok) {
-      wakeSleeper(s, true, r.error);
+      const doc::Track* t = doc::findTrackPtr(*current_, s.track);
+      if (s.unsettled && !s.unheard && t != nullptr && trackUnheard(*current_, *t, listening())) {
+        s.stage = Stage::None;  // (asked for again below, as it is)
+        sleep_->awakeAt = 0.0;
+      } else {
+        wakeSleeper(s, true, r.error);
+      }
       continue;
     }
     s.file = std::move(r.file);
@@ -405,7 +413,7 @@ void ProjectLink::pumpSleep() {
       const uint32_t w = it == why.end() ? kNone : silent ? it->second.first & kNeverReasons : it->second.first;
       if (w != 0) wakeSleeper(s, (w & ~kCalmReasons) != 0, it == why.end() ? "not a track that plays" : textOf(w), SleepEnd::Woken);
       else if (s.stage == Stage::None && !s.waking && now >= s.notBefore) {
-        s.unheard = silent && it->second.first != 0;
+        s.unheard = silent && (it->second.first != 0 || s.unsettled);
         s.calmWindows = it->second.second;
         s.loop = loop_;
         if (!s.loop.enabled) s.loop = {0, 0, false};
@@ -589,39 +597,13 @@ std::string ProjectLink::buildUnderstudy(const SleepJob& j, SleepAnswer& a) {
   // The project with this track frozen.
   doc::DocumentStore store(loweredFrom_);
   if (Status s = store.dispatch(doc::SetTrackFrozen{doc::TrackId{j.track}, true}); !s.ok()) return s.error().message;
-  doc::LowerOptions lo;
-  lo.library = &devices_->library();
-  lo.devices = devices_.get();
-  lo.slotOf = [this](doc::TrackId id) { return slotForTrack(id); };
-  lo.clipSlotOf = lo.slotOf;
-  lo.tuningTableOf = [this](doc::TuningId id, const doc::TuningDef& def) { return tuningTable(id, def); };
-  lo.metaSlotOf = [this](doc::DeviceId d, std::string_view path, uint32_t k) { return metaSlotFor(d, path, k); };
-  lo.curveSlotOf = [this](doc::DeviceId d, std::string_view param) { return curveSlotFor(d, param); };
-  if (plugins_) {
-    lo.pluginSlotOf = [this](doc::DeviceId d) { return plugins_->slotOf(d); };
-    lo.pluginLatencyOf = [this](doc::DeviceId d) { return plugins_->latencyOf(d); };
-    lo.shadowPluginSlotOf = [this](doc::DeviceId d, doc::TrackId by) { return plugins_->shadowSlotOf(d, by); };  // BR22.Q
-    lo.shadowPluginLatencyOf = [this](doc::DeviceId d, doc::TrackId by) { return plugins_->shadowLatencyOf(d, by); };
-  }
-  lo.recording = !cfg_.offlinePlugins;  // BR22.Q
-  {
-    std::lock_guard lock(mutex_);
-    lo.takes = resampleTakes_;
-  }
   std::unordered_map<uint32_t, uint32_t> frozen;
   {
     std::lock_guard lock(mutex_);
     frozen = frozenReady_;
   }
   frozen[j.track] = j.slot | (j.mono ? kFrozenMonoBit : 0u);
-  lo.frozenSlotOf = [&](doc::TrackId t) {
-    const auto it = frozen.find(t.value);
-    return it != frozen.end() ? it->second & ~kFrozenMonoBit : graph::kNone;
-  };
-  lo.frozenMono = [&](doc::TrackId t) {
-    const auto it = frozen.find(t.value);
-    return it != frozen.end() && (it->second & kFrozenMonoBit) != 0;
-  };
+  doc::LowerOptions lo = lowerOptions(std::move(frozen));
   CutSet cut;
   {
     std::lock_guard lock(cutMutex_);

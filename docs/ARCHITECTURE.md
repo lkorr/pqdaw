@@ -1299,8 +1299,10 @@ drew and repaints only on a change; `PanelTarget::transportPlaying`); the readou
     `%LOCALAPPDATA%\pqdaw\flattened`; else the project's `cache/sleep`), WAV and `.json` named by the key, so nothing a
     project or a frozen track needs lies there: the least recently used go over the limit (2 GiB; `setSleepLimit`), none is
     made that would leave the disk under 5 GiB, `tidySleepRenders` counts or clears in the background. `renderTrackAsHeard` keeps the track's latency in the file. A loop is
-    rendered lap by lap until two laps agree to -60 dB in every 50 ms, else an error and the track stays live.
-  - *Understudy*: `buildUnderstudy` lowers the project with only this track frozen, in a private store, and compiles that
+    rendered lap by lap until two laps agree to -60 dB in every 50 ms, else an error and the track stays live — unless nobody hears
+    it: then it gets lap 2 as it is, from then on at once, and wakes when it is heard (CP.6a).
+  - *Understudy*: `buildUnderstudy` lowers the project with only this track frozen, in a private store, with the
+    options of the compile (`lowerOptions`, for both: every other track must come out as the very patch that plays), and compiles that
     one unit, as a `shadow` (no display taps of its own). Refused: a merged or compensated unit, other channel widths, a bus only the circuit fills that has a reader.
   - *What wakes it*: the change that touches its freeze document, before it is applied, a loop change, a stop, a locate out
     of the loop (urgent); arming, monitoring, a view that shows its inside (calm): the

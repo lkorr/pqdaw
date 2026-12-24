@@ -1081,6 +1081,7 @@ Result<OwnRender> renderTrackAsHeard(const OwnRenderRequest& rq, bool loop, bool
   st.laps = laps.laps;
   st.differenceDb = laps.worstDb;
   st.seconds = static_cast<double>(gate.done) / rq.rate;
+  st.unsettled = !laps.settled && !gate.stopped && r.ok();
   if (stats != nullptr) *stats = st;
   if (gate.stopped) {
     finally();

@@ -196,6 +196,7 @@ struct SleepRenderStats {
   uint32_t laps = 0;           // rendered (loop)
   double differenceDb = -300;  // the last two laps' worst 50 ms (loop)
   double seconds = 0.0;        // song seconds rendered
+  bool unsettled = false;      // CP.6a: it failed because no two laps agreed
 };
 Result<OwnRender> renderTrackAsHeard(const OwnRenderRequest& rq, bool loop, bool unheard = false,
                                      SleepRenderStats* stats = nullptr, const std::atomic<bool>* hold = nullptr);

@@ -2914,6 +2914,53 @@ void ProjectLink::compileWorked() {  // compileMutex_ held
   });
 }
 
+doc::LowerOptions ProjectLink::lowerOptions(std::unordered_map<uint32_t, uint32_t> frozen) {
+  doc::LowerOptions lo;
+  lo.library = &devices_->library();
+  lo.devices = devices_.get();  // T4.4-fix1: user devices
+  lo.slotOf = [this](doc::TrackId id) { return slotForTrack(id); };
+  // T5.3: an audio track's clip-player slot shares the event-slot allocator (stable per track, freed with it); T5.4:
+  // publishAudio fills that slot of the engine's audio sequence image.
+  lo.clipSlotOf = lo.slotOf;
+  lo.tuningTableOf = [this](doc::TuningId id, const doc::TuningDef& def) { return tuningTable(id, def); };
+  lo.metaSlotOf = [this](doc::DeviceId d, std::string_view path, uint32_t index) { return metaSlotFor(d, path, index); };
+  lo.curveSlotOf = [this](doc::DeviceId d, std::string_view param) { return curveSlotFor(d, param); };
+  lo.ringSlotBase = kRingSlotBase;  // AQ.8
+  // VP.4: the plugin devices' slots and live latencies (the pool, synced on the UI thread before this compile).
+  if (plugins_) {
+    lo.pluginSlotOf = [this](doc::DeviceId d) { return plugins_->slotOf(d); };
+    lo.pluginLatencyOf = [this](doc::DeviceId d) { return plugins_->latencyOf(d); };
+    lo.shadowPluginSlotOf = [this](doc::DeviceId d, doc::TrackId by) { return plugins_->shadowSlotOf(d, by); };  // BR22.Q
+    lo.shadowPluginLatencyOf = [this](doc::DeviceId d, doc::TrackId by) { return plugins_->shadowLatencyOf(d, by); };
+  }
+  lo.recording = !cfg_.offlinePlugins;  // BR22.Q: an offline render takes no takes
+  {
+    std::lock_guard lock(mutex_);
+    lo.takes = resampleTakes_;
+  }
+  if (!frozen.empty()) {  // FZ.2
+    auto shared = std::make_shared<const std::unordered_map<uint32_t, uint32_t>>(std::move(frozen));
+    lo.frozenSlotOf = [shared](doc::TrackId t) {
+      const auto it = shared->find(t.value);
+      return it != shared->end() ? it->second & ~kFrozenMonoBit : graph::kNone;
+    };
+    lo.frozenMono = [shared](doc::TrackId t) {
+      const auto it = shared->find(t.value);
+      return it != shared->end() && (it->second & kFrozenMonoBit) != 0;
+    };
+  }
+  if (!cfg_.captureOwn.empty())
+    lo.captureOwn = [this](doc::TrackId t) {
+      return std::find(cfg_.captureOwn.begin(), cfg_.captureOwn.end(), t) != cfg_.captureOwn.end();
+    };
+  // Every option there is. One more does not compile until it is named here: set it above, not where the document is lowered
+  // (AQ.8's rings were set in the compile only, and no track beside a modulated knob could sleep).
+  [[maybe_unused]] const auto& [oLibrary, oDevices, oSlotOf, oClipSlotOf, oSmoothingMs, oTuningTableOf, oMetaSlotOf, oCurveSlotOf,
+                                oRingSlotBase, oCutWires, oFrozenSlotOf, oFrozenMono, oCaptureOwn, oPluginSlotOf, oPluginLatencyOf,
+                                oShadowPluginSlotOf, oShadowPluginLatencyOf, oRecording, oTakes] = lo;
+  return lo;
+}
+
 Status ProjectLink::compileNow(const doc::Snapshot& s, uint64_t serial) {
   std::lock_guard compileLock(compileMutex_);  // vs the JIT worker's deliveries (compiler_, program publishes)
   {
@@ -2933,14 +2980,6 @@ Status ProjectLink::compileNow(const doc::Snapshot& s, uint64_t serial) {
       link.jobHeld_.clear();
     }
   } endJob{*this};
-  doc::LowerOptions lo;
-  lo.library = &devices_->library();
-  lo.devices = devices_.get();  // T4.4-fix1: user devices
-  lo.slotOf = [this](doc::TrackId id) { return slotForTrack(id); };
-  // T5.3: an audio track's clip-player slot shares the event-slot allocator (stable per track, freed with it); T5.4:
-  // publishAudio fills that slot of the engine's audio sequence image.
-  lo.clipSlotOf = lo.slotOf;
-  lo.tuningTableOf = [this](doc::TuningId id, const doc::TuningDef& def) { return tuningTable(id, def); };
   // TMM.2: the meta-module resource slots (created / kept / released by syncMetaSlots below).
   {
     std::lock_guard lock(mutex_);
@@ -2949,30 +2988,15 @@ Status ProjectLink::compileNow(const doc::Snapshot& s, uint64_t serial) {
       continueNone_ = true;  // BR22.M: its slots are new objects, also where a unit's text is the old document's
     }
   }
-  lo.metaSlotOf = [this](doc::DeviceId d, std::string_view path, uint32_t index) { return metaSlotFor(d, path, index); };
-  lo.curveSlotOf = [this](doc::DeviceId d, std::string_view param) { return curveSlotFor(d, param); };
-  lo.ringSlotBase = kRingSlotBase;  // AQ.8
-  // VP.4: the plugin devices' slots and live latencies (the pool, synced on the UI thread before this compile).
-  if (plugins_) {
-    lo.pluginSlotOf = [this](doc::DeviceId d) { return plugins_->slotOf(d); };
-    lo.pluginLatencyOf = [this](doc::DeviceId d) { return plugins_->latencyOf(d); };
-    lo.shadowPluginSlotOf = [this](doc::DeviceId d, doc::TrackId by) { return plugins_->shadowSlotOf(d, by); };  // BR22.Q
-    lo.shadowPluginLatencyOf = [this](doc::DeviceId d, doc::TrackId by) { return plugins_->shadowLatencyOf(d, by); };
-  }
-  lo.recording = !cfg_.offlinePlugins;  // BR22.Q: an offline render takes no takes
-  {
-    std::lock_guard lock(mutex_);
-    lo.takes = resampleTakes_;
-  }
   // FZ.2: the frozen tracks whose current render is in the published audio image play it (one clip player); the freeze
   // render's private link exports its tracks' own contribution.
   const uint64_t compileStart = compileStarts_.fetch_add(1, std::memory_order_acq_rel) + 1;
+  std::unordered_map<uint32_t, uint32_t> frozen;
   {
-    std::unordered_map<uint32_t, uint32_t> frozen;
-    {
-      std::lock_guard lock(mutex_);
-      frozen = frozenReady_;
-    }
+    std::lock_guard lock(mutex_);
+    frozen = frozenReady_;
+  }
+  {
     // Their blocks keep their meta and curve slot ids while they are not lowered (syncMetaSlots / syncCurveSlots), so
     // unfreezing lowers the very IR of before (its JIT images are cache hits).
     frozenDevices_.clear();
@@ -2981,22 +3005,8 @@ Status ProjectLink::compileNow(const doc::Snapshot& s, uint64_t serial) {
         for (const doc::DevicePtr& d : t.devices) frozenDevices_.push_back(d->id.value);
     });
     std::sort(frozenDevices_.begin(), frozenDevices_.end());
-    if (!frozen.empty()) {
-      auto shared = std::make_shared<const std::unordered_map<uint32_t, uint32_t>>(std::move(frozen));
-      lo.frozenSlotOf = [shared](doc::TrackId t) {
-        const auto it = shared->find(t.value);
-        return it != shared->end() ? it->second & ~kFrozenMonoBit : graph::kNone;
-      };
-      lo.frozenMono = [shared](doc::TrackId t) {
-        const auto it = shared->find(t.value);
-        return it != shared->end() && (it->second & kFrozenMonoBit) != 0;
-      };
-    }
   }
-  if (!cfg_.captureOwn.empty())
-    lo.captureOwn = [this](doc::TrackId t) {
-      return std::find(cfg_.captureOwn.begin(), cfg_.captureOwn.end(), t) != cfg_.captureOwn.end();
-    };
+  doc::LowerOptions lo = lowerOptions(std::move(frozen));
   auto fail = [&](const Error& e) { return compileFailed(e); };
   if (failNextCompile_.exchange(false, std::memory_order_relaxed))  // SW.1 (tests)
     return fail(linkError(ErrorCode::Unknown, "failNextCompile (a test)"));

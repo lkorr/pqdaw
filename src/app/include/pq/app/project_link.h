@@ -1822,6 +1822,10 @@ private:
   std::unordered_map<uint32_t, uint32_t> frozenReady_;    // track id → slot | kFrozenMonoBit: frozenSlotOf (mutex_)
   std::atomic<uint64_t> frozenReadyGen_{0};               // FZ.3: bumps with every change of frozenReady_
   static constexpr uint32_t kFrozenMonoBit = 0x40000000u;  // the render has one channel (LowerOptions::frozenMono)
+  // CP.6a: how this link lowers a document: every option but cutWires. The compile and the understudies (buildUnderstudy) both
+  // take it from here: an understudy's project must lower every other track to the very patch that plays, or the track is
+  // refused its sleep. `frozen`: the tracks that play a render, as in frozenReady_. compileMutex_ held; locks mutex_.
+  doc::LowerOptions lowerOptions(std::unordered_map<uint32_t, uint32_t> frozen);
   struct FrozenPub {  // a render in the published audio image (UI thread)
     FreezeService::Render render;
     media::SampleRef ref;  // null: still loading
