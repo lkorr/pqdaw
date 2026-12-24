@@ -443,6 +443,44 @@ TEST_CASE("VS.34 mixer: soloing from strip to strip: the picture shows who is so
   k.d.advance(0.1);
   CHECK(k.drawn() == "Drums Bass Keys");
   CHECK(k.selected() == "");
+  // Inside an opened group, too: who is heard is who is seen, the strips stay, and with the end of the solo the group is there again.
+  for (const bool follows : {true, false}) {
+    CAPTURE(follows);
+    if (k.w->followToggle().on() != follows) k.d.click(centre(k.w->followToggle().rect()));
+    k.d.advance(0.5);  // (no double-click with the last one)
+    k.d.doubleClick(centre(k.place("Drums")));
+    k.d.advance(0.1);
+    REQUIRE(k.drawn() == "Kick Snare Hats");
+    k.d.click(centre(k.strip("Snare").solo()->rect()));
+    k.d.advance(0.1);
+    CHECK(k.drawn() == "Snare");
+    CHECK(k.names() == "Kick Snare Hats");
+    CHECK(k.w->legend().items()[0].out);
+    CHECK_FALSE(k.w->legend().items()[1].out);
+    CHECK(k.w->legend().items()[2].out);
+    CHECK(k.w->bar().group().visible());
+    k.d.click(centre(k.strip("Hats").solo()->rect()), mod::kCtrl);
+    k.d.advance(0.1);
+    CHECK(k.drawn() == "Snare Hats");
+    k.d.click(centre(k.strip("Kick").solo()->rect()));  // (alone)
+    k.d.advance(0.1);
+    CHECK(k.drawn() == "Kick");
+    CHECK(k.names() == "Kick Snare Hats");
+    // One of the others looked at alone, by its name; and back.
+    k.pick("Hats");
+    CHECK(k.drawn() == "Hats");
+    k.d.advance(0.5);
+    k.pick("Hats");
+    CHECK(k.drawn() == "Kick");
+    k.d.click(centre(k.strip("Kick").solo()->rect()));
+    k.d.advance(0.1);
+    CHECK(k.drawn() == "Kick Snare Hats");
+    CHECK(k.selected() == (follows ? "Drums" : "Master"));
+    k.pick("Master");
+    CHECK(k.drawn() == "Drums Bass Keys");
+  }
+  k.d.click(centre(k.w->followToggle().rect()));
+  k.d.advance(0.5);
   // One group: what is in it, under its own strip; its S ends it.
   k.d.click(centre(k.strip("Drums").solo()->rect()));
   k.d.advance(0.1);

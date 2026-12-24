@@ -89,6 +89,40 @@ TEST_CASE("visualizer: which sources are shown (solo state, split, one alone)") 
   CHECK(p.splitGroup() == drums);
   CHECK(p.back());
   CHECK_FALSE(p.back());
+  // VS.34: a solo inside what is opened is what is shown of it; one that is elsewhere leaves it as it is.
+  p.split(drums);
+  CHECK(names({"Snare"}, p) == "Snare");
+  CHECK(names({"Hats", "Kick"}, p) == "Kick Hats");
+  CHECK(names({"Hats", "Bass"}, p) == "Hats");
+  CHECK(names({"Bass"}, p) == "Kick Snare Hats");
+  CHECK(names({"Drums"}, p) == "Kick Snare Hats");
+  CHECK(names({"Drums", "Snare"}, p) == "Kick Snare Hats");
+  p.toggleOnly(kick);
+  CHECK(names({"Snare"}, p) == "Kick Snare Hats");  // (the Kick alone, whoever is soloed)
+  p.toggleOnly(kick);
+  SourcePick whole = p;
+  whole.inSpiteOfSolo();
+  CHECK(names({"Snare"}, whole) == "Kick Snare Hats");
+  // Several tracks, one of them a group.
+  const auto id = [&](const char* n) { return s.port.byName(n)->track; };
+  const SourcePick few = SourcePick::selected(all, {}, std::vector<doc::TrackId>{id("Drums"), id("Bass"), id("Pad")});
+  CHECK(names({}, few) == "Drums Bass Pad");
+  CHECK(names({"Bass"}, few) == "Bass");
+  CHECK(names({"Snare", "Pad"}, few) == "Snare Pad");
+  CHECK(names({"Drums"}, few) == "Kick Snare Hats");
+  CHECK(names({"Lead"}, few) == "Drums Bass Pad");
+  // When the solo changes, the group it is in stays opened, and the one it was in when it ends; no other.
+  const auto after = [&](SourcePick q, std::vector<doc::TrackId> was, std::vector<doc::TrackId> now) {
+    q.resolo(all, was, now);
+    return q;
+  };
+  CHECK(after(p, {}, {id("Snare")}).splitGroup() == drums);
+  CHECK(after(p, {id("Snare")}, {}).splitGroup() == drums);
+  CHECK(after(p, {id("Bass")}, {id("Snare")}).splitGroup() == drums);
+  CHECK_FALSE(after(p, {id("Snare")}, {id("Bass")}).splitGroup().valid());
+  CHECK_FALSE(after(p, {id("Bass")}, {}).splitGroup().valid());
+  CHECK_FALSE(after(p, {id("Snare")}, {id("Snare"), id("Bass")}).splitGroup().valid());  // (both are heard)
+  p.back();
   // The group is gone: so is its split.
   p.split(drums);
   std::vector<VisualizerSource> left;

@@ -125,8 +125,9 @@ VisualizerWindow::VisualizerWindow(ViewContext& ctx, VisualizerPort& port) : Flo
     if (e.kind != doc::StoreEventKind::Reset && followSolo()) return;
     kept_ = nullptr;
     addedOnly_ = whole_ = false;
-    if (e.kind == doc::StoreEventKind::Reset) taken_ = ctx_.selectedTracks();
-    pick_ = {};  // what is soloed is what the user listens to now: it is shown, whatever was picked here before (but for what is selected: refresh())
+    if (e.kind == doc::StoreEventKind::Reset) taken_ = ctx_.selectedTracks(), pick_ = {};
+    // What is soloed is what the user listens to now: it is shown, whatever was picked here before (but for what is selected: refresh()).
+    pick_.resolo(port_.sources(), solo_, soloed());
     picked();
     refresh();
   });
@@ -724,7 +725,7 @@ void VisualizerWindow::settle() {
   if (follow_->on() && kept_ == nullptr) {  // (it is selected: refresh() shows it)
     const std::span<const VisualizerSource> all = port_.sources();
     if (!master && std::none_of(all.begin(), all.end(), [&](const VisualizerSource& s) { return s.track == wanted_; })) return;
-    whole_ = master;
+    whole_ = master || hasMembers(all, wanted_);
   } else if (!pick_.reveal(port_.sources(), soloed(), master ? doc::TrackId{} : wanted_)) return;
   master_ = master, addedOnly_ = false, wanted_ = {}, hovered_ = {};
   refresh();
@@ -821,7 +822,10 @@ void VisualizerWindow::refresh() {
   bool cut = false;
   shown_ = shownSources(all, solo_, pick_, &cut);
   // (What was shown alone is in none of them any more: it went into a group, a return sounds no more. All is shown, for all below.)
-  if (pick_.only().valid() && std::none_of(shown_.begin(), shown_.end(), [&](uint32_t i) { return all[i].track == pick_.only(); })) pick_.toggleOnly(pick_.only());
+  if (pick_.only().valid() && std::none_of(shown_.begin(), shown_.end(), [&](uint32_t i) { return all[i].track == pick_.only(); })) {
+    pick_.toggleOnly(pick_.only());
+    shown_ = shownSources(all, solo_, pick_, &cut);
+  }
   if (lines_->holding() || brush_->holding()) {
     // Something else is drawn on under a line or a stroke that is held: its gesture ends before anything here is made of the new state.
     // That is an edit itself, and what was done elsewhere since the press goes with it (a solo): what is shown is read again.
@@ -866,7 +870,7 @@ void VisualizerWindow::refresh() {
   std::string of = !back.empty() ? "in " + back : !pick_.several().empty() ? "selected only" : std::string();
   if (follow_->on() && (pick_.narrows() || pick_.everything())) back = solo_.empty() ? "All" : "Soloed";  // (what the master shows)
   else if (back.empty()) back = pick_.everything() ? "Soloed" : !pick_.several().empty() ? "All" : "";  // (the way back to them)
-  if (of.empty() && !solo_.empty() && !pick_.everything()) {
+  if (!solo_.empty() && !pick_.everything() && (of.empty() || shown_ != shownSources(all, {}, pick_))) {
     of = "soloed only";
     for (const VisualizerSource& s : all)
       if (solo_.size() == 1 && s.track == solo_.front() && s.group && hasMembers(all, s.track)) of = "in " + s.name;
@@ -998,7 +1002,7 @@ bool VisualizerWindow::onKey(const KeyEvent& e) {
       return true;
     }
     if (follow_->on()) {
-      if (whole_ || pick_.narrows()) return select(whole_ ? doc::TrackId{} : above()), true;
+      if (whole_ || pick_.narrows()) return select(whole_ && master_ ? doc::TrackId{} : above()), true;
     } else if (pick_.back()) {
       picked();
       refresh();

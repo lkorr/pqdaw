@@ -419,6 +419,21 @@ TEST_CASE("VS.33 follow: a solo of the mixer is shown where nothing narrower is 
   CHECK(b.drawn() == "Riser");
   b.solo("FX");
   CHECK(b.drawn() == "Drums Bass Keys FX");
+  // VS.34: in the selected group, who is soloed; its own EQ opened from its device: all of it, until something is selected again.
+  b.header("Keys");
+  b.solo("Piano");
+  CHECK(b.drawn() == "Piano");
+  CHECK(b.w->target().track == b.id("Piano"));
+  openVisualizer(b.shell->overlay(), b.ctx, b.id("Keys"));
+  b.d.advance(0.1);
+  CHECK(b.drawn() == "Piano Pads");
+  CHECK(b.w->target().track == b.id("Keys"));
+  b.header("Bass");
+  CHECK(b.drawn() == "Bass");
+  b.header("Keys");
+  CHECK(b.drawn() == "Piano");
+  b.solo("Piano");
+  CHECK(b.drawn() == "Piano Pads");
 }
 
 TEST_CASE("VS.33 follow: the solo of the highlight's card while the selection changes") {

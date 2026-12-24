@@ -1,6 +1,7 @@
 #include "source_set.h"
 
 #include <algorithm>
+#include <iterator>
 #include <utility>
 
 namespace pq::views::visualizer {
@@ -36,6 +37,27 @@ std::vector<uint32_t> membersOf(std::span<const VisualizerSource> all, doc::Trac
   std::vector<uint32_t> out;
   for (uint32_t i = 0; i < all.size(); ++i)
     if (all[i].parent == group) out.push_back(i);
+  return out;
+}
+
+// Whether `t` is `in`, or inside it.
+bool within(std::span<const VisualizerSource> all, doc::TrackId t, doc::TrackId in) noexcept {
+  for (const VisualizerSource* p = find(all, t); p != nullptr; p = find(all, p->parent))
+    if (p->track == in) return true;
+  return false;
+}
+// What is heard of `list` while `soloed` are: those that are soloed, or are in something that is; of the others what is soloed inside them.
+// Nothing of it: `list` as it is.
+std::vector<uint32_t> heardOf(std::span<const VisualizerSource> all, std::vector<uint32_t> list, std::span<const doc::TrackId> soloed) {
+  const std::vector<uint32_t> solo = outermost(all, soloed);
+  std::vector<uint32_t> out;
+  for (const uint32_t i : list) {
+    if (std::any_of(solo.begin(), solo.end(), [&](uint32_t s) { return within(all, all[i].track, all[s].track); })) out.push_back(i);
+    else std::copy_if(solo.begin(), solo.end(), std::back_inserter(out), [&](uint32_t s) { return within(all, all[s].track, all[i].track); });
+  }
+  if (out.empty()) return list;
+  std::sort(out.begin(), out.end());
+  if (out.size() == 1 && solo == out && hasMembers(all, all[out[0]].track)) return membersOf(all, all[out[0]].track);
   return out;
 }
 
@@ -80,6 +102,14 @@ SourcePick SourcePick::selected(std::span<const VisualizerSource> all, std::span
   return out;
 }
 
+void SourcePick::resolo(std::span<const VisualizerSource> all, std::span<const doc::TrackId> was, std::span<const doc::TrackId> now) {
+  only_ = {}, everything_ = false;
+  const std::span<const doc::TrackId> solo = now.empty() ? was : now;
+  while (!split_.empty() && !std::all_of(solo.begin(), solo.end(), [&](doc::TrackId s) { return within(all, s, split_.back()); })) split_.pop_back();
+  const auto among = [&](doc::TrackId s) { return std::any_of(several_.begin(), several_.end(), [&](doc::TrackId t) { return within(all, s, t); }); };
+  if (!std::all_of(solo.begin(), solo.end(), among)) several_.clear();
+}
+
 bool SourcePick::back() {
   if (only_.valid()) {
     only_ = {};
@@ -106,8 +136,9 @@ std::vector<uint32_t> shownSources(std::span<const VisualizerSource> all, std::s
   std::vector<uint32_t> out;
   if (const doc::TrackId g = pick.splitGroup(); hasMembers(all, g)) {
     out = membersOf(all, g);
+    if (!pick.only().valid() && !pick.everything()) out = heardOf(all, std::move(out), soloed);
   } else if (!pick.several().empty()) {
-    out = outermost(all, pick.several());
+    out = heardOf(all, outermost(all, pick.several()), soloed);
   } else if (!pick.everything()) {
     out = outermost(all, soloed);
     if (out.size() == 1 && all[out[0]].group && hasMembers(all, all[out[0]].track)) out = membersOf(all, all[out[0]].track);
