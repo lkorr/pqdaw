@@ -18,7 +18,9 @@
 #include <string>
 #include <vector>
 
+#include "pq/document/audio_sequence.h"
 #include "pq/document/commands.h"
+#include "pq/document/edit_clips.h"
 #include "pq/document/edit_notes.h"
 #include "pq/document/region_groove.h"
 #include "pq/ui/controls.h"
@@ -1554,6 +1556,112 @@ TEST_CASE("GL.6 arrangement: inside a track's groove section the snap grid is it
 }
 
 // BR23.A (ticket 2026-12-22_17-08-03): the click on a groove selects its bars, and Ctrl+E still cuts at the click.
+// Ticket 2026-12-23 "Groove doesn't seem to work at all": 8ths, the grid drawn as 32nds by the zoom, a bounce of them.
+TEST_CASE("BR25.C groove window: on notes and on a bounce of them one press moves the off-beats, and a line says what moves or what keeps it") {
+  Fixture f;
+  const doc::TrackId bass = f.trackId("Bass");
+  doc::IdSource& ids = f.ctx.store().ids();
+  {
+    doc::Batch b{"eighths", {}};
+    for (const doc::ClipSlot& c : doc::findTrackPtr(*f.ctx.doc(), bass)->clips) b.commands.push_back(doc::RemoveClip{{bass, c.id}});
+    doc::NoteClip c;
+    c.id = ids.clip();
+    c.length = 6 * kBar;
+    std::vector<doc::Note> notes;
+    for (Ticks at = 0; at < c.length; at += kQ / 2) {
+      doc::Note n;
+      n.id = ids.note();
+      n.start = at;
+      n.length = kQ / 4;
+      notes.push_back(n);
+    }
+    c.notes = std::move(doc::NoteSeq::fromNotes(std::move(notes))).value();
+    b.commands.push_back(doc::AddClip{bass, std::make_shared<const doc::NoteClip>(std::move(c))});
+    REQUIRE(f.ctx.store().dispatch(b).ok());
+    doc::SampleRef s;
+    s.id = ids.sample();
+    s.path = "samples/none.wav";
+    s.rate = 48000.0;
+    s.channels = 1;
+    s.frames = static_cast<int64_t>(f.ctx.doc()->timeline->tempoMap.ticksToSeconds(6 * kBar) * s.rate) + 1;
+    s.displayName = "Bounce";
+    const doc::ops::RenderRegion all[] = {{0, 6 * kBar}};
+    auto e = doc::ops::bounceToNewTrack(*f.ctx.doc(), ids, bass, s, 0, all);
+    REQUIRE_MESSAGE(e.ok(), (e.ok() ? std::string() : e.error().message));
+    REQUIRE(f.ctx.store().dispatch(e->command).ok());
+  }
+  GridSpec g;
+  g.mode = GridMode::Fixed;
+  g.fixedExp = 5;  // 1/32
+  f.ctx.setGrid(g);
+  f.d.step();
+  const doc::TrackId bounce = f.trackId("Bass Bounce");
+  const Ticks off = kBar + kQ / 2;
+  auto line = [&] { return f.get<Label>("text")->text(); };
+  auto offered = [&] { return f.part("act")->visible() ? f.get<Button>("act")->text() : std::string(); };
+
+  // The notes: two steps a beat, for 8ths, and one press swings them.
+  f.selectRow("Bass");
+  f.clickChip();
+  REQUIRE(f.arr->grooveStripOpen());
+  CHECK(f.arr->grooveStrip().divisions() == 2);
+  CHECK(line().starts_with("Straight"));
+  CHECK(offered() == "Add Swing");
+  size_t h0 = f.history();
+  f.press("act");
+  CHECK(f.history() == h0 + 1);
+  const doc::RegionWarps swung(*f.ctx.doc());
+  CHECK(swung.noteWarp(bass).fwd(off) == kBar + kQ * 3 / 4);
+  CHECK(line().starts_with("Moves 16 of 32 notes, up to "));
+  CHECK(offered().empty());
+  // The slider says 50 % and goes on from there; the line follows it.
+  auto* swing = f.get<Fader>("swing");
+  CHECK(swing->value() == doctest::Approx(50.0));
+  const std::string before = line();
+  const Vec2 from = mid(swing->thumbRect());
+  f.d.drag(from, {from.x + 0.2f * static_cast<float>(swing->rect().w), from.y}, 6);
+  f.d.step();
+  CHECK(line() != before);
+  CHECK(line().starts_with("Moves 16 of 32 notes, up to "));
+  // Finer steps than the 8ths: nothing to move, and the way back.
+  REQUIRE(f.arr->grooveStrip().setDivisions(8));
+  f.d.step();
+  CHECK(line().starts_with("Nothing moves: these steps are finer"));
+  CHECK(offered() == "Use 2 Steps");
+  f.press("act");
+  CHECK(line().starts_with("Moves 16 of 32 notes"));
+
+  // The bounce: straight, then swung, then warped so that what is in it moves.
+  f.selectRow("Bass Bounce");
+  f.d.step();
+  REQUIRE(f.arr->grooveStripOpen());
+  CHECK(offered() == "Add Swing");
+  f.press("act");
+  CHECK(line() == "Nothing moves: Warp is off on 1 audio clip, so only its start can");
+  CHECK(offered() == "Move It Too");
+  h0 = f.history();
+  const doc::Snapshot was = f.ctx.doc();
+  f.press("act");
+  CHECK(f.history() == h0 + 1);
+  CHECK(line().starts_with("Moves 1 audio clip, up to "));
+  CHECK(offered().empty());
+  auto playsAt = [&](Ticks t) {
+    const doc::Project& p = *f.ctx.doc();
+    const doc::RegionWarps w(p);
+    WarpPool pool;
+    std::vector<WarpRange> r;
+    doc::audioClipWarps(doc::lowerAudioTrack(p, *doc::findTrack(p, bounce)), w.noteWarp(bounce), pool, r);
+    REQUIRE(r.size() == 1);
+    return pool.view(r[0]).fwd(t);
+  };
+  CHECK(playsAt(off) == kBar + kQ * 3 / 4);
+  CHECK(playsAt(2 * kBar) == 2 * kBar);
+  REQUIRE(f.ctx.store().undo());
+  CHECK(f.ctx.doc() == was);
+  f.d.step();
+  CHECK(offered() == "Move It Too");
+}
+
 TEST_CASE("groove mode (BR23.A): Ctrl+E after a click on a groove cuts the MIDI clip there, one undo step") {
   Fixture f;
   const doc::TrackId bass = f.trackId("Bass");

@@ -625,6 +625,16 @@ bool GrooveRow::onPointer(const PointerEvent& e) {
 GrooveWindow::GrooveWindow(GrooveStrip& strip, std::shared_ptr<GrooveStrip*> owner)
     : FloatingWindow("groove-window", "Groove", kMinW, kMinH), s_(strip), owner_(std::move(owner)), host_(std::make_unique<StripHost>(strip)) {
   closeButton().setTooltip("Close (G or Esc; the groove stays)");
+  reach_ = &add<Widget>("reach");
+  reach_->setLayout(LayoutKind::Row);
+  reach_->setGap(6);
+  reach_->setAlign(Align::Start, Align::Center);
+  reachText_ = &reach_->add<Label>("text", "", FontRoleId::Small, TextTone::Primary);
+  reachText_->setWidth(Length::flex(1));
+  reachAct_ = &reach_->add<Button>("act", "");
+  reachAct_->setSize(Length::fixed(112), Length::fixed(20));
+  reachAct_->setFocusable(false);
+  reachAct_->onClick = [this] { (void)s_.reachAct(); };
   scroll_ = &add<ScrollView>("grooves", false, true);
   list_ = &scroll_->add<Widget>("list");
   list_->setLayout(LayoutKind::Column);
@@ -787,6 +797,7 @@ void GrooveWindow::refresh() {
   const doc::GrooveSection* r = s_.region();
   if (r == nullptr) return;
   refreshRows();
+  refreshReach();
   const std::string t = "Groove   " + (shownRows_ != 0 ? std::to_string(shownRows_) + " in the selection" : s_.trackLabel() + " \xC2\xB7 " + s_.rangeLabel());
   if (t != title()) setTitle(t);
   const TimeSignature sig = signatureAt(s_);
@@ -806,6 +817,15 @@ void GrooveWindow::refresh() {
   shownFor_ = r->range.start;
   envelope_->refresh();
   curve_->markDirty();
+}
+
+void GrooveWindow::refreshReach() {
+  const GrooveStrip::Reach& r = s_.reach();
+  reachText_->setText(r.text);
+  reachAct_->setVisible(!r.button.empty());
+  if (r.button.empty() || r.button == reachAct_->text()) return;
+  reachAct_->setText(r.button);
+  reachAct_->setInfo(r.button, r.help);
 }
 
 size_t GrooveWindow::visibleRows() const noexcept {
@@ -878,7 +898,7 @@ void GrooveWindow::place() {
   hint_->setVisible(!all);
   envelope_->setVisible(all && varying_);
   kinds_->setVisible(all && varying_);
-  const float extra = listHeight() + (all && varying_ ? kEnvelopeH : 0.0f), list = kTitleH + 4.0f + listHeight() + 20.0f + 10.0f;
+  const float extra = listHeight() + (all && varying_ ? kEnvelopeH : 0.0f), list = kTitleH + 4.0f + kReachH + listHeight() + 20.0f + 10.0f;
   Geometry g = geometry();
   setMinHeight(all ? kMinH + extra : list);
   g.h = all ? detailH_ + extra : list;
@@ -937,10 +957,12 @@ void GrooveWindow::arrangeBody(LayoutPass& pass, const IRect& b) {
   const IRect in{b.x + m, b.y + pass.px(4.0f), std::max(0, b.w - 2 * m), std::max(0, b.h - pass.px(4.0f) - pass.px(10.0f))};
   const int32_t controlsH = pass.px(groove::Controls::kPanelHeight);
   const int32_t envH = varying_ ? pass.px(kEnvelopeH) - gap : 0;
-  const int32_t rest = std::max(0, in.h - (shownRows_ != 0 ? pass.px(listHeight()) : 0) - 2 * row - 3 * gap - (varying_ ? envH + gap : 0));
+  const int32_t rest = std::max(0, in.h - (shownRows_ != 0 ? pass.px(listHeight()) : 0) - 3 * row - 4 * gap - (varying_ ? envH + gap : 0));
   const int32_t lowH = std::max(controlsH, static_cast<int32_t>(std::lround(static_cast<double>(rest) * 0.68)));
   const int32_t curveH = std::max(0, rest - lowH);
   int32_t y = in.y;
+  pass.place(*reach_, {in.x, y, in.w, row});
+  y += row + gap;
   if (shownRows_ != 0) {
     const int32_t allH = pass.px(kAllH), listH = pass.px(listHeight()) - allH - 2 * gap;
     const int32_t sb = shownRows_ > visibleRows() ? pass.px(10.0f) : 0;

@@ -178,22 +178,37 @@ Status needWarped(const AudioClip& c) {
 }
 }  // namespace
 
+namespace {
+void warpTo(const Project& p, const ClipFound& f, AudioClip& c, AudioWarp warp) {
+  double bpm = c.sourceBpm;
+  if (!isWarped(c.warp) && isWarped(warp)) {
+    // From Off: warped from the shape it has. The source tempo is the one at which the clip's ticks read the source
+    // at the speed it plays now (its frames over its length: the mean tempo over the clip over the varispeed ratio),
+    // and the markers of an earlier warped life are dropped, so the clip keeps its placement, duration and audio.
+    const TempoMap& m = p.timeline->tempoMap;
+    const double ticks = m.secondsToTicks(m.ticksToSeconds(c.start) + c.seconds) - static_cast<double>(c.start);
+    const double played = c.seconds * audioRateRatio(p, f.path, c);  // source seconds the clip plays
+    if (played > 0.0 && ticks > 0.0)
+      bpm = std::clamp(60.0 * ticks / (played * static_cast<double>(kPpq)), kMinBpm, kMaxBpm);
+    c.markers.clear();
+  }
+  c = withWarp(*p.timeline, c, warp, bpm, sampleRate(p, c.sample));
+}
+}  // namespace
+
 EditResult setWarpMode(const Project& p, std::span<const ClipRef> clips, AudioWarp warp) {
   if (static_cast<uint8_t>(warp) > static_cast<uint8_t>(kLastAudioWarp)) return invalid("unknown warp mode");
   return editAudioClips(p, clips, "Clip Warp", [&](const ClipFound& f, AudioClip& c) {
-    double bpm = c.sourceBpm;
-    if (!isWarped(c.warp) && isWarped(warp)) {
-      // From Off: warped from the shape it has. The source tempo is the one at which the clip's ticks read the source
-      // at the speed it plays now (its frames over its length: the mean tempo over the clip over the varispeed ratio),
-      // and the markers of an earlier warped life are dropped, so the clip keeps its placement, duration and audio.
-      const TempoMap& m = p.timeline->tempoMap;
-      const double ticks = m.secondsToTicks(m.ticksToSeconds(c.start) + c.seconds) - static_cast<double>(c.start);
-      const double played = c.seconds * audioRateRatio(p, f.path, c);  // source seconds the clip plays
-      if (played > 0.0 && ticks > 0.0)
-        bpm = std::clamp(60.0 * ticks / (played * static_cast<double>(kPpq)), kMinBpm, kMaxBpm);
-      c.markers.clear();
-    }
-    c = withWarp(*p.timeline, c, warp, bpm, sampleRate(p, c.sample));
+    warpTo(p, f, c, warp);
+    return ok();
+  });
+}
+
+EditResult moveWithGroove(const Project& p, std::span<const ClipRef> clips, AudioWarp warp) {
+  if (static_cast<uint8_t>(warp) > static_cast<uint8_t>(kLastAudioWarp) || !isWarped(warp)) return invalid("a warped mode is needed");
+  return editAudioClips(p, clips, clips.size() == 1 ? "Move Clip with Groove" : "Move Clips with Groove", [&](const ClipFound& f, AudioClip& c) {
+    c.playedTime = false;
+    if (!isWarped(c.warp)) warpTo(p, f, c, warp);
     return ok();
   });
 }

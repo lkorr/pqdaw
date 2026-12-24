@@ -130,6 +130,10 @@ EditResult setAudioClipLoop(const Project& p, ClipRef clip, ClipLoop loop);
 // the source BPM is chosen so it plays at the speed it played (its duration, any varispeed transpose included; exact
 // under a constant tempo, the mean tempo over the clip otherwise) and old warp markers are dropped. One step for all.
 EditResult setWarpMode(const Project& p, std::span<const ClipRef> clips, AudioWarp warp);
+// BR25.C: the clips follow their track's groove from now on: one that holds a groove already (AudioClip::playedTime) lets
+// go of it, and one that is not warped is warped as setWarpMode does (`warp`: a warped mode), so that what is inside it
+// moves and not its start alone. One step for all.
+EditResult moveWithGroove(const Project& p, std::span<const ClipRef> clips, AudioWarp warp);
 // T6.1: the time-stretch modes' settings (InvalidArgument out of range: model.h WarpParams).
 EditResult setAudioClipWarpParams(const Project& p, std::span<const ClipRef> clips, WarpParams params);
 // T6.1: warp markers of a warped clip (an Off clip: InvalidArgument). Adding pins content tick `content` to the source

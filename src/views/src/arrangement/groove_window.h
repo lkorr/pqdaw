@@ -4,6 +4,7 @@
 // the groove of a selection (GrooveStrip, groove_strip.h: the state and every edit).
 //
 //   ┌ Groove   Drums, Bass · bars 2 – 5 ─────────────── × ┐
+//   │ Moves 12 of 15 notes, by up to 89 ms    [Warp Them] │   BR25.C: what it moves, or why nothing does and the click for it
 //   │ ┌ GrooveCurve ───────────────────────────────────┐ │   one bar of the pattern (one cycle when that is longer),
 //   │ │  straight time a faint diagonal, nodes drag     │ │   fitted to the width whatever the arrangement's zoom
 //   │ └────────────────────────────────────────────────┘ │
@@ -119,13 +120,15 @@ private:
 
 class GrooveWindow final : public ui::FloatingWindow {
 public:
-  static constexpr float kW = 640.0f, kH = 474.0f, kMinW = 560.0f, kMinH = 440.0f, kEnvelopeH = 86.0f;
+  static constexpr float kW = 640.0f, kH = 502.0f, kMinW = 560.0f, kMinH = 468.0f, kEnvelopeH = 86.0f;
+  static constexpr float kReachH = 28.0f;       // BR25.C: the line that says what moves (with the gap under it)
   static constexpr size_t kShownRows = 4;       // more grooves scroll
   static constexpr float kAllH = 24.0f, kRowGap = 2.0f;
 
   GrooveWindow(GrooveStrip& strip, std::shared_ptr<GrooveStrip*> owner);
   ~GrooveWindow() override;
   void refresh();
+  void refreshReach();  // GrooveStrip::reach() shown (BR25.C)
   GrooveCurve& curve() const noexcept { return *curve_; }
   groove::GrooveCircle& circle() const noexcept { return *circle_; }
   GrooveEnvelope& envelope() const noexcept { return *envelope_; }
@@ -163,6 +166,9 @@ private:
   bool detail_ = false;
   size_t shownFocus_ = 0;  // the picked row last brought into view
   float detailH_ = kH;  // its height without the rows and the envelope (a resize changes it)
+  ui::Widget* reach_ = nullptr;
+  ui::Label* reachText_ = nullptr;
+  ui::Button* reachAct_ = nullptr;
   ui::Label* hint_ = nullptr;
   ui::Widget* all_ = nullptr;
   ui::Fader* allSwing_ = nullptr;

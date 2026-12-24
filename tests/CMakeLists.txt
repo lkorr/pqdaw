@@ -797,6 +797,7 @@ pq_add_test(pq_tests_document PERF  # FD.8: a chip's op + dispatch at 16 lanes (
     document/test_groove.cpp  # GR.1 / GM.1: the groove derivation (divide, MOS + hardness, swing, hand offsets), figure, MOS list, validation, hash, compile
     document/test_groove_edit.cpp  # GR.2 / GR.12: groove sections: command, ops (add / trim / delete / several tracks), files
     document/test_region_groove.cpp  # GR.6 / GR.12: sections → per-track warps (own sections only), recording inverse, MIDI export
+    document/test_groove_reach.cpp  # BR25.C: what a groove moves and what holds it back; renders and takes free of a groove that did not play
     document/test_reset_module.cpp  # RD.1
     document/test_commands.cpp
     document/test_store.cpp

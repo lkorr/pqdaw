@@ -4951,8 +4951,8 @@ Choice: (b) — one substitution for every mode, nothing unrolled, the stretch e
 source at the clip's pitch rate whatever the law. Reversible: only audio_sequence.cpp's offset functions.
 Also: clip WAV export renders the written clip. The render edits (BR22.M): Flatten, Bounce and audio takes hold the
 groove already, so their clips are marked `AudioClip::playedTime` and no groove moves them (whatever the warp mode;
-split and copy keep the mark; to groove such a clip again there is no switch yet: turning Warp on could be one, the
-user's call); Consolidate renders its clips as the groove plays them and the result starts where the groove puts the
+split and copy keep the mark; BR25.C: only where a groove played when they were made, and the groove window's Move It
+Too takes the mark off); Consolidate renders its clips as the groove plays them and the result starts where the groove puts the
 range's start. The audio clip view shows the written clip (the arrangement draws as played);
 a clip whose content R reads from before its start or after its end (a region cycle across the clip edge) plays that
 content but the arrangement draws it empty there.

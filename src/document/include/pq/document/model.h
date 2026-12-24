@@ -682,9 +682,10 @@ struct AudioClip {
   // audio already is what plays there; every edit that copies a clip (split, trim, duplicate, …) keeps it. Saved
   // "noEdgeFade": true only when set.
   bool noEdgeFade = false;
-  // BR22.M: true: the clip's audio is what was played, groove included (a take, a flattened or bounced render): the
-  // track's groove leaves it where it stands (audioClipWarps). Edits that copy the clip keep it. Saved "playedTime":
-  // true only when set.
+  // BR22.M / BR25.C: true: the clip's audio holds a groove already (a take, a flattened or bounced render made where its
+  // track's groove moved time: a render made straight is not marked): the track's groove leaves it where it stands
+  // (audioClipWarps). Edits that copy the clip keep it; ops::moveWithGroove clears it. Saved "heldGroove": true only when
+  // set.
   bool playedTime = false;
   // T6.1: warp markers (WarpMarker above; kept, unused, while the clip is Off) and the time-stretch settings.
   std::vector<WarpMarker> markers;

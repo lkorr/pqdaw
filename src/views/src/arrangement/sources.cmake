@@ -11,6 +11,7 @@ set(PQ_VIEWS_ARRANGEMENT_SOURCES
   src/arrangement/file_drop.cpp
   src/arrangement/groove_strip.cpp  # GU2.1: the groove editing state and the rows' marks
   src/arrangement/groove_window.cpp  # GU2.1: the groove window
+  src/arrangement/groove_reach.cpp  # BR25.C: the window's line that says what the groove moves
   src/arrangement/groove_overlay.cpp  # GR.14: groove mode, each row's groove over its clips
   src/arrangement/lanes.cpp
   src/arrangement/model.cpp

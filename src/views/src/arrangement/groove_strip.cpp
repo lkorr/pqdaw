@@ -203,6 +203,8 @@ void GrooveStrip::close() {
   tracks_.clear();
   groups_.clear();
   focus_ = 0;
+  steps_ = 0;
+  counted_ = {};
   if (GrooveWindow* w = std::exchange(window_, nullptr)) closeGrooveWindow(*w);
   if (std::exchange(automationWas_, false) && !kept_) view_.automation().setMode(true);
   view_.grooveOverlay().clearHover();
@@ -326,6 +328,7 @@ bool GrooveStrip::edit(std::vector<doc::TrackId> tracks, TickRange range) {
   want_ = {from, range.end};
   split_ = std::move(*split);
   seen_ = cur->grooves;
+  findSteps(*p, start);
   regroup(*p, targets, start, range.end, keep, fallback);
   openWindow();
   return true;
@@ -639,8 +642,15 @@ doc::Groove GrooveStrip::layerDefault(doc::GrooveLayer l, Ticks at, const doc::G
   const doc::Snapshot& p = view_.context().doc();
   if (!p) return groove::layerDefault(l, TimeSignature{}, 0, section);
   const TimeSigMap& sigs = p->timeline->sigMap;
-  return groove::layerDefault(l, sigs.signatureAt(at), groove::gridCell(Grid(view_.context().grid(), sigs, view_.pxPerTick()), at),
-                              section);
+  doc::Groove g = groove::layerDefault(l, sigs.signatureAt(at), groove::gridCell(Grid(view_.context().grid(), sigs, view_.pxPerTick()), at),
+                                       section);
+  if (l == doc::GrooveLayer::Beat) {  // BR25.C: a grid drawn fine by the zoom gave steps that no note is on
+    int64_t n = g.divisions;
+    while (n > 4 && n % 2 == 0) n /= 2;
+    if (steps_ != 0 && n % steps_ == 0) n = std::min(n, steps_);
+    g = doc::grooveDivide(g.period, n);
+  }
+  return g;
 }
 
 const doc::Groove& GrooveStrip::layerShown(const doc::GrooveLayers& l, Ticks at, doc::Groove& scratch, doc::GrooveLayer which) const {
@@ -971,11 +981,13 @@ void GrooveStrip::flush() {
   gesture_->pending.reset();
   if (gesture_->all) {  // GU3
     (void)gesture_->dispatch(view_.context(), allSwingEdit(gesture_->by));
+    if (window_) window_->refreshReach();
     return;
   }
   if (draft_ && !gesture_->open && pending == gesture_->base) return;  // GM.2: the draft, untouched: stays one
   // Every groove of the set in one step (GR.11).
   (void)gesture_->dispatch(view_.context(), layerEdit(pending, gesture_->label));
+  if (window_) window_->refreshReach();
 }
 
 void GrooveStrip::endGesture(bool commitIt) {
@@ -1032,7 +1044,10 @@ void GrooveStrip::afterDocumentChange() {
     close();
     return;
   }
-  if (draft_ && seen_ == p->grooves) return;  // (a mixer move, a note edit: nothing here changed)
+  if (draft_ && seen_ == p->grooves) {  // (a mixer move, a note edit: nothing here changed but, maybe, what there is to move)
+    if (window_) window_->refreshReach();
+    return;
+  }
   const bool ours = split_.commands.empty() && std::all_of(tracks_.begin(), tracks_.end(), [&](doc::TrackId t) {
     const doc::GrooveSlot* g = doc::trackGroove(*p, t);
     return g != nullptr && g->enabled && isTargetGroove(g->id);

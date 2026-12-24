@@ -95,6 +95,9 @@ private:
   std::vector<TrackWarps> tracks_;
 };
 
+// BR25.C: whether `r` leaves every tick of [a, b] where it is (O(1) where it does not: the first cycle that meets it moves).
+bool straightOver(const TimeWarp& r, Ticks a, Ticks b) noexcept;
+
 // ---- GL.7: groove automation ----
 inline constexpr int64_t kMaxAutomatedCycles = 2048;  // per section (see the top)
 // Every how many cycles an automated section of `cycles` cycles samples its lanes (1 up to kMaxAutomatedCycles).

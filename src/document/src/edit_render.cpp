@@ -10,6 +10,7 @@
 #include "pq/document/lower.h"
 #include "pq/document/edit_clips.h"
 #include "pq/document/edit_tracks.h"
+#include "pq/document/region_groove.h"
 
 namespace pq::doc::ops {
 
@@ -37,9 +38,9 @@ Result<bool> needsSample(const Project& p, const SampleRef& sample) {
 }
 
 // The warp-Off clip playing region `r` of the render whose file frame 0 is tick `origin` (edit_ops.h "Render edits").
-// `played`: the render is of what the track plays, its groove included (Flatten, Bounce).
+// `held`: a groove its track will play over it is in the render already (Flatten, Bounce): it is not moved a second time.
 Result<AudioClip> regionClip(const Project& p, IdSource& ids, const Track& t, const SampleRef& s, Ticks origin,
-                             const RenderRegion& r, bool played) {
+                             const RenderRegion& r, bool held) {
   PQ_DOC_TRY(checkRange(r.start, r.end));
   if (r.start < origin) return invalid("a region starts before the render");
   const TempoMap& tm = p.timeline->tempoMap;
@@ -55,7 +56,7 @@ Result<AudioClip> regionClip(const Project& p, IdSource& ids, const Track& t, co
   c.sample = s.id;
   c.warp = AudioWarp::Off;
   c.noEdgeFade = true;  // FZ.x-fix: the render is what plays there (a clip into sound must not ramp in)
-  c.playedTime = played;
+  c.playedTime = held;
   c.contentStartFrame = static_cast<double>(a - o);
   c.seconds = tm.ticksToSeconds(r.end) - tm.ticksToSeconds(r.start);  // its length syncs to exactly `end`
   c = syncedClip(*p.timeline, std::move(c));
@@ -63,13 +64,14 @@ Result<AudioClip> regionClip(const Project& p, IdSource& ids, const Track& t, co
   return c;
 }
 
-// Appends AddClip per region (sorted, disjoint) to `e`; the clips join e.clips.
+// Appends AddClip per region (sorted, disjoint) to `e`; the clips join e.clips. `groove`: what the track they land on
+// plays. BR25.C: only a region it moves holds a groove; a render made straight follows a groove given to it later.
 Status addRegions(const Project& p, IdSource& ids, Edit& e, const Track& t, TrackId into, const SampleRef& s,
-                  Ticks origin, std::span<const RenderRegion> regions) {
+                  Ticks origin, std::span<const RenderRegion> regions, const TimeWarp& groove) {
   Ticks last = origin;
   for (const RenderRegion& r : regions) {
     if (r.start < last) return invalid("regions must be sorted and disjoint");
-    Result<AudioClip> c = regionClip(p, ids, t, s, origin, r, true);
+    Result<AudioClip> c = regionClip(p, ids, t, s, origin, r, !straightOver(groove, r.start, r.end));
     if (!c) return std::move(c).error();
     last = r.end;
     e.clips.push_back({into, c->id});
@@ -132,7 +134,8 @@ EditResult flattenTrack(const Project& p, IdSource& ids, TrackId track, const Sa
   if (t->kind != TrackKind::Audio) b.commands.push_back(SetTrackKind{track, TrackKind::Audio});
   b.commands.push_back(AddWire{mainLink(ids, End{{}, track}, End{{}, track})});
   if (*add) b.commands.push_back(AddSample{sample});
-  PQ_DOC_TRY(addRegions(p, ids, e, *t, track, sample, 0, regions));
+  const RegionWarps groove(RegionWarps::keyOfTrack(p, track));
+  PQ_DOC_TRY(addRegions(p, ids, e, *t, track, sample, 0, regions, groove.noteWarp(track)));
   e.tracks.push_back(track);
   return e;
 }
@@ -164,7 +167,10 @@ EditResult bounceToNewTrack(const Project& p, IdSource& ids, TrackId track, cons
   b.commands.push_back(AddTrack{std::make_shared<const Track>(n), parent, index});
   b.commands.push_back(AddWire{mainLink(ids, End{{}, nid}, End{{}, nid})});
   if (*add) b.commands.push_back(AddSample{sample});
-  PQ_DOC_TRY(addRegions(p, ids, e, n, nid, sample, origin, regions));
+  Scratch with(p);  // (the new track's groove is its group's or the Master's, not the bounced track's own)
+  PQ_DOC_TRY(with.push(b.commands.front()));
+  const RegionWarps groove(RegionWarps::keyOfTrack(*with.snap, nid));
+  PQ_DOC_TRY(addRegions(p, ids, e, n, nid, sample, origin, regions, groove.noteWarp(nid)));
   e.tracks.push_back(nid);
   return e;
 }

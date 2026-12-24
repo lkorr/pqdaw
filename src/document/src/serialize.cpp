@@ -1504,8 +1504,8 @@ private:
       w_.key("noEdgeFade");
       w_.boolean(true);
     }
-    if (c.playedTime) {  // BR22.M: likewise
-      w_.key("playedTime");
+    if (c.playedTime) {  // BR22.M, BR25.C: likewise
+      w_.key("heldGroove");
       w_.boolean(true);
     }
     if (!c.markers.empty()) {  // T6.1 (schema 22): [[sourceFrame, contentTick], …]
@@ -3815,9 +3815,9 @@ private:
         "active", "notes",   "fundamental",
         "kind",   "sample",  "warp",   "contentStartFrame", "seconds", "sourceBpm", "gainDb", "transpose",
         "detuneCents", "reverse", "fadeIn", "fadeOut", "crossfadeIn", "markers", "warpParams", "take", "noEdgeFade",
-        "groups", "written", "curves", "mode", "converted", "playedTime"};
+        "groups", "written", "curves", "mode", "converted", "heldGroove", "playedTime"};
     enum { kKind = 12, kSample, kWarp, kFrame, kSeconds, kBpm, kGain, kTranspose, kDetune, kReverse, kFadeIn, kFadeOut, kXfade,
-           kMarkers, kWarpParams, kTake, kNoEdgeFade, kGroups, kWritten, kCurves, kMode, kConverted, kPlayedTime };
+           kMarkers, kWarpParams, kTake, kNoEdgeFade, kGroups, kWritten, kCurves, kMode, kConverted, kHeldGroove, kPlayedTime };
     size_t jiStart = 0;
     LaneId take;  // T6.1: the slot's provenance (either kind)
     NoteClip note;  // the fields both kinds have are read into it (T5.x-perf-audio: on the stack, not the heap)
@@ -3850,7 +3850,8 @@ private:
         case kWarpParams: a.warpParams = warpParams(f); break;  // T6.1
         case kTake: take = LaneId{ref(f)}; break;               // T6.1
         case kNoEdgeFade: a.noEdgeFade = r_.readBool(f); break;  // FZ.x-fix
-        case kPlayedTime: a.playedTime = r_.readBool(f); break;  // BR22.M
+        case kHeldGroove: a.playedTime = r_.readBool(f); break;  // BR22.M
+        case kPlayedTime: (void)r_.readBool(f); break;  // BR25.C: BR22.M wrote it on every take and render, groove or not: it says nothing
         case kGroups: {  // T7.13
           jiStart = r_.pos();
           JiGroupList list = jiGroups(f);

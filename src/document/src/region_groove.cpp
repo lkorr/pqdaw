@@ -247,6 +247,14 @@ Ticks automatedCycleStart(const GrooveSection& s, Ticks t) noexcept {
   return s.range.start + (u / step) * step;
 }
 
+bool straightOver(const TimeWarp& r, Ticks a, Ticks b) noexcept {
+  if (r.identity()) return true;
+  WarpCursor c;
+  for (Ticks t = a; t < b; t = r.nextKnot(t, c))  // (linear between two knots: still where both ends are)
+    if (r.fwd(t, c) != t) return false;
+  return r.fwd(b, c) == b;
+}
+
 TrackId laneWarpOwner(const Track& home, const AutomationLane& lane) noexcept {
   return isTrackParam(lane.param.kind) || isDeviceParamKind(lane.param.kind) ? home.id : TrackId{};
 }

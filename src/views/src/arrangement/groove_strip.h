@@ -40,6 +40,7 @@
 #include "pq/document/edit_core.h"
 #include "pq/document/edit_notes.h"
 #include "pq/document/groove.h"
+#include "pq/document/groove_reach.h"
 #include "pq/document/model.h"
 #include "pq/ui/controls.h"
 #include "pq/ui/widget.h"
@@ -219,6 +220,20 @@ public:
   void status(std::string text);  // the status line
   bool removeGroove();            // GU2.1: straight time over the shown range on every target; the window stays
 
+  // ---- what it moves (BR25.C; groove_reach.cpp) ----
+  // The window's line: what of the selection the grooves move and how far, or why nothing moves; and the one click that
+  // helps (`button` empty: none needed). Of the document as it is; counted again only when that, the tracks or the range
+  // change.
+  struct Reach {
+    enum class Act : uint8_t { None, Swing, Steps, Follow };
+    std::string text, button, help;
+    Act act = Act::None;
+    int64_t steps = 0;                // Steps: how many
+    std::vector<doc::ClipRef> clips;  // Follow: the audio clips that do not (doc::ops::moveWithGroove)
+  };
+  Reach reach() const;
+  bool reachAct();  // the button: one undo step
+
   // ---- a groove gesture (a node drag, a header value drag): RollState's pattern ----
   // begin; any number of previews (the document follows once per frame at most: one SetGroove per groove
   // dispatchReplacing'd inside one store gesture); end(true) = ONE undo step, end(false) restores the document.
@@ -266,7 +281,8 @@ public:
 
 private:
   const doc::GrooveSection* find(doc::GrooveId target, Ticks start) const noexcept;
-  // The default of an off layer at `at` (groove_layer.h layerDefault over the arrangement grid at its zoom).
+  // The default of an off layer at `at` (groove_layer.h layerDefault over the arrangement grid at its zoom); BR25.C: a beat's
+  // steps no finer than 16ths, nor than what the selection plays (doc::grooveSteps, made when it is shown: steps_).
   doc::Groove layerDefault(doc::GrooveLayer l, Ticks at, const doc::GrooveLayers* section = nullptr) const;
   // The edited layer of every region of the set set to `g` (doc::ops::setGrooveLayer: one step).
   doc::ops::EditResult layerEdit(const doc::Groove& g, std::string label) const;
@@ -283,6 +299,7 @@ private:
   void regroup(const doc::Project& p, std::span<const doc::GrooveId> slots, Ticks start, Ticks end, std::optional<std::pair<doc::GrooveId, Ticks>> keep, size_t fallback);
   void setFocus(const doc::Project& p, size_t i);
   void rebuild();  // after an edit: the groups again, the focus kept
+  void findSteps(const doc::Project& p, Ticks start);  // steps_ (BR25.C)
   std::vector<doc::GrooveId> allTargets() const;
   doc::ops::EditResult allSwingEdit(double percent) const;
   // `g` in layer `l` of every piece of group `i`.
@@ -327,6 +344,14 @@ private:
   };
   mutable Marks marks_;
   std::optional<std::pair<doc::GrooveId, Ticks>> hoverMark_;
+  int64_t steps_ = 0;     // BR25.C: a beat's steps for what the selection plays (0: nothing shown yet)
+  struct Counted {  // BR25.C: what reach() last counted, and for what
+    doc::Snapshot doc;
+    std::vector<doc::TrackId> tracks;
+    TickRange range{};
+    doc::GrooveReach reach;
+  };
+  mutable Counted counted_;
 };
 
 // A section's short name: "Swing 30 %", "3L 5s 2:1", "3L 5s 2:1 · Swing 30 %", "By hand"; a straight one its grid ("7 × 3").

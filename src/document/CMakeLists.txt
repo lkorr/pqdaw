@@ -77,6 +77,7 @@ pq_add_module(pq_doc
     src/groove.cpp  # GR.1: the document groove (generators, validation, compile entry)
     src/region_groove.cpp  # GR.6: groove sections compiled into per-track warps
     src/edit_groove.cpp  # GR.2: groove ops (track groove sections)
+    src/groove_reach.cpp  # BR25.C: what a groove moves, and what holds the rest back
     src/midi_file.cpp  # MF.1: Standard MIDI File reader / writer, note resolution
     src/midi_import.cpp  # MF.2: MIDI file import (resolved notes → clips, tempo, signatures)
     src/midi_export.cpp  # MF.3: MIDI file export (clips → SMF: 12edo, MPE, Degrees)
