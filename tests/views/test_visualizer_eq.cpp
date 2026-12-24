@@ -382,6 +382,41 @@ TEST_CASE("VS.23 picture: on a fast display what is around a dragged point follo
   }
 }
 
+TEST_CASE("VS.23 picture: a loop's end and its beginning: around a dragged point first, and all of the rest gets its turn") {
+  constexpr uint32_t kSources = 16;
+  constexpr double kC = static_cast<double>(PrintStore::kColumnTicks);
+  PrintStore store;
+  std::vector<PrintPicture::Source> shown(kSources);
+  for (uint32_t i = 0; i < kSources; ++i) {
+    for (int64_t c = 0; c < 1088; c += 64) fill(store, i, c, c + 64, 1, 1e-5f);
+    shown[i].number = i, shown[i].colour = Oklch{0.7f, 0.1f, static_cast<float>(i)};
+  }
+  // Longer than what is shown, but it has room in the ring: both lie where they are in the song, the later one first.
+  REQUIRE(PrintPicture::shiftFor(800.0, 600.0) == 0);
+  const std::array<PrintPicture::Piece, 2> pieces{{{700.0 * kC, 1000.0 * kC, 0}, {200.0 * kC, 500.0 * kC, 0}}};
+  for (const double hand : {950.0, 300.0, 720.0}) {
+    CAPTURE(hand);
+    PrintPicture p;
+    p.keepHeights(true), p.setSources(shown);
+    for (int i = 0; i < 40 && p.sync(nullptr, store, pieces, 0.75 / kC, PrintPicture::Look::All, {}).more; ++i) {}
+    p.hurry(PrintPicture::Hand{hand * kC, 0});
+    std::array<int, 1024> seen{};
+    int lag = 0;
+    for (int frame = 1; frame <= 90; ++frame) {
+      const auto now = std::make_shared<const Plain>(1.0f + 0.01f * static_cast<float>(frame));
+      for (PrintPicture::Source& s : shown) s.now = now;
+      p.setSources(shown);
+      (void)p.sync(nullptr, store, pieces, 0.75 / kC, PrintPicture::Look::All, {});
+      for (const PrintPicture::Piece& at : pieces)
+        for (int64_t c = std::llround(at.from / kC); c < std::llround(at.to / kC); c += 10) {
+          if (p.upToDate(c)) seen[static_cast<size_t>(c)] = frame;
+          lag = std::max(lag, frame - seen[static_cast<size_t>(c)]);
+        }
+    }
+    CHECK(lag <= 20);
+  }
+}
+
 TEST_CASE("VS.4 highlight: its shares and the box at the pointer are of the sound through the EQs as they are now") {
   Lines s;
   // The Pad heard flat for 8 beats and through a cut for 8 more; the Keys beside it as loud as it was, without an EQ.

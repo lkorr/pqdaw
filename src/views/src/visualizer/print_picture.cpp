@@ -548,17 +548,21 @@ PrintPicture::Change PrintPicture::sync(ui::TexturePool* pool, PrintStore& store
   // From the tile on that the last look had no time for: while something changes at every frame (a drag), all of the view
   // gets its turn. Before them, every time, those around the hand.
   const auto placeOf = [&](const Tile& t) { return t.first + pieces[t.piece].shift; };
-  size_t lead = 0, turned = 0;
+  size_t lead = 0, before = 0, turned = 0;
   if (look != Look::None && hand_) {
     const int64_t at = static_cast<int64_t>(std::floor(hand_->tick / node)) + hand_->shift;
     const auto near_ = [&](const Tile& t) { return std::abs(placeOf(t) + kTile / 2 - at) < kAroundHand; };
     const auto a = std::find_if(tiles_.begin(), tiles_.end(), near_), b = std::find_if_not(a, tiles_.end(), near_);
-    lead = static_cast<size_t>(b - a);
+    lead = static_cast<size_t>(b - a), before = static_cast<size_t>(a - tiles_.begin());
     std::rotate(tiles_.begin(), a, b);
   }
   if (look != Look::None && resume_ >= 0) {
-    const auto rest = tiles_.begin() + static_cast<std::ptrdiff_t>(lead), on = std::find_if(rest, tiles_.end(), [&](const Tile& t) { return placeOf(t) >= resume_; });
-    if (on != tiles_.end()) turned = static_cast<size_t>(on - rest);
+    // (The pieces may lie in the row in another order than here. It is among those of the hand now: then what came after them.)
+    const auto rest = tiles_.begin() + static_cast<std::ptrdiff_t>(lead);
+    const auto from = [&](auto first, auto last) { return std::find_if(first, last, [&](const Tile& t) { return placeOf(t) == resume_; }); };
+    if (const auto on = from(rest, tiles_.end()); on != tiles_.end()) turned = static_cast<size_t>(on - rest);
+    else if (from(tiles_.begin(), rest) != rest) turned = before;
+    else if (const auto next = std::find_if(rest, tiles_.end(), [&](const Tile& t) { return placeOf(t) > resume_; }); next != tiles_.end()) turned = static_cast<size_t>(next - rest);
   }
   const uint32_t most = hand_ ? kHurriedCells : kFrameCells;
   if (look != Look::None) resume_ = -1;
