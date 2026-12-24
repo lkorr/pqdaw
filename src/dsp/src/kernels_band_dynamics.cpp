@@ -4,9 +4,9 @@
 // CPU: one two-pole recursion per frame, both channels of a lane in one vector (1 lane: L and R in an SSE vector; 8 lanes: a
 // vector per channel), its level read from the states (no root, no logarithm), the louder channel's largest of 8 frames kept.
 // Then a control step per 8 frames: a logarithm, the knee, the one-pole follower, an exponential; the share runs on a line in
-// between. With one lane whose inputs hold still (the usual case) the steps of a call are done together, everything but the
-// follower itself 8 steps to a vector; while the band rests under its knee they are left out. Coefficients are made (a
-// tangent, two exponentials) only when an input changes.
+// between. With one lane the steps of a call are done together, everything but the hold and the follower themselves 8 steps
+// to a vector; while the band rests under its knee they are left out. Coefficients are made only when an input changes: a
+// painted band's at every step, so with the fast tangent and logarithm, 8 steps or 8 lanes to a vector (CP.5).
 //
 // Control steps lie on the frames since the state's start, not on the calls, and every path does the same arithmetic: any
 // split of a block into calls gives the same bits. 8 lanes: every word of the state is per lane; the step's phase is the
@@ -48,25 +48,59 @@ namespace {
 constexpr uint32_t kStep = kBandDynamicsStep;
 enum In : uint32_t { kX, kXr, kCutoff, kQ, kGain, kThreshold, kRatio, kAttack, kRelease, kMode, kInputs };
 
-// The coefficients of lane v for the inputs in the state.
-void design(BandDynamicsState& st, uint32_t v, BandHears band) noexcept {  // RT-safe
-  const Hears h = hearsOf(band, st.cutoff[v], st.q[v], st.sampleRate[v]);
-  const double a1 = 1.0 / (1.0 + h.g * (h.g + h.k)), a2 = h.g * a1, a3 = h.g * a2;
-  st.d1[v] = static_cast<float>(2.0 * a1 - 2.0);
-  st.b1[v] = static_cast<float>(2.0 * a2);
-  st.b2[v] = static_cast<float>(2.0 * a3);
-  st.k[v] = static_cast<float>(h.k);
-  const double steps = bandDynamicsHoldSeconds(band, st.cutoff[v]) * st.sampleRate[v] / (kBandDynamicsHolds * kStep);
-  st.holdSteps[v] = static_cast<float>(std::ceil(steps));
+template <class S>
+inline typename S::F finite(typename S::F v) noexcept {
+  return S::le(S::abs(v), S::set(3.40282347e+38f));  // (a NaN is not)
 }
 
-void gainOf(BandDynamicsState& st, uint32_t v) noexcept {  // RT-safe
-  const double g = static_cast<double>(st.gain[v]);  // (the svf's reading: ≤ 0 is −120 dB, NaN 0 dB)
-  const double db = std::isnan(g) ? 0.0 : g <= 1e-6 ? -120.0 : std::min(20.0 * std::log10(g), 120.0);
-  const bool acts = std::fabs(db) >= kBandDynamicsMinGainDb;
-  st.most[v] = acts ? static_cast<float>(std::fabs(db)) : 0.0f;
-  st.toLog2[v] = static_cast<float>(db < 0.0 ? -0.16609640474436812 : 0.16609640474436812);  // ± log2(10) / 20
-  st.norm[v] = acts ? static_cast<float>(1.0 / (std::pow(10.0, db / 20.0) - 1.0)) : 0.0f;
+// The detector's filter for its inputs (hearsOf's, the svf kernel's form) and how many steps a peak is held at least
+// (bandDynamicsHoldSeconds), in float: the tangent within 4e-7 (fast_math.h). The same bits at every width. RT-safe.
+template <class S>
+struct Filter {
+  typename S::F d1, b1, b2, k, holdSteps;
+};
+template <class S>
+inline Filter<S> filterOf(typename S::F cutoff, typename S::F q, typename S::F fs, BandHears band) noexcept {
+  using F = typename S::F;
+  const F one = S::set(1.0f), two = S::set(2.0f), hz = S::select(finite<S>(cutoff), cutoff, S::set(1000.0f));
+  const F f = S::min(S::max(hz, S::set(1e-3f)), S::mul(S::set(0.49f), fs));
+  const F r = band != BandHears::Bell ? S::set(0.707106781f)
+                                      : S::select(finite<S>(q), S::min(S::max(q, S::set(0.01f)), S::set(100.0f)), S::set(0.707106781f));
+  const F g = S::fastTan(S::div(S::mul(S::set(3.14159265f), f), fs)), k = S::div(one, r);
+  const F gg = S::mul(g, S::add(g, k)), a1 = S::div(one, S::add(one, gg)), a2 = S::mul(g, a1);
+  constexpr auto kLowest = static_cast<float>(kBandDynamicsLowestHz);
+  const F lowest = band == BandHears::Low ? S::set(kLowest) : S::max(S::mul(S::set(0.5f), hz), S::set(kLowest));
+  const F steps = S::div(S::mul(fs, S::set(0.5f / static_cast<float>(kBandDynamicsHolds * kStep))), lowest);
+  // (d1 = 2 a1 - 2, without the difference)
+  return {S::mul(S::set(-2.0f), S::mul(gg, a1)), S::mul(two, a2), S::mul(two, S::mul(g, a2)), k, S::neg(S::floor(S::neg(steps)))};
+}
+
+// What the law needs of Gain, read as the svf reads it (<= 0 is -120 dB, NaN 0 dB): |dB| (0: it does not act), the sign with
+// log2(10) / 20, 1 / (G - 1). RT-safe.
+template <class S>
+struct Reach {
+  typename S::F most, toLog2, norm;
+};
+template <class S>
+inline Reach<S> reachOf(typename S::F gain) noexcept {
+  using F = typename S::F;
+  const F one = S::set(1.0f), g = S::select(S::ne(gain, gain), one, S::min(S::max(gain, S::set(1e-6f)), S::set(1e6f)));
+  const F db = S::mul(S::fastLog2(g), S::set(6.02059991f)), size = S::abs(db);
+  const F acts = S::ge(size, S::set(static_cast<float>(kBandDynamicsMinGainDb)));
+  constexpr float kLog2 = 0.166096405f;
+  return {S::band(acts, size), S::select(S::lt(db, S::zero()), S::set(-kLog2), S::set(kLog2)), S::band(acts, S::div(one, S::sub(g, one)))};
+}
+
+// Every lane's for the inputs in the state; a lane whose inputs stand gets the bits it has. RT-safe.
+template <class S>
+void design(BandDynamicsState& st, BandHears band) noexcept {
+  const Filter<S> f = filterOf<S>(S::load(st.cutoff), S::load(st.q), S::load(st.sampleRate), band);
+  S::store(st.d1, f.d1), S::store(st.b1, f.b1), S::store(st.b2, f.b2), S::store(st.k, f.k), S::store(st.holdSteps, f.holdSteps);
+}
+template <class S>
+void gainOf(BandDynamicsState& st) noexcept {
+  const Reach<S> r = reachOf<S>(S::load(st.gain));
+  S::store(st.most, r.most), S::store(st.toLog2, r.toLog2), S::store(st.norm, r.norm);
 }
 
 // The follower's step towards its input for a time constant of `t` frames.
@@ -146,11 +180,9 @@ template <class S>
 bool take(BandDynamicsState& st, const float* const (&at)[kInputs], BandHears band) noexcept {
   constexpr uint32_t L = S::kW;
   const bool f = moved<S>(st.cutoff, at[kCutoff]), q = moved<S>(st.q, at[kQ]);
-  if (f || q)
-    for (uint32_t v = 0; v < L; ++v) design(st, v, band);
+  if (f || q) design<S>(st, band);
   const bool g = moved<S>(st.gain, at[kGain]), a = moved<S>(st.attack, at[kAttack]), r = moved<S>(st.release, at[kRelease]);
-  if (g)
-    for (uint32_t v = 0; v < L; ++v) gainOf(st, v);
+  if (g) gainOf<S>(st);
   if (a)
     for (uint32_t v = 0; v < L; ++v) st.up[v] = stepOf(st.attack[v]);
   if (r)
@@ -171,55 +203,107 @@ typename S::F control(BandDynamicsState& st, const float* const (&at)[kInputs], 
   return shareOf<S>(env, S::load(st.toLog2), S::load(st.norm), most);
 }
 
-// n steps of one lane whose inputs hold still, peak[0 .. n) -> share[0 .. n) (room for a multiple of 8). The same
-// arithmetic as control<S1> step by step. RT-safe.
-void controls(BandDynamicsState& st, const float* const (&at)[kInputs], float* peak, float* share, uint32_t n) noexcept {
+// CP.5: steps in a row of one lane whose inputs move: the inputs at the last frame of each, and what they give.
+struct Steps {
+  alignas(32) float cutoff[kBatch], q[kBatch], gain[kBatch], threshold[kBatch], ratio[kBatch];
+  alignas(32) float d1[kBatch], b1[kBatch], b2[kBatch], k[kBatch], holdSteps[kBatch], most[kBatch], toLog2[kBatch], norm[kBatch];
+};
+// Takes the inputs of n > 0 steps, the first of which ends at frame `end`. RT-safe.
+void takeSteps(Steps& m, const KernelArgs& a, uint32_t end, uint32_t n, float sampleRate, BandHears band) noexcept {
+  using V = simd::S8;
+  const auto gather = [&](In input, float* to) noexcept {
+    const float* from = a.in[input];
+    const size_t stride = ((a.splMask >> input) & 1u) != 0 ? 0u : kStep;
+    from += stride != 0 ? end : 0u;
+    for (uint32_t i = 0; i < n; ++i) to[i] = from[i * stride];
+    for (uint32_t i = n; i % 8 != 0; ++i) to[i] = to[n - 1];
+  };
+  gather(kCutoff, m.cutoff), gather(kQ, m.q), gather(kGain, m.gain), gather(kThreshold, m.threshold), gather(kRatio, m.ratio);
+  const __m256 fs = V::set(sampleRate);
+  for (uint32_t i = 0; i < n; i += 8) {
+    const Filter<V> f = filterOf<V>(V::load(m.cutoff + i), V::load(m.q + i), fs, band);
+    V::store(m.d1 + i, f.d1), V::store(m.b1 + i, f.b1), V::store(m.b2 + i, f.b2), V::store(m.k + i, f.k), V::store(m.holdSteps + i, f.holdSteps);
+    const Reach<V> r = reachOf<V>(V::load(m.gain + i));
+    V::store(m.most + i, r.most), V::store(m.toLog2 + i, r.toLog2), V::store(m.norm + i, r.norm);
+  }
+}
+// The state after the last of n steps. RT-safe.
+void leaveSteps(BandDynamicsState& st, const Steps& m, uint32_t n) noexcept {
+  const uint32_t i = n - 1;
+  st.cutoff[0] = m.cutoff[i], st.q[0] = m.q[i], st.gain[0] = m.gain[i];
+  st.d1[0] = m.d1[i], st.b1[0] = m.b1[i], st.b2[0] = m.b2[i], st.k[0] = m.k[i], st.holdSteps[0] = m.holdSteps[i];
+  st.most[0] = m.most[i], st.toLog2[0] = m.toLog2[i], st.norm[0] = m.norm[i];
+}
+
+// n steps of one lane, peak[0 .. n) -> share[0 .. n) (room for a multiple of 8). Attack and Release hold still; the others too, or
+// (Moving) they are `m`'s. The same arithmetic as control<S1> step by step. RT-safe.
+template <bool Moving>
+void controls(BandDynamicsState& st, const float* const (&at)[kInputs], [[maybe_unused]] const Steps& m, float* peak, float* share,
+              uint32_t n) noexcept {
   using V = simd::S8;
   using S = simd::S1;
-  for (uint32_t i = 0; i < n; ++i) S::store(peak + i, held<S>(st, S::load(peak + i)));
+  for (uint32_t i = 0; i < n; ++i) {
+    if constexpr (Moving) st.holdSteps[0] = m.holdSteps[i];
+    S::store(peak + i, held<S>(st, S::load(peak + i)));
+  }
   alignas(32) float want[kBatch];
-  const __m256 threshold = V::set(at[kThreshold][0]), slope = slopeOf<V>(V::set(at[kRatio][0])), most = V::set(st.most[0]);
+  const __m256 threshold1 = V::set(at[kThreshold][0]), slope1 = slopeOf<V>(V::set(at[kRatio][0]));
+  [[maybe_unused]] const __m256 most1 = V::set(st.most[0]);
+  const auto mostAt = [&]([[maybe_unused]] uint32_t i) noexcept {
+    if constexpr (Moving) return V::load(m.most + i);
+    else return most1;
+  };
   __m256 any = V::zero();
   for (uint32_t i = n; i % 8 != 0; ++i) peak[i] = 0.0f;
   for (uint32_t i = 0; i < n; i += 8) {
+    __m256 threshold = threshold1, slope = slope1;
+    if constexpr (Moving) threshold = V::load(m.threshold + i), slope = slopeOf<V>(V::load(m.ratio + i));
     const __m256 over = overOf<V>(V::load(peak + i), threshold);
     any = V::bor(any, V::gt(over, V::zero()));
-    V::store(want + i, wantOf<V>(over, slope, most));
+    V::store(want + i, wantOf<V>(over, slope, mostAt(i)));
   }
   __m128 env = S::load(st.env);
   if (!V::any(any) && !S::any(S::gt(env, S::zero()))) {  // at rest
     std::memset(share, 0, n * sizeof(float));
     return;
   }
-  const __m128 up = S::load(st.up), down = S::load(st.down), most1 = S::load(st.most);
+  const __m128 up = S::load(st.up), down = S::load(st.down);
+  __m128 most = S::load(st.most);
   for (uint32_t i = 0; i < n; ++i) {
-    env = follow<S>(env, S::load(want + i), up, down, most1);
+    if constexpr (Moving) most = S::load(m.most + i);
+    env = follow<S>(env, S::load(want + i), up, down, most);
     S::store(want + i, env);
   }
   S::store(st.env, env);
   for (uint32_t i = n; i % 8 != 0; ++i) want[i] = 0.0f;
-  for (uint32_t i = 0; i < n; i += 8)
-    V::store(share + i, shareOf<V>(V::load(want + i), V::set(st.toLog2[0]), V::set(st.norm[0]), most));
+  [[maybe_unused]] const __m256 toLog2 = V::set(st.toLog2[0]), norm = V::set(st.norm[0]);
+  for (uint32_t i = 0; i < n; i += 8) {
+    if constexpr (Moving) V::store(share + i, shareOf<V>(V::load(want + i), V::load(m.toLog2 + i), V::load(m.norm + i), mostAt(i)));
+    else V::store(share + i, shareOf<V>(V::load(want + i), toLog2, norm, most1));
+  }
 }
 
 // The frames [0, n) heard, from `phase` frames into a step on: the largest level (power) of every step that ends in them, per
-// lane, into `peaks`; the running one's stays in the state. RT-safe.
+// lane, into `peaks`; the running one's stays in the state. `m` (one lane; null: none moves): the filter after each step. RT-safe.
 template <class S, BandHears B>
-void listen(BandDynamicsState& st, const float* x, const float* xr, uint32_t n, uint32_t phase, float* peaks) noexcept {
+void listen(BandDynamicsState& st, const float* x, const float* xr, uint32_t n, uint32_t phase, float* peaks,
+            [[maybe_unused]] const Steps* m) noexcept {
   using F = typename S::F;
   constexpr uint32_t L = S::kW;
   constexpr uint32_t C = L == 1 ? 1 : 2;  // vectors for the two channels
   F c1[C], c2[C];
-  const F d1 = L == 1 ? S::set(st.d1[0]) : S::load(st.d1), b1 = L == 1 ? S::set(st.b1[0]) : S::load(st.b1),
-          b2 = L == 1 ? S::set(st.b2[0]) : S::load(st.b2), k = L == 1 ? S::set(st.k[0]) : S::load(st.k);
+  F d1 = L == 1 ? S::set(st.d1[0]) : S::load(st.d1), b1 = L == 1 ? S::set(st.b1[0]) : S::load(st.b1),
+    b2 = L == 1 ? S::set(st.b2[0]) : S::load(st.b2), k = L == 1 ? S::set(st.k[0]) : S::load(st.k);
   if constexpr (L == 1) {
     c1[0] = _mm_unpacklo_ps(_mm_load_ss(st.ic1[0]), _mm_load_ss(st.ic1[1]));
     c2[0] = _mm_unpacklo_ps(_mm_load_ss(st.ic2[0]), _mm_load_ss(st.ic2[1]));
   } else {
     for (uint32_t c = 0; c < C; ++c) c1[c] = S::load(st.ic1[c]), c2[c] = S::load(st.ic2[c]);
   }
-  const F quarter = S::set(0.25f), kk = S::mul(S::mul(k, k), quarter), two = S::set(2.0f);
+  const F quarter = S::set(0.25f), two = S::set(2.0f);
+  F kk = S::mul(S::mul(k, k), quarter);
   F peak = S::load(st.peak);
+  [[maybe_unused]] uint32_t step = 0;
   for (uint32_t f = 0; f < n;) {
     const uint32_t end = std::min(n, f + (kStep - phase));
     phase += end - f;
@@ -250,6 +334,12 @@ void listen(BandDynamicsState& st, const float* x, const float* xr, uint32_t n, 
       peaks += L;
       peak = S::zero();
       phase = 0;
+      if constexpr (L == 1)
+        if (m != nullptr) {
+          d1 = S::set(m->d1[step]), b1 = S::set(m->b1[step]), b2 = S::set(m->b2[step]), k = S::set(m->k[step]);
+          kk = S::mul(S::mul(k, k), quarter);
+          ++step;
+        }
     }
   }
   S::store(st.peak, peak);
@@ -295,17 +385,21 @@ void bandDynamicsKernel(const KernelArgs& a) noexcept {  // RT-safe
   // through the filter for the inputs it starts with.
   uint32_t phase = 0;
   for (uint32_t v = 0; v < L; ++v) phase = std::max(phase, st.phase[v]);
+  bool begins = false;
   for (uint32_t v = 0; v < L; ++v) {
     if (st.started[v] != 0) continue;
     st.started[v] = 1;
     st.cutoff[v] = at[kCutoff][v], st.q[v] = at[kQ][v];
-    design(st, v, band);
+    begins = true;
   }
-  constexpr uint32_t kPatterns = ((1u << kMode) - 1u) & ~3u;
-  bool still = false;
-  if constexpr (L == 1)
-    still = (a.splMask & kPatterns) == kPatterns && st.cutoff[0] == at[kCutoff][0] && st.q[0] == at[kQ][0] && st.gain[0] == at[kGain][0] &&
-            st.attack[0] == at[kAttack][0] && st.release[0] == at[kRelease][0];
+  if (begins) design<S>(st, band);
+  constexpr uint32_t kTimes = (1u << kAttack) | (1u << kRelease), kPatterns = ((1u << kMode) - 1u) & ~3u;
+  bool batch = false, still = false;  // the steps of a call together: nothing moves, or Attack and Release do not
+  if constexpr (L == 1) {
+    batch = (a.splMask & kTimes) == kTimes && st.attack[0] == at[kAttack][0] && st.release[0] == at[kRelease][0];
+    still = batch && (a.splMask & kPatterns) == kPatterns && st.cutoff[0] == at[kCutoff][0] && st.q[0] == at[kQ][0] && st.gain[0] == at[kGain][0];
+  }
+  Steps moves;  // (filled where it is read)
   F s0 = S::load(st.share), d = S::load(st.slope);
   alignas(32) float peaks[L == 1 ? kBatch : L], share[L == 1 ? kBatch : L];
   // A sound that holds still (an input nothing is plugged into) is spread out once, and then heard in short stretches.
@@ -315,17 +409,25 @@ void bandDynamicsKernel(const KernelArgs& a) noexcept {  // RT-safe
   for (uint32_t c = 0; flat && c < 2; ++c)
     if (((a.splMask >> c) & 1u) != 0)
       for (uint32_t f = 0; f < kSpread; ++f) S::store(spread[c] + static_cast<size_t>(f) * L, S::load(a.in[c]));
-  const uint32_t most = !still ? kStep : flat ? kSpread : kBatch * kStep;
+  const uint32_t most = !batch ? kStep : flat ? kSpread : kBatch * kStep;
   const auto sound = [&](uint32_t c, uint32_t f) noexcept { return ((a.splMask >> c) & 1u) != 0 ? spread[c] : a.in[c] + static_cast<size_t>(f) * L; };
   for (uint32_t f = 0; f < frames;) {
     const uint32_t n = std::min(most - phase, frames - f), steps = (phase + n) / kStep;
     const float *x = sound(kX, f), *xr = sound(kXr, f);
-    if (band == BandHears::Bell) listen<S, BandHears::Bell>(st, x, xr, n, phase, peaks);
-    else if (band == BandHears::Low) listen<S, BandHears::Low>(st, x, xr, n, phase, peaks);
-    else listen<S, BandHears::High>(st, x, xr, n, phase, peaks);
+    const Steps* moving = nullptr;
+    if (batch && !still && steps != 0) {
+      takeSteps(moves, a, f + kStep - phase - 1, steps, st.sampleRate[0], band);
+      moving = &moves;
+    }
+    if (band == BandHears::Bell) listen<S, BandHears::Bell>(st, x, xr, n, phase, peaks, moving);
+    else if (band == BandHears::Low) listen<S, BandHears::Low>(st, x, xr, n, phase, peaks, moving);
+    else listen<S, BandHears::High>(st, x, xr, n, phase, peaks, moving);
     if (steps != 0) {
-      if (still) {
-        controls(st, at, peaks, share, steps);
+      if (moving != nullptr) {
+        controls<true>(st, at, moves, peaks, share, steps);
+        leaveSteps(st, moves, steps);
+      } else if (still) {
+        controls<false>(st, at, moves, peaks, share, steps);
       } else {
         inputsAt(f + n - 1);
         S::store(share, control<S>(st, at, S::load(peaks), band));
