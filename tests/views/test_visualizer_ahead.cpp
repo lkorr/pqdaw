@@ -3,6 +3,8 @@
 //   the picture   several pieces of the song in one ring: each column as it is in a picture of its own, only what changed is made again
 //   a seam        no frame there differs more from the one before it than any other, with Ahead and without, in short loops and long ones
 //   what is where the land behind and before now, checked against the same bars played without a loop; empty where nothing was printed
+//   the way       between Flat and the land (VS.38): in no frame darker than both of its ends, no step larger than without a loop, the stretch
+//                 around now the same as without one; by the buttons and by hand, forth and back, left standing half way
 //   the plane     (eq_plane.h) goes along with all of that: it is what it is without a loop, ribs over the seams too, no jump there
 //   the hand      by real dispatch: a stroke and a highlight on what comes and over the seam, a line that stays on its side
 //   a highlight   that goes over the seam lies at the loop's end and at its beginning, and is measured there
@@ -14,6 +16,8 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdlib>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -265,6 +269,225 @@ TEST_CASE("visualizer ahead: several pieces of the song in one ring are what eac
   const uint64_t before = together.stats().columns;
   (void)together.sync(nullptr, store, later, 1.0 / kC, PrintPicture::Look::None, {});
   CHECK(together.stats().columns - before <= 201);
+}
+
+// ---- the way between Flat and the land (VS.38) -----------------------------------------------------------------------------------
+
+namespace {
+
+// How bright it is, 0 … 255.
+double lightOf(const Image& a, const IRect& r) {
+  double sum = 0.0;
+  for (int32_t y = r.y; y < r.bottom(); ++y)
+    for (int32_t x = r.x; x < r.right(); ++x)
+      for (uint32_t k = 0; k < 3; ++k) sum += a.rgba[(static_cast<size_t>(y) * a.width + static_cast<size_t>(x)) * 4 + k];
+  return sum / (3.0 * r.w * r.h);
+}
+
+// How far two pictures are from each other on the land between those bars (box), as it is seen now.
+double apartOn(const Rounds& s, const Image& a, const Image& b, double bar0, double bar1) {
+  double sum = 0.0;
+  int n = 0;
+  for (double bar = bar0; bar < bar1; bar += 0.02)
+    for (double hz = 45.0; hz < 6000.0; hz *= 1.19) {
+      const auto p = s.seen(bar * kB, hz);
+      if (!p) continue;
+      const size_t at = (static_cast<size_t>(p->y) * a.width + static_cast<size_t>(p->x)) * 4;
+      if (p->x < 0.0f || p->y < 0.0f || at + 2 >= a.rgba.size() || at + 2 >= b.rgba.size()) continue;
+      for (size_t k = 0; k < 3; ++k) sum += std::abs(int{a.rgba[at + k]} - int{b.rgba[at + k]});
+      ++n;
+    }
+  REQUIRE(n > 60);
+  return sum / (3.0 * n);
+}
+
+// 21 pictures of a way: by its button all of it, by hand the 12 degrees before Flat, on which it changes.
+std::vector<Image> wayOf(Rounds& s, bool toFlat, bool hand, const std::function<void(size_t)>& at = {}) {
+  std::vector<Image> out;
+  const auto shot = [&] {
+    out.push_back(*s.d.render());
+    if (at) at(out.size() - 1);
+  };
+  const auto on = [&](double seconds) {
+    if (s.transport.playhead().playing) {
+      s.at += seconds * 60.0 * Rounds::kStep;
+      if (s.b > s.a && s.at >= s.b) s.at -= s.b - s.a;
+      s.transport.setPlayheadTick(static_cast<Ticks>(s.at * kB));
+    }
+    s.d.advance(seconds);
+  };
+  if (!hand) {
+    shot();
+    s.press(toFlat ? "flat" : "turned");
+    s.d.leave();
+    for (int i = 0; i < 20; ++i) on(TurnView::kTurnSeconds / 20.0), shot();
+    return out;
+  }
+  const float px = s.d.tree().scale() / TurnView::kTurn;
+  Vec2 p = s.middle();
+  const auto by = [&](float yaw, float pitch) { p.x += yaw * px, p.y += pitch * px, s.d.move(p); };
+  s.d.move(p), s.d.down(p, PointerButton::Right);
+  if (toFlat) by(78.0f - s.turn().pose().yaw, 78.0f - s.turn().pose().pitch), on(0.02);
+  shot();
+  for (int i = 0; i < 20; ++i) by(toFlat ? 0.65f : -0.65f, toFlat ? 0.65f : -0.65f), on(0.025), shot();
+  s.d.up(p, PointerButton::Right);
+  return out;
+}
+
+enum class Where { Loop, Far };  // what the flat picture and the land differ in: a loop is on; they have no stretch of the song in common
+
+void ways(bool playing, bool ahead, bool hand, Where where) {
+  CAPTURE(playing);
+  CAPTURE(ahead);
+  CAPTURE(hand);
+  CAPTURE(static_cast<int>(where));
+  struct One {
+    std::vector<double> light, step;
+    std::vector<Image> pictures;
+  };
+  std::array<One, 2> usual;  // to the land and back, without a loop
+  for (const bool other : {false, true}) {
+    Rounds s(700, 420);
+    s.open(16.0, hand ? "Pad" : nullptr);
+    if (ahead) s.press("ahead");
+    s.to("flat");
+    if (hand) (void)s.bell("Pad", 700.0, 9.0), s.hold(PlotMode::EqLine);  // (a line that lies over all of it goes along)
+    s.w->print().setTimeView(6.0 * kB, s.w->print().pxPerTick());  // (bars 6 to 14: the playhead stays in it)
+    if (other && where == Where::Far) s.w->print().setTimeView(0.0, 2.0 * s.w->print().pxPerTick());  // (bars 0 to 4)
+    if (other && where == Where::Loop) s.loop(10.0, 12.0);
+    if (playing) {
+      // (the same place of the song in both; in the loop it has been round once)
+      s.play(other && where == Where::Loop ? 11.6 : 9.6, 0.8);
+    } else {
+      s.ctx.setStartMarker(static_cast<Ticks>(10.4 * kB));
+      s.at = 10.4;
+    }
+    s.settle();
+    const IRect r = s.w->print().rect();
+    for (const bool back : {false, true}) {
+      if (back) s.settle();
+      CAPTURE(back);
+      One& u = usual[back ? 1 : 0];
+      One is;
+      double off = 0.0;
+      size_t looks = 0;
+      const auto look = [&](size_t i) {
+        if (!other || where != Where::Loop || !s.turn().on() || i % 4 != 2) return;
+        // (its middle: what is seen of it before the land rises before it)
+        ++looks;
+        if (const auto& t = s.turn().landTime(); t.at(s.turn().window().now).by == 0.0) off = std::max(off, apartOn(s, u.pictures[i], *s.d.render(), 10.1, 10.4));
+      };
+      is.pictures = wayOf(s, back, hand, look);
+      REQUIRE(is.pictures.size() == 21);
+      for (size_t i = 0; i < 21; ++i) {
+        is.light.push_back(lightOf(is.pictures[i], r));
+        if (i > 0) is.step.push_back(apart(is.pictures[i - 1], is.pictures[i], r).second);
+      }
+      const double least = *std::min_element(is.light.begin(), is.light.end()), ends = std::min(is.light.front(), is.light.back());
+      CHECK(least > 0.85 * ends);
+      if (!other) {
+        u = std::move(is);
+        continue;
+      }
+      for (size_t i = 0; i < 20; ++i) {
+        CAPTURE(i);
+        // (somewhere else it is another picture: none of its steps is larger than their largest)
+        CHECK(is.step[i] < (where == Where::Far ? 1.1 * *std::max_element(u.step.begin(), u.step.end()) : 1.25 * u.step[i] + 1.0));
+      }
+      const std::string what = std::string(playing ? "playing" : "stopped") + (ahead ? ", Ahead" : "") + (hand ? ", by hand" : "") + (where == Where::Loop ? ", loop" : ", far") + (back ? ", back" : "");
+      const double most = *std::max_element(is.step.begin(), is.step.end()), before = *std::max_element(u.step.begin(), u.step.end());
+      MESSAGE(what << ": light " << is.light.front() << " to " << is.light.back() << ", at least " << least << "; a step at most " << most << " (without " << before << "); around now off by " << off);
+      CHECK(off < 2.0);
+      CHECK((where != Where::Loop || looks >= 3));
+    }
+  }
+}
+
+}  // namespace
+
+TEST_CASE("visualizer ahead: on the way between Flat and the land nothing goes dark and nothing jumps, in a loop either") {
+  for (const bool hand : {false, true}) ways(true, true, hand, Where::Loop);
+}
+TEST_CASE("visualizer ahead: nor does it where the flat picture was scrolled somewhere else") { ways(false, false, false, Where::Far); }
+TEST_CASE("visualizer ahead: all of those ways" * doctest::test_suite("slow")) {
+  for (const bool playing : {false, true})
+    for (const bool ahead : {false, true})
+      for (const bool hand : {false, true})
+        for (const Where where : {Where::Loop, Where::Far})
+          if (!(playing && ahead && where == Where::Loop) && !(playing && where == Where::Far)) ways(playing, ahead, hand, where);
+}
+
+TEST_CASE("visualizer ahead: left standing between Flat and the land it is all in the nearer one, and goes on from there") {
+  Rounds s(700, 420);
+  s.open(16.0);
+  s.loop(10.0, 12.0);
+  s.press("ahead");
+  s.play(11.6, 0.8);
+  const auto strong = [&] { return std::pair{s.turn().flatStrength(), s.turn().landStrength()}; };
+  CHECK(strong() == std::pair{0.0f, 1.0f});
+  const double after = 12.5 * kB;  // where the loop goes round again; Flat has bar 12 there
+  for (const bool flat : {true, false}) {
+    CAPTURE(flat);
+    // By hand, a frame a move. (So near to Flat in both angles it would go there when it is let go of.)
+    const cam3d::Pose to{flat ? 81.6f : 79.4f, flat ? 89.4f : 88.0f};
+    const float px = s.d.tree().scale() / TurnView::kTurn;
+    Vec2 p = s.middle();
+    auto was = strong();
+    float step = 0.0f;
+    const auto frame = [&] {
+      s.frames(1);
+      const auto is = strong();
+      CHECK(std::max(is.first, is.second) == 1.0f);
+      step = std::max({step, std::fabs(is.first - was.first), std::fabs(is.second - was.second)});
+      was = is;
+    };
+    const auto move = [&](float yaw, float pitch) { p.x += yaw * px, p.y += pitch * px, s.d.move(p), frame(); };
+    s.d.move(p), s.d.down(p, PointerButton::Right);
+    move(78.0f - s.turn().pose().yaw, 78.0f - s.turn().pose().pitch);
+    for (int i = 0; i < 60; ++i) move(std::clamp(to.yaw - s.turn().pose().yaw, -0.4f, 0.4f), std::clamp(to.pitch - s.turn().pose().pitch, -0.4f, 0.4f));
+    CHECK(step < 0.25f);
+    CHECK(std::fabs(s.turn().pose().yaw - to.yaw) < 0.1f); CHECK(std::fabs(s.turn().pose().pitch - to.pitch) < 0.1f);
+    // Held there both are seen; let go of, one of them goes, and where it stands nothing changes.
+    for (int i = 0; i < 30; ++i) frame();
+    CHECK(std::min(was.first, was.second) > 0.05f);
+    const cam3d::Pose held = s.turn().pose();
+    s.d.up(p, PointerButton::Right);
+    step = 0.0f;
+    for (int i = 0; i < 40; ++i) frame();
+    CHECK(s.turn().pose() == held);
+    CHECK(strong() == (flat ? std::pair{1.0f, 0.0f} : std::pair{0.0f, 1.0f}));
+    CHECK(step < 0.15f);
+    CHECK(s.songAt(after) == doctest::Approx(flat ? after : after - 2.0 * kB));  // (what a tool there acts on is what is seen there)
+    // Taken again it goes on from there.
+    step = 0.0f;
+    s.d.down(p, PointerButton::Right);
+    for (int i = 1; i <= 30; ++i) s.d.move({p.x, p.y - 4.0f - 0.1f * static_cast<float>(i)}), frame();
+    CHECK(step < 0.15f);
+    s.d.up({p.x, p.y - 7.0f}, PointerButton::Right);
+    s.to("turned");
+  }
+  s.ctx.togglePlay();
+}
+
+TEST_CASE("visualizer ahead: a loop that is longer than the view looks as the song does, in every round") {
+  Image without;
+  for (const bool loop : {false, true}) {
+    Rounds s(700, 420);
+    s.open(16.0);
+    s.to("flat");
+    s.w->print().setTimeView(0.0, 2.0 * s.w->print().pxPerTick());
+    s.to("turned");
+    if (loop) s.loop(1.0, 9.0);
+    s.play(loop ? 8.9 : 0.9, 2.1);
+    CHECK(s.at == doctest::Approx(3.0));
+    const Image is = *s.d.render();
+    if (loop) {
+      const double off = apartOn(s, without, is, 1.1, 2.9);
+      MESSAGE("off by " << off);
+      CHECK(off < 2.0);
+    }
+    without = is;
+  }
 }
 
 // ---- a seam ----------------------------------------------------------------------------------------------------------------------

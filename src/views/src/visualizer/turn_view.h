@@ -16,7 +16,11 @@
 //               the playhead) fades out over the first degrees, so neither leaving nor reaching Flat is seen.
 //   time        the box holds as much time as Flat shows: the depth's zoom is the same Ctrl + wheel, and turning changes what is
 //               seen, not how much. Its front edge is NOW: the playhead while playing, the start marker while stopped. What came
-//               before runs away from it and fades. While the way there goes on, the box slides from what Flat shows.
+//               before runs away from it and fades.
+//   the way     between Flat and there (VS.38): what both show stays seen and only moves, the box slides from what Flat shows. Where a loop
+//               makes them differ (Flat has the song as it is) both are drawn, the one fades into the other; so do two places of the song
+//               that have nothing in common, each where it is. Never less light than one of them has. Let go of between them it is all
+//               in the nearer one, and that is the one the tools are on (Side, lay()). Where they don't differ it is drawn once.
 //               Playing: nothing lies after now (it would stand in front of it), unless "Ahead" is on, below. Stopped, with less song before the marker than the
 //               box holds (at bar 1: none): the box holds the first bars instead, and what comes after the marker lies in front of
 //               it, low and dim, so there is something to see. The same with a highlight after the marker (drawing one puts the
@@ -78,6 +82,7 @@
 #include <cstdint>
 #include <functional>
 #include <limits>
+#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
@@ -204,7 +209,7 @@ public:
   const turn::Lens& projector() const noexcept { return view_; }
   cam3d::Pose home() const noexcept { return turn::home(turnedRect()); }  // where 3D opens
   const turn::Across& across() const noexcept { return across_; }
-  const ui::Terrain& terrain() const noexcept { return terrain_; }
+  const ui::Terrain& terrain() const noexcept { return *terrain_; }
   const Land& ground() const noexcept { return land_; }
   const EqPlane& eqPlane() const noexcept { return plane_; }
   const plane::Stand& stand() const noexcept { return stand_; }
@@ -231,6 +236,10 @@ public:
   TickSpan span() const noexcept;  // from the first to the last tick of the song that is in the box
   // What of the song lies where in the box (its time in ticks: window()), over a loop's seams too; to come: as far as the box goes.
   const LandTime& landTime() const noexcept { return folds_ ? time_ : plain_; }
+  // On the way between Flat and the land, where they show something else (Side): how strongly each is drawn, the land over the flat picture.
+  // One of them is always all there.
+  float landStrength() const noexcept { return over_; }
+  float flatStrength() const noexcept { return under_; }
   // What the tools are given: the box as a flat picture, its ticks those of the song at `x` (null: at now).
   PlotMap landMap(std::optional<float> x = std::nullopt) const noexcept;
   ui::Vec2 place(double hz, double db) const noexcept;  // in the front edge, device px
@@ -290,6 +299,13 @@ private:
   bool readTime(float dt);     // window_; true: it is another one, or still gliding
   void lay();                  // window_ for the pose
   void layPieces();            // … and what is in it
+  void layFlat(double from);   // … of the flat picture beside the land, from there on
+  void swapSides() noexcept;   // the members of a Side are the other one's
+  void swapGround() noexcept;  // … what was given to its terrain alone
+  template <class F>
+  void onLand(F&& f);          // … while f() runs: the land's
+  bool rest(float dt);         // rest_
+  void allStale() noexcept;    // every slice is worked out again
   int64_t slicesFor(double ticks) const noexcept;  // Piece::slices of the next one, that many ticks earlier in the song than this one's end
   size_t pieceAt(double box) const noexcept;       // pieces_ is not empty
   double boxAt(float T) const noexcept { return window_.t0 + 0.5 * (static_cast<double>(T) + 1.0) * (window_.t1 - window_.t0); }
@@ -299,6 +315,10 @@ private:
   bool read(PrintPicture::Look look, double from = 0.0, double to = 0.0);  // the picture over the box; true: another one
   bool prepare(ui::TexturePool* images);  // everything the terrain is drawn from; false: nothing to draw
   void slices(const Piece& p, int64_t first, int64_t last);
+  struct Around;
+  bool layRows(Around& out);   // rows_, looks_
+  bool draw(const Around& of);  // … into terrain_
+  void putUp();                // stand_ and the view
   uint32_t slotOf(const Piece& p, int64_t slice) const noexcept;
   void readNow(float dt);      // the front edge
   void hear();                 // how far this pass is printed
@@ -391,7 +411,6 @@ private:
   double now_ = 0.0, flatTicks_ = 0.0, end_ = 0.0;  // now; how much Flat shows; the box' end once turned
   double slip_ = 0.0;                 // the box is this far from there, gliding
   float slipWay_ = 1.0f, after_ = 1.0f;  // … ; how much is seen of what lies after now
-  float dip_ = 1.0f;                  // the light while it goes to another place of the song
   bool playing_ = false, timed_ = false;
   uint32_t run_ = 0;                  // PlotMap::run: how often it jumped
   double loopFrom_ = 0.0, loopTo_ = 0.0;  // the loop, as last read
@@ -414,8 +433,30 @@ private:
   double printedTo_ = -1.0;           // while playing nothing new is there after it (box ticks)
 
   // the terrain
-  ui::Terrain terrain_;
+  std::unique_ptr<ui::Terrain> terrain_ = std::make_unique<ui::Terrain>();
   std::array<Slot, ui::kTerrainSlots> slots_;
+  bool there_ = false;                // it is drawn
+  // VS.38: on the way between Flat and the land, where they show something else (the song as it is and a loop's passes; two places of the
+  // song that have nothing in common), both are there: each a terrain of its own, seen alike, one fades into the other. The members have
+  // the one that is nearer, which the tools are on; this the other one, by the same names.
+  struct Side {
+    Window window;
+    std::vector<Piece> pieces;
+    std::unique_ptr<ui::Terrain> terrain = std::make_unique<ui::Terrain>();
+    std::array<Slot, ui::kTerrainSlots> slots;
+    std::vector<ui::TerrainRow> rows;
+    std::vector<ui::TerrainRowLook> looks;
+    uint32_t frontRow = 0;
+    bool wall = false, there = false;
+    Land land;
+  };
+  std::unique_ptr<Side> beside_;      // null: there is no difference, or it is not on the way
+  bool flat_ = false;                 // … the members have the flat picture, it has the land
+  std::optional<bool> apart_;         // nothing of the flat picture is in the land's box: neither goes to where the other one is
+  TickSpan both_;                     // … what is in both, and in one place (box ticks)
+  float way_ = 1.0f;                  // from the one (0) to the other
+  float over_ = 1.0f, under_ = 0.0f;  // how strong the land is, and the flat picture under it
+  float rest_ = 0.0f;                 // nobody turns it: it is all in one of them, wherever it stands
   int64_t per_ = 0;                   // columns a slice
   double column_ = 0.0;               // ticks each
   std::vector<float> batch_;

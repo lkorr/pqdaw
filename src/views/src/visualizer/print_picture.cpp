@@ -944,7 +944,7 @@ void PrintPicture::upload(ui::TextureId to, const uint32_t* texels, int64_t firs
     ++stats_.uploads;
   };
   const auto size = static_cast<uint32_t>(ring_.size());
-  const auto base = static_cast<uint32_t>(static_cast<uint64_t>(first) & (size - 1));  // (a tile never wraps)
+  const auto base = static_cast<uint32_t>(slotOf(first));  // (a tile never wraps)
   while (todo != 0) {
     const auto from = static_cast<uint32_t>(std::countr_zero(todo));
     const auto lines = static_cast<uint32_t>(std::countr_one(todo >> from));

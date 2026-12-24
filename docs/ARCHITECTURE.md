@@ -1460,7 +1460,8 @@ drew and repaints only on a change; `PanelTarget::transportPlaying`); the readou
 - **Time in the land (VS.23, VS.30: `LandTime`, `TurnView::Piece`, `hear`)**: behind now lies what was heard, in its order: over a loop's seam the
   box goes on without a jump. Each place of the song is there once, where it was heard last; its older places are empty floor. Up to now
   only what this pass has printed is drawn, at the front edge and behind it, so a silent pass shows nothing of the one before it. "Ahead"
-  adds what comes next, as it was printed last.
+  adds what comes next, as it was printed last. On the way from or to Flat (VS.38, `TurnView::Side`) the box slides; where a loop makes the
+  two show something else, or they have no stretch in common, both are drawn and fade into each other, never both weaker than all there.
 - **Painting on the land (VS.13: `turn_land.h`, `TurnView::give`)**: `Land` keeps the heights the terrain was given and says where
   the pointer meets them; that place, as a place of the flat picture, goes to the very same tools (`PrintPane::toolPointer`), so
   a stroke in 3D is the edit it is in Flat. What touches the land (pointer, ring, outlines) touches a cloth over it that spans

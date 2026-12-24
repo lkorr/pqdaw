@@ -165,6 +165,8 @@ public:
   // 0 where the ring has room for all that lies between.
   static int64_t shiftFor(double columns, double shown) noexcept;
   static int64_t roomFor(double shown) noexcept { return 2 * static_cast<int64_t>(ringFor(static_cast<int64_t>(std::ceil(shown)) + 3)); }  // and so far apart pieces may lie
+  static int64_t tiles(int64_t columns) noexcept { return (columns + kTile - 1) & ~int64_t{kTile - 1}; }  // whole ones, as a shift is
+  int64_t ring() const noexcept { return static_cast<int64_t>(ring_.size()); }  // columns: a shift of whole rings is none
   // The piece heights() is asked about, by its shift; every sync() sets it back to 0.
   void lookAt(int64_t shift) noexcept { shift_ = shift; }
   // Draws rows [row0, row1) (row0 at y1, the bottom) of the span it was synced for into [span.x0, span.x1] × [y0, y1], the strokes' layer

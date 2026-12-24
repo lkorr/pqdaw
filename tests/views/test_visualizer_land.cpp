@@ -1541,9 +1541,12 @@ TEST_CASE("visualizer land: the words at the pointer are of the place where the 
   const double bar = static_cast<double>(kBar);
   s.to("turned");
   std::vector<std::pair<double, double>> places;
+  const auto atEnd = [&](Vec2 p) {  // (there a press takes hold of a filter, also where land is seen behind it)
+    return std::ranges::any_of(std::array{EqLines::End::Low, EqLines::End::High}, [&](EqLines::End e) { return std::hypot(p.x - s.turn().endPlace(e).x, p.y - s.turn().endPlace(e).y) < 20.0f; });
+  };
   for (const double hz : {60.0, 130.0, 700.0, 1500.0})
     for (double b = 4.53; b < 9.0; b += 0.4)  // (not where a beat begins)
-      if (inSight(s, b * bar, hz)) {
+      if (inSight(s, b * bar, hz) && !atEnd(s.turn().onLand(b * bar, hz))) {
         places.push_back({b * bar, hz});
         break;
       }
@@ -1579,6 +1582,16 @@ TEST_CASE("visualizer land: the words at the pointer are of the place where the 
     s.d.press({key::kEscape, mod::kNone});
     s.d.up(s.turn().onLand(tick, hz));
   }
+  // Right at an end of the front edge's curve they name the filter that a press pulls in there (VS.35); the brush paints there.
+  for (const auto& [end, name] : {std::pair{EqLines::End::Low, "High-pass"}, std::pair{EqLines::End::High, "Low-pass"}})
+    for (const PlotMode tool : {PlotMode::EqLine, PlotMode::EqBrush}) {
+      CAPTURE(std::string(name));
+      s.hold(tool);
+      s.settle();
+      s.d.move(s.turn().endPlace(end));
+      s.settle(0.1);
+      CHECK((words(s.turn().pointerLines()).find(name) != std::string::npos) == (tool == PlotMode::EqLine));
+    }
   // Without a tool in hand the front edge is what it reads (VS.10).
   s.hold(PlotMode::Find);
   s.settle();  // (VS.25: the plane goes with the tool)

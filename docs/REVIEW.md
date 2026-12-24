@@ -5212,7 +5212,7 @@ stripes), and the Display tab golden with the new rows. Not checked live.
 - Where the picture has no EQ of its own (a mix of some tracks, an EQ on left and right apart) there is no handle; the status line says why.
 - The line of a filter that is there is now also seen, thin, with Find or the brush in hand.
 - In 3D and from the front they are pulled in from the two ends of the EQ plane's front edge; back at the end they are gone. The plane goes down
-  to its lower limit for them and no further. In 3D only with Find in hand: with EQ Line or EQ Brush a click there is the tool's, on the land behind.
+  to its lower limit for them and no further. In 3D with Find or EQ Line in hand; with EQ Brush a click there paints on the land behind.
 - Tell me: whether the 8 pixels at the edge get in the way of a loop you want to begin there, and whether the thin lines disturb with Find. Not tried in the live app.
 
 ## 2026-12-23 · ZW.6 👁 The clip editors' window stays up; Ctrl+Alt+E opens and closes it
@@ -5229,3 +5229,11 @@ stripes), and the Display tab golden with the new rows. Not checked live.
   line along every one however the marks were set.) The last EQ Line you drew stays selected: Esc lets go of it.
 - In the menu beside Marks: **Lines**, a line along the middle of each, with Cloud, Outline and Contours alike. Off at first, remembered, Ctrl+Z takes it back.
 - Try: is Contours without lines enough to see where a stroke runs; is anything hard to find again with Marks off.
+
+## VS.38 · Flat and 3D turn into each other without a dark moment
+- Your ticket of 21:02: nothing goes dark on the way any more, by the buttons or dragged by hand, forwards and backwards. The song around the
+  playhead stays seen and only moves; what the two views do not share (in a loop: what comes after its end in Flat, the next round in 3D)
+  fades from one into the other. Where Flat is scrolled far away from the playhead the whole picture does.
+- Let go of half way, the nearer of the two stays, and the tools act on what you see there.
+- Found on the way and fixed: in 3D a loop longer than about the view had wrong colours and dark patches from its second round on.
+- Tell me: whether half a second for the whole way is right. Not tried in the live app.
