@@ -645,19 +645,9 @@ struct DragClip {
   int32_t row = -1;
 };
 
-// In-process clipboard: clips (copies, starts relative to the copied range) and the rows they came from, as offsets
-// among the clip rows (MIDI and audio tracks; T5.6: a clip pastes only onto a track of its kind).
-struct ClipboardEntry {
-  uint32_t rowOffset = 0;
-  doc::ClipSlot clip;  // start = offset from the clipboard origin
-  doc::TrackId track;  // LK.1: the track it was copied from, and its start there (a paste onto that track brings the
-  Ticks from = 0;      //        envelopes of that range unless Project::lockEnvelopes)
-};
-struct Clipboard {
-  std::vector<ClipboardEntry> clips;
-  Ticks length = 0;  // the copied span (a range, or the clips' extent)
-  uint64_t document = 0;  // TB.1: where it was copied (DocumentStore::serial): its ids mean nothing elsewhere
-};
+// TB.10: one clipboard for all open projects (pq/views/clipboards.h); a duplicate fills one of its own.
+using Clipboard = ClipClipboard;
+using ClipboardEntry = ClipClipboard::Entry;
 
 class Editor {
 public:
@@ -768,7 +758,7 @@ public:
   bool reverseSelection();  // BR.E: R
   void selectAll();
   void selectTime(Ticks start, Ticks end);  // BR17.C
-  bool hasClipboard() const noexcept { return !clipboard_.clips.empty(); }
+  bool hasClipboard() const noexcept { return !ctx_.clipboards().clips.clips.empty(); }
   ui::Menu* openContextMenu(ui::Vec2 at);
   // SX.6: the clip popup (pq/views/audio_clip/clip_menu.h, a modeless ui::RadialMenu): open while the selection is
   // exactly one audio clip (popupTarget; invalid: none), around that clip's part on the surface it was last pressed on
@@ -939,7 +929,6 @@ private:
   int32_t gridRow_ = -1;                              // GL.6: the row of the last press / drag move (grid())
   mutable std::vector<GridSection> gridSections_;     // GL.6: grid()'s sections (the Grid points into it)
   HoverPart hover_;
-  Clipboard clipboard_;
   std::optional<TickRange> lastPaste_;  // the range the last paste selected (pasting again goes after it)
   std::shared_ptr<ui::RadialMenu*> clipMenu_;  // SX.2: the open clip menu (its onClosed clears it), else null
   // SX.6: the clip popup's state.

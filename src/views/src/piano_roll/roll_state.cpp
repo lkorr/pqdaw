@@ -2055,40 +2055,37 @@ void RollState::lengthenSelection(int32_t cells) {
 }
 
 void RollState::copySelection() {
-  clipboard_.clear();
-  clipboardCurves_.clear();
-  clipboardGroups_.clear();
-  clipboardWritten_.clear();
   if (!clip_) return;
+  NoteClipboard c;
   Ticks first = INT64_MAX;
   for (const doc::Note& n : clip_->notes)
     if (selected(n.id)) {
-      clipboard_.push_back(n);
+      c.notes.push_back(n);
       first = std::min(first, n.start);
       // T7.13: a member copied with its anchor stays a member (the paste makes them a group of their own); one
       // copied without it is copied as the pitch it has (Cents), so a paste never depends on a note the target
       // clip may not have.
       if (const doc::NoteId a = doc::noteAnchorOf(n.pitch); a.valid()) {
         if (selected(a)) {
-          if (const doc::NoteWritten* w = doc::findNoteWritten(*clip_, n.id)) clipboardWritten_.push_back(*w);
+          if (const doc::NoteWritten* w = doc::findNoteWritten(*clip_, n.id)) c.written.push_back(*w);
         } else if (const std::optional<double> cents = centsOf(n.pitch)) {
-          clipboard_.back().pitch = tuning::PitchId::fromCents(*cents);
+          c.notes.back().pitch = tuning::PitchId::fromCents(*cents);
         } else {
-          clipboard_.pop_back();
+          c.notes.pop_back();
           continue;
         }
       }
-      if (const doc::NoteCurves* nc = doc::findNoteCurves(*clip_, n.id)) clipboardCurves_.push_back(*nc);
+      if (const doc::NoteCurves* nc = doc::findNoteCurves(*clip_, n.id)) c.curves.push_back(*nc);
     }
   for (const doc::JiGroup& g : doc::jiGroupsOf(*clip_))
-    if (selected(g.anchor)) clipboardGroups_.push_back(g);
-  for (doc::Note& n : clipboard_) n.start -= first;
-  if (!clipboard_.empty()) {
-    // BR.D: the insert marker goes to the copied notes' start (Live): a paste lands on the originals (BR17.A: on top of
-    // them, selected; nothing is removed) unless the user clicks elsewhere first. (Ctrl+D duplicates after the selection.)
-    insertTick_ = first;
-    ctx.setStatus(std::to_string(clipboard_.size()) + (clipboard_.size() == 1 ? " note copied" : " notes copied"));
-  }
+    if (selected(g.anchor)) c.groups.push_back(g);
+  if (c.notes.empty()) return;  // what was copied before stays
+  for (doc::Note& n : c.notes) n.start -= first;
+  // BR.D: the insert marker goes to the copied notes' start (Live): a paste lands on the originals (BR17.A: on top of
+  // them, selected; nothing is removed) unless the user clicks elsewhere first. (Ctrl+D duplicates after the selection.)
+  insertTick_ = first;
+  ctx.setStatus(std::to_string(c.notes.size()) + (c.notes.size() == 1 ? " note copied" : " notes copied"));
+  ctx.clipboards().notes = std::move(c);  // TB.10: one for all open projects
 }
 
 void RollState::cutSelection() {
@@ -2097,9 +2094,10 @@ void RollState::cutSelection() {
 }
 
 void RollState::paste() {
-  if (!clip_ || clipboard_.empty()) return;
+  const NoteClipboard& c = ctx.clipboards().notes;
+  if (!clip_ || c.notes.empty()) return;
   const Ticks at = insertTick_.value_or(0);
-  std::vector<doc::Note> notes = clipboard_;
+  std::vector<doc::Note> notes = c.notes;
   Ticks span = 0;
   for (doc::Note& n : notes) {
     span = std::max(span, n.start + n.length);
@@ -2107,8 +2105,8 @@ void RollState::paste() {
   }
   // BR17.A (the user, ticket 2026-12-17_18-17-11; it replaces BR.D's overwrite): the pasted notes go ON TOP of what is
   // there and are selected; nothing under them is trimmed or removed, so they can be dragged off leaving the originals.
-  const doc::ops::EditResult e = doc::ops::addNotes(*ctx.doc(), ctx.store().ids(), ref_, notes, clipboardCurves_,
-                                                    doc::ops::JiSource{clipboardGroups_, clipboardWritten_});
+  const doc::ops::EditResult e = doc::ops::addNotes(*ctx.doc(), ctx.store().ids(), ref_, notes, c.curves,
+                                                    doc::ops::JiSource{c.groups, c.written});
   if (apply(e, "Paste Notes")) insertTick_ = at + span;
 }
 

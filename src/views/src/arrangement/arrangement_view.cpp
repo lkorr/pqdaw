@@ -182,11 +182,11 @@ void ArrangementView::registerActions() {
   auto grooves = [this, hasRange] { return groove_->mode() && hasRange(); };
   edit("arrangement.copy", [this, ed, grooves] {
     if (groove_->open() || grooves()) return (void)groove_->copy();
-    if (ed->copySelection()) groove_->dropClipboard();
+    (void)ed->copySelection();  // (and the grooves copied before are gone: setClipClipboard)
   }, [this, clipsOrRange] { return groove_->open() || clipsOrRange(); });
   edit("arrangement.cut", [this, ed, grooves] {
     if (grooves()) return (void)groove_->cut();
-    if (ed->cutSelection()) groove_->dropClipboard();
+    (void)ed->cutSelection();
   }, clipsOrRange);
   edit("arrangement.paste", [this, ed] { (void)(groove_->hasClipboard() ? groove_->paste() : ed->paste()); },
        [this, ed] { return groove_->hasClipboard() || ed->hasClipboard(); });

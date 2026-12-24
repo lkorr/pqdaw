@@ -833,7 +833,8 @@ TEST_CASE("GL.5 groove block: Ctrl+C on a block copies its track's groove; Ctrl+
   over("Keys");
   (void)u.d.press("Ctrl+C");
   u.d.step();
-  CHECK(u.ctx.grooveClipboard() == keysGroove);
+  REQUIRE(u.ctx.grooveClipboard() != nullptr);
+  CHECK(u.ctx.grooveClipboard()->id == keysGroove);
   // Linked: Pad plays the same groove (one undo step); an edit of it reaches both.
   over("Pad");
   const size_t h0 = u.history();
