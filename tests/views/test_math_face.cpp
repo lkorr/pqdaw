@@ -1709,6 +1709,10 @@ TEST_CASE("MX.4 math face: the scene rebuilt while a cable is drawn out of a jac
 // for the whole executable: on the first access violation / illegal instruction / divide by zero it prints the faulting
 // address and the stack as module+offset, and whether the thread is the one that runs the tests (a driver thread is
 // not), then lets the exception go on to doctest's own handler. One print per process; no cost until a fault.
+// Also where that thread began, which says whose it is, and what lies on its stack: a call to nothing (address 0) has no
+// frames to walk, but whoever made it has left its return address there, on top.
+// Any other exception (doctest calls it "Unhandled SEH exception" and names no code) gets one line, the first eight of a process:
+// most are caught by who raised them. Not C++ ones, a thread's name or debug text.
 #include <windows.h>  // (WIN32_LEAN_AND_MEAN, NOMINMAX: the build's)
 
 #include <atomic>
@@ -1730,13 +1734,33 @@ void crashWhere(const void* addr, char* out, size_t n) {
   }
 }
 
+// The Win32 start address of this thread (null: not told).
+const void* threadStart() {
+  using Query = LONG(NTAPI*)(HANDLE, int, void*, ULONG, ULONG*);
+  const HMODULE nt = GetModuleHandleA("ntdll.dll");
+  const auto query = nt != nullptr ? reinterpret_cast<Query>(reinterpret_cast<void*>(GetProcAddress(nt, "NtQueryInformationThread"))) : nullptr;
+  constexpr int kWin32StartAddress = 9;  // ThreadQuerySetWin32StartAddress
+  const void* at = nullptr;
+  return query != nullptr && query(GetCurrentThread(), kWin32StartAddress, &at, sizeof at, nullptr) >= 0 ? at : nullptr;
+}
+
 const DWORD gTestThread = GetCurrentThreadId();  // (static initialisation runs on the thread that runs the tests)
 
 LONG CALLBACK crashTrace(EXCEPTION_POINTERS* x) {
   const EXCEPTION_RECORD& r = *x->ExceptionRecord;
   if (r.ExceptionCode != EXCEPTION_ACCESS_VIOLATION && r.ExceptionCode != EXCEPTION_ILLEGAL_INSTRUCTION &&
-      r.ExceptionCode != EXCEPTION_INT_DIVIDE_BY_ZERO && r.ExceptionCode != EXCEPTION_PRIV_INSTRUCTION)
+      r.ExceptionCode != EXCEPTION_INT_DIVIDE_BY_ZERO && r.ExceptionCode != EXCEPTION_PRIV_INSTRUCTION) {
+    constexpr DWORD kCpp = 0xE06D7363, kThreadName = 0x406D1388, kDebugText = 0x40010006, kDebugTextWide = 0x4001000A;
+    static std::atomic<int> others{0};
+    if (r.ExceptionCode == kCpp || r.ExceptionCode == kThreadName || r.ExceptionCode == kDebugText || r.ExceptionCode == kDebugTextWide || others.fetch_add(1) >= 8)
+      return EXCEPTION_CONTINUE_SEARCH;
+    char at[MAX_PATH + 32], began[MAX_PATH + 32];
+    crashWhere(r.ExceptionAddress, at, sizeof at), crashWhere(threadStart(), began, sizeof began);
+    std::fprintf(stderr, "\n[crash trace] exception 0x%08lX at %s on thread %lu, which began at %s (%s)\n", r.ExceptionCode, at, GetCurrentThreadId(), began,
+                 GetCurrentThreadId() == gTestThread ? "the thread running the tests" : "ANOTHER thread, not the tests'");
+    std::fflush(stderr);
     return EXCEPTION_CONTINUE_SEARCH;
+  }
   static std::atomic<bool> printed{false};
   if (printed.exchange(true)) return EXCEPTION_CONTINUE_SEARCH;
   char w[MAX_PATH + 32];
@@ -1751,6 +1775,19 @@ LONG CALLBACK crashTrace(EXCEPTION_POINTERS* x) {
   for (USHORT i = 0; i < n; ++i) {
     crashWhere(frames[i], w, sizeof w);
     std::fprintf(stderr, "[crash trace]   #%u %s\n", static_cast<unsigned>(i), w);
+  }
+  crashWhere(threadStart(), w, sizeof w);
+  std::fprintf(stderr, "[crash trace] the thread began at %s\n", w);
+  ULONG_PTR low = 0, high = 0;
+  GetCurrentThreadStackLimits(&low, &high);
+  int told = 0;
+  for (ULONG_PTR at = x->ContextRecord->Rsp, k = 0; k < 512 && told < 24 && at >= low && at + sizeof(void*) <= high; ++k, at += sizeof(void*)) {
+    const void* word = nullptr;
+    std::memcpy(&word, reinterpret_cast<const void*>(at), sizeof word);
+    HMODULE m = nullptr;
+    if (word == nullptr || GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, static_cast<LPCSTR>(word), &m) == 0) continue;
+    crashWhere(word, w, sizeof w);
+    std::fprintf(stderr, "[crash trace]   on its stack, +%u: %s\n", static_cast<unsigned>(8 * k), w), ++told;
   }
   std::fflush(stderr);
   return EXCEPTION_CONTINUE_SEARCH;

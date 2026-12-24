@@ -3,7 +3,7 @@
 // VS.2, VS.34: one colour per source: its track's own, as the arrangement and the mixer have it, and tellable apart in the
 // picture. In OKLCH, for the sources that are shown together, the longest known first:
 //   its own    Its track's colour, the lightness and the chroma only kept within what is seen on black and looks no louder than
-//              the others. Too close to another one it moves, by no more than kOwnHue and kOwnLight: it stays the colour that the
+//              the others (a pale one is lighter: it is told from a grey and from a vivid one, under the EQs' marks too). Too close to another one it moves, by no more than kOwnHue and kOwnLight: it stays the colour that the
 //              user gave the track.
 //   shared     The tracks of a group often all have the group's. The longest known one keeps it. The others need a hue of their
 //              own, as shades of it would look like a level, and go as far as that takes (kFarApart). The same with several

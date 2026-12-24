@@ -17,7 +17,8 @@
 // document, so the sound follows; only the first one, a new band, costs a compile. It is the knobs that are turned, over the
 // whole song: also while automation is recorded, nothing goes into a lane (ViewContext::NoTouch).
 //
-// Drawn: a band as high as it is wide (between the places where half its dB are left; a shelf or a cut to the picture's
+// Drawn: the one that is pointed at, selected or pulled; with `middles` the others' lines too, without their bands (what they do is
+// in the picture: eq_marks.h). A band as high as it is wide (between the places where half its dB are left; a shelf or a cut to the picture's
 // edge), blue where it takes away and amber where it adds, the stronger the more; a dynamic one with a dashed line, as strong
 // as what it does at the moment (nowDb). Bands with automation are the brush's
 // (VS.5) and are neither drawn, taken nor edited here (a knob turned by hand switches its automation off); nor is one that does nothing, at 0 dB (a new EQ from the menus has four) or switched off,

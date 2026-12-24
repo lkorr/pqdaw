@@ -5184,7 +5184,10 @@ stripes), and the Display tab golden with the new rows. Not checked live.
   and solo under it; at the left the group they are in, at the right the master. More than fit scroll (Shift + wheel, or the wheel over
   the names).
 - They are the mixer's own controls: same undo, same automation, same MIDI mappings. In a low window they take one line.
-- Working a control does not change what is shown; a click on a name does. The button Mixer leaves the names alone.
+- Volume, pan and on / off do not change what is shown; a click on a name does, and so does S: what is soloed is what you see, inside an
+  opened group too (the other strips stay, dimmed). The button Mixer leaves the names alone.
+- The tracks have their own colours in the pictures now, as in the arrangement; only nearly equal ones are moved apart.
+- Known: over a blue track a cut is seen less than over others, and under strong marks a beige track can look like a grey or a gold one.
 - Not yet: a volume change does not show in what is already printed until it is played again.
 - Tell me: whether the strips are large enough to work with, and what you miss from the mixer.
 
@@ -5200,3 +5203,14 @@ stripes), and the Display tab golden with the new rows. Not checked live.
 - Not a step: the solo in the highlight's card, the tools and their settings, the page that follows the playhead.
 - Tell me: whether the glide back (a third of a second) is right, and whether the wheel alone, without a click in the window first,
   should count as having it in hand. Not tried in the live app.
+
+## VS.35 · A low-pass and a high-pass from the spectrogram's edges
+- With any tool in hand: drag in from the top edge of the picture for a low-pass, from the bottom edge for a high-pass. A click there brings one in at
+  12 kHz or 40 Hz. It goes into the EQ that the box beside the tools names; there is one of each, the next drag takes the same one.
+- Its line can be dragged with every tool (Shift: finer), the wheel over it changes the slope in steps of 12 dB per octave, a right click or Delete
+  takes it away, and so does pushing it back out at its edge. One drag is one undo step.
+- Where the picture has no EQ of its own (a mix of some tracks, an EQ on left and right apart) there is no handle; the status line says why.
+- The line of a filter that is there is now also seen, thin, with Find or the brush in hand.
+- In 3D and from the front they are pulled in from the two ends of the EQ plane's front edge; back at the end they are gone. The plane goes down
+  to its lower limit for them and no further. In 3D only with Find in hand: with EQ Line or EQ Brush a click there is the tool's, on the land behind.
+- Tell me: whether the 8 pixels at the edge get in the way of a loop you want to begin there, and whether the thin lines disturb with Find. Not tried in the live app.

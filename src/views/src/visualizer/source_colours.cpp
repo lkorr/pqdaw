@@ -13,7 +13,10 @@ constexpr float kDeg = 3.14159265358979f / 180.0f;
 constexpr float kGrey = 0.03f;    // below this chroma a track's colour has no hue of its own
 constexpr float kOneHue = 8.0f;   // two tracks this close in hue share one colour, light or dark (the palette's columns are 10° apart)
 constexpr float kDark = 0.66f, kLight = 0.86f, kGreyDark = 0.80f;  // (a grey one is lighter than what is added on the way, kAddedColour)
-constexpr float kPale = 0.10f, kVividMost = 0.18f;                 // the chroma: a pale colour gets up to twice what it has
+constexpr float kVividLeast = 0.10f, kVividMost = 0.18f;           // the chroma
+// A pale colour keeps less chroma, but is as far from a grey as two sources are from each other: a cut's mark does not make it one.
+// And the paler, the lighter: a boost's mark makes a sound lighter, and would make a pale dark one the vivid one of its hue.
+constexpr float kPaleLeast = kApart, kPaleDark = 0.84f;
 constexpr float kGreyHue = 250.0f;  // where one that may not stay grey looks first: blue, which the red-green blind tell from grey too
 // What a difference in lightness counts for between two sources. In the picture it means level: half where they may only move a
 // little, next to nothing for one that looks for a hue of its own.
@@ -59,9 +62,9 @@ std::array<float, 3> labOf(Linear c) noexcept {
   return {0.2104542553f * l + 0.7936177850f * m - 0.0040720468f * s, 1.9779984951f * l - 2.4285922050f * m + 0.4505937099f * s,
           0.0259040371f * l + 0.7827717662f * m - 0.8086757660f * s};
 }
-// Two own colours that are one, or light and dark of it. (A pale one beside a vivid one is another colour.)
+// Two tracks' colours that are one, or light and dark of it. (A pale one beside a vivid one is another colour.)
 bool shared(Oklch a, Oklch b) noexcept {
-  if (a.C == 0.0f || b.C == 0.0f) return a.C == b.C;
+  if (a.C < kGrey || b.C < kGrey) return a.C < kGrey && b.C < kGrey;
   return hueApart(a.h, b.h) <= kOneHue && std::fabs(a.C - b.C) < kApart;
 }
 float between(const std::array<float, 3>& a, const std::array<float, 3>& b, float light = 1.0f) noexcept {
@@ -127,7 +130,8 @@ Oklch shade(Oklch c, bool outdated, bool dimmed) noexcept {
 Oklch ownColour(uint32_t rgb) noexcept {
   const Oklch c = oklchOf(rgb);
   if (c.C < kGrey) return {std::clamp(c.L, kGreyDark, kLight), 0.0f, kGreyHue};
-  return {std::clamp(c.L, kDark, kLight), std::clamp(c.C, std::min(kPale, 2.0f * c.C), kVividMost), c.h};
+  const float pale = std::clamp((kVividLeast - c.C) / (kVividLeast - kGrey), 0.0f, 1.0f);
+  return {std::clamp(c.L, std::lerp(kDark, kPaleDark, pale), kLight), std::clamp(c.C, std::lerp(kVividLeast, kPaleLeast, pale), kVividMost), c.h};
 }
 
 std::vector<Oklch> SourceColours::assign(std::span<const Source> shown) {
@@ -135,7 +139,7 @@ std::vector<Oklch> SourceColours::assign(std::span<const Source> shown) {
   struct Who {
     size_t at;
     Known* known;
-    Oklch own;
+    Oklch track, own;  // its track's colour, and what is made of it
     bool shares;
   };
   std::vector<Who> all;
@@ -143,13 +147,13 @@ std::vector<Oklch> SourceColours::assign(std::span<const Source> shown) {
     Known& k = known_[shown[i].track];
     if (k.since == 0) k.since = ++clock_;
     if (k.rgb != shown[i].rgb) k.rgb = shown[i].rgb, k.away = false;
-    all.push_back({i, &k, ownColour(k.rgb), false});
+    all.push_back({i, &k, oklchOf(k.rgb), ownColour(k.rgb), false});
   }
   std::sort(all.begin(), all.end(), [](const Who& a, const Who& b) { return a.known->since < b.known->since; });
   std::vector<Oklch> firsts;
   for (Who& w : all) {
-    w.shares = std::any_of(firsts.begin(), firsts.end(), [&](Oklch f) { return shared(f, w.own); });
-    if (!w.shares) firsts.push_back(w.own);
+    w.shares = std::any_of(firsts.begin(), firsts.end(), [&](Oklch f) { return shared(f, w.track); });
+    if (!w.shares) firsts.push_back(w.track);
   }
 
   const bool blind = shown.size() <= kBlindMost;

@@ -629,24 +629,47 @@ TEST_CASE("VS.33 follow: what was selected in the arrangement since stays when a
   undo();  // (the Drums were shown: before that it was everything)
   CHECK(b.selected() == "");
   CHECK(b.drawn() == "Drums Bass Keys FX");
-  // The step is there to be brought again, the track is not.
+  // A step and the track it is about, each taken back: they come again in the order they went.
+  const auto redo = [&] { REQUIRE(b.d.press("Ctrl+Y") == KeyResult::Action); b.d.advance(0.6); };
+  const auto listed = [&] { b.list(), b.port.changed(), b.d.advance(0.1); };
   doc::Track t = doc::makeTrack(b.ctx.store().ids().track(), doc::TrackKind::Audio, "New");
   REQUIRE(b.ctx.store().dispatch(doc::AddTrack{std::make_shared<const doc::Track>(std::move(t)), {}}).ok());
-  b.list();
-  b.port.changed();
-  b.d.advance(0.1);
+  listed();
   b.pick("New");
   CHECK(b.drawn() == "New");
   undo();
   REQUIRE(b.ctx.store().undo());  // from elsewhere
-  b.list();
-  b.port.changed();
-  b.d.advance(0.1);
+  listed();
+  CHECK(b.ctx.redoLabel() == "Add Track");
+  redo();
+  listed();
   CHECK(b.ctx.redoLabel() == "Show New");
-  REQUIRE(b.d.press("Ctrl+Y") == KeyResult::Action);
-  b.d.advance(0.1);
-  CHECK(b.selected() == "");
-  CHECK(b.drawn() == "Drums Bass Keys FX");
+  redo();
+  CHECK(b.selected() == "New");
+  CHECK(b.drawn() == "New");
+  // The track goes from elsewhere while another one is shown: the steps to it and from it are there, both ways, and it is left out in them.
+  b.pick("Drums");
+  REQUIRE(b.ctx.store().undo());
+  listed();
+  CHECK(b.drawn() == "Drums");
+  const auto everything = [&] {
+    CHECK(b.selected() == "");
+    CHECK(b.drawn() == "Drums Bass Keys FX");
+  };
+  CHECK(b.ctx.undoLabel() == "Show Drums");
+  undo();
+  everything();
+  CHECK(b.ctx.undoLabel() == "Show New");
+  undo();
+  everything();
+  CHECK(b.ctx.redoLabel() == "Show New");
+  redo();
+  everything();
+  CHECK(b.ctx.redoLabel() == "Show Drums");
+  redo();
+  CHECK(b.selected() == "Drums");
+  CHECK(b.drawn() == "Drums");
+  CHECK(b.ctx.redoLabel() == "Add Track");
 }
 
 TEST_CASE("VS.33 follow: a name taken back while the pictures follow a solo of the card is not there again when that ends") {

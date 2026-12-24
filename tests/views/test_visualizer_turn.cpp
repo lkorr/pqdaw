@@ -21,6 +21,7 @@
 #include <cmath>
 #include <cstdio>
 #include <memory>
+#include <random>
 #include <string>
 #include <thread>
 #include <utility>
@@ -2629,5 +2630,87 @@ TEST_CASE("visualizer turn costs on the GPU (perf)" * doctest::test_suite("perf"
       s.d.leave();
     }
     s.turn().setMotion(nullptr);
+  }
+}
+
+TEST_CASE("visualizer turn: a double click of the middle button brings the land back at once from wherever it was pulled, out of the pane, too") {
+  for (const uint32_t high : {420u, 900u}) {
+    CAPTURE(high);
+    Turned s(922, high);
+    s.two();
+    s.show(4, 12);
+    s.to("turned");
+    const Rect pane = s.turn().rect().toRect();
+    const Vec2 mid{0.5f * (pane.x0 + pane.x1), 0.5f * (pane.y0 + pane.y1)};
+    const auto ground = [&] {
+      std::vector<Vec2> out;
+      for (int f = -10; f <= 10; ++f)
+        for (int t = -10; t <= 10; ++t) out.push_back(s.turn().projector()(0.1f * static_cast<float>(f), 0.0f, 0.1f * static_cast<float>(t)));
+      return out;
+    };
+    const auto twice = [&](Vec2 p) {
+      s.d.down(p, PointerButton::Middle), s.d.up(p, PointerButton::Middle);
+      s.d.down(p, PointerButton::Middle, mod::kNone, 2), s.d.up(p, PointerButton::Middle, mod::kNone, 2);
+      s.settle();
+    };
+    const std::vector<Vec2> first = ground();
+    const auto isBack = [&] {
+      CHECK(s.turn().mode() == TurnMode::Turned);
+      CHECK(s.turn().pose() == s.home());
+      const std::vector<Vec2> now = ground();
+      float off = 0.0f;
+      for (size_t i = 0; i < now.size(); ++i) off = std::max(off, std::hypot(now[i].x - first[i].x, now[i].y - first[i].y));
+      CHECK(off < 0.6f);
+    };
+    // Pulled as far as it goes, eight ways: small, as it opened, and as large as it gets. (Some of it always stays in the pane, but for the
+    // largest: what is kept is a third of its outline, and that has corners in which there is no land.)
+    int gone = 0;
+    for (const float notches : {-16.0f, 0.0f, 16.0f})
+      for (int way = 0; way < 8; ++way) {
+        CAPTURE(notches);
+        CAPTURE(way);
+        for (int k = 0; k < 8; ++k) s.d.wheel(mid, notches / 8.0f);
+        const float a = static_cast<float>(way) * 0.7853982f;
+        const Vec2 to{mid.x + 0.45f * (pane.x1 - pane.x0) * std::cos(a), mid.y + 0.45f * (pane.y1 - pane.y0) * std::sin(a)};
+        for (int k = 0; k < 8; ++k) {
+          s.d.down(mid, PointerButton::Middle), s.d.move(to), s.d.up(to, PointerButton::Middle);
+          s.d.advance(0.6);  // (the next press is no double click)
+        }
+        int seen = 0;
+        const auto& lens = s.turn().projector();
+        for (int f = -200; f <= 200; ++f)
+          for (int t = -200; t <= 200; ++t) {
+            const Vec2 p = lens(0.005f * static_cast<float>(f), -turn::kHeight, 0.005f * static_cast<float>(t));
+            seen += p.x > pane.x0 && p.x < pane.x1 && p.y > pane.y0 && p.y < pane.y1 ? 1 : 0;
+          }
+        if (notches <= 0.0f) CHECK(seen > 0);
+        gone += seen == 0 ? 1 : 0;
+        twice(mid);
+        isBack();
+      }
+    MESSAGE(gone << " of 24 times nothing of it was left in the pane of " << high << " px");
+    // And after any mixture of turning, pulling and the wheel.
+    std::mt19937 rng(9);
+    const auto part = [&] { return 0.02f + 0.96f * static_cast<float>(rng() % 1000) / 1000.0f; };
+    const auto somewhere = [&] {
+      const float x = part(), y = part();
+      return Vec2{pane.x0 + (pane.x1 - pane.x0) * x, pane.y0 + (pane.y1 - pane.y0) * y};
+    };
+    for (int n = 0; n < 20; ++n) {
+      CAPTURE(n);
+      for (int k = 0; k < 6; ++k) {
+        const Vec2 a = somewhere(), b = somewhere();
+        if (k % 3 == 0) {
+          s.d.wheel(a, rng() % 2 != 0 ? 3.0f : -3.0f);
+          continue;
+        }
+        const PointerButton by = k % 3 == 1 ? PointerButton::Middle : PointerButton::Right;
+        s.d.down(a, by), s.d.move({0.5f * (a.x + b.x), 0.5f * (a.y + b.y)}), s.d.move(b), s.d.up(b, by);
+        s.d.advance(0.1);
+      }
+      if (s.turn().mode() != TurnMode::Turned) s.press("turned"), s.d.advance(0.05);  // (turned as far as Front or Flat, it goes back to that)
+      twice(somewhere());
+      isBack();
+    }
   }
 }
