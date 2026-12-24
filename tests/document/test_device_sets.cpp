@@ -595,6 +595,68 @@ TEST_CASE("racks (AU.8b): an empty Instrument Rack stands where the instrument s
   CHECK(rackOf(r.doc(), rack)->chains.at(0).devices.at(0)->id == op);
 }
 
+TEST_CASE("racks (AU.8b): effects in an Instrument Rack's chain without an instrument are its devices; an instrument goes in front of them") {
+  Rig r;
+  const DeviceId rack = r.edit(ops::addRack(r.doc(), r.store.ids(), r.midi, true)).devices.at(0);
+  const DeviceId other = r.edit(ops::addChain(r.doc(), r.store.ids(), rack)).devices.at(0);
+  const auto add = [&](DeviceId chain, const char* item, DeviceKind kind, uint32_t index) {
+    return r.edit(ops::addToChain(r.doc(), r.store.ids(), chain, item, kind, index)).devices.at(0);
+  };
+  // (raw ids: a failure prints them)
+  using Raw = std::vector<uint32_t>;
+  const auto text = [](const Raw& ids) {
+    std::string s;
+    for (const uint32_t x : ids) s += std::to_string(x) + " ";
+    return s;
+  };
+  const auto in = [&](DeviceId chain) {
+    const std::optional<RackInfo> k = rackOf(r.doc(), rack);
+    REQUIRE(k);
+    REQUIRE(k->findChain(chain) != nullptr);
+    Raw out;
+    for (const Device* d : k->findChain(chain)->devices) out.push_back(d->id.value);
+    return text(out);
+  };
+  const auto cabled = [&](DeviceId from, std::string_view port, DeviceId to) {
+    const auto& ws = wiresOf(r.doc());
+    return std::any_of(ws.begin(), ws.end(), [&](const Wire& w) {
+      return w.from == from && w.port == port && !w.toMixer() && w.to == to && w.param == kMainPort;
+    });
+  };
+  const DeviceId op = add(other, "module:operator", DeviceKind::Instrument, kAppend);
+  const DeviceId util = add(rack, "module:utility", DeviceKind::AudioEffect, kAppend);
+  CHECK(in(rack) == text({util.value}));
+  const DeviceId sat = add(rack, "module:saturator", DeviceKind::AudioEffect, 0);
+  CHECK(in(rack) == text({sat.value, util.value}));
+  CHECK(cabled(sat, kMainPort, util));
+  CHECK_FALSE(cabled(rack, kGroupInPort, sat));  // the notes are no audio for them
+  CHECK_FALSE(rackOf(r.doc(), rack)->voiceChains);
+  SUBCASE("an instrument moved in") {
+    r.edit(ops::moveIntoChain(r.doc(), r.store.ids(), op, kAppend, rack));
+    const auto after = [&] {
+      CHECK(in(rack) == text({op.value, sat.value, util.value}));
+      CHECK(in(other) == text({}));
+      CHECK(cabled(rack, kGroupInPort, op));
+      CHECK(cabled(op, kMainPort, sat));
+      CHECK(cabled(sat, kMainPort, util));
+      CHECK_FALSE(rackOf(r.doc(), rack)->voiceChains);
+    };
+    after();
+    REQUIRE(r.store.undo());
+    CHECK(in(rack) == text({sat.value, util.value}));
+    CHECK(in(other) == text({op.value}));
+    REQUIRE(r.store.redo());
+    after();
+  }
+  SUBCASE("the rack ungrouped: the notes still do not reach them") {
+    r.edit(ops::deleteChains(r.doc(), r.store.ids(), std::vector<DeviceId>{other}));
+    r.edit(ops::ungroupDevices(r.doc(), r.store.ids(), rack));
+    CHECK_FALSE(rackOf(r.doc(), rack));
+    CHECK(cabled(sat, kMainPort, util));
+    CHECK_FALSE(fedNotes(r.doc(), r.midi, sat));
+  }
+}
+
 TEST_CASE("racks (AU.8b): an Audio Effect Rack passes its In on: on a MIDI track it goes behind the instrument as before") {
   Rig r;
   test_blocks::addModule(r.store, r.midi, "utility");

@@ -687,7 +687,7 @@ public:
       }
     }
     // An Instrument Rack's chain keeps its instrument first.
-    if (instrument() && !c->devices.empty() && (c->devices.front()->kind == doc::DeviceKind::Instrument || doc::isGroupDevice(*c->devices.front())) &&
+    if (instrument() && c->fed && !c->devices.empty() && (c->devices.front()->kind == doc::DeviceKind::Instrument || doc::isGroupDevice(*c->devices.front())) &&
         !impl_.drags(c->devices.front()->id))
       slot = std::max(slot, 1u);
     out.kind = DropTarget::Kind::Chain;

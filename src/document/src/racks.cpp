@@ -133,6 +133,32 @@ std::vector<std::vector<const Device*>> parallelSets(const TrackIndex& ix) {
   return out;
 }
 
+// Whether something reads group `group`'s In as its main input (its series begins there).
+bool inFeeds(const TrackIndex& ix, DeviceId group) {
+  const auto& ws = TrackIndex::of(ix.inTerm, group);
+  return std::any_of(ws.begin(), ws.end(), [](const Wire* w) { return !w->toMixer() && w->param == kMainPort; });
+}
+
+// The first block of the series into chain `group`'s mixer, followed back along main links, the oldest first: where the
+// series of a chain begins whose In nothing reads (its effects wait for an instrument). None: no chain mixer.
+const Device* unfedHead(const TrackIndex& ix, DeviceId group) {
+  const Device* at = ix.member(group, RackRole::Mixer);
+  if (at == nullptr || !isGroupDevice(*at)) return nullptr;
+  std::unordered_set<uint32_t> seen{at->id.value};
+  for (;;) {
+    const Device* before = nullptr;
+    const Wire* pick = nullptr;
+    for (const Wire* w : TrackIndex::of(ix.into, at->id)) {
+      const Device* d = w->port == kMainPort ? ix.dev(w->from) : nullptr;
+      if (d == nullptr || d->group != group || seen.count(d->id.value) != 0) continue;
+      if (pick == nullptr || w->id < pick->id) pick = w, before = d;
+    }
+    if (before == nullptr) return at;
+    seen.insert(before->id.value);
+    at = before;
+  }
+}
+
 std::vector<const Device*> seriesOf(const TrackIndex& ix, DeviceId group,
                                     const std::vector<std::vector<const Device*>>& sets) {
   std::vector<const Device*> out;
@@ -146,8 +172,9 @@ std::vector<const Device*> seriesOf(const TrackIndex& ix, DeviceId group,
   std::vector<const Wire*> next;
   for (const Wire* w : TrackIndex::of(ix.inTerm, group))
     if (!w->toMixer() && w->param == kMainPort) next.push_back(w);
-  for (uint32_t guard = 0; guard < 4096 && !next.empty(); ++guard) {
-    const Device* to = nullptr;
+  const Device* head = next.empty() ? unfedHead(ix, group) : nullptr;
+  for (uint32_t guard = 0; guard < 4096 && (head != nullptr || !next.empty()); ++guard) {
+    const Device* to = std::exchange(head, nullptr);
     const Wire* pick = nullptr;
     for (const Wire* w : next) {
       const Device* d = ix.dev(w->to);
@@ -231,10 +258,11 @@ RackInfo makeInfo(const Project& p, const TrackIndex& ix, const std::vector<cons
         z = zoneFrom(ix, *zg);
       }
     }
+    c.fed = inFeeds(ix, g->id);
     for (const Device* d : seriesOf(ix, g->id, sets))
       if (!isRoleGroup(*d)) c.devices.push_back(d);
     // An Instrument Rack's chain: the wire out of its per-voice stage (the instrument, then its key / velocity zones).
-    if (r.instrument && !sawVoiceWire && !c.devices.empty()) {
+    if (r.instrument && !sawVoiceWire && c.fed && !c.devices.empty()) {
       const Device* last = c.devices.front();
       if (c.velocityZone.valid()) last = ix.dev(c.velocityZone);
       else if (c.keyZone.valid()) last = ix.dev(c.keyZone);

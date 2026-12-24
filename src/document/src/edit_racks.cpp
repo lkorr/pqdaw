@@ -976,7 +976,8 @@ EditResult ungroupDevices(const Project& p, IdSource& ids, DeviceId rack) {
     return k.add(AddWire{std::move(w)});
   };
   if (!stages.empty()) {  // (the links between the devices stay; out of the group they are ordinary cables: apply.cpp finishChainLinks)
-    for (Wire j : en.feeds)
+    // (An Instrument Rack's chain without an instrument: the notes are no audio for its effects.)
+    for (Wire j : r->rack.instrument && !c.fed ? std::vector<Wire>{} : en.feeds)
       for (const DeviceId d : stages.front()) {
         j.to = d;
         j.param = std::string(kMainPort);

@@ -153,12 +153,13 @@ struct RackChain {
   DeviceId id;                              // the chain group
   std::string name;                         // its name ("" → "Chain")
   std::vector<const Device*> devices;       // its series In → … → Out without the zones and the mixer (a nested rack:
-                                            // its first chain stands for it)
+                                            // its first chain stands for it); not `fed`: from its first block on
   DeviceId mixer, volumeBlock, panBlock, gateBlock;  // invalid: no chain mixer (a hand-wired parallel group)
   float volumeDb = 0.0f, pan = 0.0f;        // the Volume / Pan knobs (dB; −1 … 1)
   bool active = true, solo = false;         // kChainOnSetting, kChainSoloSetting
   Zone key, velocity, select;               // full (off) when there is no zone group
   DeviceId keyZone, velocityZone, selectZone;  // the zone groups (invalid: off)
+  bool fed = false;  // its In feeds its series (an Instrument Rack's chain without an instrument: nothing reads its In)
   const Zone& zone(ZoneKind k) const noexcept {
     return k == ZoneKind::Key ? key : k == ZoneKind::Velocity ? velocity : select;
   }

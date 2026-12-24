@@ -344,15 +344,20 @@ TEST_CASE("rack view (AU.8, real dispatch): two instruments are not dropped into
   REQUIRE(start == Ids{rack, fx, a, b});
   REQUIRE(u.rackOf(rack).instrument);
   const doc::ChainId chain = rack;  // (a rack's id is its first chain's)
+  const auto text = [](const Ids& ids) {  // (raw ids: a failure prints them)
+    std::string s;
+    for (const doc::DeviceId x : ids) s += std::to_string(x.value) + " ";
+    return s;
+  };
   const auto held = [&](doc::ChainId c) {
     const doc::RackInfo r = u.rackOf(rack);
     REQUIRE(r.findChain(c) != nullptr);
     Ids out;
     for (const doc::Device* d : r.findChain(c)->devices) out.push_back(d->id);
-    return out;
+    return text(out);
   };
   const auto in = [&] { return held(chain); };
-  REQUIRE(held(other) == Ids{op, behind});
+  REQUIRE(held(other) == text({op, behind}));
   const auto row = [&] {
     Widget* w = u.in(rack, "chains/chain[" + std::to_string(chain.value) + "]");
     REQUIRE(w != nullptr);
@@ -363,7 +368,7 @@ TEST_CASE("rack view (AU.8, real dispatch): two instruments are not dropped into
   u.d.click(u.title(b), mod::kCtrl);
   REQUIRE(u.view().selection().size() == 2);
   u.d.drag(u.title(b), row(), 10);
-  CHECK(u.path() == start);
+  CHECK(text(u.path()) == text(start));
   CHECK(in().empty());
   CHECK(u.history() == h);
   CHECK(u.ctx.status() == "A chain holds one instrument");
@@ -372,7 +377,7 @@ TEST_CASE("rack view (AU.8, real dispatch): two instruments are not dropped into
   u.d.click(u.title(b), mod::kCtrl);
   REQUIRE(u.view().selection().size() == 2);
   u.d.drag(u.title(b), row(), 10);
-  CHECK(u.path() == start);
+  CHECK(text(u.path()) == text(start));
   CHECK(in().empty());
   CHECK(u.history() == h);
   CHECK(u.ctx.status().find(doc::kPluginPerVoiceRefusal) != std::string::npos);
@@ -381,30 +386,45 @@ TEST_CASE("rack view (AU.8, real dispatch): two instruments are not dropped into
   u.d.click(u.title(op));
   u.d.click(u.title(behind), mod::kCtrl);
   REQUIRE(u.view().selection().size() == 2);
-  const Vec2 target = row();
-  u.d.drag(u.title(behind), target, 10);
-  std::string where = "op " + std::to_string(op.value) + ", behind " + std::to_string(behind.value) + ", chain " +
-                      std::to_string(chain.value) + ", other " + std::to_string(other.value) + ", dropped at " +
-                      std::to_string(target.x) + " " + std::to_string(target.y);
-  const doc::RackInfo after = u.rackOf(rack);
-  for (const doc::RackChain& c : after.chains) {
-    where += "; chain " + std::to_string(c.id.value) + ":";
-    for (const doc::Device* d : c.devices) where += " " + std::to_string(d->id.value);
-    if (const Widget* w = u.in(rack, "chains/chain[" + std::to_string(c.id.value) + "]"); w != nullptr)
-      where += " (row " + std::to_string(w->rect().x) + " " + std::to_string(w->rect().y) + " " + std::to_string(w->rect().w) + "x" +
-               std::to_string(w->rect().h) + ")";
-  }
-  CAPTURE(where);
-  CAPTURE(u.ctx.status());
+  u.d.drag(u.title(behind), row(), 10);
   CHECK(u.history() == h + 1);
-  CHECK(in() == Ids{op, behind});
+  CHECK(in() == text({op, behind}));
   CHECK(held(other).empty());
-  CHECK(u.path() == start);
+  CHECK(text(u.path()) == text(start));
   REQUIRE(u.ctx.undo());
   CHECK(in().empty());
-  CHECK(held(other) == Ids{op, behind});
+  CHECK(held(other) == text({op, behind}));
   REQUIRE(u.ctx.redo());
-  CHECK(in() == Ids{op, behind});
+  CHECK(in() == text({op, behind}));
+}
+
+TEST_CASE("rack view (AU.8, real dispatch): an effect is dropped in front of the effect in a chain that has no instrument yet") {
+  Ui u;
+  u.d.resize(4200, 900);
+  doc::DocumentStore& st = u.ctx.store();
+  u.run(doc::ops::dissolveDevices(*st.current(), st.ids(), &library(), std::vector<doc::DeviceId>{u.util, u.rack}));
+  const doc::DeviceId rack = u.run(doc::ops::addRack(*st.current(), st.ids(), u.keys, true, 0)).devices.at(0);
+  const doc::DeviceId in =
+      u.run(doc::ops::addToChain(*st.current(), st.ids(), rack, "module:utility", doc::DeviceKind::AudioEffect)).devices.at(0);
+  const doc::DeviceId fx = test_blocks::addModule(st, u.keys, "utility");
+  const auto held = [&] {  // (raw ids: a failure prints them)
+    const doc::RackInfo r = u.rackOf(rack);
+    std::string s;
+    for (const doc::Device* d : r.chains.at(0).devices) s += std::to_string(d->id.value) + " ";
+    return s;
+  };
+  const std::string before = std::to_string(in.value) + " ", after = std::to_string(fx.value) + " " + before;
+  REQUIRE(held() == before);
+  REQUIRE(u.view().frameOf(in) != nullptr);  // the effect is shown in the chain
+  const IRect f = u.frame(in);
+  const size_t h = u.history();
+  u.d.drag(u.title(fx), {static_cast<float>(f.x + 3), static_cast<float>(f.y + 40)}, 10);
+  CHECK(u.history() == h + 1);
+  CHECK(held() == after);
+  REQUIRE(u.ctx.undo());
+  CHECK(held() == before);
+  REQUIRE(u.ctx.redo());
+  CHECK(held() == after);
 }
 
 TEST_CASE("rack view (AU.8, real dispatch): an effect and a rack whose chains were reordered go into a chain in their order") {
