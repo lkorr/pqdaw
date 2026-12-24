@@ -353,6 +353,7 @@ private:
   float dip_ = 1.0f;                  // the light while it goes to another place of the song
   bool playing_ = false, timed_ = false;
   uint32_t run_ = 0;                  // PlotMap::run: how often it jumped
+  double loopFrom_ = 0.0, loopTo_ = 0.0;  // the loop, as last read
   LandTime time_, plain_;             // plain_: the song as it is, on the way to Flat
   bool folds_ = true;                 // time_ is what is in the box
   std::vector<Piece> pieces_;         // … from the back to the front; before the song's beginning there is none
@@ -362,8 +363,10 @@ private:
   std::vector<TickSpan> near_;
   ui::Toggle* coming_;                // "Ahead": while it plays what comes next is there
   float ahead_ = 0.0f;                // … how much of it
+  bool unfolds_ = false;              // … it comes or goes: the box moves
   int64_t heldTurn_ = 0;              // Piece::turn where the tool's gesture began
   double heldBy_ = 0.0;               // … and Piece::by, as it was there: PlotTool::runsOn()
+  double heldTick_ = 0.0;             // … and the tick it got last
   FrameMoves moves_;                  // while a point is dragged
   double printedTo_ = -1.0;           // while playing nothing new is there after it (box ticks)
 
@@ -393,6 +396,7 @@ private:
   Land::Place from_;                  // where its gesture started …
   ui::Vec2 grip_;                     // … and how far from the pointer that is seen (px): on a line it took hold of
   bool left_ = false;                 // the box has gone to another place of the song since: until it is over the song there (give)
+  bool jumped_ = false;               // … by a jump: until its side of a loop's seam is found again
   bool sizing_ = false;               // its gesture is about the way on the screen: from here, there it was
   ui::Vec2 sizeFrom_{}, sizeAt_{};
   std::vector<ui::Vec2> laid_, outline_;

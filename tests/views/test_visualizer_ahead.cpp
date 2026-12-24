@@ -15,6 +15,7 @@
 #include <array>
 #include <cmath>
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -1132,6 +1133,122 @@ TEST_CASE("visualizer ahead: the switch is there in 3D and is remembered; withou
   CHECK(s.turn().window().now == static_cast<double>(s.ctx.startMarker()));
   s.press("ahead");
   CHECK_FALSE(s.ctx.viewPrefs().visualizerAhead);
+}
+
+// The box goes away under the hand without a jump of the song, too: what comes opens, the loop is moved.
+TEST_CASE("visualizer ahead: a held brush paints where it was put down and where it is then, not what goes by while Ahead opens") {
+  for (const bool pressed : {false, true}) {  // the song starts under the brush, its first frame still at the marker; it is put down just after "Ahead"
+    CAPTURE(pressed);
+    Rounds s(1500, 700);
+    s.open(16.0, "Pad");
+    s.ctx.placeStart(static_cast<Ticks>(10.0 * kB));
+    s.w->tools().setMode(PlotMode::EqBrush);
+    s.brushOf(18.0, 24.0, 0.3);
+    if (!pressed) s.press("ahead");
+    s.d.advance(1.0);
+    if (pressed) s.play(10.0, 0.75), s.press("ahead"), s.frames(3);
+    std::optional<Vec2> p;
+    const double at = s.turn().window().now - 2.5 * kB;
+    double hz = 300.0;
+    for (; hz < 3000.0 && !p; hz *= 1.02) p = s.seen(at, hz);
+    REQUIRE(p.has_value());
+    s.d.move(*p), s.d.down(*p);
+    if (!pressed) {
+      s.d.advance(1.0 / 60.0);
+      s.at = 10.0, s.transport.setPlayheadTick(static_cast<Ticks>(10.0 * kB)), s.ctx.play();
+      s.d.advance(1.0 / 60.0);
+    }
+    s.frames(60);
+    s.d.up(*p), s.landed(), s.frames(1);
+    const auto painted = [&](double bar) { return std::fabs(heardAt(s, bar, hz / 1.02)); };
+    const double there = s.at - 2.5 + 8.0 / 3.0;  // (a third of the box further on)
+    CHECK(painted(at / kB) > 6.0);
+    CHECK(painted(there - 0.1) > 6.0);
+    for (double b = at / kB + 0.35; b < there - 0.75; b += 0.05) CHECK(painted(b) < 0.3);
+    s.ctx.togglePlay();
+  }
+}
+
+TEST_CASE("visualizer ahead: the loop's start is moved under a brush that is held on what comes: nothing is painted on the way") {
+  Rounds s(1500, 700);
+  s.open(16.0, "Pad");
+  s.loop(8.0, 12.0);
+  s.press("ahead");
+  s.w->tools().setMode(PlotMode::EqBrush);
+  s.brushOf(18.0, 24.0, 0.3);
+  s.play(11.5, 0.1 + 4.0);  // at 11.6
+  std::optional<Vec2> p;
+  double hz = 300.0;
+  for (; hz < 3000.0 && !p; hz *= 1.02) p = s.seen(s.turn().window().now + 0.8 * kB, hz);
+  REQUIRE(p.has_value());
+  s.d.move(*p), s.d.down(*p), s.frames(3);
+  s.loop(9.5, 12.0);
+  s.frames(6);
+  s.d.up(*p), s.landed(), s.frames(1);
+  const auto painted = [&](double bar) { return std::fabs(heardAt(s, bar, hz / 1.02)); };
+  CHECK(painted(8.4) > 6.0);
+  CHECK(painted(9.95) > 6.0);  // (0.4 of a bar behind the seam, a little later)
+  for (double b = 8.7; b < 9.7; b += 0.05) CHECK(painted(b) < 0.3);
+  s.ctx.togglePlay();
+}
+
+TEST_CASE("visualizer ahead: the song jumps within its loop under a stroke that is moved, or a highlight, on the next round") {
+  for (const double to : {8.6, 11.05, 10.0}) {  // the hand is then over: the round that is played; the next one; that, with the next one in the picture
+    CAPTURE(to);
+    for (const bool stroke : {true, false}) {
+      CAPTURE(stroke);
+      Rounds s(1500, 700);
+      s.open(16.0, "Pad");
+      s.loop(8.0, 12.0);
+      s.press("ahead");
+      if (stroke) s.w->tools().setMode(PlotMode::EqBrush), s.brushOf(4.0, 24.0, 0.3);
+      s.play(11.0, 4.6);  // at 11.6
+      const auto find = [&](double box, double lo, double hi) {
+        for (double f = lo; f < hi; f *= 1.005)
+          if (const auto at = s.seen(box, f)) return std::pair{*at, f};
+        FAIL("nothing is in sight there");
+        return std::pair{Vec2{}, 0.0};
+      };
+      std::pair<Vec2, double> on = find(s.turn().window().now + 0.7 * kB, 300.0, 3000.0);
+      const ui::Mods m = stroke ? mod::kCtrl : mod::kShift;
+      if (stroke) {
+        s.d.move(on.first), s.d.down(on.first), s.d.up(on.first), s.landed(), s.frames(1);
+        const auto k = s.strokesOf("Pad");
+        REQUIRE(k.size() == 1);
+        const double off = 0.5 * static_cast<double>(k[0].from + k[0].to) - 8.0 * kB;
+        on = find(s.turn().window().now + (12.0 - s.at) * kB + off, 0.85 * on.second, 1.15 * on.second);
+      }
+      const Vec2 p = on.first;
+      s.d.move(p, m), s.d.down(p, PointerButton::Left, m);
+      const Vec2 q = beside(s, p, 0.2, stroke ? 0.0f : 0.02f);
+      s.d.move(q, m);
+      s.frames(2);
+      // Where that is in the box, from now, on the plane the press began on.
+      const auto from = s.turn().ground().under(p);
+      REQUIRE(from.has_value());
+      const auto& w = s.turn().window();
+      const double hand = (w.t0 + 0.5 * (static_cast<double>(s.turn().ground().led(q, *from).T) + 1.0) * (w.t1 - w.t0) - w.now) / kB;
+      s.at = to;
+      s.frames(60);
+      double song = s.at + hand;
+      if (song >= 12.0) song -= 4.0;
+      s.d.up(q, PointerButton::Left, m), s.landed(), s.frames(1);
+      if (stroke) {
+        const auto k = s.strokesOf("Pad");
+        REQUIRE(k.size() == 1);
+        CHECK(std::fabs(0.5 * static_cast<double>(k[0].from + k[0].to) / kB - song) < 0.1);  // it is under the hand
+      } else {
+        // From where it was begun to the hand, the shorter way: never most of the loop.
+        const HighlightTool& tool = s.w->readout().tool(HighlightReadout::On::Song);
+        REQUIRE(tool.has());
+        double ticks = 0.0, near_ = 1e9;
+        for (const HighlightShape::Time& t : tool.shape().times()) ticks += t.x1 - t.x0, near_ = std::min({near_, std::fabs(t.x0 / kB - song), std::fabs(t.x1 / kB - song)});
+        CHECK(near_ < 0.1);
+        CHECK(ticks < 2.0 * kB);
+      }
+      s.ctx.togglePlay();
+    }
+  }
 }
 
 TEST_CASE("visualizer ahead pictures" * doctest::test_suite("slow")) {

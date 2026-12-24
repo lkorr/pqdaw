@@ -250,6 +250,8 @@ bool TurnView::readTime(float dt) {
   // VS.23: from the loop's end back to its beginning the song goes on without a jump: so does the box, and all that is in it.
   const doc::LoopRegion& loop = ctx_.doc()->loop;
   const double length = loop.enabled ? static_cast<double>(loop.end - loop.start) : 0.0, from = static_cast<double>(loop.start), to = length >= kLeastLoop * shown ? static_cast<double>(loop.end) : from;
+  if (timed_ && (from != loopFrom_ || to != loopTo_)) ++run_;  // (another part of the song may lie under the hand from here on)
+  loopFrom_ = from, loopTo_ = to;
   const bool inside = timed_ && playing_ && ph.playing && to > from && now_ < to;
   const double most = kJump * ticksPerSecond(now);
   if (inside && now >= to && now - to < most) now = to - 1.0;  // (a playhead that is told a little ahead of the engine)
@@ -266,6 +268,11 @@ bool TurnView::readTime(float dt) {
   if (!timed_) ahead_ = comes;
   const bool unfolds = ahead_ != comes;
   if (unfolds) ahead_ = comes > ahead_ ? std::min(comes, ahead_ + dt / kComingSeconds) : std::max(comes, ahead_ - dt / kComingSeconds);
+  if (unfolds && front_ < 1.0f) {  // (all of the box goes away under the hand, as when it glides)
+    if (pane_.holder_ != nullptr) left_ = true;
+    if (ahead_ == comes) ++run_;
+  }
+  unfolds_ = ahead_ != comes && front_ < 1.0f;
   double end = ph.playing ? now + kComing * shown * static_cast<double>(turn::smooth(ahead_) * (1.0f - front_)) : now >= shown ? now : shown;
   if (!ph.playing && highlight_ != nullptr && highlight_->has())
     for (const HighlightShape::Time& h : highlight_->shape().times())
@@ -279,7 +286,7 @@ bool TurnView::readTime(float dt) {
     slip_ = std::fabs(way) <= 2.0 * shown ? way : 0.0;
     slipWay_ = 0.0f;
     ++run_;
-    left_ = pane_.holder_ != nullptr;
+    left_ = jumped_ = pane_.holder_ != nullptr;
     time_.forget();
     heldBy_ = 0.0;
   }
@@ -1865,9 +1872,10 @@ bool TurnView::give(const PointerEvent& e) {
   // The box went to another place of the song under a hand that holds a time. What runs by on the way is not what it is meant for, nor is
   // what lies nearest when it is beside the song then (before its start, say): nothing is done, and no ring drawn, until it is over the
   // song again. (A hand that goes over an edge of the land by itself is led along it: placeAt.)
-  if (e.type == PointerType::Down) left_ = slip_ != 0.0;
+  const bool goes = slip_ != 0.0 || unfolds_;
+  if (e.type == PointerType::Down) left_ = goes, jumped_ = false;
   if (left_ && pane_.holder_ != nullptr && e.type == PointerType::Move && t->timing()) {
-    if (slip_ != 0.0 || !overSong(e.pos)) {
+    if (goes || !overSong(e.pos)) {
       if (hand_) t->leave(), hand_.reset(), changed();
       return true;
     }
@@ -1884,6 +1892,14 @@ bool TurnView::give(const PointerEvent& e) {
   const float x0 = static_cast<float>(pane_.plotRect().x), wide = static_cast<float>(std::max(1, pane_.plotRect().w));
   const Piece* on = pieces_.empty() ? nullptr : &pieces_[pieceAt(boxAt(2.0f * (at->x - x0) / wide - 1.0f))];
   if (on != nullptr && e.type == PointerType::Down) heldTurn_ = on->turn, heldBy_ = on->by;
+  if (on != nullptr && jumped_ && !goes && pane_.holder_ != nullptr) {
+    // The song jumped since: its side is the one it is over now; a highlight goes on the shorter way, in the turn that is nearest to it.
+    jumped_ = false;
+    heldTurn_ = on->turn;
+    const double box = boxAt(2.0f * (at->x - x0) / wide - 1.0f);
+    for (const Piece& p : pieces_)
+      if (std::fabs(box + p.by - heldTick_) < std::fabs(box + heldBy_ - heldTick_)) heldBy_ = p.by;
+  }
   const bool runs = on != nullptr && t->runsOn() && (pane_.holder_ != nullptr || e.type == PointerType::Down);
   if (on != nullptr && pane_.holder_ != nullptr && !runs && !t->leaps() && on->turn != heldTurn_) {
     on = &*std::min_element(pieces_.begin(), pieces_.end(), [&](const Piece& a, const Piece& b) { return std::abs(a.turn - heldTurn_) < std::abs(b.turn - heldTurn_); });
@@ -1902,6 +1918,7 @@ bool TurnView::give(const PointerEvent& e) {
   }
   PlotMap map = on != nullptr ? mapOf(*on) : landMap();
   if (runs) map.tick0 = window_.t0 + heldBy_, map.land = folds_ ? &time_ : &plain_, map.landBy = heldBy_;
+  if (runs) heldTick_ = map.tick0 + (static_cast<double>(there.pos.x) - map.rect.x) * map.ticksPerPx;
   const bool took = pane_.toolPointer(there, map, true);
   if (pane_.holder_ != nullptr) pointed_.clear();
   if (pane_.holder_ == nullptr) sizing_ = false, heldBy_ = 0.0;
