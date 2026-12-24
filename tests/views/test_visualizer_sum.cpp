@@ -1304,7 +1304,7 @@ TEST_CASE("visualizer sum: the switches are remembered, there in every window an
   CHECK(s.ctx.viewPrefs().visualizerSummed);
   CHECK(s.ctx.viewPrefs().visualizerAfter);
   CHECK(s.ctx.viewPrefs().visualizerCancelled);
-  for (const float wide : {VisualizerWindow::kMinW, 500.0f, 530.0f, VisualizerWindow::kSoundsBeside - 1.0f, VisualizerWindow::kSoundsBeside, 700.0f, 1000.0f}) {
+  for (const float wide : {VisualizerWindow::kMinW, 500.0f, 530.0f, 560.0f, 570.0f, VisualizerWindow::kSoundsBeside - 1.0f, VisualizerWindow::kSoundsBeside, 700.0f, 1000.0f}) {
     CAPTURE(wide);
     s.w->setGeometry({0, 0, wide, VisualizerWindow::kMinH});
     s.d.tree().layoutNow();
@@ -1313,7 +1313,7 @@ TEST_CASE("visualizer sum: the switches are remembered, there in every window an
     CHECK(s.w->print().rect().h >= 105);
     CHECK(s.w->legend().rect().w >= 170);  // (names are to be read there)
     CHECK(s.w->print().rect().bottom() <= s.w->rect().bottom());
-    for (const char* name : {"cancelled", "summed", "after", "marks", "flat", "turned", "front", "show-stereo", "show-spectrogram"}) {
+    for (const char* name : {"cancelled", "summed", "after", "marks", "eq-plane", "flat", "turned", "front", "show-stereo", "show-spectrogram"}) {
       CAPTURE(std::string(name));
       const IRect r = s.w->find(name)->rect();
       CHECK(r.w >= 20);

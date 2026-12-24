@@ -25,6 +25,7 @@ constexpr double kColumn = static_cast<double>(PrintStore::kColumnTicks);
 constexpr double kMaxColumnPx = 32.0;   // device px a grid column may take: there is nothing finer to see
 constexpr double kMinNodePx = 0.5;      // and the coarsest columns are never packed closer than this
 constexpr double kReach = 2.0;          // seconds behind the playhead the analysis may still be printing at
+constexpr double kShortFrame = 0.010;   // seconds: a display that wants the next one sooner
 constexpr float kClickSlop = 3.0f;
 constexpr Rgba kGround = signal_theme::kBackground;
 
@@ -680,8 +681,8 @@ void PrintPane::setSources(std::span<const PrintPicture::Source> sources, RowGai
 // How loud what is seen of it is, in whichever view.
 bool PrintPane::lookLift() {
   if (plot_->rect().empty()) return false;  // (not laid out yet: the first look at the prints asks again)
-  const PrintPicture::Span s = turn_->on() ? turn_->span() : span();
-  return lift_.look(port_.prints(), s.from, s.to(), playhead_.has_value());
+  const TickSpan s = turn_->on() ? turn_->span() : TickSpan{span().from, span().to()};
+  return lift_.look(port_.prints(), s.from, s.to, playhead_.has_value());
 }
 
 void PrintPane::lifted() {
@@ -744,6 +745,11 @@ bool PrintPane::look() {
   return true;
 }
 
+bool PrintPane::hurries() const {
+  const double frame = tree() != nullptr ? tree()->refreshPeriod() : 0.0;
+  return frame > 0.0 && frame < kShortFrame && holder_ != nullptr && holder_->placing();
+}
+
 void PrintPane::follow(PrintPicture::Look look, double from, double to) {
   const UiTree* t = tree();
   if (t == nullptr || t->resources() == nullptr || plot_->rect().empty()) return;
@@ -760,6 +766,7 @@ void PrintPane::follow(PrintPicture::Look look, double from, double to) {
     if (look == PrintPicture::Look::All) turn_->printed(look);
     return;
   }
+  picture_.hurry(hurries() ? std::optional(PrintPicture::Hand{tickAtX(heldAt_.pos.x)}) : std::nullopt);
   const PrintPicture::Change c = picture_.sync(t->resources()->images, port_.prints(), span(), look, from, to);
   if (c.any()) damageTicks(c.from, c.to);
   if (c.any() && pointer_)

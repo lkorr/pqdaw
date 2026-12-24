@@ -12,7 +12,7 @@
 //   composing  a column is composed (print_compose.h) when it comes into view, when one of the shown sources printed it
 //              anew (its stamps), or when what is shown changed (setSources: the set, a colour, a hover, an edit that
 //              outdates it). Only those columns, only then. What merely changed its looks is spread over frames
-//              (kFrameCells a look); what is missing never waits.
+//              (kFrameCells a look; around a hand that drags something on a fast display first, hurry()); what is missing never waits.
 //   the paint EQ (VS.4)   a print holds what was heard, the EQ of that moment included. Source::then says which gain that
 //              was, by the revision a column was printed at, Source::now what it is now; the column is drawn as printed ×
 //              now / then (power, row by row, at the column's ticks). So an edit of the EQ is seen at once, without playing,
@@ -40,12 +40,16 @@
 //
 // UI thread. Costs: tests/views/test_visualizer.cpp "visualizer perf", bench/RESULTS.md.
 
+#include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <span>
+#include <utility>
 #include <vector>
 
 #include "eq_marks.h"
@@ -148,6 +152,21 @@ public:
   void reset();
   // Brings the picture up to date for `span`. Without a pool (no GPU) everything but the texture.
   Change sync(ui::TexturePool* pool, dsp::PrintStore& store, const Span& span, Look look, double nearFrom = 0.0, double nearTo = 0.0);
+  // VS.23: the same for a picture of several pieces of the song, as a loop makes one (land_time.h). Each lies in the ring (and in the
+  // texture) `shift` columns after its own place, a whole number of tiles: what two of them have in common is there once when they
+  // have the same shift, and may not meet when they have not. `near`: where Look::Near looks, ticks of the song.
+  struct Piece {
+    double from = 0.0, to = 0.0;  // ticks of the song
+    int64_t shift = 0;
+  };
+  Change sync(ui::TexturePool* pool, dsp::PrintStore& store, std::span<const Piece> pieces, double pxPerTick, Look look, std::span<const TickSpan> near);
+  std::span<const TickSpan> changes() const noexcept { return changes_; }  // what of each piece the last one changed
+  // How far a piece has to be moved that goes on `ticks` earlier in the song than the one before it ends, in a picture of `shown` columns:
+  // 0 where the ring has room for all that lies between.
+  static int64_t shiftFor(double columns, double shown) noexcept;
+  static int64_t roomFor(double shown) noexcept { return 2 * static_cast<int64_t>(ringFor(static_cast<int64_t>(std::ceil(shown)) + 3)); }  // and so far apart pieces may lie
+  // The piece heights() is asked about, by its shift; every sync() sets it back to 0.
+  void lookAt(int64_t shift) noexcept { shift_ = shift; }
   // Draws rows [row0, row1) (row0 at y1, the bottom) of the span it was synced for into [span.x0, span.x1] × [y0, y1], the strokes' layer
   // over them.
   void draw(ui::DrawList& dl, const Span& span, float y0, float y1, double row0, double row1) const;
@@ -178,7 +197,19 @@ public:
   // alone. Where nothing of a source is printed yet: its newest column at most `hold` ticks before. Returns the tick up to
   // which anything is printed (below 0: nothing is, that near). summed(): `sum` is the sum's own, and `each` how much of its
   // colour is the source's (65535: all).
-  double front(dsp::PrintStore& store, double tick, double hold, uint16_t* sum, uint16_t* each);
+  // VS.30: a pass of the song that is being heard. The print of a place it has not come to is an earlier pass's, and so it is, for
+  // the time the analysis takes, right at the playhead (PrintStore::View::head).
+  struct Pass {
+    double from = 0.0, now = 0.0;  // the song's ticks where it began, and now
+    double end = std::numeric_limits<double>::infinity();  // where the song goes back to `from`
+    double beside = 0.0;           // as far as this the writer may be from now
+    bool over = false;             // the song went on elsewhere since: what the writer has left is all there
+  };
+  // With a pass: only what it has printed.
+  double front(dsp::PrintStore& store, double tick, double hold, uint16_t* sum, uint16_t* each, const Pass* pass = nullptr);
+  // Up to which tick a pass has printed all sources that are being printed (one that is `hold` behind the others is not); its `from`: nothing
+  // yet. Below 0: nobody follows what is played (PrintStore::follow).
+  double heard(dsp::PrintStore& store, const Pass& pass, double hold) const;
 
   int level() const noexcept { return level_; }
   // The grid column `column` (at this level) is composed as its source is now (tests).
@@ -200,8 +231,18 @@ public:
 
   static constexpr uint32_t kFrameCells = 240u << 10;  // cells a look recolours at most (about 3 ms)
 
+  // VS.23: a point is dragged here (a tick of a Piece with this shift) while a frame is short: every look recolours what is around it, and
+  // of the rest, in turn, kHurriedCells. Null: no hurry.
+  struct Hand {
+    double tick = 0.0;
+    int64_t shift = 0;
+  };
+  void hurry(std::optional<Hand> hand) noexcept { hand_ = hand; }
+  static constexpr uint32_t kHurriedCells = 45u << 10;
+
 private:
   static constexpr uint32_t kTile = 64;         // columns composed together
+  static constexpr int64_t kAroundHand = kTile;  // columns from a tile's middle to the hand: its own tile and the nearer one beside it
   static constexpr uint32_t kColumnCells = 60;  // what a column costs beside its cells
   static constexpr uint32_t kRatioCells = 20;   // a gain made for one column, beside what the RowGain says
   static constexpr uint32_t kLightCells = 20;   // lighting a mixed column
@@ -236,7 +277,8 @@ private:
     uint64_t patch = 0;
   };
   double nodeTicks() const noexcept { return static_cast<double>(dsp::PrintStore::kColumnTicks) * dsp::PrintStore::span(static_cast<uint32_t>(level_)); }
-  size_t slotOf(int64_t node) const noexcept { return static_cast<size_t>(node) & (ring_.size() - 1); }
+  static size_t ringFor(int64_t columns) noexcept { return std::bit_ceil(static_cast<size_t>(std::max<int64_t>(columns + kTile, 1024))); }
+  size_t slotOf(int64_t node) const noexcept { return static_cast<size_t>(node + shift_) & (ring_.size() - 1); }
   Column& at(int64_t node) noexcept { return ring_[slotOf(node)]; }
   const Column& at(int64_t node) const noexcept { return ring_[slotOf(node)]; }
   uint16_t* heightsAt(int64_t node) noexcept { return high_ ? heights_.data() + slotOf(node) * kRows : nullptr; }
@@ -306,7 +348,16 @@ private:
   std::array<uint64_t, 2> motionSeen_{};  // its stamp at the last look nearby, and at the last one at everything
   AlignedBuffer<uint16_t> mixLevels_;   // the ring's mixed columns, kRows each (mixColumn), while there is all_
   AlignedBuffer<uint32_t> mixColours_;
-  int64_t resume_ = -1;        // the tile the last look had no more time for (−1: it was through)
+  int64_t shift_ = 0;          // of the piece that is worked on
+  struct Tile {
+    int64_t first = 0, from = 0, to = 0;  // its first column; those of them that are wanted
+    size_t piece = 0;
+  };
+  std::vector<Tile> tiles_;    // sync()
+  std::vector<std::pair<int64_t, int64_t>> looked_;
+  std::vector<TickSpan> changes_;
+  std::optional<Hand> hand_;   // hurry()
+  int64_t resume_ = -1;        // the tile the last look had no more time for, by its place in the ring's row (−1: it was through)
   uint32_t looks_ = 1;         // rises when every column's looks changed
   std::vector<Column> ring_;   // a power of two
   int level_ = -1;

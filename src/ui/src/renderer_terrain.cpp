@@ -30,6 +30,13 @@ const uint32_t kFrontFrag[] =
 #include "terrain_front.frag.spv.inc"
     ;
 
+const uint32_t kSheetVert[] =
+#include "terrain_sheet.vert.spv.inc"
+    ;
+const uint32_t kSheetFrag[] =
+#include "terrain_sheet.frag.spv.inc"
+    ;
+
 constexpr VkFormat kColour = VK_FORMAT_R8G8B8A8_UNORM;
 // 16 bits: the depth separates a plane from the terrain, nothing else (the terrain itself is in painter's order), and
 // it is as large as the colour at 32.
@@ -43,6 +50,7 @@ constexpr uint64_t kIdleFrames = 600;         // a target no pass used for this 
 struct ViewBlock {
   float R0[4], R1[4], R2[4], xf[4], size[4], level[4], look[4], line[4], glow[4], line2[4];
   float pic0[4], pic1[4], pic2[4], ground[4], rules[kTerrainRules], pic3[4], tints[kTerrainTints][4], field[4], above[4], below[4];
+  float sheet0[4], sheet1[4], sheet2[4], sheet3[4], sheet4[4], sheetAbove[4], sheetBelow[4], sheetFlat[4];
 };
 struct Push {
   int32_t mode, flip, row;
@@ -89,20 +97,20 @@ Status Renderer::TerrainGpu::create() {
   if (!(can & VK_SAMPLE_COUNT_8_BIT)) samples[0] = VK_SAMPLE_COUNT_4_BIT;  // (4 is guaranteed)
   align = std::max<VkDeviceSize>({16, props.limits.minUniformBufferOffsetAlignment, props.limits.minStorageBufferOffsetAlignment});
 
-  VkDescriptorSetLayoutBinding b[4]{};
-  for (uint32_t i = 0; i < 4; ++i) {
+  VkDescriptorSetLayoutBinding b[5]{};
+  for (uint32_t i = 0; i < 5; ++i) {
     b[i].binding = i;
     b[i].descriptorCount = 1;
     // The levels in both stages: a pixel may want the field again (VS.7: where it stands against a threshold).
     b[i].stageFlags = i == 1 ? VK_SHADER_STAGE_FRAGMENT_BIT
-                      : i == 3 ? VK_SHADER_STAGE_VERTEX_BIT
+                      : i >= 3 ? VK_SHADER_STAGE_VERTEX_BIT
                                : VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
-    b[i].descriptorType = i < 2 ? VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER
+    b[i].descriptorType = i < 2 || i == 4 ? VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER
                           : i == 2 ? VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER
                                    : VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
   }
   VkDescriptorSetLayoutCreateInfo slci{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-  slci.bindingCount = 4;
+  slci.bindingCount = 5;
   slci.pBindings = b;
   if (VkResult e = vkCreateDescriptorSetLayout(dev, &slci, nullptr, &setLayout); e != VK_SUCCESS)
     return vkError("vkCreateDescriptorSetLayout(terrain)", e);
@@ -115,7 +123,7 @@ Status Renderer::TerrainGpu::create() {
   if (VkResult e = vkCreatePipelineLayout(dev, &plci, nullptr, &layout); e != VK_SUCCESS)
     return vkError("vkCreatePipelineLayout(terrain)", e);
   for (uint32_t s = 0; s < r.framesInFlight_; ++s) {
-    const VkDescriptorPoolSize ps[3] = {{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 2 * kMaxPasses},
+    const VkDescriptorPoolSize ps[3] = {{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 3 * kMaxPasses},
                                         {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, kMaxPasses},
                                         {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, kMaxPasses}};
     VkDescriptorPoolCreateInfo dpci{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
@@ -140,6 +148,7 @@ Status Renderer::TerrainGpu::pipelinesFor(uint32_t which) {
   const Code code[kKinds][2] = {
       {{kSurfaceVert, sizeof kSurfaceVert, VK_SHADER_STAGE_VERTEX_BIT}, {kSurfaceFrag, sizeof kSurfaceFrag, VK_SHADER_STAGE_FRAGMENT_BIT}},
       {{kLineVert, sizeof kLineVert, VK_SHADER_STAGE_VERTEX_BIT}, {kLineFrag, sizeof kLineFrag, VK_SHADER_STAGE_FRAGMENT_BIT}},
+      {{kSheetVert, sizeof kSheetVert, VK_SHADER_STAGE_VERTEX_BIT}, {kSheetFrag, sizeof kSheetFrag, VK_SHADER_STAGE_FRAGMENT_BIT}},
       {{kFrontVert, sizeof kFrontVert, VK_SHADER_STAGE_VERTEX_BIT}, {kFrontFrag, sizeof kFrontFrag, VK_SHADER_STAGE_FRAGMENT_BIT}}};
   for (uint32_t kind = 0; kind < kinds; ++kind) {
     if (pipelines[which][kind]) continue;
@@ -274,10 +283,10 @@ Status Renderer::TerrainGpu::queue(const TerrainPass& p) {
   if (!live(p.levels) || !live(p.palette) || !live(p.out) || !r.textures_[p.out].target)
     return Error{ErrorCode::InvalidArgument, "queueTerrain: not live textures", {}};
   if (p.picture.texture != 0 && (!live(p.picture.texture) || p.looks.size() != p.rows.size() || p.picture.front >= p.rows.size() ||
-                                 p.curves.size() > kTerrainMaxCurves))
+                                 p.curves.size() > kTerrainMaxCurves || (p.sheet.heights != 0 && !live(p.sheet.heights))))
     return Error{ErrorCode::InvalidArgument, "queueTerrain: a picture that is not live, or not a look a row", {}};
   const Texture& out = r.textures_[p.out];
-  if (p.w == 0 || p.h == 0 || p.w > out.width || p.h > out.height || p.rows.empty() || p.rows.size() > kTerrainMaxRows)
+  if (p.w == 0 || p.h == 0 || p.w > out.width || p.h > out.height || p.rows.empty() || p.rows.size() > kTerrainMaxRows + kTerrainMoreRows)
     return Error{ErrorCode::InvalidArgument, "queueTerrain: bad size or rows", {}};
   const uint32_t which = fromFront(p.view, p.picture) ? kDirect : static_cast<uint64_t>(out.width) * out.height <= kEightSamplePixels ? 0 : 1;
   if (Status s = pipelinesFor(which); !s) return s;
@@ -297,7 +306,8 @@ Status Renderer::TerrainGpu::queue(const TerrainPass& p) {
   q.rows.assign(p.rows.begin(), p.rows.end());
   q.looks.assign(p.looks.begin(), p.looks.end());
   q.curves.assign(p.curves.begin(), p.curves.end());
-  q.d.rows = {}, q.d.looks = {}, q.d.curves = {};
+  q.ribs.assign(p.ribs.begin(), p.ribs.end());
+  q.d.rows = {}, q.d.looks = {}, q.d.curves = {}, q.d.ribs = {};
   q.which = which;
   return Ok{};
 }
@@ -305,7 +315,7 @@ Status Renderer::TerrainGpu::queue(const TerrainPass& p) {
 void Renderer::TerrainGpu::drop(TextureId id) noexcept {
   for (uint32_t k = 0; k < queuedCount;) {
     const TerrainPass& d = queued[k].d;
-    if (d.out == id || d.levels == id || d.palette == id || d.picture.texture == id) std::swap(queued[k], queued[--queuedCount]);  // (any order: independent)
+    if (d.out == id || d.levels == id || d.palette == id || d.picture.texture == id || d.sheet.heights == id) std::swap(queued[k], queued[--queuedCount]);  // (any order: independent)
     else ++k;
   }
 }
@@ -337,7 +347,7 @@ Status Renderer::TerrainGpu::bind(uint32_t slot) {
   VkDeviceSize bytes = 0;
   auto up = [this](VkDeviceSize v) { return (v + align - 1) / align * align; };
   // The storage: the rows (two vec4 each), with a picture their looks (one) and the curves (three).
-  const auto rowsOf = [](const Pass& p) { return p.rows.size() * sizeof(TerrainRow) + p.looks.size() * sizeof(TerrainRowLook) + p.curves.size() * 12 * sizeof(float); };
+  const auto rowsOf = [](const Pass& p) { return p.rows.size() * sizeof(TerrainRow) + p.looks.size() * sizeof(TerrainRowLook) + p.curves.size() * 12 * sizeof(float) + p.ribs.size() * sizeof(TerrainRow); };
   for (uint32_t k = 0; k < s.count; ++k) bytes += up(sizeof(ViewBlock)) + up(rowsOf(s.passes[k]));
   if (Status st = r.ensureBuffer(s.buffer, bytes, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT); !st) {
     s.count = 0;
@@ -373,7 +383,15 @@ Status Renderer::TerrainGpu::bind(uint32_t slot) {
                          {},
                          {c.field.alpha, c.field.veil ? 1.0f : 0.0f, c.field.widthPx, c.field.dash},
                          {c.field.above.r, c.field.above.g, c.field.above.b, 0.0f},
-                         {c.field.below.r, c.field.below.g, c.field.below.b, 0.0f}};
+                         {c.field.below.r, c.field.below.g, c.field.below.b, 0.0f},
+                         {p.d.sheet.at, p.d.sheet.perDb, p.d.sheet.most, p.d.sheet.heights != 0 ? p.d.sheet.alpha : 0.0f},
+                         {p.d.sheet.fill, p.d.sheet.rim, 1.0f / std::max(p.d.sheet.fullDb, 1e-3f), p.d.sheet.behind},
+                         {p.d.sheet.along.flat, p.d.sheet.along.full, p.d.sheet.across.flat, p.d.sheet.across.full},
+                         {p.d.sheet.halves, p.d.sheet.curtain, p.d.sheet.shade, p.d.sheet.widthPx},
+                         {1.0f / std::max(p.d.sheet.rowsPerLine, 1e-3f), p.d.sheet.linesPerBar, p.d.sheet.border.flat, p.d.sheet.border.full},
+                         {p.d.sheet.above.r, p.d.sheet.above.g, p.d.sheet.above.b, p.rows.front().T},
+                         {p.d.sheet.below.r, p.d.sheet.below.g, p.d.sheet.below.b, p.rows.back().T},
+                         {p.d.sheet.flat.r, p.d.sheet.flat.g, p.d.sheet.flat.b, p.d.sheet.before}};
     std::copy(std::begin(c.rules), std::end(c.rules), b.rules);
     for (uint32_t i = 0; i < kTerrainTints; ++i) std::copy_n(&c.tints[i].r, 3, b.tints[i]);
     if (c.texture != 0) {
@@ -398,6 +416,7 @@ Status Renderer::TerrainGpu::bind(uint32_t slot) {
       const float packed[12] = {x.slot, x.fill, x.halfPx, x.glow, x.r, x.g, x.b, x.a, x.to, x.coat, 0.0f, 0.0f};
       put(packed, sizeof packed);
     }
+    put(p.ribs.data(), p.ribs.size() * sizeof(TerrainRow));
     at += up(rowBytes);
     VkDescriptorSetAllocateInfo dai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
     dai.descriptorPool = s.pool;
@@ -410,13 +429,14 @@ Status Renderer::TerrainGpu::bind(uint32_t slot) {
     const VkDescriptorImageInfo img[2] = {
         {r.samplers_[1], r.textures_[p.d.levels].view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
         {r.samplers_[0], r.textures_[c.texture != 0 ? c.texture : p.d.palette].view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL}};
-    VkWriteDescriptorSet w[4]{};
-    for (uint32_t i = 0; i < 4; ++i) {
+    const VkDescriptorImageInfo over{r.samplers_[1], r.textures_[p.d.sheet.heights != 0 ? p.d.sheet.heights : p.d.levels].view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+    VkWriteDescriptorSet w[5]{};
+    for (uint32_t i = 0; i < 5; ++i) {
       w[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
       w[i].dstSet = s.sets[k];
       w[i].dstBinding = i;
       w[i].descriptorCount = 1;
-      w[i].descriptorType = i < 2 ? VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER
+      w[i].descriptorType = i < 2 || i == 4 ? VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER
                             : i == 2 ? VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER
                                      : VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
     }
@@ -424,7 +444,8 @@ Status Renderer::TerrainGpu::bind(uint32_t slot) {
     w[1].pImageInfo = &img[1];
     w[2].pBufferInfo = &vb;
     w[3].pBufferInfo = &rb;
-    vkUpdateDescriptorSets(dev, 4, w, 0, nullptr);
+    w[4].pImageInfo = &over;
+    vkUpdateDescriptorSets(dev, 5, w, 0, nullptr);
     if (p.which != kDirect) targets[p.which].usedAt = r.serial_;
   }
   vmaFlushAllocation(r.gpu_->allocator(), s.buffer.alloc, 0, at);
@@ -519,16 +540,33 @@ void Renderer::TerrainGpu::record(VkCommandBuffer cb, uint32_t slot) noexcept {
     if (p.d.picture.texture != 0) {  // VS.10: up to the front row, its wall and the curves in it, then what lies before it
       const uint32_t front = p.d.picture.front;
       const bool walls = p.d.picture.wallAlpha > 0.004f;
+      // VS.25: the sheet, from behind to the front, its curtains in between. It lies above all the rest: before it along the lines of sight
+      // that go down through the sheet, behind it along those that go up; which of the two is the same everywhere. (Up: seen from low down, where
+      // the perspective makes a ceiling of it.) The rows need no such look: nobody gets behind them (cam3d::Limits).
+      const bool sheet = p.d.sheet.heights != 0 && p.d.sheet.alpha > 0.0f && !direct, above = v.R[7] > v.perspK * v.R[4] * v.R[4] * v.len[1] * p.d.sheet.at;
+      const auto sheets = [&] {
+        const auto firstRib = static_cast<uint32_t>(3 * p.rows.size() + 3 * p.curves.size());  // (vec4s)
+        uint32_t from = 0;
+        for (uint32_t i = 0; i < p.ribs.size(); ++i) {
+          const uint32_t after = std::min(static_cast<uint32_t>(p.ribs[i].invDT), n - 1);
+          if (after > from) draw(Sheet, 0, from, kFace, after - from), from = after;
+          draw(Sheet, 1, firstRib + 2 * i, kFace, 1);
+        }
+        if (n - 1 > from) draw(Sheet, 0, from, kFace, n - 1 - from);
+      };
+      if (sheet && !above) sheets();
       if (walls) draw(Surface, 1, 0, kFace, 1);
       const auto strips = [&](uint32_t first, uint32_t count) { direct ? draw(Front, 0, first, kFace, count) : draw(Surface, 0, first, kStrip, count); };
       strips(0, front);
       if (walls) draw(Surface, 1, front, kFace, 1);
       draw(Line, 2, 0, kCurve, static_cast<uint32_t>(p.curves.size()));
-      draw(Line, 1, 0, kCurve, static_cast<uint32_t>(p.curves.size()));
+      if (!p.d.picture.through) draw(Line, 1, 0, kCurve, static_cast<uint32_t>(p.curves.size()));
       if (n > front + 2) {
         strips(front + 1, n - front - 2);
         if (walls) draw(Surface, 1, n - 1, kFace, 1);
       }
+      if (sheet && above) sheets();
+      if (p.d.picture.through) draw(Line, 1, 0, kCurve, static_cast<uint32_t>(p.curves.size()));
     } else if (v.solid) {
       const bool ends = v.edgeFade > 0.004f;
       const uint32_t newest = v.newestLast ? n - 1 : 0;

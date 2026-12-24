@@ -30,11 +30,7 @@ namespace {
 constexpr float kPadX = 6.0f, kSwatch = 10.0f, kArrow = 12.0f, kGap = 2.0f;
 }
 
-Legend::Legend() : Control("legend") {
-  setInfo("Sources", "Every track or group by its colour. Click a name to see only that one, click it again for all of them. Double-click a "
-                     "group, or click its arrow, to see its tracks one by one; Esc goes back. Pointing at a name lights it in the picture. "
-                     "Soloing tracks shows just those; soloing one group shows what is in it.");
-}
+Legend::Legend() : Control("legend") {}  // (its info: VisualizerWindow::addFollow)
 
 InfoText Legend::info() const {
   if (hover_ < 0 || static_cast<size_t>(hover_) >= items_.size() || items_[static_cast<size_t>(hover_)].track != kAddedTrack) return Control::info();
@@ -74,19 +70,23 @@ int32_t Legend::place(int32_t width, std::vector<Place>& out) const {
   for (const float most : {150.0f, 104.0f, 74.0f, 50.0f, 30.0f}) {
     out.clear();
     lines = 1;
-    int32_t x = 0;
+    int32_t x = indent_;
     auto put = [&](int32_t w) {
       if (x > 0 && x + w > width) x = 0, ++lines;
       out.push_back({x, (lines - 1) * px(kRowH), w});
       x += w + px(kGap);
     };
     put(back_.empty() ? 0 : px(2.0f * kPadX + kArrow) + std::min(textW(back_), px(most)));
-    if (back_.empty()) x = 0;
+    if (back_.empty()) x = indent_;
     for (size_t i = 0; i < items_.size(); ++i)
       put(px(2.0f * kPadX + kSwatch + 5.0f) + std::min(widths[i], px(most)) + (items_[i].group ? px(kArrow) : 0));
     if (lines <= kMaxLines) break;
   }
   return lines;
+}
+
+void Legend::setIndent(int32_t px) {
+  if (std::exchange(indent_, px) != px) placedW_ = -1;
 }
 
 int32_t Legend::heightFor(int32_t width) const {
@@ -144,6 +144,10 @@ bool Legend::onPointer(const PointerEvent& e) {
   }
   if (e.type != PointerType::Down || e.button != PointerButton::Left) return false;
   const int i = hit(e.pos);
+  // The names may be others since the first click of a double-click: the second one is no click on what came under the pointer.
+  const doc::TrackId at = i >= 0 ? items_[static_cast<size_t>(i)].track : doc::TrackId{};
+  if (e.clickCount >= 2 && (i != -2) && (at != pressed_ || (i == -1) != pressedBack_)) return true;
+  pressed_ = at, pressedBack_ = i == -1;
   if (i == -1) {
     if (onBack) onBack();
   } else if (i >= 0 && onPick) {
@@ -207,7 +211,10 @@ VisualizerWindow::VisualizerWindow(ViewContext& ctx, VisualizerPort& port) : Flo
     hovered_ = t;
     applySources();
   };
+  addFollow();
   legend_->onPick = [this](doc::TrackId t, bool open) {
+    if (follow_->on() && t != kAddedTrack) return select(!open && !addedOnly_ && pick_.only() == t ? above() : t);
+    if (follow_->on() && pick_.only().valid()) select(above());  // (it is of all of them)
     picked();
     if (t == kAddedTrack) {
       if (pick_.only().valid()) pick_.toggleOnly(pick_.only());
@@ -223,6 +230,7 @@ VisualizerWindow::VisualizerWindow(ViewContext& ctx, VisualizerPort& port) : Flo
     refresh();
   };
   legend_->onBack = [this] {
+    if (follow_->on()) return select({});
     picked();
     addedOnly_ = false;
     (void)pick_.back();
@@ -257,7 +265,7 @@ VisualizerWindow::VisualizerWindow(ViewContext& ctx, VisualizerPort& port) : Flo
   readout_ = &add<HighlightReadout>(ctx, port, *stereo_, *print_);  // (the last one: over both)
   readout_->onHover = legend_->onHover;
   readout_->onPick = [this](doc::TrackId t) {
-    if (t == kAddedTrack) {
+    if (t == kAddedTrack || follow_->on()) {
       legend_->onPick(t, false);
       return;
     }
@@ -272,6 +280,8 @@ VisualizerWindow::VisualizerWindow(ViewContext& ctx, VisualizerPort& port) : Flo
   readout_->onSolo = [this] { (void)followSolo(); };
   turn().setHighlight(&readout_->tool(HighlightReadout::On::Song));
   turn().setMotion(&bands_);
+  turn().setPlaneOn(plane_->on());
+  turn().handDb = [this] { return print_->tool() != nullptr ? tools_->settings().strength : 0.0; };
   turn().setMode(ctx.viewPrefs().visualizerTurn, false);
   turn().onMode = [this] {
     applyTurn();
@@ -283,8 +293,9 @@ VisualizerWindow::VisualizerWindow(ViewContext& ctx, VisualizerPort& port) : Flo
     // (Another project's tracks may have the ids of this one's: what was picked means nothing there.)
     if (e.kind != doc::StoreEventKind::Reset && followSolo()) return;
     kept_ = nullptr;
-    addedOnly_ = false;
-    pick_ = {};  // what is soloed is what the user listens to now: it is shown, whatever was picked here before
+    addedOnly_ = whole_ = false;
+    if (e.kind == doc::StoreEventKind::Reset) taken_ = ctx_.selectedTracks();
+    pick_ = {};  // what is soloed is what the user listens to now: it is shown, whatever was picked here before (but for what is selected: refresh())
     picked();
     refresh();
   });
@@ -301,8 +312,9 @@ VisualizerWindow::~VisualizerWindow() { closed(); }
 
 void VisualizerWindow::closed() {
   if (!std::exchange(open_, false)) return;
-  eqSub_ = {}, handSub_ = {};
+  eqSub_ = {}, handSub_ = {}, selectionSub_ = {};
   turn().onMode = nullptr;
+  turn().handDb = nullptr;
   turn().setEdited({});
   turn().setMotion(nullptr);
   print_->setTool(nullptr);
@@ -325,6 +337,7 @@ void VisualizerWindow::updateLooking() {
 }
 
 void VisualizerWindow::onFrame(double now) {
+  if (waits_) follow();
   brush_->turn(now);  // (strokes that were let go: some of the work on them; it asks for the next frame as long as there are any)
 }
 
@@ -358,7 +371,7 @@ void VisualizerWindow::applyViews() {
   print_->setVisible(printToggle_->on());
   tools_->setVisible(printToggle_->on());
   readout_->viewsChanged();
-  for (Toggle* t : {marks_, turns_[0], turns_[1], turns_[2]}) t->setVisible(printToggle_->on());
+  for (Toggle* t : {marks_, plane_, turns_[0], turns_[1], turns_[2]}) t->setVisible(printToggle_->on());
   marksMenu_->setVisible(printToggle_->on());
   for (Toggle* t : sounds_) t->setVisible(printToggle_->on());
   sounds_[static_cast<size_t>(Sound::Marks)]->setVisible(printToggle_->on() && summing_);
@@ -453,7 +466,14 @@ void VisualizerWindow::addTools() {
   marksMenu_ = &add<EqChip>("marks-look", "Marks");
   marksMenu_->set({{}, "How the marks of the EQ lines and strokes look: as a cloud, with an outline, or as lines of equal gain.", false, true});
   marksMenu_->onOpen = [this](Vec2 at) { openMarksMenu(at); };
+  plane_ = &add<Toggle>("eq-plane", "EQ Plane", ToggleStyle::Accent, ctx_.viewPrefs().visualizerPlane);
+  plane_->setFocusable(false);
+  plane_->onToggle = [this](bool on) {
+    turn().setPlaneOn(on);
+    remember();
+  };
   tools_->onSettings = [this](ToolStrip::Phase p) {
+    if (turn().on()) turn().markDirty();
     // Let go: whichever has the document's gesture ends it, also if the tool was put away under the hand (the track was frozen).
     const bool over = p == ToolStrip::Phase::End || p == ToolStrip::Phase::Cancel;
     if (over || tools_->mode() == PlotMode::EqLine) lines_->settingsTurned(p);
@@ -573,6 +593,11 @@ void VisualizerWindow::choose(const doc::PaintTarget& t) {
 void VisualizerWindow::applyTurn() {
   for (size_t i = 0; i < 3; ++i) turns_[i]->setOn(static_cast<size_t>(turn().mode()) == i);
   const bool front = turn().mode() == TurnMode::Front;
+  plane_->setEnabled(turn().mode() == TurnMode::Turned);
+  plane_->setInfo("EQ Plane", turn().mode() == TurnMode::Flat ? "Seen from above there is no height to show the EQ in. Press 3D for its plane over the land."
+                              : front                         ? "Seen from the front the plane is the EQ's curve itself. Press 3D to see it run back through the song."
+                                                              : "Shows the EQ over the land: a hill where it boosts, a dent where it cuts, as deep as its dB, over the sound it acts on. Its front "
+                                                                "edge is the EQ's curve: drag its bands there. It is away while the EQ does nothing in the whole song.");
   if (front && tools_->mode() == PlotMode::EqBrush) put_ = PlotMode::EqBrush;
   applyTool();
   if (front || put_ == PlotMode::Find) return;
@@ -595,6 +620,7 @@ void VisualizerWindow::applyTool() {
   const bool turned = turn().mode() != TurnMode::Flat;
   tools_->setRefusal(refusal);
   tools_->setRefusal(PlotMode::EqBrush, turn().mode() == TurnMode::Front ? "Seen from the front there is no time to paint in. Press 3D or Flat for the brush; EQ Line works here too." : "");
+  if (refusal.empty() && !keepTool_) refused_ = PlotMode::Find;  // (it could be taken again, and was not)
   tools_->setHint(turned ? "Here the left button works on the land, the right one turns it, the middle one, or Shift and the right one, moves it, and the wheel zooms." : "");
   const bool line = tools_->mode() == PlotMode::EqLine, brush = tools_->mode() == PlotMode::EqBrush;
   lines_->setTarget(line || turned ? t : doc::PaintTarget{});
@@ -613,6 +639,7 @@ void VisualizerWindow::applyTool() {
   PlotTool* tool = line ? static_cast<PlotTool*>(lines_.get()) : brush ? brush_.get() : nullptr;
   if (tool != nullptr) tool->previewChanged = [this] { applySources(); };
   print_->setTool(tool);
+  if (turn().on()) turn().markDirty();  // (the plane has room for what it does)
 }
 
 namespace {
@@ -806,6 +833,7 @@ void VisualizerWindow::picked() { master_ = false, wanted_ = {}; }
 void VisualizerWindow::drawOn(doc::TrackId track, doc::DeviceId eq) {
   if (!shown(View::Spectrogram)) setShown(View::Spectrogram, true);
   if (eq.valid()) choose({track, eq});
+  if (follow_->on()) select(ctx_.doc()->master && ctx_.doc()->master->id == track ? doc::TrackId{} : track);
   wanted_ = track;
   settle();
 }
@@ -813,7 +841,11 @@ void VisualizerWindow::drawOn(doc::TrackId track, doc::DeviceId eq) {
 void VisualizerWindow::settle() {
   if (!wanted_.valid()) return;
   const bool master = ctx_.doc()->master && ctx_.doc()->master->id == wanted_;
-  if (!pick_.reveal(port_.sources(), soloed(), master ? doc::TrackId{} : wanted_)) return;
+  if (follow_->on() && kept_ == nullptr) {  // (it is selected: refresh() shows it)
+    const std::span<const VisualizerSource> all = port_.sources();
+    if (!master && std::none_of(all.begin(), all.end(), [&](const VisualizerSource& s) { return s.track == wanted_; })) return;
+    whole_ = master;
+  } else if (!pick_.reveal(port_.sources(), soloed(), master ? doc::TrackId{} : wanted_)) return;
   master_ = master, addedOnly_ = false, wanted_ = {}, hovered_ = {};
   refresh();
   tools_->setMode(PlotMode::EqLine);
@@ -838,6 +870,7 @@ void VisualizerWindow::remember() {
   p.visualizerTurn = turn().mode();
   p.visualizerSummed = soundToggle(Sound::Summed).on(), p.visualizerAfter = soundToggle(Sound::After).on(), p.visualizerCancelled = soundToggle(Sound::Marks).on();
   p.visualizerMarks = marks_->on() ? look_ : MarkLook::Off, p.visualizerMarkLook = look_;
+  p.visualizerPlane = plane_->on(), p.visualizerAhead = turn().ahead(), p.visualizerFollow = follow_->on();
   p.visualizerResponse = stereo_->response();
   if (tools_->mode() != PlotMode::EqBrush)  // (the brush has its own in the strip)
     p.visualizerLineDb = static_cast<float>(tools_->settings().strength), p.visualizerLineWidth = static_cast<float>(tools_->settings().width);
@@ -872,7 +905,7 @@ bool VisualizerWindow::closeResponse() {
 
 std::vector<doc::TrackId> VisualizerWindow::soloed() const {
   const CardSolo& card = readout_->solo();
-  return ctx_.viewPrefs().visualizerSoloShows ? card.now() : card.before();
+  return ctx_.viewPrefs().visualizerSoloShows && !unsoloed_ ? card.now() : card.before();
 }
 
 // Whether drawing would reach further now than on `was`: the hand is still where the line was, and a click there would cut the whole mix.
@@ -897,11 +930,12 @@ void VisualizerWindow::refresh() {
   const doc::TrackId was = target().track;
   // Whatever it was that did it: a name, the way back, the card, a solo let go, a track deleted. (put_: turned, it would come back with Flat.)
   const auto putAway = [&] {
-    if (reachesFurther(was)) put_ = PlotMode::Find, tools_->setMode(PlotMode::Find);
+    if (!keepTool_ && reachesFurther(was)) put_ = PlotMode::Find, tools_->setMode(PlotMode::Find);
   };
   const std::span<const VisualizerSource> all = port_.sources();
   pick_.prune(all);
   solo_ = soloed();
+  takeSelection();
   silenced_ = silenced();
   stereo_->setSilenced(silenced_);
   bool cut = false;
@@ -944,8 +978,9 @@ void VisualizerWindow::refresh() {
       measured.push_back({all[shown_[i]].source, all[shown_[i]].revision, all[shown_[i]].track, all[shown_[i]].name, shownColours_[i], all[shown_[i]].still,
                           std::find(silenced_.begin(), silenced_.end(), all[shown_[i]].source) != silenced_.end()});
   if (after_) measured.push_back({chain_.added, chain_.afterRevision, kAddedTrack, kAddedName, kAddedColour, chain_.afterStill});
-  std::string of = back.empty() ? std::string() : "in " + back;
-  if (back.empty() && pick_.everything()) back = "Soloed";  // (the way back to them)
+  std::string of = !back.empty() ? "in " + back : !pick_.several().empty() ? "selected only" : std::string();
+  if (follow_->on() && (pick_.narrows() || pick_.everything())) back = solo_.empty() ? "All" : "Soloed";  // (what the master shows)
+  else if (back.empty()) back = pick_.everything() ? "Soloed" : !pick_.several().empty() ? "All" : "";  // (the way back to them)
   if (of.empty() && !solo_.empty() && !pick_.everything()) {
     of = "soloed only";
     for (const VisualizerSource& s : all)
@@ -1043,6 +1078,11 @@ void VisualizerWindow::applySources() {
       to = gainProduct({to, one ? gainHeard(p, timeOf(on_.track)) : p});
       if (EqMarks::Layer* own = marked.empty() ? nullptr : one ? &marked.front() : through.valid() ? &marked.back() : nullptr; own != nullptr) own->gain = gainProduct({own->gain, std::move(p)});  // (in the lanes' ticks: Layer::time)
     }
+  // VS.25: the plane is of the EQ in the front edge alone.
+  EqMarks::Layer its = marked.empty() ? EqMarks::Layer{} : on_.what == PaintedOn::What::One ? marked.front() : through.valid() ? marked.back() : EqMarks::Layer{};
+  const std::optional<doc::PaintEq> eq = its.gain != nullptr ? doc::paintEq(*ctx_.doc(), target()) : std::nullopt;
+  its.gain = plane::gainOf(its.gain, eq ? eq->id : doc::DeviceId{});
+  turn().setPlane(std::move(its));
   print_->setMarked(std::move(marked));
   // The stereo image: each by itself, through what the spectrogram draws it through; what the chain adds is in none of them.
   if (addedOnly_) {
@@ -1070,7 +1110,9 @@ bool VisualizerWindow::onKey(const KeyEvent& e) {
       refresh();
       return true;
     }
-    if (pick_.back()) {
+    if (follow_->on()) {
+      if (whole_ || pick_.narrows()) return select(whole_ ? doc::TrackId{} : above()), true;
+    } else if (pick_.back()) {
       picked();
       refresh();
       return true;
@@ -1085,9 +1127,9 @@ InfoText VisualizerWindow::info() const {
 }
 
 // The buttons are in three groups. What is seen: [Stereo Image] [Spectrogram], in the top row. From where, and with what in it: [Marks]
-// [Flat] [3D] [Front], at the right of the tools. Which sound it is: [Ø] [Summed] [After], left of the first group. In a window too
+// [EQ Plane] [Flat] [3D] [Front], at the right of the tools. Which sound it is: [Ø] [Summed] [After], left of the first group. In a window too
 // narrow for that the last one, then the second one too, get a line of their own under the first, beside the names, which mostly take
-// more lines there anyway.
+// more lines there anyway. [EQ Plane] goes into the last line before that, by a shorter name: it takes no line of its own.
 // All of this goes by the width alone, and the tools' own controls are under the tools: no button moves when one is pressed.
 void VisualizerWindow::fitViews(LayoutPass& pass, int32_t left) {
   const int32_t low = pass.px(StereoPane::kMinH), least = printToggle_->on() ? pass.px(PrintPane::kMinH) : low;
@@ -1104,7 +1146,7 @@ void VisualizerWindow::fitViews(LayoutPass& pass, int32_t left) {
 }
 
 void VisualizerWindow::arrangeBody(LayoutPass& pass, const IRect& b) {
-  constexpr float kButtonGap = 3.0f, kGroupGap = 9.0f;
+  constexpr float kButtonGap = 3.0f, kGroupGap = 9.0f, kFollowW = 46.0f;
   const int32_t m = pass.px(8.0f), top = pass.px(2.0f), gap = pass.px(4.0f), row = pass.px(Legend::kRowH), high = pass.px(18.0f);
   struct Button {
     Control* toggle;
@@ -1112,7 +1154,8 @@ void VisualizerWindow::arrangeBody(LayoutPass& pass, const IRect& b) {
   };
   const Button seen[] = {{stereoToggle_, 88.0f}, {printToggle_, 88.0f}};
   const Button sounds[] = {{&soundToggle(Sound::Marks), 22.0f}, {&soundToggle(Sound::Summed), 58.0f}, {&soundToggle(Sound::After), 52.0f}};
-  const Button from[] = {{marks_, 42.0f, 1.0f}, {marksMenu_, 17.0f, 7.0f}, {turns_[0], 40.0f}, {turns_[1], 32.0f}, {turns_[2], 46.0f}};
+  const Button all[] = {{marks_, 42.0f, 1.0f}, {marksMenu_, 17.0f, 3.0f}, {plane_, 54.0f, 7.0f}, {turns_[0], 40.0f}, {turns_[1], 32.0f}, {turns_[2], 46.0f}};
+  const Button few[] = {{marks_, 42.0f, 1.0f}, {marksMenu_, 17.0f, 7.0f}, {turns_[0], 40.0f}, {turns_[1], 32.0f}, {turns_[2], 46.0f}}, last[] = {{plane_, 36.0f}};
   const auto widthOf = [](std::span<const Button> group) {
     float w = 0.0f;
     for (const Button& x : group) w += x.width + (&x != &group.back() ? x.after : 0.0f);
@@ -1132,16 +1175,23 @@ void VisualizerWindow::arrangeBody(LayoutPass& pass, const IRect& b) {
   };
   const bool shows = tools_->visible();
   const int32_t right = b.right() - m, whole = std::max(0, b.w - 2 * m), line = b.y + top;
+  const bool tight = whole < pass.px(ToolStrip::kLeast + widthOf(all) + kGroupGap);
+  const std::span<const Button> from = tight ? std::span<const Button>(few) : std::span<const Button>(all);
+  plane_->setText(tight ? "Plane" : "EQ Plane");
   const float kept = widthOf(from) + kGroupGap;  // of the tools' row
   const bool under = shows && whole < pass.px(ToolStrip::kLeast + kept), soundsUnder = shows && b.w < pass.px(kSoundsBeside);
   const int32_t rows = 1 + (under ? 1 : 0) + (soundsUnder ? 1 : 0);
   int32_t names = put(seen, right, line);
   if (shows) {
-    if (soundsUnder) names = std::min(names, put(sounds, right, line + (rows - 1) * row));
+    const int32_t end = tight ? put(last, right, line + (rows - 1) * row) - pass.px(kGroupGap) : right;
+    if (soundsUnder) names = std::min(names, put(sounds, end, line + (rows - 1) * row));
     else names = put(sounds, names - pass.px(kGroupGap), line);
     if (under) names = std::min(names, put(from, right, line + row));
   }
-  const int32_t x = b.x + m - pass.px(kPadX) / 2, w = std::max(0, names - pass.px(kButtonGap) - x), h = std::max({legend_->heightFor(w), rows * row, kept_ != nullptr ? kept_->namesH : 0});
+  const int32_t x = b.x + m - pass.px(kPadX) / 2, beside = b.x + m + pass.px(kFollowW);
+  pass.place(*follow_, {b.x + m, line + (row - high) / 2, beside - b.x - m, high});
+  legend_->setIndent(beside + pass.px(kButtonGap) - x);  // (the other lines have all of the width: a narrow window has little)
+  const int32_t w = std::max(0, names - pass.px(kButtonGap) - x), h = std::max({legend_->heightFor(w), rows * row, kept_ != nullptr ? kept_->namesH : 0});
   pass.place(*legend_, {x, line, w, h});
   const int32_t toolY = line + h + gap / 2;
   tools_->keepFree(under ? 0.0f : kept);

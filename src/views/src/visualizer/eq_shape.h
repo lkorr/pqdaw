@@ -11,8 +11,9 @@
 //
 // UI thread. Costs: tests/views/test_eq_lines.cpp "eq shape perf".
 
+#include <array>
 #include <complex>
-#include <optional>
+#include <cstdint>
 #include <span>
 #include <vector>
 
@@ -58,9 +59,21 @@ TickSpan laneDiffers(const doc::PaintParam& a, const doc::PaintParam& b) noexcep
 // Where a band does anything: not while its gain is 0 dB.
 TickSpan bandActs(const doc::PaintBand& b) noexcept;
 // |H|² of a band at `tick` for the middle of every row, multiplied into `rows` (kRows, 32-byte aligned).
-// `db`: of a dynamic band, the gain it applies at that moment: the sound with a share of what the band at its Gain makes of it, as it is
-// heard (pq/dsp/band_dynamics.h; wider than a band that stands at `db`).
-void timesBand(const doc::PaintBand& b, double tick, double sampleRate, float* rows, std::optional<double> db = {}) noexcept;
+void timesBand(const doc::PaintBand& b, double tick, double sampleRate, float* rows) noexcept;
+// What comes through, row by row and with its phase: a Mix adds the sound as it came in to what the whole EQ makes of it, so that what a band
+// is heard to do depends on what the others do.
+struct Through {
+  alignas(32) std::array<float, kRows> re, im;
+  Through() noexcept { re.fill(1.0f), im.fill(0.0f); }
+  Through& operator*=(const Through& o) noexcept;
+};
+// … an EQ at `tick`, its Output too, but for its dynamic bands and what is not known of it (EqShape has the same).
+Through throughStill(const doc::PaintEq& e, double tick, double sampleRate) noexcept;
+// … a dynamic band while it applies `db`: a share of what the band at its Gain makes of the sound, as it is heard
+// (pq/dsp/band_dynamics.h; wider than a band that stands at `db`).
+Through throughDynamic(const doc::PaintBand& b, double tick, double sampleRate, double db) noexcept;
+// By how much more power leaves the EQ with `with` in it than with `without`: |1 + mix · (with − 1)|² / |1 + mix · (without − 1)|², kRows.
+void throughMix(const Through& with, const Through& without, float mix, float* power) noexcept;
 // Its response at any frequencies (Hz), h[i] *= H(hz[i]): for a curve, which is finer than the rows, and with a Mix (VS.10).
 void timesBandAt(const doc::PaintBand& b, double tick, double sampleRate, std::span<const double> hz, std::complex<double>* h) noexcept;
 

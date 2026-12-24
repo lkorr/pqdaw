@@ -329,6 +329,94 @@ TEST_CASE("VS.4 picture: while a knob is dragged every part of the view follows,
   CHECK(lag <= 12);
 }
 
+// VS.23: on a display with short frames a point that is dragged has a smaller part of the picture in each. What is around the hand is as it
+// is now in every frame; the rest follows, and when the hand lets go all of it is what it would have been.
+TEST_CASE("VS.23 picture: on a fast display what is around a dragged point follows at once, the rest in turn") {
+  constexpr uint32_t kSources = 16;
+  constexpr int64_t kColumns = 2048, kHand = 700;
+  PrintStore store;
+  std::vector<PrintPicture::Source> shown(kSources);
+  for (uint32_t i = 0; i < kSources; ++i) {
+    for (int64_t c = 0; c < kColumns; c += 64) fill(store, i, c, c + 64, 1, 1e-5f);
+    shown[i].number = i, shown[i].colour = Oklch{0.7f, 0.1f, static_cast<float>(i)};
+  }
+  PrintPicture p, plain;
+  PrintPicture::Span span;
+  span.pxPerTick = 0.75 / static_cast<double>(PrintStore::kColumnTicks);
+  span.x1 = 0.75f * static_cast<float>(kColumns);
+  for (PrintPicture* q : {&p, &plain}) q->keepHeights(true), q->setSources(shown), (void)q->sync(nullptr, store, span, PrintPicture::Look::All);
+  std::vector<int> seen(kColumns / 64, 0);
+  int lag = 0, wrong = 0;
+  uint64_t most = 0, all = 0;
+  const auto move = [&](PrintPicture& q, int frame) {
+    const auto now = std::make_shared<const Plain>(1.0f + 0.01f * static_cast<float>(frame));
+    for (PrintPicture::Source& s : shown) s.now = now;
+    q.setSources(shown);
+    const uint64_t before = q.stats().cells;
+    (void)q.sync(nullptr, store, span, PrintPicture::Look::All);
+    return q.stats().cells - before;
+  };
+  for (int frame = 1; frame <= 60; ++frame) {
+    const int64_t hand = frame <= 30 ? kHand : kHand + 40 * (frame - 30);  // (it stands, then it goes over the picture)
+    p.hurry(PrintPicture::Hand{(static_cast<double>(hand) + 0.5) * static_cast<double>(PrintStore::kColumnTicks)});
+    most = std::max(most, move(p, frame)), all = std::max(all, move(plain, frame));
+    for (int64_t c = hand - 30; c <= hand + 30; ++c) wrong += p.upToDate(c) ? 0 : 1;
+    for (size_t k = 0; k < seen.size(); ++k)
+      if (p.upToDate(static_cast<int64_t>(k) * 64 + 32)) seen[k] = frame;
+    for (const int f : seen) lag = std::max(lag, frame - f);
+  }
+  MESSAGE("a frame recolours at most " << most << " cells, " << all << " without the hurry; the oldest part: " << lag << " frames");
+  CHECK(wrong == 0);
+  CHECK(4 * most < 3 * all);  // (every source has a gain of its own here: a tile is more than the allowance. A line of one track: a ninth of it)
+  CHECK(lag <= 30);
+  // Let go: all of it comes, and it is the same picture.
+  p.hurry(std::nullopt);
+  for (int i = 0; i < 40; ++i) {
+    const bool more = p.sync(nullptr, store, span, PrintPicture::Look::All).more, others = plain.sync(nullptr, store, span, PrintPicture::Look::All).more;
+    if (!more && !others) break;
+  }
+  for (int64_t c = 0; c < kColumns; ++c) {
+    REQUIRE(p.upToDate(c));
+    REQUIRE(plain.upToDate(c));
+    REQUIRE(std::equal(p.heights(c), p.heights(c) + kRows, plain.heights(c)));
+  }
+}
+
+TEST_CASE("VS.23 picture: a loop's end and its beginning: around a dragged point first, and all of the rest gets its turn") {
+  constexpr uint32_t kSources = 16;
+  constexpr double kC = static_cast<double>(PrintStore::kColumnTicks);
+  PrintStore store;
+  std::vector<PrintPicture::Source> shown(kSources);
+  for (uint32_t i = 0; i < kSources; ++i) {
+    for (int64_t c = 0; c < 1088; c += 64) fill(store, i, c, c + 64, 1, 1e-5f);
+    shown[i].number = i, shown[i].colour = Oklch{0.7f, 0.1f, static_cast<float>(i)};
+  }
+  // Longer than what is shown, but it has room in the ring: both lie where they are in the song, the later one first.
+  REQUIRE(PrintPicture::shiftFor(800.0, 600.0) == 0);
+  const std::array<PrintPicture::Piece, 2> pieces{{{700.0 * kC, 1000.0 * kC, 0}, {200.0 * kC, 500.0 * kC, 0}}};
+  for (const double hand : {950.0, 300.0, 720.0}) {
+    CAPTURE(hand);
+    PrintPicture p;
+    p.keepHeights(true), p.setSources(shown);
+    for (int i = 0; i < 40 && p.sync(nullptr, store, pieces, 0.75 / kC, PrintPicture::Look::All, {}).more; ++i) {}
+    p.hurry(PrintPicture::Hand{hand * kC, 0});
+    std::array<int, 1024> seen{};
+    int lag = 0;
+    for (int frame = 1; frame <= 90; ++frame) {
+      const auto now = std::make_shared<const Plain>(1.0f + 0.01f * static_cast<float>(frame));
+      for (PrintPicture::Source& s : shown) s.now = now;
+      p.setSources(shown);
+      (void)p.sync(nullptr, store, pieces, 0.75 / kC, PrintPicture::Look::All, {});
+      for (const PrintPicture::Piece& at : pieces)
+        for (int64_t c = std::llround(at.from / kC); c < std::llround(at.to / kC); c += 10) {
+          if (p.upToDate(c)) seen[static_cast<size_t>(c)] = frame;
+          lag = std::max(lag, frame - seen[static_cast<size_t>(c)]);
+        }
+    }
+    CHECK(lag <= 20);
+  }
+}
+
 TEST_CASE("VS.4 highlight: its shares and the box at the pointer are of the sound through the EQs as they are now") {
   Lines s;
   // The Pad heard flat for 8 beats and through a cut for 8 more; the Keys beside it as loud as it was, without an EQ.

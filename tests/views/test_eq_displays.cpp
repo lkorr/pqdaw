@@ -7,8 +7,9 @@
 //              step), Alt + wheel steps Stages, double-click a node resets its gain, right-click: Type / Bypass / Solo /
 //              Delete, a click selects, Delete removes the selected band, the Mode menu splits through setEqMode (A
 //              copied into B) — each one undo step
-//   painted    a band an EQ brush made: a small node where its strokes do the most, under the user's own; a drag, the wheel and the
-//              strip's knobs change all of its strokes together (one undo step) and switch no automation off
+//   painted    a band an EQ brush made: a small node where its strokes have it at the playhead, playing or stopped, in the Device view
+//              and in the circuit, under the user's own; a drag, the wheel and the strip's knobs change all of its strokes together
+//              from there (one undo step) and switch no automation off
 //   reuse      (EQ.4b) a lone EQ Band's own panel: its response, phase and analyser
 //   EQ.4b      the curve after the circuit view opens and closes the EQ (real dispatch); the phase area wrapped by
 //              default, unwrapped by its chip; the strip's "Q 0.71" / "×16"; with the app's lowering a structural edit
@@ -28,10 +29,15 @@
 #include <chrono>
 #include <cmath>
 #include <complex>
+#include <functional>
+#include <map>
 #include <memory>
+#include <optional>
+#include <random>
 #include <string>
 #include <vector>
 
+#include "../../src/views/src/device_chain/internal.h"
 #include "../support/blocks.h"
 #include "../support/late_edits.h"
 #include "../ui/golden_check.h"
@@ -50,6 +56,7 @@
 #include "pq/ui/image.h"
 #include "pq/ui/overlay.h"
 #include "pq/ui/test_driver.h"
+#include "pq/views/arrangement/automation_follow.h"
 #include "pq/views/device_chain/device_chain.h"
 #include "pq/views/fake_transport.h"
 #include "pq/views/panel/group_panel_face.h"
@@ -402,9 +409,9 @@ TEST_CASE("bug-mod-ghost response: a band whose Frequency an LFO cable drives ke
   CHECK(peakHz(drawn(true)) == doctest::Approx(800.0).epsilon(0.03));
   CHECK(peakHz(drawn(false)) == doctest::Approx(400.0).epsilon(0.03));
   CHECK(gr.lowerings() == lowerings);
-  // (the silhouette's band, and — BR.G — its total on the shifted grid: the open wrapped phase area's dense spans need its
-  // group delay; the solid curve is the cached one)
-  CHECK(gr.evaluations() == evals + 2);
+  // (the silhouette's band; the solid curve is the cached one. Not — BR.G — its total on the shifted grid as well: the open wrapped
+  // phase area's dense spans need its group delay, and a bell's phase turns that fast nowhere)
+  CHECK(gr.evaluations() == evals + 1);
   // The silhouette at 800 Hz is exactly the curve with the knob itself at 800 Hz (the ring gone: stopped).
   const std::vector<float> live = drawn(true);
   setUnits(a.st(), band.frequency, 800.0);
@@ -748,15 +755,175 @@ doc::DeviceId paintTwo(doc::DocumentStore& st, doc::TrackId t, doc::DeviceId eq)
   REQUIRE(all[0].parts[0].band == all[1].parts[0].band);
   return all[0].parts[0].band;
 }
+// What the lane of value block `block` has at tick `at`, in its units; none: no lane.
+std::optional<double> laneAt(const EqUi& u, doc::DeviceId block, Ticks at) {
+  const doc::ParamRef ref = doc::ParamRef::device(block, std::string(doc::kValueParam));
+  for (const doc::LanePtr& l : doc::findTrackPtr(u.doc(), u.track)->lanes)
+    if (l->param == ref)
+      return dsp::evalCurveUnits(*dev(u.doc(), block).curve(doc::kValueParam),
+                                 AutomationFollow::valueAt({ref, std::string(doc::kValueParam), l}, static_cast<double>(at), 0.0));
+  return std::nullopt;
+}
+// The dB of bell `b` at `hz` with what its lanes have at tick `at`.
+double groupBell(const EqUi& u, const doc::BandInfo& b, Ticks at, double hz) {
+  auto p = std::make_shared<doc::DocumentStore>();
+  p->reset(u.ctx.doc());
+  setUnits(*p, b.frequency, *laneAt(u, b.frequency, at));
+  setUnits(*p, b.gain, *laneAt(u, b.gain, at));
+  return groupDb(*p->current(), b.group, {hz}, 48000.0)[0];
+}
+// The playhead at `at`, the song stopped.
+void locate(EqUi& u, Ticks at) {
+  u.port.setPlayheadTick(at);
+  u.view().applyAutomation();
+  u.d.step();
+}
+// … where the strokes of the band whose gain is `gain` do the most: what their controls show is what turning them goes by.
+void locateMost(EqUi& u, doc::DeviceId gain) {
+  const doc::ParamRef ref = doc::ParamRef::device(gain, std::string(doc::kValueParam));
+  Ticks at = 0;
+  double most = 0.0;
+  for (const doc::LanePtr& l : doc::findTrackPtr(u.doc(), u.track)->lanes)
+    if (l->param == ref)
+      for (const auto& x : l->points)
+        if (const double db = std::fabs(*laneAt(u, gain, x.tick)); db > most) most = db, at = x.tick;
+  REQUIRE(most > 1.0);
+  locate(u, at);
+}
 // (the band and the numbers of every part, too)
 bool alike(const std::vector<doc::PaintedStroke>& a, const std::vector<doc::PaintedStroke>& b) {
   return std::equal(a.begin(), a.end(), b.begin(), b.end(), [](const doc::PaintedStroke& x, const doc::PaintedStroke& y) { return x.same(y) && x.parts == y.parts; });
 }
 }  // namespace
 
-TEST_CASE("EQ panel: a painted band's node stands where its strokes do the most; dragged, all of them change together") {
+TEST_CASE("EQ panel: an automated band goes where its lanes have it at the playhead, playing and stopped, here and in the circuit") {
   EqUi u;
   const doc::DeviceId band = paintTwo(u.st(), u.track, u.eq);
+  const doc::BandInfo painted = *doc::bandInfo(u.doc(), band);
+  // … and one of the user's own, its Gain and Frequency drawn by hand: -6 to 9 dB, 2 to 8 kHz over 32 beats.
+  const doc::BandInfo own = u.info().bands[0][1];
+  for (const auto& [block, from, to] : {std::tuple{own.gain, -6.0, 9.0}, std::tuple{own.frequency, 2000.0, 8000.0}}) {
+    const dsp::Curve& c = *dev(u.doc(), block).curve(doc::kValueParam);
+    auto l = std::make_shared<doc::AutomationLane>();
+    l->id = u.st().ids().lane(), l->param = doc::ParamRef::device(block, std::string(doc::kValueParam)), l->paramName = std::string(doc::kValueParam);
+    l->points.push_back({0, static_cast<float>(dsp::curvePosition(c, dsp::curveOutput(c, from), 0.5)), 0.0f, u.st().ids().breakpoint()});
+    l->points.push_back({32 * kPpq, static_cast<float>(dsp::curvePosition(c, dsp::curveOutput(c, to), 0.5)), 0.0f, u.st().ids().breakpoint()});
+    REQUIRE(u.st().dispatch(doc::AddAutomationLane{u.track, l}).ok());
+  }
+  REQUIRE(u.ctx.openProjectCircuit(u.track, u.eq));
+  u.d.advance(1.0);
+  project_patch::ProjectPatchView* circuit = findProjectPatch(*u.shell);
+  REQUIRE(circuit != nullptr);
+  const auto inCircuit = [&]() -> panel::GroupPanelFace& {
+    project_patch::ProjectCanvas& c = circuit->canvas();
+    for (size_t i = 0; i < c.panelCount(); ++i)
+      if (auto* g = dynamic_cast<panel::GroupPanelFace*>(&c.panelAt(i)); g != nullptr && g->owner() == u.eq && elementOf(*g, "response") != nullptr) return *g;
+    FAIL("the EQ's panel is not in the circuit");
+    return dynamic_cast<panel::GroupPanelFace&>(c.panelAt(0));
+  };
+  const auto check = [&](Ticks at) {
+    CAPTURE(static_cast<double>(at) / kPpq);
+    u.d.step();
+    for (const bool there : {false, true}) {
+      CAPTURE(there);
+      panel::GroupPanelFace& f = there ? inCircuit() : *u.host().panelFace();
+      const panel::Element& e = *elementOf(f, "response");
+      for (const doc::BandInfo& b : {painted, own}) {
+        const double hz = *laneAt(u, b.frequency, at), db = *laneAt(u, b.gain, at);
+        const Vec2 want{static_cast<float>(panel::test::axisT(hz)) * e.desc().w, *panel::test::yOfDb(e, db)}, is = *panel::test::nodeOf(e, b.group);
+        CHECK(std::fabs(is.x - want.x) < 0.1f);
+        CHECK(std::fabs(is.y - want.y) < 0.1f);
+        const doc::Binding g = doc::controlBinding(b.gain, std::string(doc::kValueParam));
+        CHECK(dsp::evalCurveUnits(f.target().info(g).curve, f.target().position(g)) == doctest::Approx(db).epsilon(1e-4));  // the fader, its number
+      }
+      // The curve with them: what the two bells and the flat rest of it make.
+      const double hz = *laneAt(u, painted.frequency, at), db = *laneAt(u, painted.gain, at) + groupBell(u, own, at, hz);
+      CHECK(*panel::test::drawnDb(e, static_cast<float>(panel::test::axisT(hz)) * e.desc().w) == doctest::Approx(db).epsilon(0.02).scale(3.0));
+    }
+  };
+  // Stopped: the start marker's place, in a stroke, between the two, in the other, after them.
+  for (const double beat : {0.0, 8.7, 10.0, 11.1, 18.0, 26.0, 40.0}) {
+    u.port.setPlayheadTick(static_cast<Ticks>(beat * kPpq));
+    u.view().applyAutomation();
+    circuit->applyAutomation();
+    check(static_cast<Ticks>(beat * kPpq));
+  }
+  CHECK(std::fabs(*laneAt(u, painted.gain, 18 * kPpq)) < 1e-3);  // (0 dB between them)
+  CHECK(*laneAt(u, painted.gain, 10 * kPpq) < -5.0);
+  // While it plays, by the views' own timers.
+  u.ctx.togglePlay();
+  for (const double beat : {8.2, 9.3, 10.4, 25.0}) {
+    u.port.setPlayheadTick(static_cast<Ticks>(beat * kPpq));
+    u.d.advance(0.1);
+    check(u.port.playhead().tick);
+  }
+  u.ctx.togglePlay();
+}
+
+TEST_CASE("EQ panel: a painted band is taken hold of where the playhead has it, and all of its strokes change together") {
+  EqUi u;
+  const doc::DeviceId band = paintTwo(u.st(), u.track, u.eq);
+  const doc::BandInfo b = *doc::bandInfo(u.doc(), band);
+  const auto strokes = [&] { return doc::paintedStrokes(*doc::paintEq(u.doc(), {u.track, u.eq})); };
+  const std::vector<doc::PaintedStroke> before = strokes();
+  // In the rise of the first stroke, in the second one (not where the band does the most), and where they do nothing.
+  for (const double beat : {8.8, 26.0, 18.0}) {
+    CAPTURE(beat);
+    const Ticks at = static_cast<Ticks>(beat * kPpq);
+    const float down = beat == 26.0 ? 6.0f : 12.0f;  // (from -3 dB each pixel is three times as much where the band does the most)
+    locate(u, at);
+    const double hz0 = *laneAt(u, b.frequency, at), db0 = *laneAt(u, b.gain, at);
+    const Vec2 n = u.node(band);
+    // Taken and moved by a pixel, it is a pixel away, and the strokes are nearly as they were.
+    u.d.move(n);
+    u.d.down(n);
+    u.d.move({n.x + 6.0f, n.y});
+    u.d.move({n.x + 1.0f, n.y + 1.0f});
+    u.d.step();
+    const Vec2 near = u.node(band);
+    CHECK(std::fabs(near.x - n.x - 1.0f) < 0.6f);
+    CHECK(std::fabs(near.y - n.y - 1.0f) < 0.6f);
+    CHECK(strokes()[0].parts[0].hz / before[0].parts[0].hz == doctest::Approx(1.0).epsilon(0.03));
+    CHECK(std::fabs(strokes()[0].parts[0].db - before[0].parts[0].db) < (beat == 26.0 ? 2.0 : 1.5));
+    // … further, and it stays in the hand; the strokes go as far as it does.
+    u.d.move({n.x + 30.0f, n.y + down});
+    u.d.step();
+    const Vec2 far = u.node(band);
+    CHECK(std::fabs(far.x - n.x - 30.0f) < 1.5f);
+    CHECK(std::fabs(far.y - n.y - down) < 1.5f);
+    u.d.up({n.x + 30.0f, n.y + down});
+    u.d.step();
+    const std::vector<doc::PaintedStroke> after = strokes();
+    REQUIRE(after.size() == 2);
+    const double higher = after[0].parts[0].hz / before[0].parts[0].hz, deeper = after[0].parts[0].db / before[0].parts[0].db;
+    CHECK(higher > 1.05);
+    CHECK(deeper > 1.02);
+    CHECK(after[1].parts[0].hz / before[1].parts[0].hz == doctest::Approx(higher).epsilon(1e-3));
+    CHECK(after[1].parts[0].db / before[1].parts[0].db == doctest::Approx(deeper).epsilon(1e-3));
+    CHECK(*laneAt(u, b.frequency, at) / hz0 == doctest::Approx(higher).epsilon(1e-2));
+    // Let go, it is where its strokes have it: in one of them, where it was let go of; where they do nothing, at 0 dB again.
+    if (beat == 18.0) CHECK(std::fabs(u.node(band).y - n.y) < 0.6f);
+    else {
+      CHECK(std::fabs(u.node(band).y - n.y - down) < 1.5f);
+      CHECK(*laneAt(u, b.gain, at) / db0 == doctest::Approx(deeper).epsilon(2e-2));
+    }
+    CHECK(u.ctx.automationOverrides().empty());
+    REQUIRE(u.ctx.undo());
+    CHECK(alike(strokes(), before));
+  }
+  // Where a painted band does nothing only its dot is taken hold of: a double click beside it makes a band, as anywhere on the line.
+  locate(u, 18 * kPpq);
+  const size_t bands = u.info().bands[0].size();
+  const Vec2 n = u.node(band);
+  u.d.doubleClick({n.x + 9.0f, n.y});
+  u.d.step();
+  CHECK(u.info().bands[0].size() == bands + 1);
+}
+
+TEST_CASE("EQ panel: a painted band's node under the playhead where it does the most; dragged, all of its strokes change together") {
+  EqUi u;
+  const doc::DeviceId band = paintTwo(u.st(), u.track, u.eq);
+  locateMost(u, doc::bandInfo(u.doc(), band)->gain);
   const auto strokes = [&] { return doc::paintedStrokes(*doc::paintEq(u.doc(), {u.track, u.eq})); };
   const std::vector<doc::PaintedStroke> before = strokes();
   const Vec2 n = u.node(band), want = u.point(before[0].parts[0].hz, before[0].parts[0].db);
@@ -825,10 +992,15 @@ TEST_CASE("EQ panel: the strip's knobs of a painted band turn all of its strokes
   panel::PanelTarget& t = u.target();
   const doc::Binding gain = doc::controlBinding(b.gain, std::string(doc::kValueParam)), hz = doc::controlBinding(b.frequency, std::string(doc::kValueParam));
   const dsp::Curve& db = *dev(u.doc(), b.gain).curve(doc::kValueParam);
+  locateMost(u, b.gain);
   CHECK(dsp::evalCurveUnits(db, t.position(gain)) == doctest::Approx(strokes()[0].parts[0].db).epsilon(1e-4));
-  // … whatever the playhead is at: nothing of it is drawn again while the song plays.
-  CHECK_FALSE(t.showPosition(gain, 0.5));
+  // … and what a host shows on it, as on every automated control; where none does, what its strokes do the most.
+  const double stands = t.position(gain);
+  CHECK(t.showPosition(gain, 0.5));
+  CHECK(t.position(gain) == 0.5);
+  CHECK(t.showPosition(gain, std::nullopt));
   CHECK(dsp::evalCurveUnits(db, t.position(gain)) == doctest::Approx(strokes()[0].parts[0].db).epsilon(1e-4));
+  CHECK(t.showPosition(gain, stands));
   const double first = strokes()[0].parts[0].db, second = strokes()[1].parts[0].db;
   t.begin(gain, "Panel Slider");
   for (const double to : {0.45, 0.55, 0.5 - 6.0 / 48.0}) t.setPosition(gain, to);
@@ -858,6 +1030,7 @@ TEST_CASE("EQ panel: a stroke that is still being worked out turns with the othe
   const auto strokes = [&] { return doc::paintedStrokes(*doc::paintEq(u.doc(), {u.track, u.eq})); };
   panel::PanelTarget& t = u.target();
   const doc::Binding gain = doc::controlBinding(b.gain, std::string(doc::kValueParam));
+  locateMost(u, b.gain);
   test_support::FakeLateEdits late(u.st());
   const auto paintLate = [&](double beat, double db) {  // (never the deepest: that is what the controls say)
     doc::BrushMask m(doc::EqBrush{static_cast<double>(kPpq), 1.0, 1.0, db});
@@ -882,6 +1055,180 @@ TEST_CASE("EQ panel: a stroke that is still being worked out turns with the othe
   paintLate(56.0, -3.0);
   t.setOnce(gain, 0.5 + 0.5 * (t.position(gain) - 0.5), "Panel Key");
   CHECK(last(4) == doctest::Approx(-1.5).epsilon(0.03));
+}
+
+TEST_CASE("EQ panel: a control that is hidden follows its lane, and has its own value again when the lane goes") {
+  EqUi u;
+  const doc::BandInfo b = u.info().bands[0][1];
+  const doc::Binding gain = doc::controlBinding(b.gain, std::string(doc::kValueParam));
+  const double own = u.target().position(gain);
+  auto l = std::make_shared<doc::AutomationLane>();
+  l->id = u.st().ids().lane(), l->param = doc::ParamRef::device(b.gain, std::string(doc::kValueParam)), l->paramName = std::string(doc::kValueParam);
+  l->points.push_back({0, 0.75f, 0.0f, u.st().ids().breakpoint()});
+  REQUIRE(u.st().dispatch(doc::AddAutomationLane{u.track, l}).ok());
+  u.d.step();
+  CHECK(u.target().position(gain) == doctest::Approx(0.75));
+  const auto shows = [&] {
+    bool is = false;
+    u.host().visitControls([&](const doc::Binding& x, const IRect&) { is = is || x == gain; });
+    return is;
+  };
+  REQUIRE(shows());
+  run(u.st(), doc::ops::setBandType(u.doc(), b.group, 0));  // (a pass filter has no gain)
+  u.d.step();
+  REQUIRE_FALSE(shows());
+  CHECK(u.target().position(gain) == doctest::Approx(0.75));  // … but its curve may read it
+  REQUIRE(u.st().dispatch(doc::RemoveAutomationLane{u.track, l->id}).ok());
+  u.d.step();
+  CHECK(u.target().position(gain) == doctest::Approx(own));
+}
+
+// VS.27: the Device view finds the automated controls of a frame in one visit, and a painted EQ has fifty. Which controls a panel has,
+// and which it shows, turns on what the edits below change: whatever they do, after the next frame every shown control with a
+// lane stands on it, every other one at its own value, and every mark is where a fresh lookup of its control finds it.
+TEST_CASE("EQ panel: the automated controls are found again after every edit that shows, hides, makes or removes some") {
+  uint32_t shown = 0, moves = 0, hidden = 0;
+  for (uint32_t seed = 1; seed <= 3; ++seed) {
+    EqUi u;
+    std::mt19937 rng(seed);
+    const auto any = [&](uint32_t n) { return static_cast<uint32_t>(rng() % n); };
+    const auto some = [&](double a, double b) { return a + (b - a) * static_cast<double>(any(10001)) / 10000.0; };
+    const doc::DeviceId eqs[2] = {u.eq, test_blocks::addModule(u.st(), u.track, "eq")};
+    const doc::TrackId other = run(u.st(), doc::ops::createTrack(u.doc(), u.st().ids(), doc::TrackKind::Audio, {}, "Other")).tracks.at(0);
+    const auto anyEq = [&] { return eqs[any(2)]; };
+    const auto anyBand = [&]() -> std::optional<doc::BandInfo> {
+      const doc::EqInfo e = eqOf(u.doc(), anyEq());
+      const std::vector<doc::BandInfo>& b = e.bands[any(2)].empty() ? e.bands[0] : e.bands[1];
+      return b.empty() ? std::nullopt : std::optional<doc::BandInfo>(b[any(static_cast<uint32_t>(b.size()))]);
+    };
+    const auto anyBlock = [&]() -> doc::DeviceId {
+      const doc::EqInfo e = eqOf(u.doc(), anyEq());
+      const std::optional<doc::BandInfo> b = anyBand();
+      if (!b || any(8) == 0) return any(2) == 0 ? e.output : e.editChain;
+      const doc::DeviceId ids[] = {b->type, b->type, b->frequency, b->q, b->gain, b->stages, b->threshold, b->ratio, b->attack};
+      const doc::DeviceId d = ids[any(9)];
+      return d.valid() ? d : b->gain;
+    };
+    const auto put = [&](const doc::ops::EditResult& e) {  // (refused: nothing changes)
+      if (e.ok()) (void)u.st().dispatch(e->command);
+    };
+    // Whether every host of the frames shows what a fresh search of its controls says it has to.
+    const auto check = [&](const std::string& after) {
+      const Ticks at = u.port.playhead().tick;
+      const doc::Track& t = *doc::findTrackPtr(u.doc(), u.track);
+      for (const doc::DeviceId eq : eqs) {
+        device_chain::FrameBase* f = nullptr;
+        const std::function<void(Widget&)> look = [&](Widget& w) {
+          if (auto* is = dynamic_cast<device_chain::FrameBase*>(&w); is != nullptr && is->id() == eq) f = is;
+          for (size_t i = 0; f == nullptr && i < w.childCount(); ++i) look(w.child(i));
+        };
+        look(u.view());
+        REQUIRE(f != nullptr);
+        std::vector<panel::PanelHost*> hosts;
+        f->hosts(hosts);
+        std::map<std::pair<uint32_t, std::string>, IRect> controls;
+        for (panel::PanelHost* h : hosts) {
+          std::vector<doc::Binding> bs;
+          h->visitControls([&](const doc::Binding& b, const IRect& r) {
+            if (b.meta.empty() && controls.emplace(std::pair{b.device.value, b.name}, r).second) bs.push_back(b);
+          });
+          for (const doc::Binding& b : bs) {
+            const doc::ParamRef ref = doc::ParamRef::device(b.device, b.name);
+            doc::LanePtr lane;
+            for (const doc::LanePtr& l : t.lanes)
+              if (l->param == ref) lane = l;
+            std::optional<double> want;
+            if (lane != nullptr && !u.ctx.automationOverridden(ref)) want = AutomationFollow::valueAt({ref, b.name, lane}, static_cast<double>(at), 0.0);
+            CHECK_MESSAGE(!h->panelFace()->target().showPosition(b, want), after << ": a control of block " << b.device.value << (lane != nullptr ? " with a lane" : " without a lane") << " stood elsewhere");
+            shown += want.has_value();
+          }
+        }
+        const std::vector<std::optional<IRect>> marks = f->automatedRects();
+        REQUIRE(marks.size() == f->automated().size());
+        for (size_t i = 0; i < marks.size(); ++i) {
+          const auto c = controls.find({f->automated()[i].device.value, f->automated()[i].param});
+          CHECK_MESSAGE(marks[i].has_value() == (c != controls.end()), after);
+          if (marks[i] && c != controls.end()) CHECK_MESSAGE(*marks[i] == c->second, after);
+          hidden += !marks[i].has_value();
+        }
+      }
+    };
+    for (uint32_t k = 0; k < 60; ++k) {
+      std::string did;
+      switch (any(15)) {
+        case 0:
+        case 1:
+        case 2: {
+          did = "a lane";
+          const doc::DeviceId block = anyBlock();
+          const doc::ParamRef ref = doc::ParamRef::device(block, std::string(doc::kValueParam));
+          const doc::Track& t = *doc::findTrackPtr(u.doc(), u.track);
+          if (std::any_of(t.lanes.begin(), t.lanes.end(), [&](const doc::LanePtr& l) { return l->param == ref; })) break;
+          auto l = std::make_shared<doc::AutomationLane>();
+          l->id = u.st().ids().lane(), l->param = ref, l->paramName = std::string(doc::kValueParam);
+          for (Ticks at = 0; at < 8 * kPpq; at += kPpq) l->points.push_back({at, static_cast<float>(some(0, 1)), 0.0f, u.st().ids().breakpoint()});
+          (void)u.st().dispatch(doc::AddAutomationLane{u.track, l});
+          break;
+        }
+        case 3: {
+          did = "a lane removed";
+          const doc::Track& t = *doc::findTrackPtr(u.doc(), u.track);
+          if (!t.lanes.empty()) (void)u.st().dispatch(doc::RemoveAutomationLane{u.track, t.lanes[any(static_cast<uint32_t>(t.lanes.size()))]->id});
+          break;
+        }
+        case 4: did = "a value"; put(doc::ops::setDeviceParam(u.doc(), anyBlock(), std::string(doc::kValueParam), some(0, 1))); break;
+        case 5:
+          did = "a type";
+          if (const auto b = anyBand()) put(doc::ops::setBandType(u.doc(), b->group, any(8)));
+          break;
+        case 6:
+          did = "on or off";
+          if (const auto b = anyBand()) put(doc::ops::setBandBypass(u.doc(), b->group, any(2) == 0));
+          break;
+        case 7:
+          did = "dynamic or static";
+          if (const auto b = anyBand()) put(doc::ops::setBandDynamic(u.doc(), u.st().ids(), b->group, !b->isDynamic));
+          break;
+        case 8: did = "the mode"; put(doc::ops::setEqMode(u.doc(), u.st().ids(), anyEq(), static_cast<doc::EqMode>(any(3)))); break;
+        case 9: did = "a new band"; put(doc::ops::addBand(u.doc(), u.st().ids(), anyEq(), any(2), any(8), some(40, 12000), some(-12, 12))); break;
+        case 10:
+          did = "a band removed";
+          if (const auto b = anyBand()) put(doc::ops::removeBand(u.doc(), u.st().ids(), b->group));
+          break;
+        case 11: {
+          did = "a stroke";
+          doc::BrushMask m(doc::EqBrush{static_cast<double>(kPpq), 0.6, 1.0, any(2) == 0 ? -6.0 : 5.0});
+          const double beat = some(2, 40);
+          for (int i = 0; i <= 8; ++i) m.moveTo((beat + i / 3.0) * kPpq, some(80, 9000));
+          put(doc::ops::paintStroke(u.doc(), u.st().ids(), doc::PaintTarget{u.track, anyEq()}, doc::fitBrush(m)));
+          break;
+        }
+        case 12:
+          did = "undo, redo";
+          for (uint32_t i = any(4); i-- > 0;) (void)u.ctx.undo();
+          for (uint32_t i = any(3); i-- > 0;) (void)u.ctx.redo();
+          break;
+        case 13:
+          did = "another track and back";
+          u.ctx.setSelectedTrack(other);
+          u.d.advance(0.05);
+          u.ctx.setSelectedTrack(u.track);
+          u.d.advance(0.05);
+          break;
+        case 14: did = "re-enabled"; u.ctx.reenableAutomation(); break;
+      }
+      u.d.advance(0.05);
+      check("seed " + std::to_string(seed) + ", step " + std::to_string(k) + ", " + did);
+      // The playhead elsewhere, as the timer finds it while the song plays (an automated Type shows and hides others).
+      u.port.setPlayheadTick(static_cast<Ticks>(some(0, 45) * kPpq));
+      u.view().applyAutomation();
+      check("seed " + std::to_string(seed) + ", step " + std::to_string(k) + ", the playhead");
+      ++moves;
+    }
+  }
+  CHECK(moves == 180);
+  CHECK(shown > 2000);
+  CHECK(hidden > 100);
 }
 
 TEST_CASE("BR.G device view: at the Shell's default height the EQ's panel shows 1:1 (was ~0.4); a node drags (real dispatch)") {

@@ -217,6 +217,15 @@ struct DeviceChainView::Impl {
   // The drop slot (and its marker) of the track's chain for a device dragged at `pos` (`dragged`: its frame, if it is
   // one of the chain's).
   device_chain::DropTarget trackSlot(ui::Vec2 pos, doc::DeviceId dragged) const;
+
+  // The controls of autoShown, by its index. (Kept, not made for a look: a panel's target remembers what a binding is by the
+  // address it is asked with.)
+  std::vector<doc::Binding> autoControls;
+  // Control `k` of them stands at `pos` (none: its own value) on every panel of its frame, whether one shows it now or not: a
+  // condition may read it, a curve hold it, and it may come in later. False: none of those panels is in view.
+  bool showAutomated(size_t k, std::optional<double> pos);
+  std::vector<panel::PanelHost*> autoMoved;  // the panels something moved on, until they have looked for it
+  std::vector<panel::PanelHost*> autoHosts;  // scratch
 };
 
 namespace device_chain {
@@ -282,6 +291,10 @@ public:
     bool operator==(const Mark&) const = default;
   };
   void setAutomated(std::vector<Mark> marks);
+  const std::vector<Mark>& automated() const noexcept { return automated_; }
+  // Where the panels show the control of each of them now (device px; none: not shown). One visit for all: which controls are
+  // shown takes their conditions, a painted EQ has fifty marks, and they are drawn with every paint of the frame.
+  std::vector<std::optional<ui::IRect>> automatedRects() const;
   // T4.8: a drop for a dragged device at `p` inside this frame (racks: their chain list and shown chain).
   virtual bool dropAt(ui::Vec2 /*p*/, DropTarget& /*out*/) { return false; }
   // The title-bar band a reorder drag starts from.

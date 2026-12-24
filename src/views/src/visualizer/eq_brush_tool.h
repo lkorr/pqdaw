@@ -117,6 +117,7 @@ public:
   void lines(const PlotMap& map, const std::function<void(const Line&)>& draw) const override;
   void held(const std::function<void(const Held&)>& f) const override;
   bool sizing() const override { return state_ == State::Sizing; }
+  bool leaps() const override { return state_ == State::Painting; }
   bool timing() const override { return state_ == State::Painting || state_ == State::Pressed || state_ == State::Moving; }
   ui::Cursor cursorAt(ui::Vec2 p, const PlotMap& map) const override;
   std::shared_ptr<const RowGain> preview() const override { return preview_; }
@@ -192,6 +193,10 @@ private:
   ui::PointerEvent press_;
   std::shared_ptr<GrowingStroke> stroke_;  // Painting
   uint32_t run_ = 0;                       // … PlotMap::run
+  int64_t turn_ = 0;                       // … PlotMap::turn
+  std::optional<double> heard_;            // … the tick it was painted to last, as heard
+  double heardHz_ = 0.0;
+  bool down_ = false;                      // … the mask's pen is there
   double cell_ = 8.0;                      // … its tint's cells, device px
   std::vector<Waiting> waiting_;           // in the order they were painted
   double now_ = 0.0, waitsSince_ = 0.0;    // of turn(): the last one, and when the first of waiting_ was begun (0: not since a frame)

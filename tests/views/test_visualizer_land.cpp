@@ -27,6 +27,7 @@
 
 #include "../../src/views/src/visualizer/eq_brush_tool.h"
 #include "../../src/views/src/visualizer/eq_marks.h"
+#include "../../src/views/src/visualizer/eq_plane.h"
 #include "../../src/views/src/visualizer/eq_shape.h"
 #include "../../src/views/src/visualizer/highlight_readout.h"
 #include "../../src/views/src/visualizer/turn_land.h"
@@ -277,7 +278,7 @@ TEST_CASE("visualizer land: from its start on a straight way over it is a straig
     int ways = 0;
     double most = 0.0;  // of the box, in a pixel
     for (float x = 100.0f; x < 900.0f; x += 90.0f)
-      for (float y = 60.0f; y < 460.0f; y += 40.0f) {
+      for (float y = 60.0f; y < 460.0f; y += 20.0f) {
         const auto from = s.land.under({x, y});
         if (!from) continue;
         const Land::Place start = s.land.led({x, y}, *from);
@@ -451,6 +452,7 @@ TEST_CASE("visualizer land: it sinks and rises while one paints, and a pointer t
     s.to("turned");
     s.hold(PlotMode::EqBrush);
     s.brushOf(12.0, 40.0, 1.0, boost);
+    s.settle();  // (VS.25: with a tool in hand the land makes room for the plane)
     // Where the Pad sounds, and nothing stands before it.
     double tick = 0.0, hz = 0.0;
     for (double b = 11.5; b > 6.0 && tick == 0.0; b -= 0.25)
@@ -583,6 +585,92 @@ TEST_CASE("visualizer land: while the song plays, the land runs on under a strok
     REQUIRE(s.ctx.store().undo());
     CHECK(s.strokesOf("Pad").empty());
   }
+}
+
+// VS.25: the plane has no time of its own. Its lines are those of the land, a rib stays on its bar while it runs away, a line is worked out once,
+// and what a hand paints is in both in the same frame.
+TEST_CASE("visualizer land: while the song plays, the plane over it runs with it, and a stroke is in both at once") {
+  Playing s;
+  s.start(PlotMode::EqBrush);
+  s.brushOf(12.0, 20.0, 0.5);
+  s.frames(30);
+  const EqPlane& plane = s.turn().eqPlane();
+  REQUIRE(s.turn().stand().there == 1.0f);
+  EqMarks& marks = const_cast<PrintPicture&>(s.w->print().picture()).marking();
+  const auto [bar, hz] = s.open();
+  REQUIRE(bar > 0.0);
+  const auto row = static_cast<uint32_t>(dsp::sourceRowOf(static_cast<float>(hz)));
+  const uint32_t cell = row * EqPlane::kCells / kRows;
+  const double each = plane.frame().each, half = 0.5 * static_cast<double>(kBar);
+  const auto frame = [&] {
+    s.at += 1.0 / 120.0;
+    s.transport.setPlayheadTick(static_cast<Ticks>(s.at * static_cast<double>(kBar)));
+    s.d.advance(1.0 / 60.0);
+    REQUIRE(s.d.render().ok());
+  };
+  size_t ribs = 0, late = 0, under = 0;
+  const auto check = [&] {
+    const auto& box = s.turn().window();
+    CHECK(plane.frame().t0 == box.t0);
+    CHECK(plane.frame().t1 == box.t1);
+    for (const TerrainRow& r : plane.ribs()) {  // it stands on a half bar, and is made of what lies on either side of it: of lines that are known, or now's
+      const double tick = box.t0 + 0.5 * (static_cast<double>(r.T) + 1.0) * (box.t1 - box.t0);
+      CHECK(std::fabs(tick / half - std::round(tick / half)) * half < 0.01 * each);
+      const auto sliceIn = [&](float slot) {
+        int64_t n = plane.frame().parts.front().first;
+        while (n <= plane.frame().parts.back().last && static_cast<float>(n % kTerrainSlots) != slot) ++n;
+        return n;
+      };
+      const int64_t n = sliceIn(r.slotA);
+      REQUIRE(n <= plane.frame().parts.back().last);
+      if (r.slotB == static_cast<float>(kTerrainSlots)) {
+        CHECK(n == plane.frame().parts.back().last);
+        CHECK(r.mix * (box.now - (static_cast<double>(n) + 0.5) * each) == doctest::Approx(tick - (static_cast<double>(n) + 0.5) * each).epsilon(0.02).scale(each));
+        ++late;
+        continue;
+      }
+      if (r.mix > 0.0f) {
+        CHECK(sliceIn(r.slotB) == n + 1);
+        CHECK(n + 1 <= plane.frame().parts.back().last);
+      }
+      CHECK((static_cast<double>(n) + 0.5 + static_cast<double>(r.mix)) * each == doctest::Approx(tick).epsilon(0.02 * each / tick));
+      ++ribs;
+    }
+    for (int64_t n = plane.frame().parts.front().first; n <= plane.frame().parts.back().last; ++n) {
+      const std::span<const float> db = plane.at(n);
+      if (db.empty()) continue;
+      const float mark = marks.at((static_cast<double>(n) + 0.5) * each, row);
+      if (mark > 0.6f) {
+        CHECK(std::fabs(db[cell]) > 5.0f);
+        ++under;
+      }
+      if (mark == 0.0f && marks.at((static_cast<double>(n) - 0.5) * each, row) == 0.0f && marks.at((static_cast<double>(n) + 1.5) * each, row) == 0.0f) CHECK(std::fabs(db[cell]) < 0.5f);
+    }
+  };
+  // Nothing in hand's way: a line a slice, nothing anew.
+  const Terrain& t = s.turn().terrain();
+  uint64_t was = t.sheetsUploaded();
+  for (int i = 0; i < 60; ++i) frame(), check();
+  const double slices = 0.5 * static_cast<double>(kBar) / each;
+  CHECK(static_cast<double>(t.sheetsUploaded() - was) <= slices + 2.0);
+  CHECK(under == 0);
+  // The brush held still for half a bar: no frame sends more than what lies under it and what has just been played.
+  const Vec2 p = s.turn().onLand(bar * static_cast<double>(kBar), hz);
+  const double wide = 2.0 * 20.0 * 8.0 / s.w->print().plotRect().w * static_cast<double>(kBar) / each;
+  s.d.move(p);
+  s.d.down(p);
+  uint64_t most = 0;
+  for (int i = 0; i < 60; ++i) {
+    was = t.sheetsUploaded();
+    frame(), check();
+    most = std::max(most, t.sheetsUploaded() - was);
+  }
+  MESSAGE("lines a frame under a held brush: at most " << most << ", under the brush lie " << wide);
+  CHECK(static_cast<double>(most) <= 2.0 * wide + 4.0);
+  CHECK(under > 100);
+  s.d.up(p);
+  CHECK(ribs > 500);
+  CHECK(late > 0);  // (a bar has just begun)
 }
 
 // The box glides for a third of a second after a stop, a start or a loop's jump. A brush that is put down on the way is put down where the
@@ -890,6 +978,47 @@ TEST_CASE("visualizer land: a dragged line follows the pointer once a frame") {
   CHECK(s.steps() == steps + 1);
 }
 
+// VS.23: on a display that wants a frame in less than 10 ms the picture is made again in parts while a line is dragged (PrintPicture::hurry):
+// where the hand is at once. Not with a brush, not on a slow display; let go, all of it is as it is now.
+TEST_CASE("visualizer land: on a fast display a dragged line hurries, and nothing else does") {
+  for (const char* view : {"turned", "flat"})
+    for (const auto& [tool, hz, hurries] : {std::tuple{PlotMode::EqLine, 144.0, true}, {PlotMode::EqLine, 60.0, false}, {PlotMode::EqBrush, 144.0, false}, {PlotMode::Find, 144.0, false}}) {
+      CAPTURE(view); CAPTURE(static_cast<int>(tool)); CAPTURE(hz);
+      Playing s;
+      s.start(tool);
+      s.to(view);
+      s.d.tree().setReadoutRefresh(1.0 / hz, -1.0);
+      const IRect r = s.w->print().rect();
+      const Vec2 p{static_cast<float>(r.x) + 0.45f * static_cast<float>(r.w), static_cast<float>(r.y) + 0.62f * static_cast<float>(r.h)};
+      s.d.move(p);
+      CHECK_FALSE(s.w->print().hurries());
+      const std::optional<Land::Place> from = s.turn().on() ? s.turn().ground().under(p) : std::nullopt;
+      REQUIRE(from.has_value() == s.turn().on());
+      s.d.down(p);
+      const PrintPicture& picture = s.w->print().picture();
+      int wrong = 0;
+      for (int i = 0; i < 24; ++i) {
+        const Vec2 q{p.x, p.y + 12.0f + static_cast<float>(i)};
+        s.d.move(q);
+        s.frames(1);
+        CHECK(s.w->print().hurries() == hurries);
+        if (tool != PlotMode::EqLine) continue;
+        const TurnView::Window& w = s.turn().window();
+        const double at = from ? w.t0 + 0.5 * (static_cast<double>(s.turn().ground().led(q, *from).T) + 1.0) * (w.t1 - w.t0) : s.w->print().tickAtX(q.x);
+        wrong += picture.upToDate(static_cast<int64_t>(at / picture.columnTicks())) ? 0 : 1;
+      }
+      CHECK(wrong == 0);
+      s.d.up({p.x, p.y + 36.0f});
+      CHECK_FALSE(s.w->print().hurries());
+      s.landed();
+      s.frames(8);
+      if (std::string(view) == "flat") continue;
+      const double back = std::max(s.turn().window().t0, 0.0), to = s.turn().window().now - 2.0 * static_cast<double>(kBar) / 4.0;
+      for (double t = back; t < to; t += 7.0 * picture.columnTicks()) wrong += picture.upToDate(static_cast<int64_t>(t / picture.columnTicks())) ? 0 : 1;
+      CHECK(wrong == 0);
+    }
+}
+
 TEST_CASE("visualizer land: a line that is held still while the song plays keeps its frequency") {
   Playing s;
   s.start(PlotMode::EqLine);
@@ -1155,6 +1284,7 @@ TEST_CASE("visualizer land: a held pointer that is far from where it paints has 
   s.to("turned");
   s.hold(PlotMode::EqBrush);
   s.brushOf(1.0, 20.0, 0.5);  // (a deep cut lets the land sink away from under it, and the line is there at once)
+  s.settle();  // (VS.25: with a tool in hand the land makes room for the plane)
   const IRect r = s.w->print().rect();
   const Land& land = s.turn().ground();
   // From a ridge, where the brush lies at the pointer, to over the open ground.
@@ -1451,6 +1581,7 @@ TEST_CASE("visualizer land: the words at the pointer are of the place where the 
   }
   // Without a tool in hand the front edge is what it reads (VS.10).
   s.hold(PlotMode::Find);
+  s.settle();  // (VS.25: the plane goes with the tool)
   const Vec2 edge = s.turn().place(3000.0, 20.0);
   s.d.move({edge.x + 1.0f, edge.y});
   CHECK(hzIn(s.turn().pointerLines()) == doctest::Approx(3000.0).epsilon(0.04));
@@ -2566,6 +2697,7 @@ TEST_CASE("visualizer marks: the same in the flat picture and on the land; off, 
   auto* marks = dynamic_cast<Toggle*>(s.w->find("marks"));
   REQUIRE(marks != nullptr);
   CHECK(marks->on());
+  s.turn().setPlaneOn(false);  // (VS.25: under the plane the land has none of them: test_visualizer_plane.cpp)
   const IRect plot = s.w->print().plotRect(), all = s.w->print().rect();
   s.press("marks");
   s.settle(0.2);
@@ -2640,6 +2772,7 @@ TEST_CASE("visualizer marks: a cut's outline has a dark edge on the land: it is 
   s.d.click(s.flatAt(10.0 * kBar, 500.0));
   s.landed();
   s.hold(PlotMode::Find);
+  s.turn().setPlaneOn(false);  // (VS.25: under the plane the land has its shade instead of an outline)
   s.to("turned");
   s.d.leave();
   s.settle(0.3);
@@ -3034,6 +3167,7 @@ TEST_CASE("visualizer land: behind a Track Delay a stroke that is painted in 3D,
         s.alone("Hit");
         REQUIRE(s.w->target().track == on);
 
+        s.turn().setPlaneOn(false);  // (VS.25: under the plane the land has no marks; it has its turn below)
         s.to(painted);
         const double from = hit - 0.3 * beat, to = hit + 0.3 * beat;
         const bool land = painted[0] == 't';
@@ -3090,6 +3224,24 @@ TEST_CASE("visualizer land: behind a Track Delay a stroke that is painted in 3D,
           if (view[0] == 'f' || !dynamic) CHECK(amber(hit) > 2.0);  // (on the land what a band did is there without a mark too: its own coat)
           if (view[0] == 'f')  // (on the land the hit stands before what was there earlier)
             for (const double beside : {hit - beat, hit + beat}) CHECK(std::fabs(amber(beside)) < 0.5);
+          if (view[0] == 'f') continue;
+          // VS.25: the plane has its hill over that hit too.
+          s.turn().setPlaneOn(true);
+          s.settle(1.0);
+          const EqPlane::Frame& frame = s.turn().eqPlane().frame();
+          double all = 0.0, middle = 0.0;
+          for (int64_t n = frame.parts.front().first; n <= frame.parts.back().last; ++n) {
+            const std::span<const float> db = s.turn().eqPlane().at(n);
+            REQUIRE(db.size() == EqPlane::kCells);
+            const double does = static_cast<double>(db[rowAt(hz) * EqPlane::kCells / kRows]), at = (static_cast<double>(n) + 0.5) * frame.each;
+            if (std::fabs(at - hit) > 0.9 * beat) CHECK(std::fabs(does) < 0.05);
+            all += does, middle += does * at;
+          }
+          CHECK(s.turn().eqPlane().most() > 6.0f);
+          REQUIRE(all > 0.0);
+          CHECK(middle / all == doctest::Approx(hit).epsilon(0.002));
+          s.turn().setPlaneOn(false);
+          s.settle(1.0);
         }
         if (!dynamic) continue;
         // What fills it, and pushes the front edge: what the band did, where it was heard.

@@ -5,6 +5,8 @@
 // UI thread.
 
 #include <algorithm>
+#include <cmath>
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -19,7 +21,8 @@
 
 namespace pq::views::visualizer {
 
-class RowGain;  // row_gain.h
+class LandTime;  // land_time.h
+class RowGain;   // row_gain.h
 
 // The picture's place and what it shows, device px ↔ song ticks and frequency (in PrintStore rows, dsp::sourceRowOf).
 struct PlotMap {
@@ -30,8 +33,16 @@ struct PlotMap {
   float scale = 1.0f;         // device px per logical px
   LaneTime time;              // VS.15: a tool that works on lanes: its ticks are theirs
   uint32_t run = 0;           // VS.23: another one: the song jumped under the pointer, which has not gone over what lies between
+  const LandTime* land = nullptr;  // VS.23, PlotTool::runsOn(): where the song jumps in the picture. A tick of this map is
+  double landBy = 0.0;             // … one of its box' + landBy
+  // Where the song jumps in the picture, for a brush, whose ring may lie on both sides (PlotTool::leaps()): what is shown before the tick
+  // `begins` and after `ends` (heard ones) is `before`, `after` ticks further on in the song than this map has it. `turn`: how often it jumped.
+  double begins = -HUGE_VAL, ends = HUGE_VAL, before = 0.0, after = 0.0;
+  int64_t turn = 0;
 
-  double tickAt(float x) const noexcept { return time.lane(tick0 + (static_cast<double>(x) - rect.x) * ticksPerPx); }
+  double heardAt(float x) const noexcept { return tick0 + (static_cast<double>(x) - rect.x) * ticksPerPx; }
+
+  double tickAt(float x) const noexcept { return time.lane(heardAt(x)); }
   float xOf(double tick) const noexcept { return static_cast<float>(rect.x + (time.heard(tick) - tick0) / ticksPerPx); }
   double rowAt(float y) const noexcept {
     return row0 + (static_cast<double>(rect.y + rect.h) - static_cast<double>(y)) / std::max(1, rect.h) * (row1 - row0);
@@ -108,6 +119,11 @@ public:
   // … is about a place in time. While the song plays, the picture moves on under a gesture (VS.23: turned always, flat once the playhead
   // comes near its end). Then a tool that says so here gets a Move whenever it moved, though the pointer is where it was.
   virtual bool timing() const { return false; }
+  // … goes on where the song jumps in the picture (a loop's end beside its beginning; PlotMap::run tells). Another one stays on its side.
+  virtual bool leaps() const { return false; }
+  // … goes on there too, as one thing: until the button is up its ticks count on over the jump, from the stretch where it was put down
+  // (PlotMap::land says what they are in the song).
+  virtual bool runsOn() const { return false; }
   // … is about where the pointer is, whatever way it came: FrameMoves.
   virtual bool placing() const { return false; }
   // Set by the pane: how the picture shows what the lines and strokes leave in it (eq_marks.h). Off: paint() has to say where they are.

@@ -2,6 +2,7 @@
 
 #include <immintrin.h>
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <complex>
@@ -158,18 +159,41 @@ double outputOf(const doc::PaintEq& e) noexcept { return e.outputKnown ? e.outpu
 double mixOf(const doc::PaintEq& e) noexcept { return e.mixKnown ? e.mix : 1.0; }
 }  // namespace
 
-void timesBand(const doc::PaintBand& b, double tick, double sampleRate, float* rows, std::optional<double> db) noexcept {
-  if (!b.active) return;
-  const Moment m = momentOf(b, tick);
-  const dsp::SvfParams p = paramsOf(b, m, sampleRate);
-  if (!db) return times(p, rows);
-  const auto s = static_cast<float>(dsp::bandDynamicsShare(std::fabs(*db), m.db));
-  alignas(32) std::array<float, kRows> re, im;
-  re.fill(1.0f), im.fill(0.0f);
-  timesComplex(p, re.data(), im.data());
+void timesBand(const doc::PaintBand& b, double tick, double sampleRate, float* rows) noexcept {
+  if (b.active) times(paramsOf(b, momentOf(b, tick), sampleRate), rows);
+}
+
+Through& Through::operator*=(const Through& o) noexcept {
   for (uint32_t r = 0; r < kRows; ++r) {
-    const float x = 1.0f + s * (re[r] - 1.0f), y = s * im[r];
-    rows[r] *= x * x + y * y;
+    const float x = re[r], y = im[r];
+    re[r] = x * o.re[r] - y * o.im[r], im[r] = x * o.im[r] + y * o.re[r];
+  }
+  return *this;
+}
+
+Through throughStill(const doc::PaintEq& e, double tick, double sampleRate) noexcept {
+  Through out;
+  if (!e.active) return out;
+  out.re.fill(static_cast<float>(std::pow(10.0, outputOf(e) / 20.0)));
+  for (const doc::PaintBand& b : e.bands)
+    if (const TickSpan on = actsOf(b); tick >= on.from && tick <= on.to) timesComplex(paramsOf(b, momentOf(b, tick), sampleRate), out.re.data(), out.im.data());
+  return out;
+}
+
+Through throughDynamic(const doc::PaintBand& b, double tick, double sampleRate, double db) noexcept {
+  Through out;
+  if (!b.active) return out;
+  const Moment m = momentOf(b, tick);
+  timesComplex(paramsOf(b, m, sampleRate), out.re.data(), out.im.data());
+  const auto s = static_cast<float>(dsp::bandDynamicsShare(std::fabs(db), m.db));
+  for (uint32_t r = 0; r < kRows; ++r) out.re[r] = 1.0f + s * (out.re[r] - 1.0f), out.im[r] *= s;
+  return out;
+}
+
+void throughMix(const Through& with, const Through& without, float mix, float* power) noexcept {
+  for (uint32_t r = 0; r < kRows; ++r) {
+    const float a = 1.0f + mix * (with.re[r] - 1.0f), b = mix * with.im[r], c = 1.0f + mix * (without.re[r] - 1.0f), d = mix * without.im[r];
+    power[r] = (a * a + b * b) / std::max(c * c + d * d, 1e-9f);
   }
 }
 

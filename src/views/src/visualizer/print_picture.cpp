@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <bit>
 #include <cmath>
+#include <limits>
 
 #include "pq/ui/renderer.h"
 #include "pq/views/visualizer_port.h"
@@ -458,8 +459,22 @@ void PrintPicture::drop() noexcept {
 
 PrintPicture::Change PrintPicture::sync(ui::TexturePool* pool, PrintStore& store, const Span& span, Look look, double nearFrom, double nearTo) {
   if (!(span.pxPerTick > 0.0) || !(span.x1 > span.x0)) return {};
+  const Piece all{span.from, span.to(), 0};
+  const TickSpan near{nearFrom, nearTo};
+  return sync(pool, store, {&all, 1}, span.pxPerTick, look, {&near, 1});
+}
+
+int64_t PrintPicture::shiftFor(double columns, double shown) noexcept {
+  const auto n = static_cast<int64_t>(std::ceil(columns));
+  if (static_cast<size_t>(n + 2 * kTile) <= ringFor(static_cast<int64_t>(std::ceil(shown)) + 3)) return 0;
+  return ((n + 2) / kTile + 2) * kTile;  // (a column more on either side, and whole tiles)
+}
+
+PrintPicture::Change PrintPicture::sync(ui::TexturePool* pool, PrintStore& store, std::span<const Piece> pieces, double pxPerTick, Look look, std::span<const TickSpan> near) {
+  changes_.assign(pieces.size(), {});
+  if (!(pxPerTick > 0.0) || pieces.empty()) return {};
   int level = 0;
-  const double columnPx = static_cast<double>(PrintStore::kColumnTicks) * span.pxPerTick;
+  const double columnPx = static_cast<double>(PrintStore::kColumnTicks) * pxPerTick;
   while (level + 1 < static_cast<int>(PrintStore::kLevels) && columnPx * PrintStore::span(static_cast<uint32_t>(level)) < 0.5) ++level;
   if (level != level_) {
     level_ = level;
@@ -467,9 +482,16 @@ PrintPicture::Change PrintPicture::sync(ui::TexturePool* pool, PrintStore& store
   }
   const double node = nodeTicks();
   // One column more on each side: the filter reads half a column past the edges.
-  const int64_t n0 = std::max<int64_t>(0, static_cast<int64_t>(std::floor(span.from / node)) - 1);
-  const int64_t n1 = std::max(n0, static_cast<int64_t>(std::ceil(span.to() / node)) + 1);
-  if (const size_t need = std::bit_ceil(static_cast<size_t>(std::max<int64_t>(n1 - n0 + kTile, 1024))); need > ring_.size()) {
+  tiles_.clear();
+  int64_t low = std::numeric_limits<int64_t>::max(), high = std::numeric_limits<int64_t>::min();
+  for (size_t i = 0; i < pieces.size(); ++i) {
+    const Piece& p = pieces[i];
+    const int64_t n0 = std::max<int64_t>(0, static_cast<int64_t>(std::floor(p.from / node)) - 1);
+    const int64_t n1 = std::max(n0, static_cast<int64_t>(std::ceil(p.to / node)) + 1);
+    low = std::min(low, n0 + p.shift), high = std::max(high, n1 + p.shift);
+    for (int64_t t = n0 & ~int64_t{kTile - 1}; t < n1; t += kTile) tiles_.push_back({t, std::max(t, n0), std::min(t + kTile, n1), i});
+  }
+  if (const size_t need = ringFor(high - low); need > ring_.size()) {
     ring_.assign(need, Column{});
     if (high_) heights_.assign(need * kRows, 0);
   }
@@ -500,31 +522,54 @@ PrintPicture::Change PrintPicture::sync(ui::TexturePool* pool, PrintStore& store
   }
   if (texels_.size() == 0) texels_ = AlignedBuffer<uint32_t>(size_t{kTile} * kRows);
 
-  const int64_t l0 = look == Look::Near ? static_cast<int64_t>(std::floor(nearFrom / node)) : look == Look::All ? n0 : 0;
-  const int64_t l1 = look == Look::Near ? static_cast<int64_t>(std::ceil(nearTo / node)) + 1 : look == Look::All ? n1 : 0;
   if (look == Look::All) ++stats_.fullLooks;
+  looked_.clear();  // (the columns that are looked at for new prints)
+  if (look == Look::All) looked_.push_back({0, std::numeric_limits<int64_t>::max()});
+  else if (look == Look::Near)
+    for (const TickSpan& s : near) looked_.push_back({static_cast<int64_t>(std::floor(s.from / node)), static_cast<int64_t>(std::ceil(s.to / node)) + 1});
   const uint32_t stamp = store.stamp();  // before anything is read
   const PrintStore::View view = store.view(look == Look::All);
   // What dynamic bands did there may have come in after the print: their marks are filled again.
   if (look != Look::None && marking_.answers())
     if (const uint64_t now = motion_->stamp(); now != motionSeen_[look == Look::All ? 1 : 0]) {
       motionSeen_[look == Look::All ? 1 : 0] = now;
-      for (int64_t n = std::max(n0, l0); n < std::min(n1, l1); ++n)
-        if (Column& c = at(n); c.node == n && c.did != marking_.did(static_cast<double>(n) * node, static_cast<double>(n + 1) * node)) {
-          if (c.mixed) c.lit = false;
-          else c.looks = 0;
-        }
+      for (const Tile& t : tiles_) {
+        shift_ = pieces[t.piece].shift;
+        for (const auto& [l0, l1] : looked_)
+          for (int64_t n = std::max(t.from, l0); n < std::min(t.to, l1); ++n)
+            if (Column& c = at(n); c.node == n && c.did != marking_.did(static_cast<double>(n) * node, static_cast<double>(n + 1) * node)) {
+              if (c.mixed) c.lit = false;
+              else c.looks = 0;
+            }
+      }
     }
-  int64_t first = -1, last = -1;
   bool more = false;
   uint64_t recoloured = 0;
   // From the tile on that the last look had no time for: while something changes at every frame (a drag), all of the view
-  // gets its turn.
-  const int64_t begin = n0 & ~int64_t{kTile - 1}, tiles = (n1 - begin + kTile - 1) / kTile;
-  const int64_t turned = look != Look::None && resume_ > begin && resume_ < n1 ? (resume_ - begin) / kTile : 0;
+  // gets its turn. Before them, every time, those around the hand.
+  const auto placeOf = [&](const Tile& t) { return t.first + pieces[t.piece].shift; };
+  size_t lead = 0, before = 0, turned = 0;
+  if (look != Look::None && hand_) {
+    const int64_t at = static_cast<int64_t>(std::floor(hand_->tick / node)) + hand_->shift;
+    const auto near_ = [&](const Tile& t) { return std::abs(placeOf(t) + kTile / 2 - at) < kAroundHand; };
+    const auto a = std::find_if(tiles_.begin(), tiles_.end(), near_), b = std::find_if_not(a, tiles_.end(), near_);
+    lead = static_cast<size_t>(b - a), before = static_cast<size_t>(a - tiles_.begin());
+    std::rotate(tiles_.begin(), a, b);
+  }
+  if (look != Look::None && resume_ >= 0) {
+    // (The pieces may lie in the row in another order than here. It is among those of the hand now: then what came after them.)
+    const auto rest = tiles_.begin() + static_cast<std::ptrdiff_t>(lead);
+    const auto from = [&](auto first, auto last) { return std::find_if(first, last, [&](const Tile& t) { return placeOf(t) == resume_; }); };
+    if (const auto on = from(rest, tiles_.end()); on != tiles_.end()) turned = static_cast<size_t>(on - rest);
+    else if (from(tiles_.begin(), rest) != rest) turned = before;
+    else if (const auto next = std::find_if(rest, tiles_.end(), [&](const Tile& t) { return placeOf(t) > resume_; }); next != tiles_.end()) turned = static_cast<size_t>(next - rest);
+  }
+  const uint32_t most = hand_ ? kHurriedCells : kFrameCells;
   if (look != Look::None) resume_ = -1;
-  for (int64_t i = 0; i < tiles; ++i) {
-    const int64_t t = begin + (i + turned) % tiles * kTile, a = std::max(t, n0), b = std::min(t + kTile, n1);
+  for (size_t i = 0; i < tiles_.size(); ++i) {
+    const Tile& tile = tiles_[i < lead ? i : lead + (i - lead + turned) % (tiles_.size() - lead)];
+    const int64_t t = tile.first, a = tile.from, b = tile.to;
+    shift_ = pieces[tile.piece].shift;
     uint64_t missing = 0, stale = 0, dull = 0;
     for (int64_t n = a; n < b; ++n) {
       const Column& c = at(n);
@@ -532,22 +577,24 @@ PrintPicture::Change PrintPicture::sync(ui::TexturePool* pool, PrintStore& store
       else if (c.looks != looks_) stale |= uint64_t{1} << (n - t);
       else if (!c.lit) dull |= uint64_t{1} << (n - t);
     }
-    if (const int64_t x = std::max(a, l0), y = std::min(b, l1); y > x) missing |= changedIn(view, x, y) << (x - t);
+    for (const auto& [l0, l1] : looked_)
+      if (const int64_t x = std::max(a, l0), y = std::min(b, l1); y > x) missing |= changedIn(view, x, y) << (x - t);
     uint64_t todo = missing;
     if ((stale | dull) == 0 || look == Look::None) {
       dull = 0;
-    } else if (recoloured < kFrameCells) {
+    } else if (i < lead || recoloured < most) {
       todo |= stale;
     } else {
       dull = 0;
-      if (!std::exchange(more, true)) resume_ = t;
+      if (!std::exchange(more, true)) resume_ = t + shift_;
     }
     dull &= ~todo;
     if ((todo | dull) == 0) continue;
     const uint32_t cells = todo != 0 ? compose(store, view, t, todo, stamp) : 0;
-    if ((todo & stale) != 0) recoloured += cells;
+    if ((todo & stale) != 0 && i >= lead) recoloured += cells;
     for (uint64_t m = dull; m != 0; m &= m - 1) {
-      recoloured += light(t + std::countr_zero(m), static_cast<size_t>(std::countr_zero(m)));
+      const uint32_t took = light(t + std::countr_zero(m), static_cast<size_t>(std::countr_zero(m)));
+      if (i >= lead) recoloured += took;
       ++stats_.lit;
     }
     todo |= dull;
@@ -562,18 +609,22 @@ PrintPicture::Change PrintPicture::sync(ui::TexturePool* pool, PrintStore& store
         const uint32_t took = marking_.over(t0, t1, texels_.data() + place, layer_.data() + place, laid);
         if (laid) strokes |= m & ~(m - 1);
         at(n).did = marking_.did(t0, t1);
-        if (((stale | dull) >> std::countr_zero(m) & 1u) != 0) recoloured += took;
+        if (((stale | dull) >> std::countr_zero(m) & 1u) != 0 && i >= lead) recoloured += took;
       }
     }
     if (texture_ != 0) {
       upload(texture_, texels_.data(), t, todo);
       lay(t, todo, strokes);
     }
-    const int64_t from = t + std::countr_zero(todo), to = t + 64 - std::countl_zero(todo);
-    first = first < 0 ? from : std::min(first, from), last = std::max(last, to);
+    TickSpan& had = changes_[tile.piece];
+    had = had | TickSpan{static_cast<double>(t + std::countr_zero(todo)) * node, static_cast<double>(t + 64 - std::countl_zero(todo)) * node};
   }
-  if (first < 0) return {0.0, 0.0, more};
-  return {static_cast<double>(first) * node, static_cast<double>(last) * node, more};
+  shift_ = 0;
+  Change out;
+  out.more = more;
+  for (const TickSpan& c : changes_)
+    if (!c.empty()) out.from = out.any() ? std::min(out.from, c.from) : c.from, out.to = std::max(out.to, c.to);
+  return out;
 }
 
 // Which of the columns [first, last) (at most kTile, all of one tile) some source printed after they were composed: bit
@@ -737,7 +788,38 @@ uint32_t PrintPicture::light(int64_t node, size_t place) {
   return cells;
 }
 
-double PrintPicture::front(PrintStore& store, double tick, double hold, uint16_t* sum, uint16_t* each) {
+namespace {
+constexpr int64_t kAllOfIt = std::numeric_limits<int64_t>::max();
+// The first column a pass has not printed; `head`: where the writer is (−1: nobody follows it).
+int64_t untilOf(const PrintPicture::Pass& p, int64_t head) noexcept {
+  if (head < 0) return kAllOfIt;
+  constexpr auto kColumn = static_cast<double>(PrintStore::kColumnTicks);
+  const double at = static_cast<double>(head) * kColumn;
+  const bool in = at + kColumn > p.from && at <= p.now + p.beside;
+  if (!in) return p.over ? head : 0;
+  // (It may have gone back a little before the playhead that is shown.)
+  return p.end - p.now < p.beside && at - p.from < p.beside && p.now - at > p.beside ? kAllOfIt : head;
+}
+}  // namespace
+
+double PrintPicture::heard(PrintStore& store, const Pass& pass, double hold) const {
+  const PrintStore::View view = store.view(false);
+  const auto at = [&](uint32_t number, int64_t later) {
+    const int64_t head = view.head(number), until = untilOf(pass, head >= 0 ? std::max<int64_t>(0, head - later) : -1);
+    return head < 0 ? -1.0 : until == kAllOfIt ? pass.now : std::clamp(static_cast<double>(until) * static_cast<double>(PrintStore::kColumnTicks), pass.from, pass.now);
+  };
+  const auto each = [&](auto&& f) {
+    for (const Shown& s : shown_) f(at(s.source.number, 0));
+    if (summed()) f(at(chain_.sum, earlier(pass.now, static_cast<double>(PrintStore::kColumnTicks))));
+  };
+  double most = -1.0;
+  each([&](double x) { most = std::max(most, x); });
+  double out = most;
+  each([&](double x) { out = x >= most - hold ? std::min(out, x) : out; });
+  return out;
+}
+
+double PrintPicture::front(PrintStore& store, double tick, double hold, uint16_t* sum, uint16_t* each, const Pass* pass) {
   const size_t count = shown_.size();
   std::fill_n(sum, kRows, uint16_t{0});
   std::fill_n(each, count * kRows, uint16_t{0});
@@ -775,9 +857,16 @@ double PrintPicture::front(PrintStore& store, double tick, double hold, uint16_t
   };
   const auto newestOf = [&](uint32_t number, int64_t later = 0) {  // (later: so much behind the others, and told as if it were not)
     Printed out;
-    view.blocks(number, c0 + later, c1 + later + 1, 0, [&](const PrintStore::Block& k) {
+    int64_t a = c0 + later, b = c1 + later;
+    if (const int64_t head = pass != nullptr ? view.head(number) : -1; head >= 0) {
+      const int64_t until = untilOf(*pass, std::max<int64_t>(0, head - later));
+      if (until != kAllOfIt) b = std::min(b, until + later - 1);
+      a = std::max(a, static_cast<int64_t>(std::floor(std::max(pass->from, 0.0) / kColumn)) + later);
+    }
+    if (b < a) return out;
+    view.blocks(number, a, b + 1, 0, [&](const PrintStore::Block& k) {
       const int64_t wide = PrintStore::span(k.level);
-      for (int64_t p = std::min<int64_t>(int64_t{k.columns} - 1, (c1 + later - k.column) / wide); p >= 0 && k.column + (p + 1) * wide > c0 + later; --p) {
+      for (int64_t p = std::min<int64_t>(int64_t{k.columns} - 1, (b - k.column) / wide); p >= 0 && k.column + (p + 1) * wide > a; --p) {
         const uint32_t r = k.revisions[static_cast<size_t>(p)].load(std::memory_order_acquire);
         if (r == 0) continue;
         out = {k.cells ? k.levels + static_cast<size_t>(p) * kRows : nullptr, r, k.column + p * wide - later, k.column + (p + 1) * wide - later};

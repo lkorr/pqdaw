@@ -60,6 +60,15 @@ void marksAt(vec3 s, float row, out float lit, out vec4 coat, out vec2 field) {
     field += share * vec2(float((((v >> 13) & 1023) ^ 512) - 512) / 511.0, float(v >> 23));
   }
 }
+// VS.25: dB of the sheet at a row of the picture.
+layout(set = 0, binding = 4) uniform sampler2D sheet;
+float gainAt(vec3 s, float row) {
+  float x = clamp(row - 0.5, 0.0, u.pic0.x - 1.0);
+  int a = int(x), b = min(a + 1, int(u.pic0.x) - 1), y = int(s.x + 0.5), z = int(s.y + 0.5);
+  float v = mix(texelFetch(sheet, ivec2(a, y), 0).r, texelFetch(sheet, ivec2(b, y), 0).r, x - float(a));
+  if (s.z != 0.0) v = mix(v, mix(texelFetch(sheet, ivec2(a, z), 0).r, texelFetch(sheet, ivec2(b, z), 0).r, x - float(a)), s.z);
+  return v;
+}
 vec4 lookOf(int row) { return rows[2 * int(u.pic2.w) + row]; }
 // The rule nearest to a row of the picture: of a triangle, which spans about one row, the only one that can be seen on it.
 float nearestRule(float row) {

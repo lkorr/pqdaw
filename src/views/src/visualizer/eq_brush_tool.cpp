@@ -276,15 +276,51 @@ void EqBrushTool::resize(double size, double softness, const PlotMap& map) {
 }
 
 void EqBrushTool::paintTo(const PointerEvent& e, const PlotMap& map) {
-  if (std::exchange(run_, map.run) != map.run) stroke_->mask.lift();
+  doc::BrushMask& mask = stroke_->mask;
+  // The hand went over a loop's seam: on the side where it is now it comes from there, as it went. Elsewhere: it is put down anew.
+  const bool same = std::exchange(run_, map.run) == map.run;
+  const int64_t over = map.turn - std::exchange(turn_, map.turn);
+  if (!same || over != 0) down_ = false;
+  if (heard_ && same && over == 1 && std::isfinite(map.begins)) *heard_ -= map.before;
+  else if (heard_ && same && over == -1 && std::isfinite(map.ends)) *heard_ -= map.after;
+  else if (!same || over != 0) heard_.reset();
   const float x = std::clamp(e.pos.x, static_cast<float>(map.rect.x), static_cast<float>(map.rect.right()));
   const float y = std::clamp(e.pos.y, static_cast<float>(map.rect.y), static_cast<float>(map.rect.bottom()));
-  stroke_->mask.moveTo(std::max(0.0, map.tickAt(x)), static_cast<double>(map.hzAt(y)));
-  const doc::BrushMask::Range r = stroke_->mask.takeChanged();
-  if (!(r.to > r.from)) return;
-  stroke_->painted.push_back({r.from, r.to});
-  if (damage) damage(columnsOf(r.from, r.to, map, cell_ + 1.0));  // (a cell of the tint may reach out of it)
-  showPaint();
+  const double to = map.heardAt(x), hz1 = static_cast<double>(map.hzAt(y)), from = heard_.value_or(to), hz0 = heard_ ? heardHz_ : hz1;
+  bool more = false;
+  const auto put = [&](double tick, double hz, double by) { mask.moveTo(std::max(0.0, map.time.lane(tick + by)), hz); };
+  const auto painted = [&] {
+    const doc::BrushMask::Range r = mask.takeChanged();
+    if (!(r.to > r.from)) return;
+    stroke_->painted.push_back({r.from, r.to});
+    if (damage) damage(columnsOf(r.from, r.to, map, cell_ + 1.0));  // (a cell of the tint may reach out of it)
+    more = true;
+  };
+  // The part of the way from which the ring reaches into the ticks [a, b], painted there: `by` further on in the song.
+  const double reach = mask.brush().radiusTicks;
+  const auto beyond = [&](double a, double b, double by) {
+    a -= reach, b += reach;
+    if (std::max(from, to) < a || std::min(from, to) > b) return;
+    const double t0 = std::clamp(from, a, b), t1 = std::clamp(to, a, b);
+    const auto hzAt = [&](double t) { return from == to ? hz1 : hz0 * std::pow(hz1 / hz0, (t - from) / (to - from)); };
+    mask.lift();
+    if (t0 != t1 || from == to) put(t0, hzAt(t0), by);
+    put(t1, hzAt(t1), by);
+    down_ = false;
+    painted();
+  };
+  if (map.begins > -HUGE_VAL) beyond(-HUGE_VAL, map.begins, map.before);
+  if (map.ends < HUGE_VAL) beyond(map.ends, HUGE_VAL, map.after);
+  if (std::min(from, to) < map.begins - reach || std::max(from, to) > map.ends + reach) {
+    beyond(map.begins, map.ends, 0.0);
+  } else {
+    if (!down_) mask.lift(), put(from, hz0, 0.0);
+    put(to, hz1, 0.0);
+    down_ = true;
+    painted();
+  }
+  heard_ = to, heardHz_ = hz1;
+  if (more) showPaint();
 }
 
 // Everything painted on this track that is not in the document.
@@ -507,7 +543,8 @@ bool EqBrushTool::pointer(const PointerEvent& e, const PlotMap& picture) {
       select(nullptr);
       stroke_ = std::make_shared<GrowingStroke>(brush);
       stroke_->dynamic = strip_.settings().dynamic;
-      run_ = map.run;
+      run_ = map.run, turn_ = map.turn;
+      heard_.reset(), down_ = false;
       cell_ = std::clamp(std::round(strip_.settings().size * map.scale / 4.0), 2.0, 10.0);
       state_ = State::Painting;
       paintTo(e, map);

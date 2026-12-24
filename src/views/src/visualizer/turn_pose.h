@@ -16,10 +16,13 @@
 //   lens      one scale for both directions of the screen, and perspective by the depth on the floor alone, as through a shift lens: what
 //             is upright stands upright at every angle, and the floor's two axes are those of one rotation. (Until VS.22 the turned
 //             picture was stretched to the pane: peaks leaned by up to 33° in a wide one, and the floor was sheared.)
-//   lengths   The pane is filled by the box' own lengths instead, a different one along each axis: from above as long and as wide as the
-//             picture, from the front as wide and as high as the display, between them a land that is deeper than it is high; the change
-//             goes along with the turn. A low pane is looked at from lower down (home()), so the land fills it.
-// No perspective at the two ends: from above the terrain has to be the picture, from the front the EQ's display.
+//   a drag    turns a rigid land on a turntable: yaw and pitch change, nothing else. Its three lengths, its scale and how far away
+//             its middle is are those it opened with (opened()), and the point it turns about stays where it is on the screen (Hold): the
+//             land's middle, or the middle of what is seen of it once it was moved or zoomed. (Until VS.28 it was fitted into the pane anew at
+//             every angle, with other lengths at each: under the hand it grew, shrank, slid and changed its shape, which the eye takes for
+//             a roll.)
+//   the ends  From above it has to be the flat picture, from the front the EQ's display: as long and as wide as those, without
+//             perspective. That change is made on the last kEnds degrees before them, and over the whole way a button turns it (Ends).
 
 #include <algorithm>
 #include <cmath>
@@ -40,9 +43,23 @@ inline float smooth(float x) noexcept {
   x = std::clamp(x, 0.0f, 1.0f);
   return x * x * (3.0f - 2.0f * x);
 }
-// How far from Flat it is (0 there, 1 from 45° on), and how far from Front (from 28° on).
-inline float awayOf(const cam3d::Pose& p) noexcept { return smooth(std::max(std::fabs(90.0f - p.yaw), std::fabs(90.0f - p.pitch)) / 45.0f); }
-inline float frontOf(const cam3d::Pose& p) noexcept { return 1.0f - smooth(std::max(std::fabs(p.yaw), std::fabs(p.pitch)) / 28.0f); }
+// The last degrees before Flat and before Front, on which the land becomes what is seen there.
+inline constexpr float kEnds = 10.0f;
+struct Ends {
+  float flat = kEnds, front = kEnds;
+  bool operator==(const Ends&) const = default;
+};
+// (both angles' mean: it goes along with whichever of them turns, so on a way on which one goes ahead the land stays in the pane)
+inline float fromFlat(const cam3d::Pose& p) noexcept { return 0.5f * (std::fabs(90.0f - p.yaw) + std::fabs(90.0f - p.pitch)); }
+inline float fromFront(const cam3d::Pose& p) noexcept { return 0.5f * (std::fabs(p.yaw) + std::fabs(p.pitch)); }
+// How far from Flat it is (0 there, 1 from its last degrees on), and how near to Front (1 there).
+inline float awayOf(const cam3d::Pose& p, const Ends& e = {}) noexcept { return smooth(fromFlat(p) / e.flat); }
+inline float frontOf(const cam3d::Pose& p, const Ends& e = {}) noexcept { return 1.0f - smooth(fromFront(p) / e.front); }
+// A button's way out of one of them or into it takes all of the way for that.
+inline Ends endsOf(const cam3d::Pose& from, const cam3d::Pose& to) noexcept {
+  const auto reach = [](float a, float b) { return std::min(a, b) == 0.0f ? std::max({kEnds, a, b}) : kEnds; };
+  return {reach(fromFlat(from), fromFlat(to)), reach(fromFront(from), fromFront(to))};
+}
 
 // How the land stands in a pane, by the pane's height over its width: a low one is looked at from lower down and has low ridges, a tall
 // one has high ones.
@@ -78,80 +95,154 @@ struct Lens {
   float depth(float f, float h, float t) const noexcept { return R[6] * f * len[0] + R[7] * h * len[1] + R[8] * t * len[2]; }
 };
 
-// … at `p`, its angles alone: all of the box is in the rect, the highest peak there can be included, and fills it in one direction. `flat`: the rect at Flat, `turned`: once turned.
-// `outline`: where it is seen.
-inline Lens fitted(const cam3d::Pose& p, const ui::Rect& flat, const ui::Rect& turned, ui::Rect& outline) noexcept {
-  const float k = awayOf(p), front = frontOf(p);
-  const auto mix = [k](float a, float b) { return a + (b - a) * k; };
-  const ui::Rect r{mix(flat.x0, turned.x0), mix(flat.y0, turned.y0), mix(flat.x1, turned.x1), mix(flat.y1, turned.y1)};
+// What the box takes up on the screen. `top`: as high as what stands in it (VS.25: the EQ's plane is over the land).
+inline ui::Rect outlineOf(const Lens& v, float top = kHeight) noexcept {
+  ui::Rect o{1e9f, 1e9f, -1e9f, -1e9f};
+  for (const float f : {-1.0f, 1.0f})
+    for (const float h : {-kHeight, top})
+      for (const float t : {-1.0f, 1.0f}) {
+        const ui::Vec2 c = v(f, h, t);
+        o = {std::min(o.x0, c.x), std::min(o.y0, c.y), std::max(o.x1, c.x), std::max(o.y1, c.y)};
+      }
+  return o;
+}
+
+// The land as it opens in a pane: all of the box is in the rect and fills it in one direction, its longer side on the floor is 1.
+inline Lens opened(const ui::Rect& turned, float top = kHeight) noexcept {
+  const Stand land = standIn(turned);
   Lens out;
+  cam3d::rotation(land.yaw, land.pitch, 0.0f, out.R);
+  const float one = 1.0f / std::max(1.0f, land.deep);
+  out.len[0] = one, out.len[1] = land.high * one / kHeight, out.len[2] = land.deep * one;
+  out.perspK = kPerspective;
+  const ui::Rect o = outlineOf(out, top);  // (scale 1, no offset yet)
+  out.s = std::min((turned.x1 - turned.x0) / std::max(o.x1 - o.x0, 1e-3f), (turned.y1 - turned.y0) / std::max(o.y1 - o.y0, 1e-3f));
+  out.cx = 0.5f * (turned.x0 + turned.x1) - 0.5f * (o.x0 + o.x1) * out.s, out.cy = 0.5f * (turned.y0 + turned.y1) - 0.5f * (o.y0 + o.y1) * out.s;
+  return out;
+}
+
+// … turned to `p` as it is, zoomed, and moved (panX, panY: its middle, in halves of `turned`, right and up).
+inline Lens rigid(const cam3d::Pose& p, const ui::Rect& turned, float top = kHeight) noexcept {
+  Lens out = opened(turned, top);
   cam3d::rotation(p.yaw, p.pitch, 0.0f, out.R);
-  if (p.yaw == kFlat.yaw && p.pitch == kFlat.pitch) {  // (exactly: cos 90° in floats is not 0)
+  out.s *= p.zoom;
+  out.cx += p.panX * 0.5f * (turned.x1 - turned.x0), out.cy -= p.panY * 0.5f * (turned.y1 - turned.y0);
+  return out;
+}
+
+// What is seen: that, and near the ends more and more what is seen there. `flat`: the picture's rect at Flat, `turned`: the land's once turned.
+inline Lens projector(const cam3d::Pose& p, const ui::Rect& flat, const ui::Rect& turned, float top = kHeight, const Ends& e = {}) noexcept {
+  Lens out = rigid(p, turned, top);
+  const float above = 1.0f - awayOf(p, e), front = std::min(frontOf(p, e), 1.0f - above), land = 1.0f - above - front;
+  if (above == 0.0f && front == 0.0f) return out;
+  if (fromFlat(p) == 0.0f) {  // (exactly: cos 90° in floats is not 0)
     constexpr float kR[9] = {0, 0, 1, 1, 0, 0, 0, 1, 0};
     std::copy_n(kR, 9, out.R);
   }
-  // As long as time lies across the pane, the lengths are the flat picture's; they become the land's as frequency turns there.
-  const Stand land = standIn(turned);
-  const float turnedBy = smooth((90.0f - p.yaw) / 57.0f), wide = std::max(1.0f, flat.x1 - flat.x0), tall = std::max(1.0f, flat.y1 - flat.y0);
-  const float a = std::pow(tall / wide, 1.0f - turnedBy), b = std::pow(land.deep, turnedBy), h = std::pow(land.high, 1.0f - front) * std::pow(land.pane, front), one = 1.0f / std::max(a, b);
-  out.len[0] = a * one, out.len[1] = h * one / kHeight, out.len[2] = b * one;
-  out.perspK = kPerspective * k * (1.0f - front);
-  float x0 = 1e9f, x1 = -1e9f, y0 = 1e9f, y1 = -1e9f;
-  for (const float f : {-1.0f, 1.0f})
-    for (const float high : {-kHeight, kHeight})
-      for (const float t : {-1.0f, 1.0f}) {
-        const ui::Vec2 c = out(f, high, t);  // (scale 1, no offset yet)
-        x0 = std::min(x0, c.x), x1 = std::max(x1, c.x), y0 = std::min(y0, c.y), y1 = std::max(y1, c.y);
-      }
-  out.s = std::min((r.x1 - r.x0) / std::max(x1 - x0, 1e-3f), (r.y1 - r.y0) / std::max(y1 - y0, 1e-3f));
-  out.cx = 0.5f * (r.x0 + r.x1) - 0.5f * (x0 + x1) * out.s, out.cy = 0.5f * (r.y0 + r.y1) - 0.5f * (y0 + y1) * out.s;
-  outline = {out.cx + x0 * out.s, out.cy + y0 * out.s, out.cx + x1 * out.s, out.cy + y1 * out.s};
+  const Stand stand = standIn(turned);
+  const float wide = 0.5f * std::max(1.0f, flat.x1 - flat.x0), tall = 0.5f * std::max(1.0f, flat.y1 - flat.y0);
+  const float across = 0.5f * std::max(1.0f, turned.x1 - turned.x0) * p.zoom, up = 0.5f * std::max(1.0f, turned.y1 - turned.y0) * p.zoom;
+  const float atFlat[3] = {tall, stand.high * wide / kHeight, wide}, atFront[3] = {across, up / kHeight, stand.deep * across};
+  float px[3];  // that 1 is along F, H, T
+  for (int i = 0; i < 3; ++i) px[i] = std::pow(out.s * out.len[i], land) * std::pow(atFlat[i], above) * std::pow(atFront[i], front);
+  const float s = std::max(px[0], px[2]);
+  out.perspK *= land * s / out.s;  // (as far away, whatever is 1 now)
+  out.s = s;
+  for (int i = 0; i < 3; ++i) out.len[i] = px[i] / s;
+  const float mx = 0.5f * (turned.x0 + turned.x1) + p.panX * 0.5f * (turned.x1 - turned.x0), my = 0.5f * (turned.y0 + turned.y1) - p.panY * 0.5f * (turned.y1 - turned.y0);
+  out.cx = land * out.cx + above * 0.5f * (flat.x0 + flat.x1) + front * mx, out.cy = land * out.cy + above * 0.5f * (flat.y0 + flat.y1) + front * my;
   return out;
 }
 
-// … zoomed about the middle of `turned`, then moved (panX, panY: in halves of `turned`, right and up).
-inline Lens projector(const cam3d::Pose& p, const ui::Rect& flat, const ui::Rect& turned) noexcept {
-  ui::Rect outline;
-  Lens out = fitted(p, flat, turned, outline);
-  if (p.zoom == 1.0f && p.panX == 0.0f && p.panY == 0.0f) return out;
-  const float mx = 0.5f * (turned.x0 + turned.x1), my = 0.5f * (turned.y0 + turned.y1);
-  out.cx = mx + (out.cx - mx) * p.zoom + p.panX * 0.5f * (turned.x1 - turned.x0);
-  out.cy = my + (out.cy - my) * p.zoom - p.panY * 0.5f * (turned.y1 - turned.y0);
-  out.s *= p.zoom;
-  return out;
+// Everything in the box on the line of sight through a place on the screen: A + B z, z as Lens::depth.
+// The lens' x w = R₀·p, y w = R₁·p, with p in the box' own lengths, z = R₂·p, and w = 1 − k (z − R₇ p₁), the depth without the height's part.
+// The rows of R are a basis and R₁ = 0, so p₁ = R₄ y w + R₇ z, and with it w = (1 − k (1 − R₇²) z) / (1 − k R₇ R₄ y): p is linear in z.
+struct Sight {
+  float A[3], B[3];
+  float z0 = -4.0f, z1 = 4.0f;  // (no corner of the box is as far away)
+  float over = 1.0f;            // 0 where the floor has its horizon
+};
+inline Sight sightOf(const Lens& v, ui::Vec2 px) noexcept {
+  const float x = (px.x - v.cx) / v.s, y = (v.cy - px.y) / v.s, k = v.perspK, up = v.R[7];
+  Sight s;
+  s.over = 1.0f - k * up * v.R[4] * y;
+  if (std::fabs(s.over) < 1e-4f) s.over = 1e-4f;
+  const float w0 = 1.0f / s.over, w1 = -k * (1.0f - up * up) * w0;
+  for (int i = 0; i < 3; ++i) {
+    const float at = v.R[i] * x + v.R[3 + i] * y;
+    s.A[i] = at * w0 / v.len[i], s.B[i] = (at * w1 + v.R[6 + i]) / v.len[i];
+  }
+  return s;
 }
 
-// The way from one view to another (Orbit::turnTo): out of Flat it first tips back and then turns, into Flat the other way round, so the
-// picture stays as wide as the pane. (Both at once it would shrink to a third in the middle of the way.)
-inline float leadOf(const cam3d::Pose& from, const cam3d::Pose& to) noexcept {
-  constexpr float kAhead = 0.35f;
-  return kAhead * (awayOf(to) - awayOf(from));
+struct Point {
+  float F = 0.0f, H = 0.0f, T = 0.0f;  // (the box' middle)
+};
+// The middle of what is seen of the land in `pane`: on the line of sight there, near the ground (its ridges are most often low), or as near to
+// the box' middle as that line comes where it goes along the ground.
+inline Point middleOf(const Lens& v, const ui::Rect& pane, float top = kHeight) noexcept {
+  const ui::Rect o = outlineOf(v, top);
+  const auto mid = [](float a0, float a1, float b0, float b1) { return 0.5f * (std::clamp(a0, b0, b1) + std::clamp(a1, b0, b1)); };
+  const Sight s = sightOf(v, {mid(o.x0, o.x1, pane.x0, pane.x1), mid(o.y0, o.y1, pane.y0, pane.y1)});
+  constexpr float kGround = -0.3f * kHeight, kMost[3] = {1.0f, 10.0f, 1.0f};  // (that much more a way off the ground counts)
+  float a = 0.0f, b = 0.0f;
+  for (int i = 0; i < 3; ++i) {
+    const float n = kMost[i] * v.len[i] * v.len[i];
+    a += n * s.B[i] * (s.A[i] - (i == 1 ? kGround : 0.0f)), b += n * s.B[i] * s.B[i];
+  }
+  const float z = -a / std::max(b, 1e-6f);
+  return {std::clamp(s.A[0] + s.B[0] * z, -1.0f, 1.0f), std::clamp(s.A[1] + s.B[1] * z, -kHeight, top), std::clamp(s.A[2] + s.B[2] * z, -1.0f, 1.0f)};
 }
 
 // Moved by `d` px.
 inline void moveBy(cam3d::Pose& p, ui::Vec2 d, const ui::Rect& turned) noexcept {
   p.panX += 2.0f * d.x / std::max(1.0f, turned.x1 - turned.x0), p.panY -= 2.0f * d.y / std::max(1.0f, turned.y1 - turned.y0);
 }
-// Zoomed: what is seen at `at` stays there.
-inline void zoomAt(cam3d::Pose& p, float times, ui::Vec2 at, const ui::Rect& turned) noexcept {
-  const float to = std::clamp(p.zoom * times, kZoom0, kZoom1), by = to / p.zoom;
-  const float x = 2.0f * (at.x - 0.5f * (turned.x0 + turned.x1)) / std::max(1.0f, turned.x1 - turned.x0), y = 2.0f * (0.5f * (turned.y0 + turned.y1) - at.y) / std::max(1.0f, turned.y1 - turned.y0);
-  p.panX = p.panX * by + x * (1.0f - by), p.panY = p.panY * by + y * (1.0f - by);
-  p.zoom = std::fabs(to - 1.0f) < 1e-3f ? 1.0f : to;
+
+// A drag's hold of the land: `about` stays at `at`. (Without one its middle stays.) On the way into Front and out of it that is so as well when
+// it is seen from close by; else Front would be moved up or down by it, away from the EQ's display that it is: there it stays in the land as
+// it is between the ends (`between`).
+struct Hold {
+  Point about;
+  ui::Vec2 at, between;
+};
+inline Hold holdOf(const cam3d::Pose& p, const Point& q, const ui::Rect& flat, const ui::Rect& turned, float top = kHeight, const Ends& e = {}) noexcept {
+  return {q, projector(p, flat, turned, top, e)(q.F, q.H, q.T), rigid(p, turned, top)(q.F, q.H, q.T)};
 }
-// The land stays in the pane: at least a third of it, or a third of the pane where that is less.
-inline void keepIn(cam3d::Pose& p, const ui::Rect& flat, const ui::Rect& turned) noexcept {
-  ui::Rect o;
-  (void)fitted(p, flat, turned, o);
-  const auto keep = [zoom = p.zoom](float& pan, float o0, float o1, float r0, float r1) {
-    const float half = 0.5f * std::max(1.0f, r1 - r0), mid = 0.5f * (r0 + r1), lo = (o0 - mid) * zoom, hi = (o1 - mid) * zoom;
-    const float least = std::min(hi - lo, 2.0f * half) / 3.0f;
-    pan = std::clamp(pan, (least - half - hi) / half, (half - least - lo) / half);
+// `p`, with other angles than when it was taken hold of, moved as far as it takes.
+inline void turnedAbout(cam3d::Pose& p, const Hold& h, const ui::Rect& flat, const ui::Rect& turned, float top = kHeight, const Ends& e = {}) noexcept {
+  const Point& q = h.about;
+  const ui::Vec2 a = rigid(p, turned, top)(q.F, q.H, q.T), b = projector(p, flat, turned, top, e)(q.F, q.H, q.T);
+  const float much = smooth(p.zoom - 1.0f) * awayOf(p, e);  // (Flat is where it is)
+  const auto by = [much](float land, float seen) { return land + (seen - land) * much; };
+  moveBy(p, {by(h.between.x - a.x, h.at.x - b.x), by(h.between.y - a.y, h.at.y - b.y)}, turned);
+}
+
+// The way from one view to another (Orbit::turnTo): out of Flat it first tips back and then turns, into Flat the other way round, so the
+// picture stays as wide as the pane.
+inline float leadOf(const cam3d::Pose& from, const cam3d::Pose& to) noexcept {
+  constexpr float kAhead = 0.35f;
+  return kAhead * (awayOf(to) - awayOf(from));
+}
+
+// Zoomed: what is seen at `at` stays there. `now`: the lens at p.
+inline void zoomAt(cam3d::Pose& p, float times, ui::Vec2 at, const Lens& now, const ui::Rect& turned) noexcept {
+  float to = std::clamp(p.zoom * times, kZoom0, kZoom1);
+  if (std::fabs(to - 1.0f) < 1e-3f) to = 1.0f;
+  const float by = to / p.zoom;
+  moveBy(p, {(at.x - now.cx) * (1.0f - by), (at.y - now.cy) * (1.0f - by)}, turned);
+  p.zoom = to;
+}
+// The land stays in the pane: at least a third of it, or a third of the pane where that is less; or as much of it as there was (`o`, its
+// outline before; turned about its end it may have been less). `now`: … as it is at `p`.
+inline void keepIn(cam3d::Pose& p, const ui::Rect& now, const ui::Rect& turned, const ui::Rect* o = nullptr) noexcept {
+  const auto keep = [](float n0, float n1, float r0, float r1, float o0, float o1) {
+    const float all = r1 - r0;
+    const float share = std::clamp((std::min(o1, r1) - std::max(o0, r0)) / std::max(1.0f, std::min(o1 - o0, all)), 0.0f, 1.0f / 3.0f), least = share * std::min(n1 - n0, all);
+    return n1 < r0 + least ? r0 + least - n1 : n0 > r1 - least ? r1 - least - n0 : 0.0f;
   };
-  keep(p.panX, o.x0, o.x1, turned.x0, turned.x1);
-  float down = -p.panY;
-  keep(down, o.y0, o.y1, turned.y0, turned.y1);
-  p.panY = -down;
+  const ui::Rect was = o != nullptr ? *o : turned;
+  moveBy(p, {keep(now.x0, now.x1, turned.x0, turned.x1, was.x0, was.x1), keep(now.y0, now.y1, turned.y0, turned.y1, was.y0, was.y1)}, turned);
 }
 
 // Where in the plane T = t the pointer is. False: it looks along the plane.

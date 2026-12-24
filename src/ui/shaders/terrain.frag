@@ -10,6 +10,7 @@ layout(location = 2) flat in int vTop;
 layout(location = 3) in vec4 vPicture;  // VS.10: the picture's column and row, the bar, lit
 layout(location = 4) in vec4 vCoat;     // its colour times its strength, its strength
 layout(location = 6) in vec2 vField;    // VS.17
+layout(location = 7) in float vOver;    // VS.25
 layout(location = 5) flat in float vRule;  // the only rule that can be near
 layout(location = 0) out vec4 outColor;
 
@@ -59,6 +60,10 @@ vec4 ofPicture() {
   if (vTop == 0) col = mix(col, base * 0.10, vShade.z);
   col = coated(col, vCoat);
   if (u.field.x > 0.0 && vTop != 0) col = u.field.y > 0.0 ? veiled(col, vNormal) : withLine(col, vPicture.z);
+  if (u.sheet3.z * u.sheet0.w > 0.0 && vTop != 0) {  // VS.25: the shade of what stands over it, with a hint of its colour
+    float s = hazeOf(vOver) * u.sheet3.z * u.sheet0.w, most = max(col.r, max(col.g, col.b));
+    col = mix(col * (1.0 - 0.62 * s), (vOver < 0.0 ? u.sheetBelow.rgb : u.sheetAbove.rgb) * max(most, 0.22), 0.16 * s);
+  }
   if (vTop != 0) {
     float line = lineAt(vPicture.y - vRule, fwidth(vPicture.y)) * u.pic2.y;
     if (u.pic2.z > 0.0) {

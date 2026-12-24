@@ -257,6 +257,31 @@ TEST_CASE("print store: loops and jumps print each place with its own sound") {
   CHECK(v.revision(0, 8 * 192) == 1);
 }
 
+// VS.30
+TEST_CASE("print store: how far what is being played has been printed") {
+  PrintStore s;
+  const auto c = static_cast<double>(PrintStore::kColumnTicks);
+  const SourceColumn loud = flat(1e-3f, 0.0f);
+  const auto head = [&] { return s.view(false).head(3); };
+  CHECK(head() == -1);
+  s.write(3, 0.0, 400.0 * c, 1, loud);
+  s.flush(3);
+  CHECK(head() == -1);  // a print that is there: nobody follows it
+  s.write(3, 100.0 * c, 110.5 * c, 1, loud);
+  s.follow(3);
+  CHECK(head() == 110);  // (the open column is the old one yet)
+  s.write(3, 110.5 * c, 112.0 * c, 1, loud);
+  s.follow(3);
+  CHECK(head() == 112);
+  s.write(3, 40.0 * c, 41.25 * c, 1, SourceColumn{});  // it goes back
+  s.follow(3);
+  CHECK(head() == 41);
+  s.flush(3);
+  CHECK(head() == 41);
+  s.clear(3);
+  CHECK(head() == -1);
+}
+
 TEST_CASE("print store: columns denser and sparser than the grid are averaged by power over time") {
   PrintStore s;
   // Four to a column, one of them loud: a quarter of its power. Then one over three columns: the same in each.

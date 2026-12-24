@@ -122,6 +122,9 @@ public:
   // Playback stopped, or the source's stream ends: the open column and the coarse levels are brought up to date (else they
   // are as the columns complete them: a level's column every 4, 16, 64). Costs nothing when there is nothing open.
   void flush(uint32_t source);
+  // VS.30: what is written is being played now, and is heard as far as it was written last (View::head). A print that is there as a whole
+  // never says so.
+  void follow(uint32_t source) noexcept;
   // Forgets a source (its track is gone, its number is free again).
   void clear(uint32_t source);
 
@@ -172,6 +175,12 @@ public:
     }
     // The revision a grid column was printed at (0: never).
     uint32_t revision(uint32_t source, int64_t column) const noexcept;
+    // VS.30: the grid column the writer is in or was in last (follow()): of the pass of the song that is playing it has printed what lies
+    // before it; from it on there is what an earlier pass left. −1: nobody has said so.
+    int64_t head(uint32_t source) const noexcept {
+      const Source* s = store_->source(source);
+      return s != nullptr ? s->head.load(std::memory_order_acquire) : -1;
+    }
     // Whether it was printed and is not known any more: the memory was full (Config::maxBytes). Printed again, or never: false.
     bool gaveUp(uint32_t source, int64_t column) const noexcept;
     // Whether every column of [from, to) was printed at `revision` or later.
@@ -252,6 +261,7 @@ private:
   struct Source {
     std::array<std::atomic<Page*>, kPages> pages{};
     Pen pen;
+    std::atomic<int64_t> head{-1};
     Chunk* chunk(int64_t i) const noexcept {
       const Page* p = pages[static_cast<size_t>(i) / kPageChunks].load(std::memory_order_seq_cst);
       return p != nullptr ? p->chunks[static_cast<size_t>(i) % kPageChunks].load(std::memory_order_seq_cst) : nullptr;

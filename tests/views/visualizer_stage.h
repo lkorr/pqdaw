@@ -52,6 +52,9 @@ struct Stage {
     for (const doc::TrackPtr& t : ctx.doc()->tracks) old.push_back(t->id);
     for (const doc::TrackId t : old) REQUIRE(ctx.store().dispatch(doc::RemoveTrack{t}).ok());
     ctx.setVisualizerPort(&port);
+    ViewPrefs p = ctx.viewPrefs();
+    p.visualizerFollow = false;  // the names pick for themselves; with the arrangement: test_visualizer_follow.cpp
+    ctx.setViewPrefs(p);
     auto& root = d.setRoot<Widget>("root");
     root.setLayout(LayoutKind::Stack);
     from = &root.add<Widget>("app");

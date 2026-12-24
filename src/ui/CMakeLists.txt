@@ -1,5 +1,6 @@
 # --- shaders: GLSL → SPIR-V at build time, embedded as C initialiser lists (no runtime files) ---------
-set(PQ_UI_SHADERS ui.vert ui.frag terrain.vert terrain.frag terrain_line.vert terrain_line.frag terrain_front.vert terrain_front.frag)
+set(PQ_UI_SHADERS ui.vert ui.frag terrain.vert terrain.frag terrain_line.vert terrain_line.frag terrain_front.vert terrain_front.frag
+    terrain_sheet.vert terrain_sheet.frag)
 set(_pq_ui_glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/terrain_common.glsl ${CMAKE_CURRENT_SOURCE_DIR}/shaders/terrain_vertex.glsl
                  ${CMAKE_CURRENT_SOURCE_DIR}/shaders/terrain_picture.glsl)  # (included)
 set(_pq_ui_gen ${CMAKE_CURRENT_BINARY_DIR}/generated)

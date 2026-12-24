@@ -25,10 +25,11 @@ bool Terrain::attached() const noexcept { return pool_ != nullptr && pool_->atta
 
 void Terrain::release() {
   if (pool_)
-    for (const TextureId id : {levels_, palette_, out_})
+    for (const TextureId id : {levels_, palette_, out_, sheet_})
       if (id != 0) pool_->destroy(id);
   pool_.reset();
-  levels_ = palette_ = out_ = 0;
+  levels_ = palette_ = out_ = sheet_ = 0;
+  sheetCols_ = 0, sheetLook_ = {}, ribs_.clear();
   outW_ = outH_ = w_ = h_ = 0;
   rows_.clear();
   picture_ = {};  // (its texture is another pool's)
@@ -60,6 +61,26 @@ void Terrain::setLevels(uint32_t slot, std::span<const float> levels) {
   dirty_ = true;
 }
 
+bool Terrain::attachSheet(uint32_t cols) {
+  if (!attached() || cols == sheetCols_) return false;
+  if (sheet_ != 0) pool_->destroy(sheet_);
+  sheet_ = 0, sheetCols_ = 0, dirty_ = true;
+  if (cols == 0) return false;
+  auto heights = pool_->createLevels(cols, kTerrainSlots + 1, 0.0f);
+  if (!heights) return false;
+  sheet_ = *heights, sheetCols_ = cols;
+  return true;
+}
+
+void Terrain::setSheet(uint32_t slot, std::span<const float> db) {
+  if (!attached() || sheet_ == 0) return;
+  const auto n = static_cast<uint32_t>(db.size() / sheetCols_);
+  if (n == 0 || slot + n > kTerrainSlots + 1) return;
+  (void)pool_->update(sheet_, {0, slot, sheetCols_, n}, {reinterpret_cast<const uint8_t*>(db.data()), db.size_bytes()});
+  sheets_ += n;
+  dirty_ = true;
+}
+
 void Terrain::setPalette(std::span<const Rgba> colours) {
   if (!attached() || colours.size() != static_cast<size_t>(kTerrainPalette) * kTerrainPalette) return;
   (void)pool_->update(palette_, {0, 0, kTerrainPalette, kTerrainPalette}, {reinterpret_cast<const uint8_t*>(colours.data()), colours.size_bytes()});
@@ -73,19 +94,19 @@ bool Terrain::render(uint32_t w, uint32_t h, std::span<const TerrainRow> rows, c
 }
 
 bool Terrain::render(uint32_t w, uint32_t h, std::span<const TerrainRow> rows, const TerrainView& view, const TerrainPicture& picture,
-                     std::span<const TerrainRowLook> looks, std::span<const TerrainCurve> curves) {
+                     std::span<const TerrainRowLook> looks, std::span<const TerrainCurve> curves, const TerrainSheet& sheet, std::span<const TerrainRow> ribs) {
   if (picture.texture == 0 || rows.empty() || looks.size() != rows.size() || curves.size() > kTerrainMaxCurves) return false;
   TerrainPass s;
-  s.rows = rows, s.view = view, s.picture = picture, s.looks = looks, s.curves = curves;
+  s.rows = rows, s.view = view, s.picture = picture, s.looks = looks, s.curves = curves, s.sheet = sheet, s.ribs = ribs;
   s.picture.front = std::min(picture.front, static_cast<uint32_t>(rows.size() - 1));
   return renderPass(w, h, s);
 }
 
 bool Terrain::renderPass(uint32_t w, uint32_t h, const TerrainPass& s) {
-  if (!attached() || w == 0 || h == 0 || s.rows.empty() || s.rows.size() > kTerrainMaxRows) return false;
+  if (!attached() || w == 0 || h == 0 || s.rows.empty() || s.rows.size() > kTerrainMaxRows + kTerrainMoreRows) return false;
   const auto same = [](const auto& a, const auto& b) { return std::equal(a.begin(), a.end(), b.begin(), b.end()); };
   if (!dirty_ && out_ != 0 && w == w_ && h == h_ && s.view == view_ && s.line == line_ && s.picture == picture_ && same(s.rows, rows_) &&
-      same(s.looks, looks_) && same(s.curves, curves_))
+      same(s.looks, looks_) && same(s.curves, curves_) && s.sheet == sheetLook_ && same(s.ribs, ribs_))
     return true;
   const uint32_t tw = sizeFor(w, outW_), th = sizeFor(h, outH_);
   if (out_ == 0 || tw != outW_ || th != outH_) {
@@ -112,6 +133,8 @@ bool Terrain::renderPass(uint32_t w, uint32_t h, const TerrainPass& s) {
   picture_ = s.picture;
   looks_.assign(s.looks.begin(), s.looks.end());
   curves_.assign(s.curves.begin(), s.curves.end());
+  sheetLook_ = s.sheet;
+  ribs_.assign(s.ribs.begin(), s.ribs.end());
   dirty_ = false;
   ++renders_;
   return true;

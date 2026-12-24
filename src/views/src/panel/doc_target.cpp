@@ -18,9 +18,10 @@
 //             controls are indexed once per snapshot (a scan of the wires; racks resolved for macro wires only).
 //   shown     (GU.13) the host's per-control overrides: a live modulation ring, a position shown instead of the stored
 //             one (an automated control at the playhead).
-//   strokes   a painted EQ band's controls stand for all of its strokes (edit_modules.h strokesPosition): what they are where the
-//             band does the most, whatever the playhead is at, and turned, the lane turns as a whole. A param write would switch
-//             the lane off, and every stroke with it. Once it is off (overridden), they are knobs like any other.
+//   strokes   a painted EQ band's controls show what its strokes do at the playhead (shown, above; what they are where the band
+//             does the most, edit_modules.h strokesPosition, while no host shows a position) and stand for all of them: turned,
+//             the lane turns as a whole, from where it was taken hold of. A param write would switch the lane off, and every
+//             stroke with it. Once it is off (overridden), they are knobs like any other.
 //   ghost     (bug-mod-ghost) where live modulation has a control now (ViewContext::liveModulation: the tap of its param
 //             through its curve), for every host the panel is drawn in; the responses' driven controls read it.
 
@@ -155,10 +156,11 @@ public:
   double position(const doc::Binding& b) const override {
     for (const Pending& p : pending_)
       if (p.b == b) return p.position;
+    for (const Grip& g : grips_)  // (under the hand while the song goes on)
+      if (g.b == b) return g.now;
+    if (const std::optional<double> s = shownPosition(b)) return *s;
     const Resolved& r = resolved(b);
     if (const std::optional<double> s = strokes(b, r)) return *s;
-    for (const auto& [k, v] : shown_)
-      if (k == b) return v;
     if (!r.info.valid || r.device == nullptr) return 0.0;
     const doc::Device& d = *r.device;
     switch (r.how) {
@@ -278,7 +280,10 @@ public:
     // store gesture (a data write never recompiles; the link's prep job is latest-wins).
     if (r.info.setting && r.how != How::MetaData) return;
     if (!storeGesture_ && !ctx_.store().inGesture()) storeGesture_ = ctx_.store().beginGesture(said(label, r)).ok();
-    if (!strokesFrom_) strokesFrom_ = ctx_.doc();  // (after it: a gesture first brings in the strokes that are still being worked out)
+    if (!strokesFrom_) {
+      held_ = shown_;
+      strokesFrom_ = ctx_.doc();  // (after it: a gesture first brings in the strokes that are still being worked out)
+    }
   }
 
   void setPosition(const doc::Binding& b, double position) override {
@@ -302,6 +307,7 @@ public:
       pending_.push_back({b, position});
       return;
     }
+    if (strokesFrom_ && strokes(b, r)) return drag(b, r, position);
     dispatch(paramEdit(b, r, position));
     if (r.how == How::GroupMix) mixDrag_ = true;
   }
@@ -318,7 +324,7 @@ public:
 
   void end() override {
     inGesture_ = false;
-    strokesFrom_.reset();
+    letGo();
     if (!pending_.empty()) {
       // The settings previewed: one step (inside the store gesture when controls joined it).
       doc::Batch batch{"Panel Setting", {}};
@@ -344,7 +350,7 @@ public:
 
   void cancel() override {
     inGesture_ = false;
-    strokesFrom_.reset();
+    letGo();
     mixDrag_ = false;
     pending_.clear();
     if (storeGesture_) {
@@ -511,17 +517,21 @@ public:
       if (e.device == b.device && e.meta == b.meta)
         if (const int32_t i = e.face->type().paramIndex(b.name); i >= 0)
           engine = e.face->target().showPosition(static_cast<size_t>(i), position) || engine;
-    const bool seen = !strokes(b, resolved(b));  // (a painted band's controls stand still while it plays: nothing to draw)
     for (auto it = shown_.begin(); it != shown_.end(); ++it)
       if (it->first == b) {
         if (position && it->second == *position) return engine;
         if (position) it->second = *position;
         else shown_.erase(it);
-        return seen || engine;
+        return true;
       }
     if (!position) return engine;
     shown_.emplace_back(b, *position);
-    return seen || engine;
+    return true;
+  }
+  std::optional<double> shownPosition(const doc::Binding& b) const override {
+    for (const auto& [k, v] : shown_)
+      if (k == b) return v;
+    return std::nullopt;
   }
   uint64_t revision() const override {
     sync();
@@ -1118,11 +1128,65 @@ private:
     if (!r.strokesAt || ctx_.automationOverridden(doc::ParamRef::device(b.device, doc::kValueParam))) return std::nullopt;
     return r.strokesAt;
   }
+  // A painted band's control taken hold of: it stood at `at`, which is what the band does at the playhead, and its strokes turn by
+  // where the band does the most (`from`). Both go the same way: Frequency, Q and Gain by a factor, Threshold by a number of dB. A
+  // gain next to nothing has no factor worth the name (from 0.1 dB, a pixel would double every stroke): by a number of dB too.
+  struct Grip {
+    doc::Binding b;
+    double at = 0.0, from = 0.0;
+    bool factor = true;
+    double now = 0.0;  // where it is held
+
+    static double to(const dsp::Curve& c, double a, double b, bool factor, double x) {  // where b goes when a goes to x
+      if (a == b) return x;
+      if (std::fabs(x - a) < 1e-9) return b;  // (back where it began: exactly as it was)
+      const auto units = [&](double p) { return dsp::evalCurveUnits(c, std::clamp(p, 0.0, 1.0)); };
+      const double u = factor ? units(b) * units(x) / units(a) : units(b) + units(x) - units(a);
+      return std::clamp(dsp::curvePosition(c, dsp::curveOutput(c, u), b), 0.0, 1.0);
+    }
+    double most(const dsp::Curve& c, double x) const { return to(c, at, from, factor, x); }
+    double held(const dsp::Curve& c, double x) const { return to(c, from, at, factor, x); }
+  };
+  static std::optional<Grip> grip(const doc::Project& p, const doc::Binding& b, const Resolved& r, std::optional<double> at) {
+    const std::optional<double> from = doc::ops::strokesPosition(p, b.device);
+    if (!from) return std::nullopt;
+    Grip g{b, at.value_or(*from), *from, true, 0.0};
+    const doc::BandRole role = doc::bandRole(*r.device);
+    const double a = std::fabs(dsp::evalCurveUnits(r.info.curve, g.at)), most = std::fabs(dsp::evalCurveUnits(r.info.curve, *from));
+    g.factor = role != doc::BandRole::Threshold && a >= (role == doc::BandRole::Gain ? std::max(doc::ops::kStrokesLeastDb, 0.25 * most) : 1e-9);
+    return g;
+  }
+  // One step of a drag on it: the strokes from the document the gesture began on; it stays in the hand, as far as they go.
+  void drag(const doc::Binding& b, const Resolved& r, double position) {
+    auto g = std::find_if(grips_.begin(), grips_.end(), [&](const Grip& x) { return x.b == b; });
+    if (g == grips_.end()) {
+      const auto at = std::find_if(held_.begin(), held_.end(), [&](const auto& x) { return x.first == b; });
+      const std::optional<Grip> made = grip(*strokesFrom_, b, r, at != held_.end() ? std::optional<double>(at->second) : std::nullopt);
+      if (!made) return;
+      g = grips_.insert(grips_.end(), *made);
+    }
+    const dsp::Curve curve = r.info.curve;  // (the edit resolves it anew)
+    ctx_.setStatus(std::string(doc::ops::kStrokesTurned));
+    const size_t i = static_cast<size_t>(g - grips_.begin());
+    dispatch(doc::ops::turnStrokes(*strokesFrom_, b.device, g->most(curve, position)));
+    if (i < grips_.size())
+      if (const std::optional<double> is = doc::ops::strokesPosition(*ctx_.doc(), grips_[i].b.device)) grips_[i].now = grips_[i].held(curve, *is);
+  }
+  void letGo() {
+    strokesFrom_.reset();
+    held_.clear();
+    grips_.clear();
+  }
   doc::ops::EditResult paramEdit(const doc::Binding& b, const Resolved& r, double position) const {
     const doc::Project& p = *ctx_.doc();
     if (strokes(b, r)) {
       ctx_.setStatus(std::string(doc::ops::kStrokesTurned));
-      return doc::ops::turnStrokes(strokesFrom_ ? *strokesFrom_ : *ctx_.settledDoc(), b.device, position);
+      const std::optional<double> at = shownPosition(b);
+      const doc::Snapshot from = ctx_.settledDoc();
+      const Resolved& is = resolved(b);  // (of that one)
+      if (is.device == nullptr) return doc::ops::turnStrokes(*from, b.device, position);
+      const std::optional<Grip> g = grip(*from, b, is, at);
+      return doc::ops::turnStrokes(*from, b.device, g ? g->most(is.info.curve, position) : position);
     }
     if (r.how == How::MetaParam) return doc::ops::setMetaParam(p, b.device, b.meta, r.type->id, b.name, position);
     if (r.how == How::GroupMix) return doc::ops::setGroupMix(p, ctx_.store().ids(), b.device, position);
@@ -1226,6 +1290,8 @@ private:
   std::vector<Pending> pending_;
   bool inGesture_ = false, storeGesture_ = false;
   doc::Snapshot strokesFrom_;  // the document a gesture began on: a drag turns the strokes from there, not from its last step
+  std::vector<Grip> grips_;    // … the painted bands' controls it holds
+  std::vector<std::pair<doc::Binding, double>> held_;  // … and what was shown then
   std::unordered_map<std::string, std::shared_ptr<MetaFace>> faces_;  // GU.7: engine faces by binding and type
   struct Engine {  // TL.6: the engine faces of Data bindings (held by faces_), by device and meta path
     doc::DeviceId device;

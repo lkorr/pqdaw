@@ -800,6 +800,7 @@ private:
       flush(s);
       return;
     }
+    store_.follow(s.slot);
     s.open = true;
     columns_.fetch_add(1, std::memory_order_relaxed);
     if (!playing_) printedStill_.store(true, std::memory_order_relaxed);
