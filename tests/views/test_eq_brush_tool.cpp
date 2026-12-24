@@ -494,7 +494,7 @@ TEST_CASE("VS.5 brush tool: a waiting stroke goes to its own track, not into a g
   CHECK(s.steps() == ++steps);
   CHECK(s.strokes().size() == 2);
   CHECK_FALSE(doc::paintEqOf(*s.ctx.doc(), s.b).valid());
-  REQUIRE(s.ctx.undo());
+  REQUIRE(s.ctx.undoEdit());  // (the stroke. Ctrl+Z would first take back the click on the name, which came after it)
   s.d.click(Stage::centre(s.w->legend().itemRect(0)));
   REQUIRE(s.brush().target().track == s.a);
 

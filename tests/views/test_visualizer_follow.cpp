@@ -620,7 +620,7 @@ TEST_CASE("VS.33 follow: what was selected in the arrangement since stays when a
   Both b;
   const auto undo = [&] { REQUIRE(b.d.press("Ctrl+Z") == KeyResult::Action); b.d.advance(0.6); };
   b.pick("Drums");
-  b.d.drag(b.at(4.0, 300.0f), b.at(8.0, 800.0f), 6, mod::kNone, PointerButton::Middle);
+  b.d.drag(b.at(8.0, 300.0f), b.at(4.0, 300.0f), 6, mod::kNone, PointerButton::Middle);  // (to the left: it begins at the start of the song)
   REQUIRE(b.w->steps().size() == 2);
   b.header("Bass");
   b.d.tree().setFocus(&b.w->print());
