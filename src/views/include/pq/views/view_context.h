@@ -1228,6 +1228,9 @@ public:
   // the only one). kSelection says when either changed.
   const std::vector<doc::TrackId>& selectedTracks() const noexcept { return selectedTracks_; }
   void setSelectedTracks(std::vector<doc::TrackId> tracks, doc::TrackId one = {});
+  // `t` is worked on now (its chain is shown, a circuit is opened in it): selectedTrack(). Is it one of the selected ones, or in a group that
+  // is, these stay selected; else it is the only one.
+  void workOnTrack(doc::TrackId t);
   // MD.1 (docs/plans/MD.md; pq/views/depth_arcs.h): the MODULATION FOCUS — the cables whose depth arcs every knob they
   // reach shows (the circuit, opened panels, the Device view): the selected cable(s), or every cable out of a selected
   // block. Sorted, unique. Set by the view whose selection changed; notifies kModFocus (and bumps the serial the knobs'

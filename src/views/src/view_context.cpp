@@ -47,6 +47,7 @@
 #include "pq/views/waveforms.h"
 #include "pq/document/edit_clips.h"
 #include "pq/document/edit_tracks.h"
+#include "common/covered_by.h"
 
 namespace pq::views {
 
@@ -1962,6 +1963,11 @@ void ViewContext::setSelectedTracks(std::vector<doc::TrackId> tracks, doc::Track
   selectedTracks_ = std::move(tracks);
   notify(view_change::kSelection);
   if (other) syncAutoArm();
+}
+
+void ViewContext::workOnTrack(doc::TrackId t) {
+  if (coveredBy(*doc(), selectedTracks_, t)) setSelectedTracks(selectedTracks_, t);
+  else setSelectedTrack(t);
 }
 
 // --- KB.1: the computer keyboard's track, layout and Live's arm on select ---------------------------------

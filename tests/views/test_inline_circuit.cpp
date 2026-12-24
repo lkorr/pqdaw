@@ -263,6 +263,44 @@ TEST_CASE("inline circuit: another mode closes the open circuits; Open in Circui
   CHECK_FALSE(f.view->shown());
 }
 
+TEST_CASE("inline circuit: a circuit opened in one of several selected tracks leaves them selected; in another track, that one is") {
+  Fx f;
+  f.setMode(CircuitMode::DeviceStrip);
+  std::vector<std::pair<const char*, doc::DeviceId>> devices;
+  for (const char* name : {"Keys", "Pad", "Space"}) {
+    f.selectTrack(name);
+    devices.emplace_back(name, f.in().target());
+    REQUIRE(devices.back().second.valid());
+  }
+  f.selectTrack("Keys");
+  f.arr->selectTrack(f.track("Pad"), mod::kCtrl);
+  f.d.step();
+  const std::vector<doc::TrackId> both = f.ctx.selectedTracks();
+  REQUIRE(both.size() == 2);
+  // By its device and by its track alone, there and back.
+  for (const bool byDevice : {true, false})
+    for (const size_t i : {size_t{1}, size_t{0}}) {
+      CAPTURE(byDevice);
+      const doc::TrackId t = f.track(devices[i].first);
+      REQUIRE(f.ctx.selectedTrack() != t);
+      CHECK(f.ctx.openProjectCircuit(t, byDevice ? devices[i].second : doc::DeviceId{}));
+      f.d.step();
+      CHECK(f.ctx.selectedTrack() == t);
+      CHECK(f.ctx.selectedTracks() == both);
+      CHECK(f.in().isOpen(devices[i].second));
+    }
+  CHECK(f.ctx.openProjectCircuit({}, devices[2].second));
+  f.d.step();
+  CHECK(f.ctx.selectedTrack() == f.track("Space"));
+  CHECK(f.ctx.selectedTracks() == std::vector{f.track("Space")});
+  // A selected group stands for what is in it.
+  f.selectTrack("Group");
+  CHECK(f.ctx.openProjectCircuit({}, devices[0].second));
+  f.d.step();
+  CHECK(f.ctx.selectedTrack() == f.track("Keys"));
+  CHECK(f.ctx.selectedTracks() == std::vector{f.track("Group")});
+}
+
 TEST_CASE("inline circuit: the floating window opens on the selected track, the others minimised to lane + header") {
   Fx f;
   f.setMode(CircuitMode::Floating);

@@ -261,7 +261,7 @@ void InlineCircuits::toggle() {
 
 bool InlineCircuits::open(doc::TrackId track, doc::DeviceId device) {
   if (!device.valid()) {
-    if (track.valid() && track != ctx_.selectedTrack()) ctx_.setSelectedTrack(track);
+    if (track.valid() && track != ctx_.selectedTrack()) ctx_.workOnTrack(track);
     device = target();
     if (!device.valid()) {
       ctx_.setStatus("No device with a circuit on this track");
@@ -271,7 +271,7 @@ bool InlineCircuits::open(doc::TrackId track, doc::DeviceId device) {
     const doc::DeviceId outer = doc::outermostGroup(l.track->devices, device);
     // (a rack's chain is a group too: the device in it is what has a frame)
     if (outer.valid() && !doc::rackOfChain(*ctx_.doc(), *l.track, outer)) device = outer;
-    if (l.track->id != ctx_.selectedTrack()) ctx_.setSelectedTrack(l.track->id);
+    if (l.track->id != ctx_.selectedTrack()) ctx_.workOnTrack(l.track->id);
   }
   return openIn(device);
 }

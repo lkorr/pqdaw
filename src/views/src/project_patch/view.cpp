@@ -9,6 +9,7 @@
 #include <string>
 #include <utility>
 
+#include "../common/covered_by.h"
 #include "../common/groove_chip.h"
 #include "../common/items_menu.h"
 #include "../common/paint.h"
@@ -1592,22 +1593,6 @@ void ProjectPatchView::setTuningWheel(doc::TrackId track, bool wheel) {
 }
 
 // ---- the tracks shown (CV.2) ----------------------------------------------------------------------------------------
-
-namespace {
-
-// `track` is one of `tracks` or inside a group that is.
-bool coveredBy(const doc::Project& p, std::span<const doc::TrackId> tracks, doc::TrackId track) {
-  auto inside = [&](auto& self, const doc::Track& t) -> bool {
-    return t.id == track || std::any_of(t.children.begin(), t.children.end(), [&](const doc::TrackPtr& c) { return self(self, *c); });
-  };
-  return std::any_of(tracks.begin(), tracks.end(), [&](doc::TrackId t) {
-    if (t == track) return true;
-    const doc::Track* g = doc::findTrackPtr(p, t);
-    return g != nullptr && inside(inside, *g);
-  });
-}
-
-}  // namespace
 
 std::vector<doc::TrackId> ProjectPatchView::selectedTracks() const {
   const doc::Project& p = *ctx_.doc();

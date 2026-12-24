@@ -1121,7 +1121,7 @@ void CableLayer::onTimer(uint32_t id) {
         drag_.hoverTrack = t;
         drag_.hoverTicks = 0;
       } else if (t.valid() && ++drag_.hoverTicks >= kSpringTicks && ctx_.selectedTrack() != t) {
-        ctx_.setSelectedTrack(t);
+        ctx_.workOnTrack(t);
       }
     } else {
       drag_.hoverTrack = {};

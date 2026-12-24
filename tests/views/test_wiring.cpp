@@ -348,6 +348,41 @@ TEST_CASE("wiring: a cable to another track: hovering its row shows its chain, t
   CHECK(c->a.x == static_cast<float>(arr->lanesViewport().right()));
 }
 
+TEST_CASE("wiring: hovering the row of one of several selected tracks shows its chain and leaves them selected") {
+  for (const bool selected : {true, false}) {
+    CAPTURE(selected);
+    Ui u;
+    ArrangementView* arr = dynamic_cast<ArrangementView*>(u.shell->slot(ShellSlot::TrackArea).find("arrangement"));
+    REQUIRE(arr != nullptr);
+    if (selected) {
+      arr->selectTrack(u.mod);
+      arr->selectTrack(u.keys, mod::kCtrl);
+      u.ctx.setSelectedTracks(u.ctx.selectedTracks(), u.keys);  // (as by a click on a block of it in the circuit)
+      u.d.step();
+      REQUIRE(u.ctx.selectedTracks().size() == 2);
+      u.view().setFreeRackOpen(true);
+      u.d.tree().layoutNow();
+      u.d.step();
+    }
+    REQUIRE(u.ctx.selectedTrack() == u.keys);
+    int32_t row = -1;
+    for (size_t r = 0; r < arr->rows().size(); ++r)
+      if (arr->rows()[r].id == u.mod) row = static_cast<int32_t>(r);
+    REQUIRE(row >= 0);
+    const Vec2 from = u.jack(u.lfoB);
+    u.d.down(from);
+    u.d.move({from.x + 5, from.y - 5});
+    u.d.move(mid(arr->rowLaneRect(row)));
+    u.d.advance(0.5);
+    CHECK(u.layer().dragging());
+    CHECK(u.ctx.selectedTrack() == u.mod);
+    CHECK(u.view().track() == u.mod);
+    CHECK(u.ctx.selectedTracks() == (selected ? std::vector{u.mod, u.keys} : std::vector{u.mod}));
+    CHECK(u.d.press("Escape") != KeyResult::Unhandled);
+    CHECK_FALSE(u.layer().dragging());
+  }
+}
+
 TEST_CASE("wiring: cables follow scrolling in the same frame and damage only themselves") {
   Ui u;
   const doc::WireVec before = all_free::drawnWires(*u.ctx.doc());
