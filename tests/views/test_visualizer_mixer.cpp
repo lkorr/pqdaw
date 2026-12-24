@@ -551,6 +551,104 @@ TEST_CASE("VS.34 mixer: the button Mixer leaves the names alone, and is remember
   CHECK(k.w->bar().strip(k.id("Bass")) != nullptr);
 }
 
+TEST_CASE("VS.34 mixer: its edge makes it higher, as far as the pictures have room; it is remembered, and a double click takes it back") {
+  Desk k;
+  k.few();
+  k.open();
+  const auto pull = [&](float by) {
+    const Vec2 at = centre(k.w->barEdge().rect());
+    k.d.drag(at, {at.x, at.y + by});
+    k.d.advance(0.1);
+  };
+  const auto bar = [&] { return k.w->bar().rect(); };
+  const int32_t low = bar().bottom(), picture = k.w->print().rect().h, fader = k.strip("Bass").fader()->rect().h;
+  REQUIRE(bar().h == 64);
+  // 8 px to take hold of, half of them over the border and half under it.
+  const IRect grab = k.w->barEdge().rect();
+  CHECK(grab.h == 8);
+  CHECK(grab.y == k.w->print().rect().bottom() - 2);
+  CHECK(grab.bottom() == bar().y + 2);
+  for (const int32_t y : {grab.y, grab.bottom() - 1})
+    for (const int32_t x : {grab.x + 2, grab.x + grab.w / 2, grab.right() - 3}) {
+      const Vec2 p{static_cast<float>(x) + 0.5f, static_cast<float>(y) + 0.5f};
+      CHECK(k.d.tree().hitTest(p) == &k.w->barEdge());
+      k.d.move(p);
+      CHECK(k.d.tree().cursor() == Cursor::ResizeNS);
+    }
+  const size_t before = k.history();
+  pull(-40.0f);
+  CHECK(bar().h == 104);
+  CHECK(bar().bottom() == low);
+  CHECK(k.w->print().rect().h == picture - 40);
+  CHECK(k.strip("Bass").fader()->rect().h == fader + 40);
+  CHECK(k.strip("Master").meter()->rect().bottom() <= bar().bottom());
+  CHECK(k.ctx.viewPrefs().visualizerMixerH == 104);
+  CHECK(k.history() == before);  // (no edit)
+  // The hand moves and lets go between two frames.
+  const Vec2 at = centre(k.w->barEdge().rect());
+  k.d.down(at), k.d.move({at.x, at.y + 10.0f}), k.d.move({at.x, at.y - 16.0f}), k.d.up({at.x, at.y - 16.0f});
+  k.d.advance(0.1);
+  CHECK(bar().h == 120);
+  CHECK(k.ctx.viewPrefs().visualizerMixerH == 120);
+  // Esc in a drag: as it was, and what the hand does until it is off does nothing more. The tool and what is seen stay.
+  const Vec2 hold = centre(k.w->barEdge().rect());
+  k.d.down(hold), k.d.move({hold.x, hold.y + 30.0f});
+  k.d.advance(0.1);
+  CHECK(bar().h == 90);
+  k.w->tools().setMode(PlotMode::EqBrush);
+  k.d.press("Escape");
+  k.d.move({hold.x, hold.y + 40.0f}), k.d.up({hold.x, hold.y + 40.0f});
+  k.d.advance(0.1);
+  CHECK(bar().h == 120);
+  CHECK(k.ctx.viewPrefs().visualizerMixerH == 120);
+  CHECK(k.w->tools().mode() == PlotMode::EqBrush);
+  k.w->tools().setMode(PlotMode::Find);
+  // Not lower than its controls are, and not higher than 140.
+  pull(-300.0f);
+  CHECK(bar().h == 140);
+  pull(300.0f);
+  CHECK(bar().h == 64);
+  // In a lower window the pictures have their room first; what the hand did not get is not kept.
+  k.size(1400.0f, 380.0f);
+  const int32_t print = k.w->print().rect().h;
+  pull(-300.0f);
+  const int32_t got = bar().h;
+  CAPTURE(got);
+  CHECK(got > 64);
+  CHECK(got < 140);
+  CHECK(k.w->print().rect().h < print);
+  CHECK(k.ctx.viewPrefs().visualizerMixerH == got);
+  k.size(1400.0f, 460.0f);
+  CHECK(bar().h == got);
+  // In one line there is nothing to pull, and it is as high as it was when there is room again.
+  k.size(1400.0f, 280.0f);
+  CHECK(bar().h == 22);
+  CHECK_FALSE(k.w->barEdge().visible());
+  k.size(1400.0f, 460.0f);
+  CHECK(bar().h == got);
+  CHECK(k.w->barEdge().visible());
+  // The next time as well. A double click: as it comes.
+  toggleVisualizer(k.shell->overlay(), k.ctx);
+  k.d.advance(0.1);
+  toggleVisualizer(k.shell->overlay(), k.ctx);
+  k.w = findVisualizer(k.shell->overlay());
+  REQUIRE(k.w != nullptr);
+  k.d.advance(0.1);
+  CHECK(bar().h == got);
+  const Vec2 edge = centre(k.w->barEdge().rect());
+  k.d.click(edge);
+  CHECK(bar().h == got);
+  k.d.down(edge, PointerButton::Left, mod::kNone, 2);
+  k.d.up(edge, PointerButton::Left, mod::kNone, 2);
+  k.d.advance(0.1);
+  CHECK(bar().h == 64);
+  CHECK(k.ctx.viewPrefs().visualizerMixerH == 64);
+  // Without the mixer there is none.
+  k.d.click(centre(k.w->mixerToggle().rect()));
+  k.d.advance(0.1);
+  CHECK_FALSE(k.w->barEdge().visible());
+}
+
 TEST_CASE("VS.34 mixer: every size of the window and thirty tracks: the strips are in it, scroll, and do not lie over each other") {
   Desk k(1400, 1100);
   k.few();

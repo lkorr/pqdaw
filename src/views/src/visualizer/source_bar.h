@@ -9,11 +9,13 @@
 //
 // The controls are MixerStrips (StripLayout::Bar) of the mixer's own MixerController: the same commands, undo steps,
 // automation and MIDI marks, and its one batched read of the meters, for these while the window is on the screen. Working
-// one selects nothing and does not change what is shown; a name does. In a low window they take one line, and without
+// one selects nothing and does not change what is shown; a name does. The edge over it (BarEdge) makes the strips higher,
+// with longer faders and meters. In a low window they take one line, and without
 // (setMixing, or where there is no mixer) the names stand alone, in as many lines as they need.
 // A strip goes a frame after its source: what takes it away can be what its own button did, or the hand still on its fader.
 // UI thread.
 
+#include <algorithm>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -43,6 +45,13 @@ public:
   void setWatched(bool on);                          // the window is on the screen: the meters are read
   std::function<void()> onWorked;                    // a value was turned with the pointer and let go
 
+  // How high a strip is, logical px: as asked for, in its range (the least of it: as it comes); as the last layout had room for it; and the
+  // most it had room for.
+  void setHigh(float h);
+  float high() const noexcept { return high_; }
+  float seen() const noexcept { return std::min(high_, most_); }
+  float most() const noexcept { return most_; }
+  bool sizes() { return mixing() && !line_; }  // it can be made higher or lower
   // The height it takes, device px, where `room` is left for it and the pictures, which are to have `pictures` of that.
   int32_t heightFor(int32_t width, int32_t room, int32_t pictures, float scale);
   ui::ScrollView& scroller() const noexcept { return *scroll_; }
@@ -63,6 +72,8 @@ private:
   ViewContext& ctx_;
   std::shared_ptr<MixerController> ctl_;
   bool wanted_ = true, watched_ = false, line_ = false, reveal_ = false;
+  float high_, most_;
+  int32_t channel_ = 0;  // device px, of the last heightFor()
   ui::ScrollView* scroll_ = nullptr;
   Row* row_ = nullptr;
   ui::Scrollbar* bar_ = nullptr;
@@ -73,6 +84,31 @@ private:
   std::vector<MixerStrip*> gone_;    // until the next frame
   doc::TrackId only_;
   ViewContext::Subscription docSub_, viewSub_;
+};
+
+// The edge between the pictures and the mixer: dragged, the mixer is higher or lower; Esc: as it was; a double click: as it comes. It is
+// lit under the pointer, as the browser's is. (A Splitter gives one of two panes a size; here the bar knows its own, which goes by the
+// window's width and height as well.)
+class BarEdge final : public ui::Control {
+public:
+  static constexpr float kH = 8.0f;  // logical px to take hold of, half of them on either side
+  explicit BarEdge(SourceBar& bar);
+  std::function<void()> onSizing;  // a new height is there
+  std::function<void()> onSized;   // … and the hand is off it
+  void paint(ui::PaintContext& ctx) override;
+  ui::Cursor cursorAt(ui::Vec2) const override { return ui::Cursor::ResizeNS; }
+  bool onPointer(const ui::PointerEvent& e) override;
+  bool onKey(const ui::KeyEvent& e) override;  // (of the window, which has the keys: Esc in a drag)
+  void onCaptureLost() override { cancel(); }
+
+private:
+  void size(float h);
+  bool cancel();
+  SourceBar& bar_;
+  struct Drag {
+    float y, high, was;  // was: as it was asked for before
+  };
+  std::optional<Drag> drag_;
 };
 
 }  // namespace pq::views::visualizer

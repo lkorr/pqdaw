@@ -77,6 +77,7 @@ public:
   Legend& legend() const noexcept { return *legend_; }  // the names
   Legend& back() const noexcept { return *back_; }      // the way back, at the top
   SourceBar& bar() const noexcept { return *bar_; }
+  BarEdge& barEdge() const noexcept { return *barEdge_; }
   ui::Toggle& mixerToggle() const noexcept { return *mixer_; }
   const std::string& whereAfter() const noexcept { return whereAfter_; }  // what [After …] has in its name
   StereoPane& stereo() const noexcept { return *stereo_; }
@@ -228,6 +229,7 @@ private:
   ViewContext& ctx_;
   VisualizerPort& port_;
   SourceBar* bar_ = nullptr;
+  BarEdge* barEdge_ = nullptr;
   Legend *legend_ = nullptr, *back_ = nullptr;  // the bar's names; the way back
   ui::Toggle* mixer_ = nullptr;
   ui::Toggle* stereoToggle_ = nullptr;

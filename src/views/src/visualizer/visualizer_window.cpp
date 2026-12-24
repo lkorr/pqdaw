@@ -93,6 +93,11 @@ VisualizerWindow::VisualizerWindow(ViewContext& ctx, VisualizerPort& port) : Flo
     if (source && after_ && *source == chain_.added) t = kAddedTrack;
     legend_->setLit(t);
   };
+  barEdge_ = &add<BarEdge>(*bar_);  // (over the pictures and the bar)
+  barEdge_->onSizing = [this] {
+    if (kept_ != nullptr) kept_->barH = 0;  // (a solo of the card keeps the pictures' place: until this)
+  };
+  barEdge_->onSized = [this] { remember(); };
   readout_ = &add<HighlightReadout>(ctx, port, *stereo_, *print_);  // (the last one: over both)
   readout_->onHover = legend_->onHover;
   readout_->onPick = [this](doc::TrackId t) {
@@ -228,6 +233,7 @@ void VisualizerWindow::applyViews() {
 void VisualizerWindow::addBar() {
   bar_ = &add<SourceBar>(ctx_);
   legend_ = &bar_->names();
+  bar_->setHigh(static_cast<float>(ctx_.viewPrefs().visualizerMixerH));
   back_ = &add<Legend>("back");
   back_->setInfo("Back", "Shows everything again: what is behind the names below.");
   mixer_ = &add<Toggle>("mixer", "Mixer", ToggleStyle::Accent, ctx_.viewPrefs().visualizerMixer);
@@ -975,7 +981,7 @@ void VisualizerWindow::remember() {
   p.visualizerTurn = turn().mode();
   p.visualizerSummed = soundToggle(Sound::Summed).on(), p.visualizerAfter = soundToggle(Sound::After).on(), p.visualizerCancelled = soundToggle(Sound::Marks).on();
   p.visualizerMarks = marks_->on() ? look_ : MarkLook::Off, p.visualizerMarkLook = look_, p.visualizerMarkLines = markLines_;
-  p.visualizerPlane = plane_->on(), p.visualizerAhead = turn().ahead(), p.visualizerTilt = turn().slope(), p.visualizerFollow = follow_->on(), p.visualizerMixer = mixer_->on();
+  p.visualizerPlane = plane_->on(), p.visualizerAhead = turn().ahead(), p.visualizerTilt = turn().slope(), p.visualizerFollow = follow_->on(), p.visualizerMixer = mixer_->on(), p.visualizerMixerH = static_cast<uint8_t>(std::lround(bar_->high()));
   p.visualizerResponse = stereo_->response();
   p.visualizerFindRegion = tools_->finding().region, p.visualizerFindSize = static_cast<uint8_t>(tools_->finding().size);
   if (tools_->mode() != PlotMode::EqBrush)  // (the brush has its own in the strip)
@@ -1223,6 +1229,7 @@ void VisualizerWindow::applySources() {
 bool VisualizerWindow::onKey(const KeyEvent& e) {
   // A press on one of the buttons gives the window the keys: they are the picture's (Delete takes the selected line away). Not
   // setKeepsFocus on the buttons: with the focus in the arrangement Delete would take a clip away there.
+  if (barEdge_->onKey(e)) return true;
   if (focused() && print_->visible() && print_->onKey(e)) return true;
   if (e.down && e.key == key::kEscape && (e.mods & mod::kChordMask) == mod::kNone) {
     // What is selected and a tool in hand first, one after the other. (A drag ended before, in the picture.) What is shown stays.
@@ -1332,6 +1339,9 @@ void VisualizerWindow::arrangeBody(LayoutPass& pass, const IRect& b) {
   fitViews(pass, left);
   pass.place(*split_, {b.x + 1, y, std::max(0, b.w - 2), std::max(0, left)});
   pass.place(*bar_, {b.x + m, y + std::max(0, left) + gap, across, bar});
+  if (barEdge_->visible() != bar_->sizes()) barEdge_->setVisible(bar_->sizes());
+  const int32_t grab = pass.px(BarEdge::kH);
+  pass.place(*barEdge_, {b.x + m, y + std::max(0, left) + (gap - grab) / 2, across, grab});
   pass.place(*readout_, split_->rect());
   updateLooking();
 }

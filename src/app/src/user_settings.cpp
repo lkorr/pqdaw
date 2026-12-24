@@ -285,7 +285,8 @@ views::ViewPrefs loadViewPrefs(const std::string& path) {
     number("lineDb", prefs.visualizerLineDb, 24.0f), number("lineWidth", prefs.visualizerLineWidth, 5.0f);  // VS.4 (the strip keeps them in its ranges)
     number("brushDb", prefs.visualizerBrushDb, 24.0f);  // VS.16
     if (const auto n = f->find("tilt"); n != f->end() && n->is_number()) prefs.visualizerTilt = std::clamp(n->get<float>(), -3.0f, 6.0f);  // VS.43
-    if (const auto n = f->find("findSize"); n != f->end() && n->is_number()) prefs.visualizerFindSize = static_cast<uint8_t>(std::clamp(n->get<float>(), 0.0f, 200.0f));  // VS.39 (as that)
+    for (const auto& [key, to] : {std::pair{"findSize", &prefs.visualizerFindSize}, std::pair{"mixerH", &prefs.visualizerMixerH}})  // VS.39, VS.34 (as that)
+      if (const auto n = f->find(key); n != f->end() && n->is_number()) *to = static_cast<uint8_t>(std::clamp(n->get<float>(), 0.0f, 200.0f));
     if (const auto b = f->find("stereo"); b != f->end() && b->is_boolean()) prefs.visualizerStereo = b->get<bool>();
     if (const auto b = f->find("spectrogram"); b != f->end() && b->is_boolean()) prefs.visualizerSpectrogram = b->get<bool>();
     for (const auto& [key, to] : {std::pair{"summed", &prefs.visualizerSummed}, std::pair{"after", &prefs.visualizerAfter}, std::pair{"cancelled", &prefs.visualizerCancelled},
@@ -396,7 +397,7 @@ Status saveViewPrefs(const std::string& path, const views::ViewPrefs& prefs) {
     v["visualizer"] = json{{"x", prefs.visualizerX}, {"y", prefs.visualizerY}, {"w", prefs.visualizerW}, {"h", prefs.visualizerH},
                            {"split", prefs.visualizerSplit}, {"stereo", prefs.visualizerStereo}, {"spectrogram", prefs.visualizerSpectrogram},
                            {"turn", views::kVisualizerTurnIds[static_cast<size_t>(prefs.visualizerTurn)]}, {"marks", views::kMarkLookIds[static_cast<size_t>(prefs.visualizerMarks)]}, {"markLook", views::kMarkLookIds[static_cast<size_t>(prefs.visualizerMarkLook)]}, {"soloShows", prefs.visualizerSoloShows},
-                           {"summed", prefs.visualizerSummed}, {"after", prefs.visualizerAfter}, {"cancelled", prefs.visualizerCancelled}, {"ahead", prefs.visualizerAhead}, {"tilt", prefs.visualizerTilt}, {"plane", prefs.visualizerPlane}, {"follow", prefs.visualizerFollow}, {"mixer", prefs.visualizerMixer}, {"markLines", prefs.visualizerMarkLines},
+                           {"summed", prefs.visualizerSummed}, {"after", prefs.visualizerAfter}, {"cancelled", prefs.visualizerCancelled}, {"ahead", prefs.visualizerAhead}, {"tilt", prefs.visualizerTilt}, {"plane", prefs.visualizerPlane}, {"follow", prefs.visualizerFollow}, {"mixer", prefs.visualizerMixer}, {"mixerH", prefs.visualizerMixerH}, {"markLines", prefs.visualizerMarkLines},
                            {"response", {{"attack", prefs.visualizerResponse.attackMs}, {"release", prefs.visualizerResponse.releaseMs}, {"width", prefs.visualizerResponse.widthMs},
                                          {"floor", prefs.visualizerResponse.floorDb}, {"ceiling", prefs.visualizerResponse.ceilDb}, {"contrast", prefs.visualizerResponse.contrast},
                                          {"hold", prefs.visualizerResponse.hold}}},

@@ -7,6 +7,7 @@
 
 #include "../mixer/internal.h"
 #include "pq/document/edit_core.h"
+#include "pq/ui/theme.h"
 
 namespace pq::views::visualizer {
 
@@ -49,7 +50,7 @@ private:
   SourceBar& bar_;
 };
 
-SourceBar::SourceBar(ViewContext& ctx) : Widget("sources"), ctx_(ctx) {
+SourceBar::SourceBar(ViewContext& ctx) : Widget("sources"), ctx_(ctx), high_(mm::kBarChannelH), most_(mm::kBarChannelMostH) {
   setLayout(LayoutKind::Custom);
   setClipChildren(true);
   scroll_ = &add<ScrollView>("strips", true, false);
@@ -197,14 +198,21 @@ int32_t SourceBar::heightFor(int32_t width, int32_t room, int32_t pictures, floa
   if (!mixing()) return names_->heightFor(width);
   const auto px = [&](float v) { return static_cast<int32_t>(std::lround(v * scale)); };
   line_ = room - pictures < px(mm::kBarChannelH + kScrollH);
-  const int32_t between = roomFor(width, scale);
-  return px(line_ ? mm::kBarLineH : mm::kBarChannelH) + (static_cast<int32_t>(strips_.size()) * stripWidth(between, scale) > between ? px(kScrollH) : 0);
+  const int32_t between = roomFor(width, scale), scroll = static_cast<int32_t>(strips_.size()) * stripWidth(between, scale) > between ? px(kScrollH) : 0;
+  if (!line_) most_ = std::min(static_cast<float>(room - pictures - scroll) / scale, mm::kBarChannelMostH);
+  channel_ = px(line_ ? mm::kBarLineH : seen());
+  return channel_ + scroll;
+}
+
+void SourceBar::setHigh(float h) {
+  h = std::clamp(h, mm::kBarChannelH, mm::kBarChannelMostH);
+  if (std::exchange(high_, h) != h && parent() != nullptr) parent()->invalidateArrange();
 }
 
 void SourceBar::arrange(LayoutPass& pass) {
   const IRect r = rect();
   const bool on = mixing();
-  const int32_t high = on ? std::min(r.h, pass.px(line_ ? mm::kBarLineH : mm::kBarChannelH)) : r.h, gap = pass.px(kGap), side = sideWidth(pass.scale());
+  const int32_t high = on ? std::min(r.h, channel_) : r.h, gap = pass.px(kGap), side = sideWidth(pass.scale());
   int32_t from = r.x, to = r.right();
   const auto pin = [&](MixerStrip* s, Legend& name, int32_t x) {
     if (name.visible() != (s != nullptr)) name.setVisible(s != nullptr);
@@ -232,6 +240,62 @@ bool SourceBar::onPointer(const PointerEvent& e) {
   const int32_t was = scroll_->scrollX();
   scroll_->scrollTo(was - static_cast<int32_t>(std::lround(48.0f * e.wheel.y * (tree() != nullptr ? tree()->scale() : 1.0f))), 0);
   return scroll_->scrollX() != was;
+}
+
+// ---- the edge over it ------------------------------------------------------------------------------------------------------
+
+BarEdge::BarEdge(SourceBar& bar) : Control("mixer-edge"), bar_(bar) {
+  setInfo("Mixer Height", "Drag to make the mixer higher or lower; double-click for the default height. Esc while dragging leaves it as it was.");
+}
+
+void BarEdge::paint(PaintContext& ctx) {
+  if (ctx.res.theme == nullptr || !(drag_ || visualState().hover)) return;
+  const IRect r = rect();
+  const auto line = std::max(1, static_cast<int32_t>(std::lround(2.0f * (tree() != nullptr ? tree()->scale() : 1.0f))));
+  ctx.dl.addRectFilled(IRect{r.x, r.y + (r.h - line) / 2, r.w, line}.toRect(), ctx.res.theme->accent.primary);
+}
+
+bool BarEdge::cancel() {
+  if (!drag_) return false;
+  const float was = drag_->was;
+  drag_.reset();
+  size(was);
+  markDirty();
+  return true;
+}
+
+bool BarEdge::onKey(const KeyEvent& e) { return e.down && e.key == key::kEscape && cancel(); }
+
+void BarEdge::size(float h) {
+  const float was = bar_.high();
+  bar_.setHigh(h);
+  if (bar_.high() != was && onSizing) onSizing();
+}
+
+bool BarEdge::onPointer(const PointerEvent& e) {
+  const float s = tree() != nullptr ? tree()->scale() : 1.0f;
+  switch (e.type) {
+    case PointerType::Down:
+      if (e.button != PointerButton::Left) return false;
+      drag_.reset();
+      if (e.clickCount == 2) size(0.0f);
+      else drag_ = Drag{e.pos.y, bar_.seen(), bar_.high()};
+      if (!drag_ && onSized) onSized();
+      markDirty();
+      return true;
+    case PointerType::Move:
+      if (!drag_) return false;
+      // (Not higher than there is room: the mixer would be so in the next larger window, and the edge dead for as much of the way.)
+      size(std::min(drag_->high + (drag_->y - e.pos.y) / s, bar_.most()));
+      return true;
+    case PointerType::Up:
+      if (!drag_ || e.button != PointerButton::Left) return false;
+      if (bar_.high() != drag_->was && onSized) onSized();
+      drag_.reset();
+      markDirty();
+      return true;
+    default: return false;
+  }
 }
 
 }  // namespace pq::views::visualizer
