@@ -398,10 +398,11 @@ void EqLines::paint(PaintContext& ctx, const PlotMap& map) {
       const float on = eq_->active && b.active ? 1.0f : 0.35f;
       auto [top, bottom] = edges(b, map);
       top = std::clamp(std::round(top), y0, y1), bottom = std::clamp(std::round(bottom), y0, y1);
-      if (bottom > top && (lit || !marked)) {  // (marked: the picture has its tint and its edges)
-        const uint8_t fill = fillOf(b.dynamic ? does(b) : db, gains, lit, on);
-        ctx.dl.addRectFilled({x0, top, x1, bottom}, withAlpha(tint, fill));
-        if (b.dynamic) dynamic_.push_back({b.id, {map.rect.x, static_cast<int32_t>(top), map.rect.w, static_cast<int32_t>(bottom - top)}, fill});
+      if (bottom > top && (lit || marks == MarkLook::Off)) {  // (else the picture has what it does)
+        const bool soft = marks == MarkLook::Cloud || marks == MarkLook::Contours;  // (no box over what the picture has without one)
+        const uint8_t fill = soft ? uint8_t{0} : fillOf(b.dynamic ? does(b) : db, gains, lit, on);
+        if (fill != 0) ctx.dl.addRectFilled({x0, top, x1, bottom}, withAlpha(tint, fill));
+        if (b.dynamic && !soft) dynamic_.push_back({b.id, {map.rect.x, static_cast<int32_t>(top), map.rect.w, static_cast<int32_t>(bottom - top)}, fill});
         const auto edge = static_cast<uint8_t>(std::lround(on * (lit ? 110.0f : 60.0f)));
         if (top > y0) ctx.dl.addRectFilled({x0, top, x1, top + px}, withAlpha(tint, edge));
         if (bottom < y1) ctx.dl.addRectFilled({x0, bottom - px, x1, bottom}, withAlpha(tint, edge));

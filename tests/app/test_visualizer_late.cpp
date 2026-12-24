@@ -151,7 +151,7 @@ struct Live : Hits {
     beats(1.0);
     while (time % static_cast<int64_t>(8.0 * kBeat) != 0) run(1);  // (beat 0 of the song is one of the tracks' beats)
     views::ViewPrefs p = ctx.viewPrefs();
-    p.visualizerMarks = true;
+    p.visualizerMarks = pq::views::MarkLook::Outline;
     ctx.setViewPrefs(p);
     ctx.setAnalysisSource([this](DeviceId dv) { return link->deviceAnalysisTap(dv); }, kSr);
     ctx.setSignalTapSource([this](DeviceId dv, std::string_view path) { return link->metaSignalTap(dv, path, 0); });
@@ -456,7 +456,7 @@ TEST_CASE("VS.13: a dynamic stroke behind a Track Delay: its mark is on the hit 
     x.beats(3.0);
     x.playAll();
     views::ViewPrefs p = x.ctx.viewPrefs();
-    p.visualizerMarks = true;
+    p.visualizerMarks = pq::views::MarkLook::Outline;
     x.ctx.setViewPrefs(p);
     x.open();
     x.ctx.setAnalysisSource([&](DeviceId d) { return x.link->deviceAnalysisTap(d); }, kSr);
@@ -588,7 +588,10 @@ TEST_CASE("VS.13: a dynamic line on the master, drawn while the song plays: its 
   const auto blue = [&](double beat) {
     std::vector<uint32_t> texels(dsp::SourceColumn::kRows, 0xFF303030u);
     const double from = std::floor(beat * kPpq / dsp::PrintStore::kColumnTicks) * dsp::PrintStore::kColumnTicks;
-    (void)marks.over(from, from + dsp::PrintStore::kColumnTicks, texels.data());
+    std::vector<uint32_t> strokes(texels.size());
+    bool any = false;
+    (void)marks.over(from, from + dsp::PrintStore::kColumnTicks, texels.data(), strokes.data(), any);
+    CHECK_FALSE(any);  // (a line is in the picture itself)
     return static_cast<int>((texels[row] >> 16) & 255) - static_cast<int>(texels[row] & 255);
   };
   const int hollow = blue(3.9);

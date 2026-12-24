@@ -13,6 +13,7 @@
 #include "pq/dsp/source_analyzer.h"
 #include "pq/ui/input.h"
 #include "pq/ui/widget.h"
+#include "pq/views/view_context.h"
 
 namespace pq::views::visualizer {
 
@@ -68,12 +69,20 @@ public:
     bool grips = false;  // pointer() takes hold of it: a pointer on it, where it is seen, is on it
   };
   virtual void lines(const PlotMap&, const std::function<void(const Line&)>&) const {}
+  // VS.17: the strokes that are pointed at or selected, by a band of theirs and their first tick: where the marks have no edge of their own
+  // (a cloud, contours) the views draw one around these.
+  struct Held {
+    doc::DeviceId band;
+    double from = 0.0;
+    bool chosen = false;
+  };
+  virtual void held(const std::function<void(const Held&)>&) const {}
   // The gesture that goes on is about how far the pointer goes on the screen, not about places in the picture.
   virtual bool sizing() const { return false; }
   // … is about a place in time: the turned picture stands still under it while the song plays, as the flat one does not turn its page.
   virtual bool timing() const { return false; }
-  // Set by the pane: the picture shows what the lines and strokes leave in it (eq_marks.h), so paint() need not tint it.
-  bool marked = false;
+  // Set by the pane: how the picture shows what the lines and strokes leave in it (eq_marks.h). Off: paint() has to say where they are.
+  MarkLook marks = MarkLook::Off;
 
   // Set by the pane: this part of the picture is to be drawn again (device px; empty: all of it).
   std::function<void(const ui::IRect&)> damage;

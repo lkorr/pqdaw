@@ -438,20 +438,22 @@ void PrintPane::hold(PlotTool*& place, PlotTool* tool) {
     place->damage = nullptr;
   }
   place = tool;
-  if (tool != nullptr) tool->damage = [this](const IRect& part) { damagePlot(part); }, tool->marked = marked_;
+  if (tool != nullptr) tool->damage = [this](const IRect& part) { damagePlot(part); }, tool->marks = marks_;
   plot_->markDirty();
   if (turn_->on()) turn_->markDirty();
 }
 
-void PrintPane::setMarks(bool on, doc::DeviceId lines) {
-  if (on == marked_ && lines == markedLines_) return;
-  marked_ = on, markedLines_ = lines;
-  if (tool_ != nullptr) tool_->marked = on;
+void PrintPane::setMarks(MarkLook look, doc::DeviceId lines) {
+  if (look == marks_ && lines == markedLines_) return;
+  marks_ = look, markedLines_ = lines;
+  if (tool_ != nullptr) tool_->marks = look;
   mark();
 }
 
 void PrintPane::mark() {
-  const EqMarks::What to{marked_, marked_ || turn_->on(), markedLines_};
+  // (Turned, the steep land would tear a map's lines: it has the cloud instead.)
+  const bool turned = turn_->on();
+  const EqMarks::What to{turned && marks_ == MarkLook::Contours ? MarkLook::Cloud : marks_, marks_ != MarkLook::Off || turned, markedLines_};
   if (to == picture_.marks()) return;
   picture_.setMarks(to);
   plot_->markDirty();
@@ -786,9 +788,20 @@ void PrintPane::paintPlot(PaintContext& ctx) {
   picture_.outlines(std::floor(tickAtX(static_cast<float>(c.x) - 8.0f) / dash) * dash, tickAtX(static_cast<float>(c.right()) + 8.0f), [&](const EqMarks::Outline& o) {
     outline_.clear();
     for (const OutlinePoint& q : o.points) outline_.push_back({m.xOf(q.tick), m.yOf(static_cast<double>(q.row))});
-    if (o.dynamic) p.dashed(outline_, kMarkWidth * m.scale, kMarkDash * m.scale, kMarkGap * m.scale, o.colour);
-    else strokePolyline(ctx.dl, outline_, o.colour, kMarkWidth * m.scale);
+    if (o.dynamic) p.dashed(outline_, o.width * m.scale, kMarkDash * m.scale, kMarkGap * m.scale, o.colour);
+    else strokePolyline(ctx.dl, outline_, o.colour, o.width * m.scale);
   });
+  if (tool_ != nullptr && (marks_ == MarkLook::Cloud || marks_ == MarkLook::Contours))
+    tool_->held([&](const PlotTool::Held& h) {
+      picture_.outlineOf(h.band, h.from, std::floor(tickAtX(static_cast<float>(c.x) - 8.0f) / dash) * dash, tickAtX(static_cast<float>(c.right()) + 8.0f), [&](const EqMarks::Outline& o) {
+        outline_.clear();
+        for (const OutlinePoint& q : o.points) outline_.push_back({m.xOf(q.tick), m.yOf(static_cast<double>(q.row))});
+        strokePolyline(ctx.dl, outline_, rgba(0, 0, 0, h.chosen ? 130 : 80), (h.chosen ? 3.5f : 3.0f) * m.scale);
+        const Rgba ink = withAlpha(o.colour, h.chosen ? 235 : 160);
+        if (o.dynamic) p.dashed(outline_, kMarkWidth * m.scale, kMarkDash * m.scale, kMarkGap * m.scale, ink);
+        else strokePolyline(ctx.dl, outline_, ink, (h.chosen ? 1.5f : 1.0f) * m.scale);
+      });
+    });
   ctx.dl.popClip();
   paintMarks(ctx);
 }

@@ -22,6 +22,9 @@ layout(set = 0, binding = 2, std140) uniform View {
   vec4 rules[4];    // the picture's rows with a rule (< 0: none)
   vec4 pic3;        // how much a coated part takes on its colour; 1 / its rows, 1 / (its lines + 2)
   vec4 tints[10];   // the coats' colours
+  // VS.17 (ui::TerrainPicture::Field): what lies on it:
+  vec4 field;       // how strong it is (0: there is none), 1: a veil (else a line at a half), the line's px, its dash (bars)
+  vec4 above, below;  // its colours
 } u;
 bool pictured() { return u.ground.w != 0.0; }
 // VS.10: how strong a point of a pictured strip is by its level: low parts are see-through; and how much is taken off that (hundreds

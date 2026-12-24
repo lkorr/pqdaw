@@ -39,16 +39,15 @@ constexpr float kAheadRise = 0.6f, kAheadLight = 0.9f;  // … with a highlight 
 constexpr float kEqReach = 0.92f;          // ± kEqDb, of the box' half height
 constexpr float kMaskDark = 0.72f;
 constexpr float kPlumb = 10.0f;            // logical px between a pointer and its place that need no line
-constexpr uint8_t kLaidInk = 220;      // a mark's outline, with a dark edge: a cut's blue on a blue track's ridges
 constexpr float kLaidOver = 0.012f;        // a line that lies on the land: over it by this much of the height,
 constexpr std::ptrdiff_t kRopeReach = 5;   // … as high as the highest within this many steps (of 5 px) of it, evened out over as many
 constexpr size_t kRopeGap = 3;             // … not told apart by fewer steps that are hidden,
 constexpr float kBehind = 0.4f;            // … and this strong where it is;
 constexpr float kRopeDash = 2.0f;          // longer dashes than flat: most of them are seen at a slant
-constexpr float kRopeFar = 0.5f;           // one that fades with the land keeps this much at the very back
-constexpr float kMarkCoat = 0.62f;         // of a mark's colour on the land, at most
+constexpr float kMarkCoat = 0.16f;         // of a mark's colour on the land, at most: the picture it wears has its tint, and the track's own colour stays
 constexpr uint32_t kCutTint = kTerrainTints - 2, kBoostTint = kTerrainTints - 1;
-constexpr float kCoatDb = 4.5f;            // a band that makes this much has 63 % of its colour
+constexpr float kCoatDb = 4.5f;            // a band that makes this much has 63 % of its colour in the front wall,
+constexpr float kBandCoat = 0.25f;         // … and of that much on the land: darker or brighter, with a hint of it, as marks are (veil())
 constexpr float kUnder = 0.16f, kUnderBy = 0.2f;  // a line under another one by that much of the height (16 dB at 1 kHz) has this much of its strength
 constexpr Rgba kGround = signal_theme::kBackground;
 
@@ -335,13 +334,25 @@ void TurnView::cover(Coat& c, uint32_t i, const float* power) const noexcept {
 void TurnView::coatMarks(Coat& c, double tick0, double tick1) const {
   if (!picture_.marked()) return;
   std::array<float, kMaskCells> marks;
-  picture_.coat(tick0, tick1, marks);
+  picture_.land(tick0, tick1, {marks, c.field, c.broken});
   for (uint32_t k = 0; k < kMaskCells; ++k)
     if (const float s = kMarkCoat * std::fabs(marks[k]); s > c.strong[k]) c.strong[k] = s, c.band[k] = static_cast<uint8_t>(marks[k] < 0.0f ? kCutTint : kBoostTint);
 }
 
+// What dynamic bands do, onto the land: `db` over the rows, where pushOf() says they do anything (null: they do not).
+void TurnView::veil(Coat& c, const float* db, double tick0, double tick1) const {
+  for (float& s : c.strong) s *= kBandCoat;
+  coatMarks(c, tick0, tick1);
+  if (db == nullptr || picture_.marks().look == MarkLook::Outline) return;  // (its field is its lines)
+  constexpr uint32_t kCell = kRows / kMaskCells;
+  for (uint32_t k = 0; k < kMaskCells; ++k) {
+    const float d = db[k * kCell + kCell / 2], f = std::copysign(cloudOf(1.0, static_cast<double>(std::fabs(d))), d);
+    if (std::fabs(f) > std::fabs(c.field[k])) c.field[k] = f;
+  }
+}
+
 void TurnView::mark(const Coat& c, const bool* lit, float* cells) const noexcept {
-  for (uint32_t k = 0; k < kMaskCells; ++k) cells[k] = terrainMark(lit == nullptr || lit[k], c.strong[k], c.band[k]);
+  for (uint32_t k = 0; k < kMaskCells; ++k) cells[k] = terrainMark(lit == nullptr || lit[k], c.strong[k], c.band[k], c.field[k], c.broken[k] != 0);
 }
 
 bool TurnView::pushOf(const Moves& m, double tick, float* db, Coat* coat) const {
@@ -378,11 +389,12 @@ uint32_t TurnView::slice(int64_t n, float* out, Coat& coat) const {
   coat = {};
   Moves moves;
   std::array<float, kRows> db;
-  if (movesAt(middle, moves) && pushOf(moves, middle, db.data(), &coat) && edited_.together)
+  const bool pushed = movesAt(middle, moves) && pushOf(moves, middle, db.data(), &coat);
+  if (pushed && edited_.together)
     for (uint32_t r = 0; r < kRows; ++r)
       if (out[r] > 0.0f) out[r] = std::clamp(out[r] + db[r] * perDb_[r], 0.0f, 1.0f);
   const double half = 0.5 * column_ * static_cast<double>(per_);
-  coatMarks(coat, middle - half, middle + half);
+  veil(coat, pushed ? db.data() : nullptr, middle - half, middle + half);
   return moves.key();
 }
 
@@ -540,7 +552,7 @@ void TurnView::readNow(float dt) {
   }
   std::array<bool, kMaskCells> lit;
   for (uint32_t c = 0; c < kMaskCells; ++c) lit[c] = shape_.empty() || shape_.contains({now_, (c + 0.5) * kRows / kMaskCells});
-  coatMarks(coat, now_, now_ + column_);
+  veil(coat, pushed_ ? db.data() : nullptr, now_, now_ + column_);
   mark(coat, lit.data(), batch_.data() + kRows);
   terrain_.setLevels(kTerrainLiveSlot, batch_);
   land_.putNow(batch_.data());
@@ -831,12 +843,23 @@ bool TurnView::prepare(TexturePool* images) {
   pic.lift = 0.85f * away_ * (1.0f - 0.5f * front_);
   pic.thin = front_;
   pic.lit = kMaskDark * dark * away_;
-  if ((motion_ != nullptr && eq_) || picture_.marked()) {  // where dynamic bands work, in their colours; the marks, in theirs
+  const bool bands = motion_ != nullptr && eq_;
+  if (bands || picture_.marked()) {  // where dynamic bands work, in their colours; the marks, in theirs
     pic.tint = away_ * (1.0f - 0.4f * front_);
     for (uint32_t i = 0; i < kTerrainTints; ++i) {
       const Rgba c = i == kCutTint ? kMarkCut : i == kBoostTint ? kMarkBoost : panel::bandColour(i);
       pic.tints[i] = {static_cast<float>(redOf(c)) / 255.0f, static_cast<float>(greenOf(c)) / 255.0f, static_cast<float>(blueOf(c)) / 255.0f};
     }
+  }
+  // The marks themselves: the terrain draws them, so they lie on it, behind what stands before them, and cost nothing here. (An outline is
+  // from above what the flat picture has. From the front there is no time for it to stand in.)
+  if (const MarkLook look = picture_.marks().look; picture_.marked() || (bands && look != MarkLook::Outline)) {
+    const auto tint = [](Rgba c) { return TerrainPicture::Tint{static_cast<float>(redOf(c)) / 255.0f, static_cast<float>(greenOf(c)) / 255.0f, static_cast<float>(blueOf(c)) / 255.0f}; };
+    pic.field.veil = look != MarkLook::Outline;
+    pic.field.alpha = (pic.field.veil ? away_ : mix(kMarkInk / 255.0f, 0.88f, away_)) * (1.0f - front_) * dip_;
+    pic.field.widthPx = mix(kMarkWidth, kMarkOnLand, away_) * s;
+    pic.field.dash = std::max(1e-3f, mix(1.0f, kRopeDash, away_) * (kMarkDash + kMarkGap) * s / static_cast<float>(std::max(1, r.w)) * (looks_.back().bar - looks_.front().bar));
+    pic.field.above = tint(kMarkBoost), pic.field.below = tint(kMarkCut);
   }
   pic.ruleAlpha = 0.08f * away_, pic.barAlpha = 0.17f * away_ * (1.0f - front_);
   pic.wallAlpha = wall_ ? mix(0.0f, mix(0.85f, 0.55f, front_), away_) * dip_ : 0.0f;
@@ -940,11 +963,15 @@ void TurnView::paint(PaintContext& ctx) {
   }
   if (there) terrain_.draw(dl, all.x0, all.y0);
   if (away_ < kOver) {
+    if (there) {  // (what the flat picture has over that one for its strokes: half as high as the land is, that is nowhere far from it)
+      const double t0 = window_.t0, per = 2.0 / (window_.t1 - window_.t0);
+      picture_.drawStrokes(dl, span(), across_.row0, across_.row1, 1.0f - turn::smooth(away_ / kOver),
+                           [&](double tick, double row) { return view_(across_.at(row), 0.0f, static_cast<float>((tick - t0) * per - 1.0)); });
+    }
     const uint32_t from = dl.vtxCurrentIdx();
     pane_.paintMarks(ctx);
     dl.fadeSince(from, 1.0f - away_ / kOver);
   }
-  if (there) paintOutlines(ctx, (1.0f - front_) * dip_);
   if (there) paintTool(ctx, std::clamp((away_ - kOver) / (kVeil - kOver), 0.0f, 1.0f) * dip_);
   if (th != nullptr && there) {
     paintLabels(ctx, std::clamp((away_ - kVeil) / 0.5f, 0.0f, 1.0f));
@@ -1613,31 +1640,24 @@ void TurnView::layOver(DrawList& dl, const PlotMap& m, std::span<const Vec2> poi
 
   struct Look {
     bool seen = true, on = true;
-    int light = 8;  // of 8
     bool operator==(const Look&) const = default;
   } look;
   laid_.clear();
   const auto end = [&] {
     if (laid_.size() >= 2 && look.on) {
-      const float strong = (look.seen ? 1.0f : kBehind) * static_cast<float>(look.light) / 8.0f;
+      const float strong = look.seen ? 1.0f : kBehind;
       if (how.under && look.seen) strokePolyline(dl, laid_, mulAlpha(rgba(0, 0, 0, 120), strong), how.width + 2.0f * m.scale);
       strokePolyline(dl, laid_, mulAlpha(how.colour, strong), how.width);
     }
     laid_.clear();
   };
   const float dash = kRopeDash * kMarkDash * m.scale, period = kRopeDash * (kMarkDash + kMarkGap) * m.scale;
-  size_t row = 0;
   for (const Rope& r : rope_) {
     if (!r.in) {
       end();
       continue;
     }
-    Look now{r.seen, !how.dashed || std::fmod(r.way, period) < dash, 8};
-    if (how.fades) {
-      while (row + 1 < rows_.size() && rows_[row + 1].T <= r.T) ++row;
-      while (row > 0 && rows_[row].T > r.T) --row;
-      now.light = std::clamp(static_cast<int>(std::lround(mix(kRopeFar, 1.0f, looks_[row].alpha) * 8.0f)), 0, 8);
-    }
+    const Look now{r.seen, !how.dashed || std::fmod(r.way, period) < dash};
     const Vec2 px = view_(r.F, r.H, r.T);
     if (now != look) {
       if (!laid_.empty()) laid_.push_back(px);
@@ -1647,20 +1667,6 @@ void TurnView::layOver(DrawList& dl, const PlotMap& m, std::span<const Vec2> poi
     laid_.push_back(px);
   }
   end();
-}
-
-// The marks' (eq_marks.h). From the front there is no time for them to stand in.
-void TurnView::paintOutlines(PaintContext& ctx, float alpha) {
-  if (alpha <= 0.0f || rows_.empty()) return;
-  const PlotMap m = landMap();
-  const uint32_t from = ctx.dl.vtxCurrentIdx();
-  const double dash = static_cast<double>(kRopeDash * (kMarkDash + kMarkGap) * m.scale) * m.ticksPerPx;
-  picture_.outlines(std::floor(window_.t0 / dash) * dash, window_.t1, [&](const EqMarks::Outline& o) {
-    outline_.clear();
-    for (const OutlinePoint& q : o.points) outline_.push_back({m.xOf(q.tick), m.yOf(static_cast<double>(q.row))});
-    layOver(ctx.dl, m, outline_, {withAlpha(o.colour, kLaidInk), kMarkWidth * m.scale, true, o.dynamic, true});
-  });
-  ctx.dl.fadeSince(from, alpha);
 }
 
 // The tool in hand: its lines, the brush's ring; and a thin line from the pointer that holds it to where it is, when that is elsewhere.
@@ -1674,8 +1680,16 @@ void TurnView::paintTool(PaintContext& ctx, float alpha) {
   const float wide = static_cast<float>(std::max(1, m.rect.w)), high = static_cast<float>(std::max(1, m.rect.h));
   const float F = held ? across_.at(m.rowAt(hand_->y)) : 0.0f, T = held ? 2.0f * (hand_->x - static_cast<float>(m.rect.x)) / wide - 1.0f : 0.0f;
   float nearest = std::numeric_limits<float>::max(), H = 0.0f;
+  if (const MarkLook look = picture_.marks().look; look == MarkLook::Cloud || look == MarkLook::Contours)
+    t->held([&](const PlotTool::Held& h) {
+      picture_.outlineOf(h.band, h.from, window_.t0, window_.t1, [&](const EqMarks::Outline& o) {
+        outline_.clear();
+        for (const OutlinePoint& q : o.points) outline_.push_back({m.xOf(q.tick), m.yOf(static_cast<double>(q.row))});
+        layOver(ctx.dl, m, outline_, {withAlpha(o.colour, h.chosen ? 235 : 160), (h.chosen ? 1.5f : 1.0f) * m.scale, true, o.dynamic});
+      });
+    });
   t->lines(m, [&](const PlotTool::Line& line) {
-    layOver(ctx.dl, m, line.points, {line.colour, line.width, line.under, line.dashed, false});
+    layOver(ctx.dl, m, line.points, {line.colour, line.width, line.under, line.dashed});
     if (line.grips && mode_ != TurnMode::Front)
       for (const Rope& r : rope_) {
         const bool there = r.in && r.seen;

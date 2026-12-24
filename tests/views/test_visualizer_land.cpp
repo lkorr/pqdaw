@@ -91,6 +91,16 @@ double warmer(const Image& a, const Image& b, const IRect& r) {
     }
   return sum / (1.0 * r.w * r.h);
 }
+// How much lighter `b` is there, of 255 (a boost's mark lightens, a cut's darkens).
+double lighter(const Image& a, const Image& b, const IRect& r) {
+  double sum = 0.0;
+  for (int32_t y = r.y; y < r.bottom(); ++y)
+    for (int32_t x = r.x; x < r.right(); ++x) {
+      const size_t at = (static_cast<size_t>(y) * a.width + static_cast<size_t>(x)) * 4;
+      for (size_t c = 0; c < 3; ++c) sum += int{b.rgba[at + c]} - int{a.rgba[at + c]};
+    }
+  return sum / (3.0 * r.w * r.h);
+}
 // The display tap of dynamic bands, written as the engine does (band_history.h).
 struct Tapped {
   std::shared_ptr<TapRing> ring = std::make_shared<TapRing>(4, 65536, 4096);
@@ -843,6 +853,8 @@ TEST_CASE("visualizer land: a held pointer that is far from where it paints has 
   };
   s.d.move(a);
   s.settle(0.1);
+  s.w->setMarks(MarkLook::Off);  // (a mark under the hand is bright by itself)
+  s.settle(0.1);
   const double without = lit(b), before = lit(a);
   s.d.down(a);
   s.settle(0.1);
@@ -1306,13 +1318,23 @@ TEST_CASE("visualizer land: 300 things one does in Flat, 3D and Front: never is 
 // ---- the marks ------------------------------------------------------------------------------------------------------------------
 
 namespace {
-// A column of the picture without its mark and with it.
+// A column of the picture without its mark and with it. `layer`: what Flat has over it (nothing: all of it is 0).
 using Column = std::array<uint32_t, kRows>;
-Column marked(EqMarks& m, uint32_t texel, double tick) {
-  Column out;
+Column marked(EqMarks& m, uint32_t texel, double tick, Column* layer = nullptr) {
+  Column out, strokes{};
   out.fill(texel);
   const auto n = static_cast<int64_t>(std::floor(tick / kC));
-  (void)m.over(static_cast<double>(n) * kC, static_cast<double>(n + 1) * kC, out.data());
+  bool laid = false;
+  (void)m.over(static_cast<double>(n) * kC, static_cast<double>(n + 1) * kC, out.data(), strokes.data(), laid);
+  if (!laid) CHECK(strokes == Column{});
+  if (layer != nullptr) *layer = strokes;
+  return out;
+}
+// Premultiplied, `over` over `under`.
+uint32_t laid(uint32_t over, uint32_t under) {
+  uint32_t out = 0;
+  const int left = 255 - static_cast<int>(over >> 24);
+  for (int k = 0; k < 4; ++k) out |= static_cast<uint32_t>(std::min(255, static_cast<int>(over >> (8 * k) & 255u) + (static_cast<int>(under >> (8 * k) & 255u) * left + 127) / 255)) << (8 * k);
   return out;
 }
 int channel(uint32_t texel, int k) { return static_cast<int>(texel >> (8 * k) & 255u); }
@@ -1339,10 +1361,10 @@ TEST_CASE("eq marks: a line's: its band and nothing else, its outline at half it
     CHECK(marked(m, kQuiet, 0.0) == plain);
     const auto shape = std::make_shared<const EqShape>(eq, 48000.0);
     // Off, or another EQ's lines: nothing.
-    CHECK(m.set({{shape, 0}}, {false, false, eq.id}).empty());
-    CHECK(m.set({{shape, 0}}, {true, true, {}}).empty());
+    CHECK(m.set({{shape, 0}}, {MarkLook::Off, false, eq.id}).empty());
+    CHECK(m.set({{shape, 0}}, {MarkLook::Outline, true, {}}).empty());
     CHECK_FALSE(m.any());
-    const TickSpan all = m.set({{shape, 0}}, {true, true, eq.id});
+    const TickSpan all = m.set({{shape, 0}}, {MarkLook::Outline, true, eq.id});
     CHECK(all.overlaps(1e9, 1e9 + 1.0));
     REQUIRE(m.size() == 1);
     CHECK(m.at(0.0, rowAt(1000.0)) > 0.97f);
@@ -1373,14 +1395,559 @@ TEST_CASE("eq marks: a line's: its band and nothing else, its outline at half it
       const float a = m.at(0.0, r), b = m.at(0.0, r + 1), share = at - 0.5f - static_cast<float>(r);
       CHECK(a + (b - a) * share == doctest::Approx(0.5).epsilon(0.002));
     }
-    // The sound under it is what is seen first: loud, it hardly changes; and where there is none, the mark is there alone.
-    CHECK(differ(marked(m, kLoud, 0.0)[rowAt(1000.0)], kLoud) * 2 < differ(marked(m, 0xFF000000u, 0.0)[rowAt(1000.0)], 0xFF000000u) * 3);
+    // (What it does to a sound: "every track keeps its colour".) Where there is none, the mark is there alone.
     const uint32_t alone = marked(m, kSilent, 0.0)[rowAt(1000.0)];
     CHECK(channel(alone, 3) > 20);
     CHECK(channel(alone, 3) < 120);
     for (int k = 0; k < 3; ++k) CHECK(channel(alone, k) <= channel(alone, 3) + 1);  // premultiplied
     CHECK(marked(m, kSilent, 0.0)[rowAt(60.0)] == kSilent);
   }
+}
+
+TEST_CASE("eq marks: a cloud: as much colour as there is of the band's dB, no edge and no step in it; what lies over each other adds up") {
+  Turned s;
+  s.two();
+  const doc::DeviceId id = s.bell("Pad", 1000.0, -12.0, 1.4);
+  const auto eqOf = [&](double db) {
+    doc::ops::PaintBandEdit e;
+    e.band = id, e.gainDb = db;
+    const auto r = doc::ops::paintBands(*s.ctx.doc(), s.ctx.store().ids(), s.trackOf("Pad"), std::span(&e, 1), "EQ Line");
+    REQUIRE(r.ok());
+    REQUIRE(s.ctx.store().dispatch(r->command).ok());
+    return *doc::paintEq(*s.ctx.doc(), s.trackOf("Pad"));
+  };
+  // (As strokes, whose gain moves: a line, which is there all the time, has half of it.)
+  const auto columnOf = [&](const std::vector<double>& dbs, uint32_t texel, bool line = false) {
+    EqMarks m;
+    std::vector<EqMarks::Layer> layers;
+    doc::DeviceId eq;
+    for (const double db : dbs) {
+      doc::PaintEq e = eqOf(db);
+      eq = e.id;
+      if (!line)
+        for (doc::PaintBand& b : e.bands) {
+          auto lane = std::make_shared<doc::AutomationLane>();
+          for (const int64_t t : {int64_t{0}, 64 * kBar}) lane->points.push_back({.tick = t, .value = static_cast<float>(b.gain.position)});
+          b.gain.lane = std::move(lane);
+        }
+      layers.push_back({std::make_shared<const EqShape>(e, 48000.0), 0});
+    }
+    (void)m.set(std::move(layers), {MarkLook::Cloud, true, eq});
+    REQUIRE(m.size() == dbs.size());
+    int lines = 0;
+    m.outlines(0.0, 1e6, [&](const EqMarks::Outline&) { ++lines; });
+    CHECK(lines == 0);
+    return marked(m, texel, 4.0 * static_cast<double>(kBar));
+  };
+  const uint32_t mid = rowAt(1000.0);
+  EqMarks shares;  // (how much of its dB is left at a row)
+  {
+    const doc::PaintEq e = eqOf(-12.0);
+    (void)shares.set({{std::make_shared<const EqShape>(e, 48000.0), 0}}, {MarkLook::Outline, true, e.id});
+  }
+  const Column twelve = columnOf({-12.0}, kSilent);
+  const float most = static_cast<float>(channel(twelve[mid], 3)) / shares.at(0.0, mid);
+  for (uint32_t r = 0; r < kRows; ++r) {
+    CAPTURE(r);
+    CHECK(std::fabs(static_cast<float>(channel(twelve[r], 3)) - most * shares.at(0.0, r)) <= 1.0f);
+    if (r > 0) CHECK(std::abs(channel(twelve[r], 3) - channel(twelve[r - 1], 3)) <= 0.08f * most + 1.0f);  // (over a silent place it is all there is)
+  }
+  // Half a dB can just be seen over a sound, 12 dB cannot be missed, and 24 dB leave the sound's own light and dark.
+  const auto change = [&](double db, uint32_t texel) { return differ(columnOf({db}, texel)[mid], texel); };
+  constexpr uint32_t kOrange = 0xFF3070E0u, kDark = 0xFF0C1C38u;  // (a sound, and the same one a quarter as bright)
+  const int half = change(-0.5, kOrange), six = change(-6.0, kOrange), twelveOver = change(-12.0, kOrange);
+  MESSAGE("of 255: 0.5 dB " << half << ", 6 dB " << six << ", 12 dB " << twelveOver);
+  CHECK(half >= 8);
+  CHECK(six > 3 * half);
+  CHECK(twelveOver > 60);
+  const auto brightness = [](uint32_t t) { return std::max({channel(t, 0), channel(t, 1), channel(t, 2)}); };
+  for (const double db : {-24.0, 24.0}) CHECK(brightness(columnOf({db}, kOrange)[mid]) > brightness(columnOf({db}, kDark)[mid]) + (brightness(kOrange) - brightness(kDark)) / 3);
+  // The first dBs are well apart: a pass of the brush is one or less. (Over a sound, and over nothing.)
+  for (const uint32_t under : {kOrange, kSilent}) {
+    CAPTURE(under);
+    int last = 0;
+    for (const double db : {-0.5, -1.0, -2.0, -3.0}) {
+      const int now = change(db, under);
+      MESSAGE(db << " dB: " << now << " of 255");
+      CHECK(now >= last + 7);
+      last = now;
+    }
+  }
+  // Over a faint sound it is less, but always more with every dB. (There the gaps beside it show the mark.)
+  for (int last = 0; const double db : {-0.5, -1.0, -2.0, -3.0, -6.0}) CHECK(change(db, kQuiet) > std::exchange(last, change(db, kQuiet)));
+  // A line has half of what a stroke has.
+  const auto alphaOf = [&](const Column& c) { return channel(c[mid], 3); };
+  CHECK(std::abs(2 * alphaOf(columnOf({-12.0}, kSilent, true)) - alphaOf(columnOf({-12.0}, kSilent))) <= 2);
+  // Twice 3 dB are 6; a cut and a boost that cancel each other are nothing.
+  const Column once = columnOf({-6.0}, kQuiet), twice = columnOf({-3.0, -3.0}, kQuiet), none = columnOf({-6.0, 6.0}, kQuiet);
+  for (uint32_t r = 0; r < kRows; ++r) {
+    CAPTURE(r);
+    CHECK(differ(once[r], twice[r]) <= 2);
+    CHECK(differ(none[r], kQuiet) <= 1);
+  }
+}
+
+namespace {
+// The colours of the song's eight tracks, and whose a colour is: the track whose own is nearest to it at any brightness.
+struct Whose {
+  std::vector<std::string> names;
+  std::vector<Rgbf> own;
+  std::vector<std::vector<Oklch>> at;  // its own, 0.2 … 1.1 as bright
+  explicit Whose(const vtest::Stage& s) {
+    std::vector<SourceColours::Source> all;
+    for (const VisualizerSource& x : s.port.list)
+      if (!x.parent.valid()) all.push_back({x.track, x.rgb}), names.push_back(x.name);
+    for (const Oklch& c : SourceColours().assign(all)) {
+      const Rgbf o = rgbOf(rampAt(c, 0.5f));
+      own.push_back(o), at.emplace_back();
+      for (float v = 0.2f; v < 1.11f; v += 0.05f) at.back().push_back(of(o, v));
+    }
+  }
+  static Rgba shaded(Rgbf c, float v) { return packed({std::min(1.0f, c.r * v), std::min(1.0f, c.g * v), std::min(1.0f, c.b * v)}); }
+  static Oklch of(Rgba c) { return oklchOf(uint32_t{redOf(c)} << 16 | uint32_t{greenOf(c)} << 8 | blueOf(c)); }
+  static Oklch of(Rgbf c, float v) { return of(shaded(c, v)); }
+  struct Found {
+    size_t first = 0;
+    float away = 1e9f, next = 1e9f;  // from its colour; from the next track's
+  };
+  Found nearest(const Oklch& c) const {
+    Found out;
+    for (size_t i = 0; i < at.size(); ++i) {
+      float d = 1e9f;
+      for (const Oklch& o : at[i]) d = std::min(d, distance(o, c));
+      if (d < out.away) out = {i, d, out.away};
+      else out.next = std::min(out.next, d);
+    }
+    return out;
+  }
+  static float turned(const Oklch& a, const Oklch& b) { return std::fabs(std::remainder(a.h - b.h, 360.0f)); }
+};
+}  // namespace
+
+namespace {
+// On the master, over bars 6 to 14: lines of -6 dB at 110 Hz and 6 dB at 9 kHz, strokes of -6 dB (or so many) at 440 Hz and 6 dB at 2.2 kHz.
+struct SixDb : Turned {
+  static constexpr double kHz[] = {110.0, 9000.0, 440.0, 2200.0};
+  static constexpr const char* kName[] = {"line, cut", "line, boost", "stroke, cut", "stroke, boost"};
+  explicit SixDb(uint32_t wide = 1100, uint32_t high = 560, double strokes = 6.0, bool dynamic = false) : Turned(wide, high) {
+    song();
+    show(6, 14);
+    ctx.setStartMarker(14 * kBar);
+    (void)bellOf(ctx.doc()->master->id, kHz[0], -6.0, 1.4);
+    (void)bellOf(ctx.doc()->master->id, kHz[1], 6.0, 1.4);
+    hold(PlotMode::EqBrush);
+    PaintSettings p = w->tools().settings();
+    p.dynamic = dynamic;
+    w->tools().setSettings(p);
+    const double bar = static_cast<double>(kBar);
+    for (const size_t k : {2u, 3u}) {
+      brushOf(strokes, 44.0, 0.7, k == 3);
+      d.down(flatAt(6.2 * bar, kHz[k]));
+      for (int i = 1; i <= 40; ++i) d.move(flatAt((6.2 + 7.6 * i / 40.0) * bar, kHz[k]));
+      d.up(flatAt(13.8 * bar, kHz[k]));
+      landed();
+    }
+    hold(PlotMode::Find);
+    settle(0.3);
+    d.leave();
+  }
+};
+}  // namespace
+
+TEST_CASE("eq marks: every track keeps its colour under them: 6 dB move no hue by 25 degrees, and none is nearer to another track's") {
+  SixDb s;
+  const Whose who(s);
+  REQUIRE(who.own.size() == 8);
+  const doc::PaintEq eq = *doc::paintEq(*s.ctx.doc(), s.ctx.doc()->master->id);
+  for (const MarkLook look : {MarkLook::Cloud, MarkLook::Outline}) {
+    EqMarks m;
+    (void)m.set({{std::make_shared<const EqShape>(eq, 48000.0), 0}}, {look, false, eq.id});
+    REQUIRE(m.size() == 4);
+    for (size_t k = 0; k < 4; ++k) {
+      float most = 0.0f;
+      for (size_t i = 0; i < who.own.size(); ++i)
+        for (const float bright : {1.0f, 0.7f, 0.5f, 0.3f}) {
+          CAPTURE(who.names[i]);
+          CAPTURE(bright);
+          CAPTURE(std::string(SixDb::kName[k]));
+          const Rgba was = Whose::shaded(who.own[i], bright), is = marked(m, was, 10.0 * static_cast<double>(kBar))[rowAt(SixDb::kHz[k])];
+          CHECK(differ(is, was) >= (bright == 1.0f ? k < 2 ? 5 : 10 : 1));  // (and it is seen)
+          most = std::max(most, Whose::turned(Whose::of(is), Whose::of(was)));
+          CHECK(Whose::turned(Whose::of(is), Whose::of(was)) < 25.0f);
+          CHECK(who.nearest(Whose::of(is)).first == i);
+        }
+      MESSAGE(std::string(look == MarkLook::Cloud ? "cloud, " : "outline, ") << SixDb::kName[k] << ": at most " << most << " degrees");
+    }
+  }
+}
+
+namespace {
+// How far apart two colours are to the eye: CIEDE2000. 1 is just seen side by side, 3 at a glance.
+double seen(Rgba a, Rgba b) {
+  struct Lab { double L, a, b; };
+  const auto lab = [](Rgba c) {
+    const auto lin = [](uint32_t v) { const double x = v / 255.0; return x <= 0.04045 ? x / 12.92 : std::pow((x + 0.055) / 1.055, 2.4); };
+    const double r = lin(redOf(c)), g = lin(greenOf(c)), u = lin(blueOf(c));
+    const auto f = [](double t) { return t > 0.008856 ? std::cbrt(t) : 7.787 * t + 16.0 / 116.0; };
+    const double x = f((0.4124 * r + 0.3576 * g + 0.1805 * u) / 0.95047), y = f(0.2126 * r + 0.7152 * g + 0.0722 * u), z = f((0.0193 * r + 0.1192 * g + 0.9505 * u) / 1.08883);
+    return Lab{116.0 * y - 16.0, 500.0 * (x - y), 200.0 * (y - z)};
+  };
+  constexpr double kRad = 3.14159265358979 / 180.0;
+  const Lab p = lab(a), q = lab(b);
+  const auto seventh = [](double c) { return std::sqrt(std::pow(c, 7.0) / (std::pow(c, 7.0) + std::pow(25.0, 7.0))); };
+  const double grow = 1.0 + 0.5 * (1.0 - seventh(0.5 * (std::hypot(p.a, p.b) + std::hypot(q.a, q.b))));
+  const double c1 = std::hypot(grow * p.a, p.b), c2 = std::hypot(grow * q.a, q.b);
+  const auto hue = [&](const Lab& x, double c) { const double h = c == 0.0 ? 0.0 : std::atan2(x.b, grow * x.a) / kRad; return h < 0.0 ? h + 360.0 : h; };
+  const double h1 = hue(p, c1), h2 = hue(q, c2), turn = c1 * c2 == 0.0 ? 0.0 : std::remainder(h2 - h1, 360.0);
+  const double dL = q.L - p.L, dC = c2 - c1, dH = 2.0 * std::sqrt(c1 * c2) * std::sin(0.5 * turn * kRad);
+  const double L = 0.5 * (p.L + q.L), C = 0.5 * (c1 + c2), h = c1 * c2 == 0.0 ? h1 + h2 : h1 + 0.5 * turn;
+  const double T = 1.0 - 0.17 * std::cos((h - 30.0) * kRad) + 0.24 * std::cos(2.0 * h * kRad) + 0.32 * std::cos((3.0 * h + 6.0) * kRad) - 0.20 * std::cos((4.0 * h - 63.0) * kRad);
+  const double sL = 1.0 + 0.015 * (L - 50.0) * (L - 50.0) / std::sqrt(20.0 + (L - 50.0) * (L - 50.0)), sC = 1.0 + 0.045 * C, sH = 1.0 + 0.015 * C * T;
+  const double around = std::remainder(h - 275.0, 360.0) / 25.0, rT = -std::sin(60.0 * std::exp(-around * around) * kRad) * 2.0 * seventh(C);
+  const double l = dL / sL, c = dC / sC, x = dH / sH;
+  return std::sqrt(std::max(0.0, l * l + c * c + x * x + rT * c * x));
+}
+}  // namespace
+
+TEST_CASE("eq marks: in Flat a stroke of half a dB is seen over every track's colour, loud and quiet; an EQ line is no more than in the picture") {
+  CHECK(seen(rgba(255, 0, 0), rgba(255, 0, 0)) == 0.0);
+  CHECK(seen(rgba(0, 0, 0), rgba(255, 255, 255)) == doctest::Approx(100.0).epsilon(0.001));
+  CHECK(seen(rgba(255, 0, 0), rgba(0, 0, 255)) == doctest::Approx(52.88).epsilon(0.002));
+  const double at = 10.0 * static_cast<double>(kBar);
+  // (how much of the ink there is: a sixth, a quarter, 0.46, never more than 0.55)
+  for (const auto& [db, amount] : {std::pair{0.5, 0.17}, std::pair{1.0, 0.27}, std::pair{3.0, 0.46}, std::pair{6.0, 0.53}, std::pair{18.0, 0.55}}) {
+    CAPTURE(db);
+    SixDb s(1100, 560, db);
+    const Whose who(s);
+    REQUIRE(who.own.size() == 8);
+    const doc::PaintEq eq = *doc::paintEq(*s.ctx.doc(), s.ctx.doc()->master->id);
+    for (const MarkLook look : {MarkLook::Cloud, MarkLook::Outline}) {
+      EqMarks m, bare;
+      const auto shape = std::make_shared<const EqShape>(eq, 48000.0);
+      (void)m.set({{shape, 0}}, {look, false, eq.id});
+      (void)bare.set({{shape, 0}}, {look, false, {}});  // (without the lines)
+      REQUIRE(m.size() == 4);
+      REQUIRE(bare.size() == 2);
+      Column layer, alone;
+      for (const size_t k : {2u, 3u}) {
+        double least = 1e9, onLand = 1e9;
+        for (size_t i = 0; i < who.own.size(); ++i)
+          for (const float bright : {1.0f, 0.7f, 0.5f, 0.3f}) {
+            CAPTURE(who.names[i]);
+            CAPTURE(bright);
+            CAPTURE(std::string(SixDb::kName[k]));
+            const Rgba was = Whose::shaded(who.own[i], bright);
+            const uint32_t row = rowAt(SixDb::kHz[k]), is = marked(m, was, at, &layer)[row];
+            const double d = seen(was, laid(layer[row], is));
+            CHECK(d >= 3.0);
+            least = std::min(least, d), onLand = std::min(onLand, seen(was, is));
+          }
+        MESSAGE(std::string(look == MarkLook::Cloud ? "cloud, " : "outline, ") << std::string(SixDb::kName[k]) << ", " << db << " dB: at least " << least << " in Flat, " << onLand << " without the layer");
+      }
+      (void)marked(m, kQuiet, at, &layer), (void)marked(bare, kQuiet, at, &alone);
+      for (const size_t k : {2u, 3u}) {
+        const uint32_t ink = layer[rowAt(SixDb::kHz[k])];
+        if (look == MarkLook::Cloud) CHECK((ink >> 24) / 255.0 == doctest::Approx(amount).epsilon(0.06));
+        CHECK((channel(ink, 2) > channel(ink, 0)) == (k == 2));  // (blue; amber)
+      }
+      for (uint32_t r = 0; r < kRows; ++r) CHECK((layer[r] >> 24) == (alone[r] >> 24));  // (a line puts nothing into it)
+      (void)marked(m, kQuiet, 15.0 * static_cast<double>(kBar), &layer);  // (after them there are lines alone)
+      CHECK(layer == Column{});
+    }
+  }
+}
+
+TEST_CASE("eq marks: in Flat a dynamic stroke is seen where it was painted before it ever acted, in stripes") {
+  SixDb s(1100, 560, 3.0, true);
+  const Whose who(s);
+  const doc::PaintEq eq = *doc::paintEq(*s.ctx.doc(), s.ctx.doc()->master->id);
+  EqMarks m;
+  (void)m.set({{std::make_shared<const EqShape>(eq, 48000.0), 0}}, {MarkLook::Cloud, false, {}});
+  REQUIRE(m.size() == 2);
+  for (const size_t k : {2u, 3u}) {
+    const uint32_t row = rowAt(SixDb::kHz[k]);
+    double least = 1e9;
+    int thin = 255, full = 0;
+    for (size_t i = 0; i < who.own.size(); ++i)
+      for (const float bright : {1.0f, 0.7f, 0.5f, 0.3f}) {
+        CAPTURE(who.names[i]);
+        CAPTURE(bright);
+        const Rgba was = Whose::shaded(who.own[i], bright);
+        double sum = 0.0;
+        for (int n = 0; n < 14; ++n) {  // (over one of the stripes, along the song)
+          Column layer;
+          const uint32_t is = marked(m, was, 10.0 * static_cast<double>(kBar) + n * kC, &layer)[row];
+          sum += seen(was, laid(layer[row], is)) / 14.0;
+          thin = std::min(thin, static_cast<int>(layer[row] >> 24)), full = std::max(full, static_cast<int>(layer[row] >> 24));
+        }
+        CHECK(sum >= 3.0);
+        least = std::min(least, sum);
+      }
+    MESSAGE(std::string(SixDb::kName[k]) << ", dynamic, 3 dB, never acted: at least " << least << "; its ink " << thin << " to " << full << " of 255");
+    CHECK(full > 1.8 * thin);
+    CHECK(thin > 40);
+  }
+}
+
+TEST_CASE("visualizer marks: a stroke of half a dB in the flat picture is seen over loud sound, whoever's it is") {
+  SixDb s(1500, 700, 0.5);
+  const Whose who(s);
+  const PrintPane& pane = s.w->print();
+  const IRect plot = pane.plotRect();
+  s.w->setMarks(MarkLook::Off);
+  s.settle(0.3);
+  s.d.leave();
+  const Image off = s.picture();
+  CHECK(pane.picture().strokeColumns() == 0);
+  s.w->setMarks(MarkLook::Cloud);
+  s.settle(0.3);
+  s.d.leave();
+  const Image on = s.picture();
+  CHECK(pane.picture().strokeColumns() > 0);
+  int tracks = 0;
+  for (const size_t k : {2u, 3u}) {
+    std::vector<std::vector<double>> far(who.own.size());
+    for (double hz = SixDb::kHz[k] / 1.12; hz < SixDb::kHz[k] * 1.12; hz *= 1.01) {
+      const auto y = static_cast<uint32_t>(pane.yOfRow(dsp::sourceRowOf(static_cast<float>(hz))));
+      for (auto x = static_cast<uint32_t>(s.flatAt(6.6 * static_cast<double>(kBar), hz).x); x < static_cast<uint32_t>(s.flatAt(13.4 * static_cast<double>(kBar), hz).x); ++x) {
+        const uint8_t *a = off.pixel(x, y), *b = on.pixel(x, y);
+        if (std::max({a[0], a[1], a[2]}) < 128) continue;
+        const Rgba was = rgba(a[0], a[1], a[2]);
+        const auto [i, away, next] = who.nearest(Whose::of(was));
+        if (away < 0.05f && away < 0.33f * next) far[i].push_back(seen(was, rgba(b[0], b[1], b[2])));
+      }
+    }
+    for (size_t i = 0; i < far.size(); ++i) {
+      std::vector<double>& v = far[i];
+      if (v.size() < 60) continue;
+      ++tracks;
+      std::sort(v.begin(), v.end());
+      CAPTURE(who.names[i]);
+      MESSAGE(SixDb::kName[k] << ", half a dB over " << who.names[i] << ": " << v.size() << " loud places, half of them changed by " << v[v.size() / 2] << ", nine in ten by " << v[v.size() / 10]);
+      CHECK(v[v.size() / 2] >= 3.0);
+    }
+  }
+  CHECK(tracks >= 4);
+  // Gone, the layer is empty again, and the picture what it was.
+  while (!doc::paintEq(*s.ctx.doc(), s.ctx.doc()->master->id)->bands.empty() && s.ctx.store().undo()) {}
+  s.settle(0.3);
+  CHECK(pane.picture().strokeColumns() == 0);
+  CHECK(plot.w > 0);
+}
+
+TEST_CASE("visualizer marks: strokes go over from what they are in Flat to what they are on the land in the first degrees, without a jump") {
+  SixDb s(1100, 560);
+  s.w->setMarks(MarkLook::Cloud);
+  s.to("turned");  // (the first time the heights are made)
+  s.to("flat");
+  s.d.leave();
+  s.settle(0.1);
+  const Image flat = s.picture();
+  // Out of Flat by a hair, then degree by degree: the picture round the middle of a stroke.
+  const Vec2 mid[2] = {s.flatAt(10.0 * static_cast<double>(kBar), SixDb::kHz[2]), s.flatAt(10.0 * static_cast<double>(kBar), SixDb::kHz[3])};
+  const auto mean = [&](const Image& i, Vec2 at) {
+    std::array<double, 3> sum{};
+    for (int y = -7; y <= 7; ++y)
+      for (int x = -150; x <= 150; ++x)
+        for (size_t c = 0; c < 3; ++c) sum[c] += i.pixel(static_cast<uint32_t>(static_cast<int>(at.x) + x), static_cast<uint32_t>(static_cast<int>(at.y) + y))[c] / (15.0 * 301.0);
+    return rgba(static_cast<uint8_t>(sum[0]), static_cast<uint8_t>(sum[1]), static_cast<uint8_t>(sum[2]));
+  };
+  Rgba last[2] = {mean(flat, mid[0]), mean(flat, mid[1])};
+  double most = 0.0, all[2] = {};
+  int looks = 0;
+  s.d.setFrameRate(480.0);
+  const uint64_t made = s.w->print().picture().stats().columns, sent = s.w->print().picture().stats().uploads;
+  s.press("turned");
+  for (int i = 0; i < 400 && s.turn().pose().pitch > 78.0f; ++i) {
+    const float before = s.turn().pose().pitch;
+    s.d.advance(1.0 / 480.0);
+    const Image img = s.picture();
+    if (s.turn().pose().pitch == before) continue;
+    ++looks;
+    for (size_t k = 0; k < 2; ++k) {
+      const Rgba is = mean(img, mid[k]);
+      const double step = seen(last[k], is);
+      CAPTURE(s.turn().pose().pitch);
+      CHECK(step < 3.0);
+      most = std::max(most, step), all[k] = std::max(all[k], seen(mean(flat, mid[k]), is)), last[k] = is;
+    }
+  }
+  MESSAGE(looks << " looks in the first ten degrees: the largest step " << most << ", all the way " << all[0] << " and " << all[1]);
+  CHECK(looks >= 20);
+  CHECK(all[0] > 3.0);  // (it did go over)
+  CHECK(all[1] > 3.0);
+  CHECK(s.w->print().picture().stats().columns == made);  // (no picture is made again for it)
+  CHECK(s.w->print().picture().stats().uploads == sent);
+}
+
+TEST_CASE("visualizer marks: every track keeps its colour in the picture, on the land and in Flat under a line") {
+  SixDb s(1500, 700);
+  const Whose who(s);
+  const IRect plot = s.w->print().plotRect();
+  for (const char* view : {"flat", "turned"}) {
+    s.to(view);
+    s.w->setMarks(MarkLook::Off);
+    s.settle(0.3);
+    s.d.leave();
+    const Image off = s.picture();
+    for (const MarkLook look : {MarkLook::Cloud, MarkLook::Outline}) {
+      s.w->setMarks(look);
+      s.settle(0.3);
+      s.d.leave();
+      const Image on = s.picture();
+      std::vector<std::vector<float>> moved(who.own.size());
+      std::vector<int> kept(who.own.size(), 0);
+      for (int32_t y = plot.y; y < plot.bottom(); ++y)
+        for (int32_t x = plot.x; x < plot.right(); ++x) {
+          const uint8_t *a = off.pixel(static_cast<uint32_t>(x), static_cast<uint32_t>(y)), *b = on.pixel(static_cast<uint32_t>(x), static_cast<uint32_t>(y));
+          if (view[0] == 'f' && std::min(std::fabs(static_cast<float>(y) - s.flatAt(0.0, SixDb::kHz[0]).y), std::fabs(static_cast<float>(y) - s.flatAt(0.0, SixDb::kHz[1]).y)) > 45.0f) continue;  // (a stroke is blue or amber there)
+          if (std::max({a[0], a[1], a[2]}) < 77 || std::max({std::abs(a[0] - b[0]), std::abs(a[1] - b[1]), std::abs(a[2] - b[2])}) < 5) continue;
+          const Oklch was = Whose::of(rgba(a[0], a[1], a[2])), is = Whose::of(rgba(b[0], b[1], b[2]));
+          const auto [i, away, next] = who.nearest(was);
+          if (away > 0.05f || away > 0.33f * next) continue;  // (a blend of two, a rule, a curve: it did not say whose it is before either)
+          moved[i].push_back(Whose::turned(was, is));
+          kept[i] += who.nearest(is).first == i ? 1 : 0;
+        }
+      for (size_t i = 0; i < moved.size(); ++i) {
+        CAPTURE(who.names[i]);
+        CAPTURE(std::string(view));
+        std::vector<float>& v = moved[i];
+        if (v.size() < 200) {
+          MESSAGE(std::string(view) << (look == MarkLook::Cloud ? ", cloud, " : ", outline, ") << who.names[i] << ": only " << v.size() << " places");
+          continue;
+        }
+        std::sort(v.begin(), v.end());
+        // (Outline: one place in five may be of the lines themselves, which are blue and amber. What is between them keeps its colour.)
+        const size_t most = look == MarkLook::Cloud ? 95 : 80;
+        const float half = v[v.size() / 2], nearly = v[v.size() * most / 100], own = static_cast<float>(kept[i]) / static_cast<float>(v.size());
+        MESSAGE(std::string(view) << (look == MarkLook::Cloud ? ", cloud, " : ", outline, ") << who.names[i] << ": " << v.size() << " places, half within " << half << ", " << most << " % within " << nearly << " degrees, still its own " << own);
+        CHECK(nearly < 25.0f);
+        CHECK(own > (look == MarkLook::Cloud ? 0.95f : 0.8f));
+      }
+    }
+  }
+}
+
+TEST_CASE("eq marks: contours: the lightest stroke and the lightest line have one too") {
+  for (const double db : {-0.5, 0.5, -1.0, -2.0}) {
+    CAPTURE(db);
+    Turned s;
+    s.two();
+    s.show(0, 16);
+    s.alone("Pad");
+    s.hold(PlotMode::EqBrush);
+    s.brushOf(std::fabs(db), 30.0, 0.5, db > 0.0);
+    const double bar = static_cast<double>(kBar);
+    s.d.click(s.flatAt(8.0 * bar, 500.0));
+    s.landed();
+    (void)s.bell("Pad", 4000.0, db, 1.0);
+    const doc::PaintEq eq = *doc::paintEq(*s.ctx.doc(), s.trackOf("Pad"));
+    EqMarks m;
+    (void)m.set({{std::make_shared<const EqShape>(eq, 48000.0), 0}}, {MarkLook::Contours, false, eq.id});
+    REQUIRE(m.size() == 2);
+    CHECK(std::fabs(m.at(8.0 * bar, static_cast<uint32_t>(dsp::sourceRowOf(500.0f)))) > 0.0f);
+    const auto between = [&](double tick, float hz0, float hz1) {
+      const auto low = static_cast<float>(dsp::sourceRowOf(hz0)), high = static_cast<float>(dsp::sourceRowOf(hz1));
+      int n = 0;
+      m.outlines(tick, tick + 1.0, [&](const EqMarks::Outline& o) { n += o.points.front().row > low && o.points.front().row < high ? 1 : 0; });
+      return n;
+    };
+    CHECK(between(8.0 * bar, 250.0f, 1000.0f) >= 2);  // below and above its middle
+    CHECK(between(2.0 * bar, 250.0f, 1000.0f) == 0);
+    CHECK(between(2.0 * bar, 2000.0f, 8000.0f) >= 2);
+  }
+}
+
+// Hills and hollows in each other's way: the pieces of a line find each other, whatever else runs beside them.
+TEST_CASE("eq marks: contours: every line comes back to where it began or ends at the edge of what was looked at") {
+  uint32_t seed = 7;
+  const auto next = [&](double a, double b) { return a + (b - a) * static_cast<double>((seed = seed * 1664525u + 1013904223u) >> 8) / 16777216.0; };
+  size_t closed = 0, open = 0;
+  for (int round = 0; round < 6; ++round) {
+    struct Hill {
+      double at, row, wide, high, db;
+    };
+    std::vector<Hill> hills;
+    for (int i = 0; i < 4 + 6 * round; ++i) hills.push_back({next(0.0, 20000.0), next(-20.0, 1040.0), next(300.0, 2500.0), next(12.0, 90.0), next(-14.0, 14.0)});
+    std::vector<double> ticks;
+    for (double t = 0.0; t < 20000.0; t += next(20.0, 300.0)) ticks.push_back(t);
+    std::vector<Contour> lines;
+    traceHeights(ticks, [&](double t, float* out) {
+      for (uint32_t r = 0; r < kRows; ++r) {
+        double db = 0.0;
+        for (const Hill& h : hills) db += h.db * std::exp(-std::pow((t - h.at) / h.wide, 2.0) - std::pow((r + 0.5 - h.row) / h.high, 2.0));
+        out[r] = static_cast<float>(db);
+      }
+    }, [](float most, std::vector<float>& out) { for (float l = 0.9f; l < most; l += 1.0f) out.push_back(l); }, lines);
+    REQUIRE_FALSE(lines.empty());
+    const auto edge = [&](const OutlinePoint& p) { return p.tick == ticks.front() || p.tick == ticks.back() || p.row == 0.5f || p.row == static_cast<float>(kRows) - 0.5f; };
+    size_t loose = 0;
+    for (const Contour& c : lines) {
+      const bool whole = c.path.front().tick == c.path.back().tick && c.path.front().row == c.path.back().row;
+      ++(whole ? closed : open);
+      if (!whole && !(edge(c.path.front()) && edge(c.path.back()))) ++loose;
+    }
+    CHECK(loose == 0);
+  }
+  CHECK(closed > 20);
+  CHECK(open > 20);
+}
+
+TEST_CASE("eq marks: contours: lines of equal gain, closed round a hill; what is the same all along runs straight up to it") {
+  // Two round hills of 5 and 2.6 dB on flat ground, and a hole beside them.
+  std::vector<double> ticks;
+  for (int i = 0; i <= 200; ++i) ticks.push_back(100.0 * i);
+  const auto height = [](double t, double row) {
+    const auto hill = [&](double t0, double r0, double most) { return most * std::exp(-std::pow((t - t0) / 1500.0, 2.0) - std::pow((row - r0) / 20.0, 2.0)); };
+    return hill(5000.0, 100.0, 5.0) + hill(14000.0, 100.0, 2.6) + hill(10000.0, 280.0, -3.0);
+  };
+  std::vector<Contour> lines;
+  traceHeights(ticks, [&](double t, float* out) {
+    for (uint32_t r = 0; r < kRows; ++r) out[r] = static_cast<float>(height(t, r + 0.5));
+  }, [](float most, std::vector<float>& at) {
+    for (float l = 0.9f; l < most; l += 1.0f) at.push_back(l);
+  }, lines);
+  int up = 0, down = 0;
+  for (const Contour& c : lines) {
+    (c.level > 0.0f ? up : down) += 1;
+    REQUIRE(c.path.size() >= 3);  // (the topmost one of a hill may be next to nothing)
+    CHECK(c.path.front().tick == c.path.back().tick);
+    CHECK(c.path.front().row == c.path.back().row);
+    for (const OutlinePoint& q : c.path) CHECK(height(q.tick, static_cast<double>(q.row)) == doctest::Approx(c.level).epsilon(0.05));
+  }
+  CHECK(up == 5 + 2);
+  CHECK(down == 3);
+  // A line of 4 dB with a stroke over it: each has its own, the line fewer of them, and straight through.
+  Turned s;
+  s.two();
+  s.show(0, 16);
+  s.alone("Pad");
+  (void)s.bell("Pad", 500.0, -4.0, 1.0);
+  s.hold(PlotMode::EqBrush);
+  s.brushOf(6.0, 30.0, 0.5);
+  const double bar = static_cast<double>(kBar);
+  s.d.click(s.flatAt(8.0 * bar, 500.0));
+  s.landed();
+  const doc::PaintEq eq = *doc::paintEq(*s.ctx.doc(), s.trackOf("Pad"));
+  EqMarks m;
+  (void)m.set({{std::make_shared<const EqShape>(eq, 48000.0), 0}}, {MarkLook::Contours, false, eq.id});
+  REQUIRE(m.size() == 2);
+  const float middle = static_cast<float>(dsp::sourceRowOf(500.0f));
+  const auto crossed = [&](double tick) {  // how many lines a pointer would cross on the way out from the middle
+    int n = 0;
+    m.outlines(tick, tick + 1.0, [&](const EqMarks::Outline& o) {
+      CHECK(blueOf(o.colour) > redOf(o.colour));
+      n += o.points.front().row > middle ? 1 : 0;
+    });
+    return n;
+  };
+  CHECK(crossed(2.0 * bar) == 2);    // 1 and 3
+  CHECK(crossed(14.0 * bar) == 2);
+  CHECK(crossed(8.0 * bar) == 2 + 6);
+  // The same again is not traced again; and the picture under the lines is as it was.
+  Column plain;
+  plain.fill(kQuiet);
+  CHECK(marked(m, kQuiet, 8.0 * bar) == plain);
 }
 
 TEST_CASE("eq marks: a stroke's: from its first tick to its last; only what is another one is made again") {
@@ -1399,7 +1966,7 @@ TEST_CASE("eq marks: a stroke's: from its first tick to its last; only what is a
   const std::vector<doc::PaintedStroke> k = s.strokesOf("Pad");
   REQUIRE(k.size() == 2);
   EqMarks m;
-  const TickSpan both = m.set({{two, 0}}, {true, false, {}});
+  const TickSpan both = m.set({{two, 0}}, {MarkLook::Outline, false, {}});
   CHECK(both.from == static_cast<double>(k[0].from));
   CHECK(both.to == static_cast<double>(k[1].to));
   CHECK(m.size() == 2);
@@ -1443,15 +2010,18 @@ TEST_CASE("eq marks: a stroke's: from its first tick to its last; only what is a
     Column c;
     c.fill(kQuiet);
     const double wide = 64.0 * kC, node = std::floor(4.0 * bar / wide);
-    (void)m.over(node * wide, (node + 1.0) * wide, c.data());
+    Column layer{};
+    bool strokes = false;
+    (void)m.over(node * wide, (node + 1.0) * wide, c.data(), layer.data(), strokes);
+    CHECK(strokes);
     CHECK(differ(c[rowAt(500.0)], kQuiet) > 5);
   }
   // The same again, and the same EQ read anew: nothing to be done. One stroke gone: its ticks alone.
-  CHECK(m.set({{two, 0}}, {true, false, {}}).empty());
-  CHECK(m.set({{shapeOf(), 0}}, {true, false, {}}).empty());
+  CHECK(m.set({{two, 0}}, {MarkLook::Outline, false, {}}).empty());
+  CHECK(m.set({{shapeOf(), 0}}, {MarkLook::Outline, false, {}}).empty());
   s.d.click(s.flatAt(9.0 * bar, 3000.0), mod::kNone, PointerButton::Right);
   REQUIRE(s.strokesOf("Pad").size() == 1);
-  const TickSpan gone = m.set({{shapeOf(), 0}}, {true, false, {}});
+  const TickSpan gone = m.set({{shapeOf(), 0}}, {MarkLook::Outline, false, {}});
   CHECK(gone.from == static_cast<double>(k[1].from));
   CHECK(gone.to == static_cast<double>(k[1].to));
   CHECK(m.size() == 1);
@@ -1474,7 +2044,7 @@ TEST_CASE("eq marks: a dynamic one is hollow, its outline broken, and filled as 
   work.band = s.bell("Pad", 1000.0, -12.0, 1.4);
   const auto marksOf = [&](EqMarks& m) {
     const doc::PaintEq eq = *doc::paintEq(*s.ctx.doc(), s.trackOf("Pad"));
-    (void)m.set({{std::make_shared<const EqShape>(eq, 48000.0), 5}}, {true, false, eq.id});
+    (void)m.set({{std::make_shared<const EqShape>(eq, 48000.0), 5}}, {MarkLook::Outline, false, eq.id});
     REQUIRE(m.size() == 1);
   };
   EqMarks still, moves;
@@ -1526,8 +2096,8 @@ TEST_CASE("visualizer marks: a dynamic line is full where its band worked, in ev
       size_t found = 0;
       for (const double from : {7.0, 9.0, 5.0}) {  // (far back it fades: the last one is looked at in the flat picture)
         double b = from + 0.2;
-        while (b < from + 1.8 && !inSight(s, b * bar, hz)) b += 0.1;
-        if (b < from + 1.8) at[found++] = b * bar;
+        while (b < from + 1.5 && !inSight(s, b * bar, hz)) b += 0.1;
+        if (b < from + 1.5) at[found++] = b * bar;
       }
       if (found == at.size()) break;
     }
@@ -1553,8 +2123,15 @@ TEST_CASE("visualizer marks: a dynamic line is full where its band worked, in ev
       s.settle(0.3);
       const Image without = s.picture();
       s.press("marks");
-      const auto amber = [&](double tick) { return warmer(without, with, around(view[0] == 'f' ? s.flatAt(tick, hz) : s.turn().onLand(tick, hz), 3)); };
-      const double worked = amber(at[0]), rested = amber(at[1]), unknown = amber(at[2]);
+      const auto light = [&](double tick) { return lighter(without, with, around(view[0] == 'f' ? s.flatAt(tick, hz) : s.turn().onLand(tick, hz), 3)); };
+      // (Flat: over a stripe of its cloud and what is between two, 14 columns.)
+      const auto even = [&](double tick) {
+        const int n = view[0] == 'f' ? 14 : 1;
+        double sum = 0.0;
+        for (int i = 0; i < n; ++i) sum += light(tick + i * s.w->print().picture().columnTicks());
+        return sum / n;
+      };
+      const double worked = even(at[0]), rested = even(at[1]), unknown = even(at[2]);
       MESSAGE(std::string(master ? "master, " : "track, ") << std::string(view) << " at " << hz << " Hz: worked " << worked << ", rested " << rested << ", never played " << unknown);
       CHECK(rested > 1.0);
       if (view[0] == 'f') {
@@ -1563,14 +2140,26 @@ TEST_CASE("visualizer marks: a dynamic line is full where its band worked, in ev
         continue;
       }
       // On the land what it did is there without a mark too: there the band's own coat says it (VS.10), and the stronger of the two stays.
+      s.w->setMarks(MarkLook::Outline);  // (which has a coat; a cloud's veil is beside it)
+      s.settle(0.1);
       const auto coat = [&](double tick) {
         std::vector<float> h(kRows);
         TurnView::Coat c;
         (void)s.turn().slice(static_cast<int64_t>(std::floor(tick / (s.w->print().picture().columnTicks() * static_cast<double>(s.turn().sliceColumns())))), h.data(), c);
         return c.strong[rowAt(hz) / (kRows / TurnView::kMaskCells)];
       };
-      CHECK(coat(at[1]) > 0.05f);
+      CHECK(coat(at[1]) > 0.02f);  // (a hint of a colour: the tracks keep theirs)
       CHECK(coat(at[0]) > 2.0f * coat(at[1]));
+      s.w->setMarks(MarkLook::Cloud);
+      s.settle(0.1);
+      const auto veil = [&](double tick) {
+        std::vector<float> h(kRows);
+        TurnView::Coat c;
+        (void)s.turn().slice(static_cast<int64_t>(std::floor(tick / (s.w->print().picture().columnTicks() * static_cast<double>(s.turn().sliceColumns())))), h.data(), c);
+        return c.field[rowAt(hz) / (kRows / TurnView::kMaskCells)];
+      };
+      CHECK(veil(at[1]) > 0.05f);  // (a boost: above 0)
+      CHECK(veil(at[0]) > 0.05f);
     }
     // Moved elsewhere, it has done nothing there yet; what it did where it was stays in the print.
     s.to("flat");
@@ -1584,7 +2173,9 @@ TEST_CASE("visualizer marks: a dynamic line is full where its band worked, in ev
       s.settle(0.3);
       const Image without = s.picture();
       s.press("marks");
-      return warmer(without, with, around(s.flatAt(tick, at), 3));
+      double sum = 0.0;  // (over a stripe and what is between two)
+      for (int i = 0; i < 14; ++i) sum += lighter(without, with, around(s.flatAt(tick + i * s.w->print().picture().columnTicks(), at), 3));
+      return sum / 14.0;
     };
     const double worked = fillAt(at[0], hz);
     {
@@ -1597,6 +2188,19 @@ TEST_CASE("visualizer marks: a dynamic line is full where its band worked, in ev
     const double fresh = fillAt(at[0], there), idle = fillAt(at[2], there);
     MESSAGE("moved to " << there << " Hz: where it had worked " << worked << ", now " << fresh << ", never played " << idle);
     CHECK(fresh < 0.5 * worked);
+    // (The sound under the two moments is not the same: whether anything of what it did came along, the mark itself says.)
+    s.to("turned");
+    s.settle(0.3);
+    const auto fieldAt = [&](double tick) {
+      std::vector<float> h(kRows);
+      TurnView::Coat c;
+      (void)s.turn().slice(static_cast<int64_t>(std::floor(tick / (s.w->print().picture().columnTicks() * static_cast<double>(s.turn().sliceColumns())))), h.data(), c);
+      return c.field[rowAt(there) / (kRows / TurnView::kMaskCells)];
+    };
+    CHECK(fieldAt(at[0]) > 0.0f);
+    CHECK(fieldAt(at[0]) == doctest::Approx(fieldAt(at[2])).epsilon(0.02));
+    s.to("flat");
+    s.settle(0.3);
     REQUIRE(s.ctx.store().undo());
     // It works on while the song stands still: only the columns that got something new are made again.
     s.settle(0.3);
@@ -1626,7 +2230,7 @@ TEST_CASE("visualizer marks: the same in the flat picture and on the land; off, 
   const IRect plot = s.w->print().plotRect(), all = s.w->print().rect();
   s.press("marks");
   s.settle(0.2);
-  CHECK_FALSE(s.ctx.viewPrefs().visualizerMarks);
+  CHECK(s.ctx.viewPrefs().visualizerMarks == MarkLook::Off);
   s.d.leave();
   // Nothing is painted: on or off is the same picture.
   const Image bare = s.picture();
@@ -1689,6 +2293,7 @@ TEST_CASE("visualizer marks: a cut's outline has a dark edge on the land: it is 
   Turned s(1500, 700);
   s.two();
   s.show(4, 12);
+  s.w->setMarks(MarkLook::Outline);
   s.ctx.setStartMarker(12 * kBar);
   s.alone("Pad");  // (blue)
   s.hold(PlotMode::EqBrush);
@@ -1715,6 +2320,139 @@ TEST_CASE("visualizer marks: a cut's outline has a dark edge on the land: it is 
     }
   MESSAGE("darker: " << darker);
   CHECK(darker > 60);
+}
+
+TEST_CASE("visualizer marks: the menu beside the button: a look is one click, it is remembered, and the button brings it back") {
+  Turned s;
+  s.two();
+  s.show(4, 12);
+  CHECK(s.ctx.viewPrefs().visualizerMarks == MarkLook::Cloud);
+  const auto menu = [&]() -> Menu& {
+    s.press("marks-look");
+    auto* m = dynamic_cast<Menu*>(s.layer->top());
+    REQUIRE(m != nullptr);
+    return *m;
+  };
+  const auto pick = [&](const char* label) {
+    Menu& m = menu();
+    for (int32_t i = 0; i < static_cast<int32_t>(m.items().size()); ++i)
+      if (m.items()[static_cast<size_t>(i)].label == label) {
+        s.d.click(centre(m.itemRect(i)));
+        s.settle(0.1);
+        return;
+      }
+    FAIL("no " << label);
+  };
+  const auto ticked = [&] {
+    Menu& m = menu();
+    std::string out;
+    for (const MenuItem& i : m.items())
+      if (i.checked) out += i.label;
+    s.d.press({key::kEscape, mod::kNone});
+    s.settle(0.1);
+    return out;
+  };
+  auto* button = dynamic_cast<Toggle*>(s.w->find("marks"));
+  const auto look = [&] { return s.w->print().picture().marks().look; };
+  CHECK(ticked() == "Cloud");
+  pick("Contours");
+  CHECK(look() == MarkLook::Contours);
+  CHECK(s.ctx.viewPrefs().visualizerMarks == MarkLook::Contours);
+  CHECK(ticked() == "Contours");
+  // Turned, it is the cloud: steep land would tear the lines. Flat again: as chosen.
+  s.to("turned");
+  CHECK(look() == MarkLook::Cloud);
+  CHECK(ticked() == "Contours");
+  s.to("flat");
+  CHECK(look() == MarkLook::Contours);
+  pick("Off");
+  CHECK_FALSE(button->on());
+  CHECK(look() == MarkLook::Off);
+  CHECK(ticked() == "Off");
+  CHECK(s.ctx.viewPrefs().visualizerMarks == MarkLook::Off);
+  s.press("marks");  // on again: as they were
+  CHECK(look() == MarkLook::Contours);
+  s.press("marks");
+  pick("Outline");  // (off: a look switches them on)
+  CHECK(button->on());
+  CHECK(look() == MarkLook::Outline);
+  // The next window has it, also one that is opened while they are off: the button brings back the look they had.
+  for (const bool on : {true, false}) {
+    CAPTURE(on);
+    if (!on) s.press("marks");
+    toggleVisualizer(*s.from, s.ctx);
+    s.d.advance(0.1);
+    s.w = &s.open();
+    s.d.advance(0.1);
+    CHECK(look() == (on ? MarkLook::Outline : MarkLook::Off));
+    if (!on) s.press("marks");
+    CHECK(look() == MarkLook::Outline);
+  }
+}
+
+TEST_CASE("visualizer marks: a cloud has an edge only while it is pointed at or selected; the brush and Delete take hold of it by it, in Flat and on the land") {
+  for (const MarkLook look : {MarkLook::Cloud, MarkLook::Contours})
+    for (const char* view : {"flat", "turned"}) {
+      CAPTURE(static_cast<int>(look)); CAPTURE(std::string(view));
+      Turned s;
+      s.two();
+      s.show(4, 12);
+      s.ctx.setStartMarker(12 * kBar);
+      s.alone("Pad");
+      s.w->setMarks(look);
+      s.hold(PlotMode::EqBrush);
+      s.brushOf(12.0, 34.0, 0.6);
+      const double bar = static_cast<double>(kBar);
+      s.d.drag(s.flatAt(9.0 * bar, 700.0), s.flatAt(10.0 * bar, 700.0), 8);
+      s.landed();
+      s.brush().setSelecting(true);
+      s.to(view);
+      // On the land some of the cloud of a cut that is in sight: the middle of it lies in the valley, behind peaks.
+      std::optional<Vec2> on;
+      if (view[0] == 'f') on = s.flatAt(9.5 * bar, 700.0);
+      for (double hz = 620.0; !on && hz < 800.0; hz *= 1.02)
+        for (double tick = 9.1 * bar; !on && tick < 9.9 * bar; tick += 0.05 * bar)
+          if (inSight(s, tick, hz)) on = s.turn().onLand(tick, hz);
+      REQUIRE(on.has_value());
+      const auto held = [&] {
+        std::vector<bool> out;
+        s.brush().held([&](const PlotTool::Held& h) { out.push_back(h.chosen); });
+        return out;
+      };
+      // White where there was none: the edge.
+      const auto white = [&](const Image& a, const Image& b) {
+        const IRect r = s.w->print().rect();
+        int n = 0;
+        for (int32_t y = r.y; y < r.bottom(); ++y)
+          for (int32_t x = r.x; x < r.right(); ++x) {
+            const size_t i = (static_cast<size_t>(y) * a.width + static_cast<size_t>(x)) * 4;
+            const auto least = [&](const Image& p) { return std::min({int{p.rgba[i]}, int{p.rgba[i + 1]}, int{p.rgba[i + 2]}}); };
+            n += least(b) - least(a) > 60 ? 1 : 0;
+          }
+        return n;
+      };
+      s.d.leave();
+      s.settle(0.3);
+      const Image rest = s.picture();
+      CHECK(held().empty());
+      s.d.move(*on);
+      s.settle(0.2);
+      CHECK(held() == std::vector<bool>{false});
+      s.d.press({key::kDelete, mod::kNone});  // (nothing is selected yet: nothing goes)
+      REQUIRE(s.strokesOf("Pad").size() == 1);
+      s.d.click(*on);
+      CHECK(held() == std::vector<bool>{true});
+      s.d.leave();
+      s.settle(0.3);
+      CHECK(held() == std::vector<bool>{true});
+      const int edge = white(rest, s.picture());
+      MESSAGE(std::string(view) << ", look " << static_cast<int>(look) << ": its edge " << edge << " px");
+      CHECK(edge > 40);
+      s.d.press({key::kDelete, mod::kNone});
+      s.settle(0.2);
+      CHECK(s.strokesOf("Pad").empty());
+      CHECK(held().empty());
+    }
 }
 
 TEST_CASE("visualizer marks: whose they are: strokes of all that is shown, of one alone while its name is pointed at; lines of the EQ named") {
@@ -1772,7 +2510,7 @@ TEST_CASE("visualizer marks: a stroke has its mark while it grows, on the land a
       s.d.down(at);
       s.settle(0.1);
       CHECK(m.size() == (on || view[0] == 't' ? 1u : 0u));  // (flat and off: the brush tints it itself, as ever)
-      CHECK(s.w->print().tool()->marked == on);
+      CHECK(s.w->print().tool()->marks == (on ? MarkLook::Cloud : MarkLook::Off));
       const double wide = 2.0 * 26.0 * 8.0 * bar / s.w->print().plotRect().w / s.w->print().picture().columnTicks();
       CHECK(static_cast<double>(s.w->print().picture().stats().columns - before) < 1.1 * wide + 4.0);
       s.d.press({key::kEscape, mod::kNone});
@@ -1932,6 +2670,9 @@ TEST_CASE("visualizer land: behind a Track Delay a stroke that is painted in 3D,
         VisualizerSource& source = s.port.list.back();
         source.paint = std::make_shared<const PaintLog>(PaintLog{PaintState{1, {}}});
         source.late = late;
+        ViewPrefs looks = s.ctx.viewPrefs();
+        looks.visualizerMarks = MarkLook::Outline;  // (its ends can be measured)
+        s.ctx.setViewPrefs(looks);
         // One beat of a loud tone where it is heard, and next to nothing before and after it.
         for (int k = 0; k < 64; ++k) {
           dsp::SourceColumn c;
@@ -2182,10 +2923,11 @@ TEST_CASE("visualizer marks costs (perf)" * doctest::test_suite("perf")) {
     s.landed();
     s.hold(PlotMode::Find);
     s.d.leave();
+    constexpr const char* kLooks[] = {"as clouds", "with outlines", "as contours", "not marked"};
     for (const char* view : {"flat", "turned"})
-      for (const bool on : {true, false}) {
+      for (int look = 0; look < 4; ++look) {
         s.to(view);
-        if (dynamic_cast<Toggle*>(s.w->find("marks"))->on() != on) s.press("marks");
+        s.w->setMarks(static_cast<MarkLook>(look));
         s.d.leave();
         s.settle(0.4);
         s.ctx.play();
@@ -2199,10 +2941,11 @@ TEST_CASE("visualizer marks costs (perf)" * doctest::test_suite("perf")) {
         }
         s.ctx.togglePlay();
         std::sort(wall.begin(), wall.end());
-        MESSAGE(sources << " sources, " << std::string(view) << ", playing, " << std::string(on ? "20 strokes marked" : "marks off") << ": UI thread per frame p50 " << wall[216] << " ms, p95 " << wall[410] << " ms");
+        MESSAGE(sources << " sources, " << std::string(view) << ", playing, 20 strokes " << std::string(kLooks[look]) << ": UI thread per frame p50 " << wall[216] << " ms, p95 " << wall[410] << " ms");
       }
+    s.to("flat");
     const auto t0 = Clock::now();
-    s.press("marks");
+    s.w->setMarks(MarkLook::Cloud);
     for (int i = 0; i < 40; ++i) s.d.advance(1.0 / 144.0);
     MESSAGE(sources << " sources: switched, all columns again within " << std::chrono::duration<double, std::milli>(Clock::now() - t0).count() << " ms (40 frames)");
   }
@@ -2256,15 +2999,22 @@ TEST_CASE("visualizer land costs (perf)" * doctest::test_suite("perf")) {
   for (int i = 0; i < 8; ++i) s.d.drag(s.flatAt((1.0 + 1.6 * i) * bar, 300.0 * (1 + i % 3)), s.flatAt((2.2 + 1.6 * i) * bar, 900.0), 6);
   s.landed();
   (void)s.bell("Pad", 8000.0, -9.0);
-  EqMarks m;
   const doc::PaintEq eq = *doc::paintEq(*s.ctx.doc(), s.trackOf("Pad"));
-  (void)m.set({{std::make_shared<const EqShape>(eq, 48000.0), 0}}, {true, true, eq.id});
-  std::vector<uint32_t> texels(kRows, 0xFF303030u);
-  const auto t0 = Clock::now();
-  int columns = 0;
-  for (int64_t n = 0; static_cast<double>(n) * kC < 15.0 * bar; ++n, ++columns) (void)m.over(static_cast<double>(n) * kC, static_cast<double>(n + 1) * kC, texels.data());
-  const double us = std::chrono::duration<double, std::micro>(Clock::now() - t0).count();
-  MESSAGE("eq marks: " << m.size() << " marks, " << us / columns << " us a column (" << columns << " of them)");
+  for (const MarkLook look : {MarkLook::Cloud, MarkLook::Outline, MarkLook::Contours}) {
+    EqMarks m;
+    (void)m.set({{std::make_shared<const EqShape>(eq, 48000.0), 0}}, {look, true, eq.id});
+    std::vector<uint32_t> texels(kRows, 0xFF303030u), layer(kRows);
+    bool strokes = false;
+    const auto t0 = Clock::now();
+    int columns = 0;
+    for (int64_t n = 0; static_cast<double>(n) * kC < 15.0 * bar; ++n, ++columns) (void)m.over(static_cast<double>(n) * kC, static_cast<double>(n + 1) * kC, texels.data(), layer.data(), strokes);
+    const auto t1 = Clock::now();
+    m.outlines(0.0, 15.0 * bar, [](const EqMarks::Outline&) {});
+    const auto t2 = Clock::now();
+    m.outlines(0.0, 15.0 * bar, [](const EqMarks::Outline&) {});
+    const auto us = [](auto a, auto b) { return std::chrono::duration<double, std::micro>(b - a).count(); };
+    MESSAGE("eq marks " << std::string(kMarkLookIds[static_cast<size_t>(look)]) << ": " << m.size() << " marks, " << us(t0, t1) / columns << " us a column (" << columns << " of them); its lines " << us(t1, t2) << " us, again " << us(t2, Clock::now()) << " us");
+  }
   const Vec2 mid = s.middle();
   s.to("turned");
   const auto t1 = Clock::now();

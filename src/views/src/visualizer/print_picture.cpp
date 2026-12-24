@@ -449,8 +449,11 @@ void PrintPicture::reset() {
 }
 
 void PrintPicture::drop() noexcept {
-  if (texture_ != 0 && pool_ != nullptr) pool_->destroy(texture_);
-  texture_ = 0;
+  for (ui::TextureId* t : {&texture_, &strokes_}) {
+    if (*t != 0 && pool_ != nullptr) pool_->destroy(*t);
+    *t = 0;
+  }
+  laid_.clear(), laidCount_ = 0;
 }
 
 PrintPicture::Change PrintPicture::sync(ui::TexturePool* pool, PrintStore& store, const Span& span, Look look, double nearFrom, double nearTo) {
@@ -479,7 +482,8 @@ PrintPicture::Change PrintPicture::sync(ui::TexturePool* pool, PrintStore& store
       reset();
     }
   } else if (pool_ != nullptr && !pool_->attached()) {
-    texture_ = 0;
+    texture_ = strokes_ = 0;
+    laid_.clear(), laidCount_ = 0;
     pool_.reset();
   }
   if (chain_.in != Chain::kNone && marks_.size() != ring_.size() * kRows) {
@@ -547,15 +551,24 @@ PrintPicture::Change PrintPicture::sync(ui::TexturePool* pool, PrintStore& store
       ++stats_.lit;
     }
     todo |= dull;
-    if (marking_.any())
+    uint64_t strokes = 0;
+    if (marking_.any()) {
+      if (layer_.empty()) layer_ = AlignedBuffer<uint32_t>(size_t{kTile} * kRows);
       for (uint64_t m = todo; m != 0; m &= m - 1) {
         const int64_t n = t + std::countr_zero(m);
         const double t0 = static_cast<double>(n) * node, t1 = static_cast<double>(n + 1) * node;
-        const uint32_t took = marking_.over(t0, t1, texels_.data() + static_cast<size_t>(std::countr_zero(m)) * kRows);
+        const size_t place = static_cast<size_t>(std::countr_zero(m)) * kRows;
+        bool laid = false;
+        const uint32_t took = marking_.over(t0, t1, texels_.data() + place, layer_.data() + place, laid);
+        if (laid) strokes |= m & ~(m - 1);
         at(n).did = marking_.did(t0, t1);
         if (((stale | dull) >> std::countr_zero(m) & 1u) != 0) recoloured += took;
       }
-    if (texture_ != 0) upload(t, todo);
+    }
+    if (texture_ != 0) {
+      upload(texture_, texels_.data(), t, todo);
+      lay(t, todo, strokes);
+    }
     const int64_t from = t + std::countr_zero(todo), to = t + 64 - std::countl_zero(todo);
     first = first < 0 ? from : std::min(first, from), last = std::max(last, to);
   }
@@ -812,10 +825,33 @@ double PrintPicture::front(PrintStore& store, double tick, double hold, uint16_t
   return newest < 0 ? -1.0 : static_cast<double>(newest) * kColumn;
 }
 
-void PrintPicture::upload(int64_t first, uint64_t todo) {
+// The columns `todo` of the tile at `first` were made: `strokes` of them have something in layer_, the others have nothing any more.
+void PrintPicture::lay(int64_t first, uint64_t todo, uint64_t strokes) {
+  if (strokes_ == 0) {
+    if (strokes == 0) return;
+    if (auto t = pool_->create(kRows, textureColumns_ + 2, ui::TextureFilter::Linear); t.ok()) strokes_ = *t;  // (it is empty)
+    if (strokes_ == 0) return;
+    laid_.assign(ring_.size(), 0), laidCount_ = 0;
+  }
+  uint64_t send = strokes;
+  for (uint64_t m = todo; m != 0; m &= m - 1) {
+    const auto k = static_cast<size_t>(std::countr_zero(m));
+    const bool is = (strokes >> k & 1u) != 0;
+    uint8_t& was = laid_[slotOf(first + static_cast<int64_t>(k))];
+    if (!is && was != 0) {
+      if (layer_.empty()) layer_ = AlignedBuffer<uint32_t>(size_t{kTile} * kRows);
+      std::fill_n(layer_.data() + k * kRows, kRows, 0u), send |= uint64_t{1} << k;
+    }
+    laidCount_ += (is ? 1u : 0u), laidCount_ -= was;
+    was = is ? 1 : 0;
+  }
+  if (send != 0) upload(strokes_, layer_.data(), first, send);
+}
+
+void PrintPicture::upload(ui::TextureId to, const uint32_t* texels, int64_t first, uint64_t todo) {
   auto put = [&](uint32_t line, uint32_t place, uint32_t lines) {
-    const auto* bytes = reinterpret_cast<const uint8_t*>(texels_.data() + size_t{place} * kRows);
-    (void)pool_->update(texture_, ui::TextureRect{0, line, kRows, lines}, {bytes, size_t{lines} * kRows * 4});
+    const auto* bytes = reinterpret_cast<const uint8_t*>(texels + size_t{place} * kRows);
+    (void)pool_->update(to, ui::TextureRect{0, line, kRows, lines}, {bytes, size_t{lines} * kRows * 4});
     ++stats_.uploads;
   };
   const auto size = static_cast<uint32_t>(ring_.size());
@@ -832,34 +868,48 @@ void PrintPicture::upload(int64_t first, uint64_t todo) {
 }
 
 void PrintPicture::draw(ui::DrawList& dl, const Span& span, float y0, float y1, double row0, double row1) const {
-  if (texture_ == 0 || level_ < 0 || !(row1 > row0)) return;
+  if (!(row1 > row0)) return;
+  const auto at = [&](double tick, double row) { return ui::Vec2{span.x(tick), y1 + (y0 - y1) * static_cast<float>((row - row0) / (row1 - row0))}; };
+  dl.pushClip({span.x0, y0, span.x1, y1});
+  quads(dl, texture_, span, row0, row1, 1, 1.0f, at);
+  if (laidCount_ != 0) quads(dl, strokes_, span, row0, row1, 1, 1.0f, at);
+  dl.popClip();
+}
+
+void PrintPicture::drawStrokes(ui::DrawList& dl, const Span& span, double row0, double row1, float alpha, const std::function<ui::Vec2(double, double)>& at) const {
+  if (laidCount_ != 0 && alpha > 0.0f && row1 > row0) quads(dl, strokes_, span, row0, row1, 8, alpha, at);
+}
+
+void PrintPicture::quads(ui::DrawList& dl, ui::TextureId texture, const Span& span, double row0, double row1, int parts, float alpha, const std::function<ui::Vec2(double, double)>& at) const {
+  if (texture == 0 || level_ < 0) return;
   const double node = nodeTicks();
   const auto size = static_cast<int64_t>(ring_.size());
   const int64_t n0 = std::max<int64_t>(0, static_cast<int64_t>(std::floor(span.from / node)));
   const int64_t n1 = static_cast<int64_t>(std::ceil(span.to() / node));
-  const auto u0 = static_cast<float>(row0 / kRows), u1 = static_cast<float>(row1 / kRows);
   const ui::BlendMode blend = dl.blend();
-  const ui::TextureId texture = dl.texture();
+  const ui::TextureId before = dl.texture();
   dl.setBlend(ui::BlendMode::Premultiplied);
-  dl.setTexture(texture_);
-  dl.pushClip({span.x0, y0, span.x1, y1});
-  constexpr ui::Rgba kWhite = ui::rgba(255, 255, 255);
+  dl.setTexture(texture);
+  const auto a8 = static_cast<uint8_t>(std::lround(255.0f * std::clamp(alpha, 0.0f, 1.0f)));
+  const ui::Rgba ink = ui::rgba(a8, a8, a8, a8);
+  const auto side = static_cast<uint32_t>(parts);
   for (int64_t a = n0; a < n1;) {
     const int64_t place = a & (size - 1), b = std::min(n1, a + size - place);
-    const float xa = span.x(static_cast<double>(a) * node), xb = span.x(static_cast<double>(b) * node);
-    const auto va = static_cast<float>(static_cast<double>(place + 1) / static_cast<double>(size + 2));
-    const auto vb = static_cast<float>(static_cast<double>(place + 1 + b - a) / static_cast<double>(size + 2));
-    dl.primReserve(6, 4);
+    dl.primReserve(6 * side * side, (side + 1) * (side + 1));
     const uint32_t i = dl.vtxCurrentIdx();
-    dl.primWriteVtx({xa, y0}, {u1, va}, kWhite);
-    dl.primWriteVtx({xb, y0}, {u1, vb}, kWhite);
-    dl.primWriteVtx({xb, y1}, {u0, vb}, kWhite);
-    dl.primWriteVtx({xa, y1}, {u0, va}, kWhite);
-    for (const uint32_t k : {0u, 1u, 2u, 0u, 2u, 3u}) dl.primWriteIdx(i + k);
+    for (int y = 0; y <= parts; ++y)
+      for (int x = 0; x <= parts; ++x) {
+        const double column = static_cast<double>(b - a) * x / parts, row = row1 + (row0 - row1) * y / parts;
+        dl.primWriteVtx(at((static_cast<double>(a) + column) * node, row), {static_cast<float>(row / kRows), static_cast<float>((static_cast<double>(place + 1) + column) / static_cast<double>(size + 2))}, ink);
+      }
+    for (uint32_t y = 0; y < side; ++y)
+      for (uint32_t x = 0; x < side; ++x) {
+        const uint32_t k = i + y * (side + 1) + x;
+        for (const uint32_t v : {k, k + 1, k + side + 2, k, k + side + 2, k + side + 1}) dl.primWriteIdx(v);
+      }
     a = b;
   }
-  dl.popClip();
-  dl.setTexture(texture);
+  dl.setTexture(before);
   dl.setBlend(blend);
 }
 

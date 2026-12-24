@@ -154,6 +154,8 @@ public:
   struct Coat {
     std::array<float, kMaskCells> strong{};
     std::array<uint8_t, kMaskCells> band{};
+    std::array<float, kMaskCells> field{};     // what the marks' lines are drawn from (EqMarks::OnLand)
+    std::array<uint8_t, kMaskCells> broken{};
   };
   // Slice `n`: its heights, kRows of 0 … 1: its columns' peaks, pushed down; its coat. Returns what the dynamic bands did there
   // (Moves::key).
@@ -245,6 +247,7 @@ private:
   bool pushOf(const Moves& m, double tick, float* db, Coat* coat) const;
   void cover(Coat& c, uint32_t band, const float* power) const noexcept;
   void coatMarks(Coat& c, double tick0, double tick1) const;  // … where a mark (eq_marks.h) is stronger
+  void veil(Coat& c, const float* db, double tick0, double tick1) const;
   void mark(const Coat& c, const bool* lit, float* cells) const noexcept;
   float facing() const noexcept { return view_.R[8]; }
   void paintLabels(ui::PaintContext& ctx, float alpha);
@@ -270,10 +273,9 @@ private:
   struct Laid {
     ui::Rgba colour = 0;
     float width = 1.0f;
-    bool under = false, dashed = false, fades = false;  // … with the land, into the depth
+    bool under = false, dashed = false;
   };
   void layOver(ui::DrawList& dl, const PlotMap& m, std::span<const ui::Vec2> points, const Laid& how);
-  void paintOutlines(ui::PaintContext& ctx, float alpha);
   void paintTool(ui::PaintContext& ctx, float alpha);
 
   ViewContext& ctx_;

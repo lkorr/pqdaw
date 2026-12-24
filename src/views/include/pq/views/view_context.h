@@ -255,6 +255,10 @@ struct VisualizerResponse {
 enum class VisualizerTurn : uint8_t { Flat, Turned, Front };
 inline constexpr const char* kVisualizerTurnIds[] = {"flat", "3d", "front"};  // the settings file
 
+// VS.17: how what the EQ's lines and strokes do is shown in the spectrogram (views/src/visualizer/eq_marks.h).
+enum class MarkLook : uint8_t { Cloud, Outline, Contours, Off };
+inline constexpr const char* kMarkLookIds[] = {"cloud", "outline", "contours", "off"};  // the settings file
+
 // T4.15: view preferences that are not part of a project (kept by the app in its user settings).
 struct ViewPrefs {
   bool circuitShowInactive = false;  // the circuit editor's Inactive toggle: draw switched-off branches (dimmed)
@@ -321,7 +325,8 @@ struct ViewPrefs {
   bool visualizerStereo = true, visualizerSpectrogram = true;
   VisualizerTurn visualizerTurn = VisualizerTurn::Flat;  // VS.10
   bool visualizerSummed = false, visualizerAfter = false, visualizerCancelled = false;  // VS.12: Summed | After | the marks
-  bool visualizerMarks = true;                           // VS.13: what the EQ's lines and strokes leave in the picture
+  MarkLook visualizerMarks = MarkLook::Cloud;            // VS.13, VS.17: what the EQ's lines and strokes leave in the picture
+  MarkLook visualizerMarkLook = MarkLook::Cloud;         // … and when they are switched on again (never Off)
   float visualizerLineDb = 12.0f, visualizerLineWidth = 0.5f;  // VS.4: its EQ tools' strength and width (octaves)
   VisualizerResponse visualizerResponse;  // VS.3
   // TH.1 (Preferences → Display → Look → Theme): the chrome theme's preset id (pq/ui/theme.h themePresets; "slate" is

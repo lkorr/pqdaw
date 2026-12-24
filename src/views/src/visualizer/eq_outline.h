@@ -24,6 +24,14 @@ using OutlinePath = std::vector<OutlinePoint>;
 
 // `read(tick, rows)`: how much there is at every row, 0 … 1 (kRows of them, 32-byte aligned). `ticks` ascend.
 void traceOutline(std::span<const double> ticks, const std::function<void(double, float*)>& read, std::vector<OutlinePath>& out);
+// The lines of equal height, as on a map: `read(tick, rows)` gives the heights, above and below 0 (kRows of them, 32-byte aligned); `levels(most, out)`
+// says at which heights there are lines where the highest is `most`: they are asked for above 0, and for what lies below it as if it were above.
+struct Contour {
+  float level = 0.0f;  // below 0: of a hole
+  OutlinePath path;    // closed where its ends meet; else it goes on beyond the first or the last tick, or the rows
+};
+void traceHeights(std::span<const double> ticks, const std::function<void(double, float*)>& read, const std::function<void(float, std::vector<float>&)>& levels,
+                  std::vector<Contour>& out);
 // The rows where one that is the same all along the song passes a half.
 void crossings(const float* rows, std::vector<float>& out);
 // What of a path lies between two ticks; a part each time it comes in again.

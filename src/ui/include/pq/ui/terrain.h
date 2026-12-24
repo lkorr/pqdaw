@@ -32,6 +32,7 @@
 // (new levels, another palette, rows, view or line): an unchanged frame records nothing. UI thread only.
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <memory>
 #include <span>
@@ -94,10 +95,11 @@ struct TerrainRowLook {
   bool operator==(const TerrainRowLook&) const = default;
 };
 // VS.10: what a slot says beside its rows, in the texels after them, spread evenly over all rows: whether that part is in the lit
-// patch, and how strongly (0 … 1) it is coated with which of TerrainPicture::tints.
-inline float terrainMark(bool lit, float strength, uint32_t tint) noexcept {
-  const auto s = static_cast<uint32_t>(std::clamp(strength, 0.0f, 1.0f) * 255.0f + 0.5f);
-  return static_cast<float>((lit ? 1u : 0u) + 2u * (s + 256u * (tint % kTerrainTints)));  // (whole numbers below 2^24: exact)
+// patch, how strongly (0 … 1) it is coated with which of TerrainPicture::tints, and (VS.17) how much of TerrainPicture::Field is there,
+// −1 … 1; `broken`: its line has dashes.
+inline float terrainMark(bool lit, float strength, uint32_t tint, float field = 0.0f, bool broken = false) noexcept {
+  const auto s = static_cast<uint32_t>(std::clamp(strength, 0.0f, 1.0f) * 255.0f + 0.5f), f = static_cast<uint32_t>(std::lround(std::clamp(field, -1.0f, 1.0f) * 511.0f)) & 1023u;
+  return static_cast<float>((lit ? 1u : 0u) + 2u * (s + 256u * (tint % kTerrainTints + 16u * (f + (broken ? 1024u : 0u)))));  // (whole numbers below 2^24: exact)
 }
 // A colour (0 … 1) in such a cell of a curve's slot (TerrainCurve::kCells).
 inline float terrainColour(float r, float g, float b) noexcept {
@@ -135,6 +137,15 @@ struct TerrainPicture {
     float r = 0.0f, g = 0.0f, b = 0.0f;
     bool operator==(const Tint&) const = default;
   } tints[kTerrainTints];
+  // VS.17: what the slots' field is drawn as, in one colour where it is above 0 and in another one below: a line where it passes a half, or
+  // a veil as strong as it is, more of it on the slopes that face the viewer.
+  struct Field {
+    float alpha = 0.0f;   // 0: nothing
+    bool veil = false;
+    float widthPx = 1.25f, dash = 0.02f;  // the line's; a broken one's dashes and gaps together, bars
+    Tint above, below;
+    bool operator==(const Field&) const = default;
+  } field;
   float rules[kTerrainRules] = {};  // rows with a rule (below 0: none)
   uint32_t front = 0;             // the row the wall and the curves stand at
   bool operator==(const TerrainPicture&) const = default;

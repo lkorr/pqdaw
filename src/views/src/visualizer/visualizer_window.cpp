@@ -357,6 +357,7 @@ void VisualizerWindow::applyViews() {
   tools_->setVisible(printToggle_->on());
   readout_->viewsChanged();
   for (Toggle* t : {marks_, turns_[0], turns_[1], turns_[2]}) t->setVisible(printToggle_->on());
+  marksMenu_->setVisible(printToggle_->on());
   for (Toggle* t : sounds_) t->setVisible(printToggle_->on());
   sounds_[static_cast<size_t>(Sound::Marks)]->setVisible(printToggle_->on() && summing_);
   split_->invalidateArrange();
@@ -437,15 +438,19 @@ void VisualizerWindow::addTools() {
     };
   }
   addSounds();
-  marks_ = &add<Toggle>("marks", "Marks", ToggleStyle::Accent, ctx_.viewPrefs().visualizerMarks);
+  marks_ = &add<Toggle>("marks", "Marks", ToggleStyle::Accent, ctx_.viewPrefs().visualizerMarks != MarkLook::Off);
   marks_->setInfo("Marks",
                   "Shows where the EQ acts: every EQ line and brush stroke leaves a mark in the spectrogram, however it is turned, blue for a cut and amber "
-                  "for a boost. A dynamic one is hollow and fills up as far as it works.");
+                  "for a boost. A dynamic one is hatched and fills up as far as it works. The arrow beside it has other looks.");
   marks_->setFocusable(false);
   marks_->onToggle = [this](bool) {
     applyTool();
     remember();
   };
+  look_ = ctx_.viewPrefs().visualizerMarks != MarkLook::Off ? ctx_.viewPrefs().visualizerMarks : ctx_.viewPrefs().visualizerMarkLook;
+  marksMenu_ = &add<EqChip>("marks-look", "Marks");
+  marksMenu_->set({{}, "How the marks of the EQ lines and strokes look: as a cloud, with an outline, or as lines of equal gain.", false, true});
+  marksMenu_->onOpen = [this](Vec2 at) { openMarksMenu(at); };
   tools_->onSettings = [this](ToolStrip::Phase p) {
     // Let go: whichever has the document's gesture ends it, also if the tool was put away under the hand (the track was frozen).
     const bool over = p == ToolStrip::Phase::End || p == ToolStrip::Phase::Cancel;
@@ -602,7 +607,7 @@ void VisualizerWindow::applyTool() {
   // Whose dynamic bands, and whether they come after what was printed: the EQ of the one source that is shown is in its print.
   // (After: a group's and the master's are in theirs too.)
   turn().setEdited(turned ? TurnView::Edited{t.track.valid() ? lines_.get() : nullptr, numberOf(t.track), on_.what != PaintedOn::What::One && !after_, time} : TurnView::Edited{});
-  print_->setMarks(marks_->on(), eq ? eq->id : doc::DeviceId{});
+  print_->setMarks(marks_->on() ? look_ : MarkLook::Off, eq ? eq->id : doc::DeviceId{});
   PlotTool* tool = line ? static_cast<PlotTool*>(lines_.get()) : brush ? brush_.get() : nullptr;
   if (tool != nullptr) tool->previewChanged = [this] { applySources(); };
   print_->setTool(tool);
@@ -769,6 +774,31 @@ void VisualizerWindow::listenTo(const doc::PaintBand& b, const std::optional<pan
   else if (!end.ok()) ctx_.setStatus(end.error().message);
 }
 
+void VisualizerWindow::openMarksMenu(Vec2 at) {
+  constexpr const char* kLooks[][2] = {
+      {"Cloud", "As much colour as the EQ changes there: it fades to its edges as the band does."},
+      {"Outline", "A tint and a line around each, where half of its dB are left."},
+      {"Contours", "Lines of equal gain, as the height lines of a map: every dB up to 6, then every 3. In 3D they are the cloud: its peaks would tear the lines."},
+      {"Off", "Only the sound itself."}};
+  const MarkLook now = marks_->on() ? look_ : MarkLook::Off;
+  std::vector<MenuItem> items;
+  for (size_t i = 0; i < std::size(kLooks); ++i) {
+    const auto look = static_cast<MarkLook>(i);
+    if (look == MarkLook::Off) items.push_back(MenuItem::sep());
+    MenuItem m = MenuItem::item(kLooks[i][0], [this, look] { setMarks(look); });
+    m.checked = look == now, m.info = kLooks[i][1];
+    items.push_back(std::move(m));
+  }
+  (void)openContextMenu(*this, at, std::move(items));
+}
+
+void VisualizerWindow::setMarks(MarkLook look) {
+  if (look != MarkLook::Off) look_ = look;
+  marks_->setOn(look != MarkLook::Off);
+  applyTool();
+  remember();
+}
+
 void VisualizerWindow::picked() { master_ = false, wanted_ = {}; }
 
 void VisualizerWindow::drawOn(doc::TrackId track, doc::DeviceId eq) {
@@ -805,7 +835,7 @@ void VisualizerWindow::remember() {
   p.visualizerSpectrogram = printToggle_->on();
   p.visualizerTurn = turn().mode();
   p.visualizerSummed = soundToggle(Sound::Summed).on(), p.visualizerAfter = soundToggle(Sound::After).on(), p.visualizerCancelled = soundToggle(Sound::Marks).on();
-  p.visualizerMarks = marks_->on();
+  p.visualizerMarks = marks_->on() ? look_ : MarkLook::Off, p.visualizerMarkLook = look_;
   p.visualizerResponse = stereo_->response();
   if (tools_->mode() != PlotMode::EqBrush)  // (the brush has its own in the strip)
     p.visualizerLineDb = static_cast<float>(tools_->settings().strength), p.visualizerLineWidth = static_cast<float>(tools_->settings().width);
@@ -1071,12 +1101,12 @@ void VisualizerWindow::arrangeBody(LayoutPass& pass, const IRect& b) {
   constexpr float kButtonGap = 3.0f, kGroupGap = 9.0f;
   const int32_t m = pass.px(8.0f), top = pass.px(2.0f), gap = pass.px(4.0f), row = pass.px(Legend::kRowH), high = pass.px(18.0f);
   struct Button {
-    Toggle* toggle;
+    Control* toggle;
     float width, after = kButtonGap;
   };
   const Button seen[] = {{stereoToggle_, 88.0f}, {printToggle_, 88.0f}};
   const Button sounds[] = {{&soundToggle(Sound::Marks), 22.0f}, {&soundToggle(Sound::Summed), 58.0f}, {&soundToggle(Sound::After), 52.0f}};
-  const Button from[] = {{marks_, 42.0f, 7.0f}, {turns_[0], 40.0f}, {turns_[1], 32.0f}, {turns_[2], 46.0f}};
+  const Button from[] = {{marks_, 42.0f, 1.0f}, {marksMenu_, 17.0f, 7.0f}, {turns_[0], 40.0f}, {turns_[1], 32.0f}, {turns_[2], 46.0f}};
   const auto widthOf = [](std::span<const Button> group) {
     float w = 0.0f;
     for (const Button& x : group) w += x.width + (&x != &group.back() ? x.after : 0.0f);

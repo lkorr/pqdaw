@@ -3,11 +3,13 @@
 #include <immintrin.h>
 
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <cmath>
 #include <utility>
 
 #include "pq/core/aligned_buffer.h"
+#include "pq/dsp/print_store.h"
 #include "pq/dsp/source_analyzer.h"
 
 namespace pq::views::visualizer {
@@ -97,7 +99,160 @@ void finish(Shape& s, End end, const OutlinePoint& tip, std::vector<OutlinePath>
   out.push_back(std::move(p));
 }
 
+// A stretch of a line through one cell of the grid of looks and rows, from one of its edges to another.
+constexpr uint32_t kNoPiece = ~0u;
+struct Piece {
+  uint32_t edge[2];
+  OutlinePoint at[2];
+  uint32_t on[2] = {kNoPiece, kNoPiece};  // the piece of the next cell that ends on the same edge
+};
+
+// Without the points that lie nearer than kLoose to the line between those that are left (along the song: columns of a print).
+void thinOut(OutlinePath& p) {
+  if (p.size() < 3) return;
+  thread_local std::vector<std::pair<size_t, size_t>> todo;  // lint-static-ok: UI thread scratch
+  thread_local std::vector<uint8_t> keep;                    // lint-static-ok: UI thread scratch
+  keep.assign(p.size(), 0);
+  keep.front() = keep.back() = 1;
+  const auto x = [&](size_t i) { return p[i].tick / static_cast<double>(dsp::PrintStore::kColumnTicks); };
+  todo.assign(1, {0, p.size() - 1});
+  while (!todo.empty()) {
+    const auto [a, b] = todo.back();
+    todo.pop_back();
+    const double dx = x(b) - x(a), dy = p[b].row - p[a].row, len = std::hypot(dx, dy);
+    double most = kLoose;
+    size_t at = a;
+    for (size_t i = a + 1; i < b; ++i) {
+      const double ox = x(i) - x(a), oy = p[i].row - p[a].row, off = len > 1e-9 ? std::fabs(ox * dy - oy * dx) / len : std::hypot(ox, oy);
+      if (off > most) most = off, at = i;
+    }
+    if (at == a) continue;
+    keep[at] = 1;
+    todo.push_back({a, at}), todo.push_back({at, b});
+  }
+  size_t n = 0;
+  for (size_t i = 0; i < p.size(); ++i)
+    if (keep[i] != 0) p[n++] = p[i];
+  p.resize(n);
+}
+
+void traceLevel(std::span<const double> ticks, const float* heights, float sign, float level, std::vector<Contour>& out) {
+  using Bits = std::array<uint64_t, kRows / 64>;
+  const auto over = [&](size_t look) {
+    Bits b{};
+    const __m256 s = _mm256_set1_ps(sign), l = _mm256_set1_ps(level);
+    for (uint32_t r = 0; r < kRows; r += 8)
+      b[r / 64] |= static_cast<uint64_t>(_mm256_movemask_ps(_mm256_cmp_ps(_mm256_mul_ps(s, _mm256_load_ps(heights + look * kRows + r)), l, _CMP_GT_OQ))) << (r % 64);
+    return b;
+  };
+  const auto next = [](const Bits& b, size_t w) { return b[w] >> 1 | (w + 1 < b.size() ? b[w + 1] << 63 : b[w] & 1ull << 63); };  // (of the row above each)
+  std::vector<Piece> pieces;
+  // An edge has a cell on either side, so two pieces at most end on it: the first waits here for the other. Those of the two looks of a cell and
+  // those between them; what waits at the look that is left behind is never asked for again.
+  std::array<std::vector<uint32_t>, 3> waits;
+  for (std::vector<uint32_t>& v : waits) v.assign(kRows, kNoPiece);
+  const auto link = [&](std::vector<uint32_t>& wait, uint32_t row, int end) {
+    const auto me = static_cast<uint32_t>(pieces.size() - 1);
+    const uint32_t other = std::exchange(wait[row], me);
+    if (other == kNoPiece) return;
+    Piece &p = pieces[me], &q = pieces[other];
+    const int its = q.edge[0] == p.edge[end] ? 0 : q.edge[1] == p.edge[end] ? 1 : -1;
+    if (its >= 0) p.on[end] = other, q.on[its] = me;  // (else it was left there some looks ago)
+  };
+  Bits a = over(0);
+  for (size_t i = 0; i + 1 < ticks.size(); ++i) {
+    const Bits b = over(i + 1);
+    const float *v0 = heights + i * kRows, *v1 = v0 + kRows;
+    const auto part = [&](float from, float to) { return std::clamp((sign * level - from) / (to - from), 0.0f, 1.0f); };
+    // The edges of the cell of the rows r, r + 1: 0 along row r, 1 at the second look, 2 along row r + 1, 3 at the first one.
+    const auto edge = [&](int e, uint32_t r, uint32_t& id, OutlinePoint& p) {
+      if ((e & 1) == 0) {
+        const uint32_t row = e == 0 ? r : r + 1;
+        id = 2 * (static_cast<uint32_t>(i) * kRows + row) + 1;
+        p = {ticks[i] + (ticks[i + 1] - ticks[i]) * static_cast<double>(part(v0[row], v1[row])), static_cast<float>(row) + 0.5f};
+      } else {
+        const float* v = e == 1 ? v1 : v0;
+        id = 2 * (static_cast<uint32_t>(e == 1 ? i + 1 : i) * kRows + r);
+        p = {ticks[e == 1 ? i + 1 : i], static_cast<float>(r) + 0.5f + part(v[r], v[r + 1])};
+      }
+    };
+    const auto piece = [&](uint32_t r, int from, int to) {
+      Piece q;
+      edge(from, r, q.edge[0], q.at[0]), edge(to, r, q.edge[1], q.at[1]);
+      pieces.push_back(q);
+      for (int e = 0; e < 2; ++e) {
+        const int side = e == 0 ? from : to;
+        if ((side & 1) == 0) link(waits[2], side == 0 ? r : r + 1, e);
+        else link(waits[(i + (side == 1 ? 1 : 0)) % 2], r, e);
+      }
+    };
+    for (size_t w = 0; w < a.size(); ++w) {
+      const uint64_t an = next(a, w), bn = next(b, w);
+      uint64_t some = (a[w] ^ b[w]) | (a[w] ^ an) | (b[w] ^ bn) | (an ^ bn);
+      if (w + 1 == a.size()) some &= ~(1ull << 63);
+      for (; some != 0; some &= some - 1) {
+        const int k = std::countr_zero(some);
+        const uint32_t r = static_cast<uint32_t>(w) * 64 + static_cast<uint32_t>(k);
+        const auto bit = [&](uint64_t x) { return static_cast<int>(x >> k & 1); };
+        switch (bit(a[w]) | bit(b[w]) << 1 | bit(bn) << 2 | bit(an) << 3) {
+          case 1: case 14: piece(r, 3, 0); break;
+          case 2: case 13: piece(r, 0, 1); break;
+          case 3: case 12: piece(r, 3, 1); break;
+          case 4: case 11: piece(r, 1, 2); break;
+          case 6: case 9: piece(r, 0, 2); break;
+          case 7: case 8: piece(r, 2, 3); break;
+          case 5: piece(r, 3, 0), piece(r, 1, 2); break;
+          case 10: piece(r, 0, 1), piece(r, 2, 3); break;
+          default: break;
+        }
+      }
+    }
+    a = b;
+  }
+  // Two pieces that end on the same edge are one line there.
+  std::vector<bool> used(pieces.size(), false);
+  const auto walk = [&](uint32_t i, int from) {
+    Contour c;
+    c.level = sign * level;
+    c.path.push_back(pieces[i].at[from]);
+    for (uint32_t n = i; n != kNoPiece && !used[n];) {
+      used[n] = true;
+      c.path.push_back(pieces[n].at[1 - from]);
+      const uint32_t to = pieces[n].edge[1 - from];
+      n = pieces[n].on[1 - from];
+      if (n != kNoPiece) from = pieces[n].edge[0] == to ? 0 : 1;
+    }
+    thinOut(c.path);
+    out.push_back(std::move(c));
+  };
+  for (uint32_t i = 0; i < pieces.size(); ++i)
+    for (int e = 0; e < 2; ++e)
+      if (!used[i] && pieces[i].on[e] == kNoPiece) walk(i, e);
+  for (uint32_t i = 0; i < pieces.size(); ++i)
+    if (!used[i]) walk(i, 0);
+}
+
 }  // namespace
+
+void traceHeights(std::span<const double> ticks, const std::function<void(double, float*)>& read, const std::function<void(float, std::vector<float>&)>& levels,
+                  std::vector<Contour>& out) {
+  out.clear();
+  if (ticks.size() < 2) return;
+  AlignedBuffer<float> heights(ticks.size() * kRows);
+  float high = 0.0f, low = 0.0f;
+  for (size_t i = 0; i < ticks.size(); ++i) {
+    float* h = heights.data() + i * kRows;
+    read(ticks[i], h);
+    const auto [least, most] = std::minmax_element(h, h + kRows);
+    low = std::min(low, *least), high = std::max(high, *most);
+  }
+  std::vector<float> at;
+  for (const float sign : {1.0f, -1.0f}) {
+    at.clear();
+    if (const float most = sign > 0.0f ? high : -low; most > 0.0f) levels(most, at);
+    for (const float level : at) traceLevel(ticks, heights.data(), sign, level, out);
+  }
+}
 
 void traceOutline(std::span<const double> ticks, const std::function<void(double, float*)>& read, std::vector<OutlinePath>& out) {
   out.clear();

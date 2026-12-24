@@ -28,8 +28,9 @@ void main() {
   vLit = vec2(1.0);
   vCoat0 = vCoat1 = vec4(0.0);
   if (u.pic2.x + u.pic3.x > 0.0) {
-    marksAt(r0.xyz, at, vLit.x, vCoat0);
-    marksAt(r1.xyz, at, vLit.y, vCoat1);
+    vec2 field;  // (from the front there is no time for its lines to stand in)
+    marksAt(r0.xyz, at, vLit.x, vCoat0, field);
+    marksAt(r1.xyz, at, vLit.y, vCoat1, field);
   }
   // A pixel larger: on a flank that is as much as the rows rise within a pixel across.
   float wide = u.xf.x * u.R0.w, px = 1.0 / (2.0 * u.size.w * u.xf.y * u.R1.w), before = wide * (F - acrossAt(float(c0))), after = wide * (acrossAt(float(c1)) - F);  // (px to the points beside it)

@@ -139,6 +139,7 @@ public:
   // VS.12: what the user wants, and whether that is what is there (else why()).
   enum class Sound : uint8_t { Summed, After, Marks };
   void setSound(Sound s, bool on);
+  void setMarks(MarkLook look);  // VS.17
   ui::Toggle& soundToggle(Sound s) const noexcept { return *sounds_[static_cast<size_t>(s)]; }
   // Shows `track` alone, or everything when it is the master's, with the EQ Line tool in hand and `eq` as the one it draws on
   // (invalid: the track's own choice). A highlight stays. A track that is not in the list yet: as soon as it is.
@@ -178,6 +179,7 @@ private:
   void choose(const doc::PaintTarget& t);
   std::optional<EqChip::Text> eqText(const doc::PaintTarget& t, const std::string& refusal) const;
   void openEqMenu(ui::Vec2 at);
+  void openMarksMenu(ui::Vec2 at);
   // VS.11
   void followBands();                    // the dynamic bands of the EQ that is painted on, while the window is on the screen
   void openSourceMenu(ui::Vec2 at);      // what the selected line listens to
@@ -214,6 +216,8 @@ private:
   std::unique_ptr<EqBrushTool> brush_;
   ui::Toggle* turns_[3] = {};
   ui::Toggle* marks_ = nullptr;
+  EqChip* marksMenu_ = nullptr;      // … and how they look
+  MarkLook look_ = MarkLook::Cloud;  // while they are on
   PlotMode put_ = PlotMode::Find;  // the brush, put away while the picture is seen from the front
   doc::TrackId roomOf_;            // whose EQ the strip has room for (ToolStrip::setDynamicThere)
   ui::UiTree* observing_ = nullptr;

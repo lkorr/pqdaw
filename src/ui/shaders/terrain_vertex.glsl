@@ -44,18 +44,20 @@ vec3 colourAt(vec3 s, float row) {
   }
   return c;
 }
-// Lit; the coat: its colour times its strength, its strength.
-void marksAt(vec3 s, float row, out float lit, out vec4 coat) {
+// Lit; the coat: its colour times its strength, its strength; the field, how much of what is there is broken.
+void marksAt(vec3 s, float row, out float lit, out vec4 coat, out vec2 field) {
   int cells = N - int(u.pic0.x), base = int(u.pic0.x), y = int(s.x + 0.5);
   float x = clamp(row / u.pic0.x * float(cells) - 0.5, 0.0, float(cells - 1));
   int a = int(x);
   lit = 0.0;
   coat = vec4(0.0);
+  field = vec2(0.0);
   for (int k = 0; k < 2; ++k) {
-    int v = int(texelFetch(levels, ivec2(base + min(a + k, cells - 1), y), 0).r + 0.5);
+    int v = int(texelFetch(levels, ivec2(base + min(a + k, cells - 1), y), 0).r);  // (whole)
     float share = k == 0 ? 1.0 - (x - float(a)) : x - float(a), strong = float((v >> 1) & 255) / 255.0;
     lit += share * float(v & 1);
     coat += share * strong * vec4(u.tints[(v >> 9) & 15].rgb, 1.0);
+    field += share * vec2(float((((v >> 13) & 1023) ^ 512) - 512) / 511.0, float(v >> 23));
   }
 }
 vec4 lookOf(int row) { return rows[2 * int(u.pic2.w) + row]; }

@@ -113,6 +113,7 @@ public:
   bool key(const ui::KeyEvent& e) override;
   void paint(ui::PaintContext& ctx, const PlotMap& map) override;
   void lines(const PlotMap& map, const std::function<void(const Line&)>& draw) const override;
+  void held(const std::function<void(const Held&)>& f) const override;
   bool sizing() const override { return state_ == State::Sizing; }
   bool timing() const override { return state_ == State::Painting || state_ == State::Pressed || state_ == State::Moving; }
   ui::Cursor cursorAt(ui::Vec2 p, const PlotMap& map) const override;
@@ -169,6 +170,8 @@ private:
   void letStrokesOn(const doc::PaintTarget& t);
   void end(bool keep);
   void redraw() { if (damage) damage({}); }
+  void paintDisc(ui::PaintContext& ctx, const PlotMap& map) const;
+  bool middles() const noexcept { return marks == MarkLook::Outline || marks == MarkLook::Off; }  // a line along every stroke's middle
   template <class Db>
   void tint(ui::PaintContext& ctx, const PlotMap& map, double from, double to, double cellPx, double fullDb, float strength, Db&& column) const;
 
