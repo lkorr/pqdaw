@@ -1582,16 +1582,26 @@ TEST_CASE("visualizer land: the words at the pointer are of the place where the 
     s.d.press({key::kEscape, mod::kNone});
     s.d.up(s.turn().onLand(tick, hz));
   }
-  // Right at an end of the front edge's curve they name the filter that a press pulls in there (VS.35); the brush paints there.
-  for (const auto& [end, name] : {std::pair{EqLines::End::Low, "High-pass"}, std::pair{EqLines::End::High, "Low-pass"}})
-    for (const PlotMode tool : {PlotMode::EqLine, PlotMode::EqBrush}) {
-      CAPTURE(std::string(name));
-      s.hold(tool);
-      s.settle();
-      s.d.move(s.turn().endPlace(end));
-      s.settle(0.1);
-      CHECK((words(s.turn().pointerLines()).find(name) != std::string::npos) == (tool == PlotMode::EqLine));
-    }
+  // Right at an end of the front edge's curve they name the filter that a press pulls in there (VS.35). The brush paints there, as far as
+  // there is land: behind the left end, or behind the right one, by the side it is seen from. Behind the other one is nothing to paint on.
+  for (const float yaw : {s.home().yaw, -s.home().yaw}) {
+    s.turnTo({yaw, s.home().pitch});
+    for (const auto& [end, name] : {std::pair{EqLines::End::Low, "High-pass"}, std::pair{EqLines::End::High, "Low-pass"}})
+      for (const PlotMode tool : {PlotMode::EqLine, PlotMode::EqBrush}) {
+        CAPTURE(yaw);
+        CAPTURE(std::string(name));
+        CAPTURE((tool == PlotMode::EqBrush));
+        s.hold(tool);
+        s.settle();
+        const Vec2 at = s.turn().endPlace(end);
+        s.d.move(at);
+        s.settle(0.1);
+        const bool land = s.turn().ground().under(at).has_value();
+        CHECK(land == ((end == EqLines::End::Low) == (yaw > 0.0f)));
+        CHECK((words(s.turn().pointerLines()).find(name) != std::string::npos) == (tool == PlotMode::EqLine || !land));
+      }
+  }
+  s.to("turned");
   // Without a tool in hand the front edge is what it reads (VS.10).
   s.hold(PlotMode::Find);
   s.settle();  // (VS.25: the plane goes with the tool)
