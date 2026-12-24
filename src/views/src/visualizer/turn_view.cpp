@@ -2143,7 +2143,7 @@ void TurnView::layOver(DrawList& dl, const PlotMap& m, const Piece& on, std::spa
   } look;
   laid_.clear();
   const auto end = [&] {
-    if (laid_.size() >= 2 && look.on) {
+    if (laid_.size() >= 2 && look.on && alphaOf(how.colour) != 0) {  // (VS.37: one that is only there to be taken hold of has its grips from rope_)
       const float strong = look.seen ? 1.0f : kBehind;
       if (how.under && look.seen) strokePolyline(dl, laid_, mulAlpha(rgba(0, 0, 0, 120), strong), how.width + 2.0f * m.scale);
       strokePolyline(dl, laid_, mulAlpha(how.colour, strong), how.width);

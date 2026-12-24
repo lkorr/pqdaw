@@ -13,8 +13,8 @@
 //   Esc               while dragging: as if it had never been touched
 // Where nothing can be drawn there is no handle, and the status line says why (setRefusal).
 //
-// Drawn: the filters' lines (with EQ Line in hand EqLines draws them), what one takes away shaded to the edge while it is pointed at,
-// dragged or selected. UI thread.
+// Drawn: a filter's line and what it takes away, shaded to the edge, while it is pointed at, dragged or selected; with `middles` the line
+// alone always (with EQ Line in hand EqLines draws them). UI thread.
 
 #include <optional>
 #include <string>

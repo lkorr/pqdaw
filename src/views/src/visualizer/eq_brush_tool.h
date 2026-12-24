@@ -18,7 +18,8 @@
 //   Esc              the stroke or the move in progress: as if it had not begun; else nothing is selected any more
 //
 // Drawn: a ring as large as the brush and, inside, where it is half as strong; the paint as a tint (also where no sound was
-// printed yet), blue where it takes away and amber where it adds; a line along the middle of every stroke that is there.
+// printed yet), blue where it takes away and amber where it adds. Of the strokes that are there only the one that is pointed at,
+// selected or moved has its tint and a line along its middle (or an edge: held()); with `middles` every one has that line.
 // VS.15: behind a Track Delay the picture has the sound later than the lanes that act on it. Here every tick is a lane's; the map
 // the pane hands over is told about it (inLanes()), so a stroke acts on the sound it was painted over, and is drawn, found and
 // moved where that is.
@@ -28,7 +29,7 @@
 // Finding a stroke's bands (doc::BrushFitJob) takes less than a millisecond for a dab and up to some hundred for a scribble over
 // a whole song. So a stroke that was let go waits: a little is done at once and in every frame after it (turn()), most often it
 // is through within the first. Its tint and the picture stay as they were until its lanes are there; after kPatience the tint
-// breathes: not heard yet (a stroke that is there has no tint, only its line). Playback that reaches it before plays the song
+// breathes: not heard yet (a stroke that is there has no tint). Playback that reaches it before plays the song
 // without it, as before the stroke; it comes in, whole, with the edit. Meanwhile:
 //   the next stroke         can be painted; strokes enter the document in the order they were painted, each its own undo step,
 //                           each on the track it was painted on, whatever is shown by then

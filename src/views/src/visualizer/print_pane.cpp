@@ -689,6 +689,14 @@ bool PrintPane::onKey(const KeyEvent& e) {
   if (turn_->key(e)) return true;
   for (PlotTool* t : {edges_, tool_, highlight_})
     if (t != nullptr && !(t == edges_ && turn_->on()) && t->key(e)) return true;
+  // (With Ctrl the brush chooses: what a pointer that lies still is on is seen at once. Turned, every frame looks.)
+  if ((e.key == key::kLCtrl || e.key == key::kRCtrl) && pointer_ && holder_ == nullptr && !over_ && !turn_->on()) {
+    PointerEvent there;
+    there.type = PointerType::Move;
+    there.pos = *pointer_;
+    there.mods = static_cast<Mods>(e.down ? e.mods | mod::kCtrl : e.mods & ~mod::kCtrl);
+    if (toolPointer(there, plotMap())) pointer_.reset(), readPointer();
+  }
   if (!e.down || (e.mods & mod::kChordMask) != mod::kNone) return false;
   const IRect r = plot_->rect();
   const float marker = xOfTick(static_cast<double>(ctx_.startMarker()));
