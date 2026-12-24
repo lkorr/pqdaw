@@ -80,7 +80,7 @@ uint32_t SumMixer::column(std::span<const Part> parts, const float* powers, cons
   // The parts' powers as they are now, and what an edit of theirs makes of their total.
   std::fill_n(total, kRows, 0.0f);
   std::fill_n(sum, kRows, 0.0f);
-  const bool edited = std::any_of(parts.begin(), parts.end(), [](const Part& p) { return p.gain != nullptr; });
+  const bool edited = std::any_of(parts.begin(), parts.end(), [](const Part& p) { return p.gain != p.beside; });
   for (size_t i = 0; i < n; ++i) {
     const Part& y = parts[i];
     float* const own = line(i);
@@ -88,7 +88,7 @@ uint32_t SumMixer::column(std::span<const Part> parts, const float* powers, cons
       __m256 p = powersOf(powers, y.levels + r);
       if (y.over != 1.0f) p = _mm256_mul_ps(p, _mm256_set1_ps(y.over));
       if (chain != nullptr && !y.apart) p = _mm256_mul_ps(p, _mm256_loadu_ps(chain + r));
-      if (edited) _mm256_storeu_ps(total + r, _mm256_add_ps(_mm256_loadu_ps(total + r), p));
+      if (edited) _mm256_storeu_ps(total + r, _mm256_add_ps(_mm256_loadu_ps(total + r), y.beside != nullptr ? _mm256_mul_ps(p, _mm256_loadu_ps(y.beside + r)) : p));
       if (y.gain != nullptr) p = _mm256_mul_ps(p, _mm256_loadu_ps(y.gain + r));
       if (edited) _mm256_storeu_ps(sum + r, _mm256_add_ps(_mm256_loadu_ps(sum + r), p));
       _mm256_storeu_ps(own + r, p);
@@ -176,7 +176,10 @@ uint32_t SumMixer::lost(std::span<const Part> parts, const float* powers, const 
   for (const Part& p : parts) {
     if (p.apart) continue;
     const __m256 over = _mm256_set1_ps(p.over);
-    for (uint32_t r = 0; r < kRows; r += 8) _mm256_storeu_ps(total + r, _mm256_fmadd_ps(over, powersOf(powers, p.levels + r), _mm256_loadu_ps(total + r)));
+    for (uint32_t r = 0; r < kRows; r += 8) {
+      const __m256 by = p.beside != nullptr ? _mm256_loadu_ps(p.beside + r) : over;
+      _mm256_storeu_ps(total + r, _mm256_fmadd_ps(by, powersOf(powers, p.levels + r), _mm256_loadu_ps(total + r)));
+    }
   }
   for (uint32_t r = 0; r < kRows; r += 8) _mm256_storeu_ps(sum + r, powersOf(powers, whole + r));
   alignas(32) std::array<float, 8> in, is;

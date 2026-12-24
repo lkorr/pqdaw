@@ -78,7 +78,7 @@ bool SourceEqs::readNow(const doc::Project& p, doc::TrackId track, double rate, 
   if (!(mixer == e.mixer)) {
     // (back to what it was: that one's object)
     const auto had = std::find_if(e.faders.begin(), e.faders.end(), [&](const auto& x) { return x.first == mixer; });
-    e.fader = !mixer.known ? nullptr : had != e.faders.end() ? had->second : gainFlat(static_cast<float>(mixer.power()));
+    e.fader = had != e.faders.end() ? had->second : gainFlat(mixer.sides());
     e.mixer = mixer;
   }
   e.now = gainProduct({e.eqs, e.fader});
@@ -115,24 +115,20 @@ void SourceEqs::readThen(const PaintLog& log, Entry& e) {
       if (std::none_of(known.begin(), known.end(), [&](const Shape& x) { return x.eq == eq || x.eq == shape.eq; }))
         known.push_back({s != nullptr && eq != heard ? s->eq : eq, shape.gain, shape.mark});
     }
-    // What cannot be turned up is left as it was printed: as if the fader had been where it is now. (To nothing it can be turned down.)
-    if (e.mixer.known) {
-      const bool there = state.mixer.known && state.mixer.power() > 0.0;
-      RowGainPtr fader = there || e.mixer.power() == 0.0 ? nullptr : e.fader;
-      if (state.mixer == e.mixer) {
-        fader = e.fader;
-      } else if (there) {
-        const auto one = [&](const auto& x) { return x.first == state.mixer; };
-        if (const auto here = std::find_if(faders.begin(), faders.end(), one); here != faders.end()) {
-          fader = here->second;
-        } else {
-          const auto had = std::find_if(e.faders.begin(), e.faders.end(), one);
-          fader = had != e.faders.end() ? had->second : gainFlat(static_cast<float>(state.mixer.power()));
-          faders.push_back({state.mixer, fader});
-        }
+    // What cannot be brought back is left as it was printed: as if the volume or the pan had been where it is now. (To nothing it can be turned down.)
+    const doc::PaintMixer was = state.mixer.comparable(e.mixer);
+    RowGainPtr fader = was == state.mixer || e.mixer.power() > 0.0 ? e.fader : nullptr;
+    if (!(was == e.mixer)) {
+      const auto one = [&](const auto& x) { return x.first == was; };
+      if (const auto here = std::find_if(faders.begin(), faders.end(), one); here != faders.end()) {
+        fader = here->second;
+      } else {
+        const auto had = std::find_if(e.faders.begin(), e.faders.end(), one);
+        fader = had != e.faders.end() ? had->second : gainFlat(was.sides());
+        faders.push_back({was, fader});
       }
-      if (fader != nullptr) parts.push_back(std::move(fader));
     }
+    if (fader != nullptr) parts.push_back(std::move(fader));
     // (the same as in the last look: the same object, so that nothing made of it is made again)
     const size_t i = all.size();
     const bool kept = e.then != nullptr && i < e.parts.size() && e.parts[i] == parts;
@@ -179,6 +175,9 @@ RowGainPtr SourceEqs::marked(doc::TrackId track) const noexcept {
 bool SourceEqs::behindEqs(doc::TrackId track, RowGainPtr& out) const noexcept {
   const auto e = of_.find(track.value);
   if (e == of_.end() || !e->second.mixer.known) return false;
+  doc::PaintMixer centre = e->second.mixer;
+  centre.pan = 0.0f, centre.law = doc::PanMode::Balance, centre.panKnown = true;
+  if (!e->second.mixer.tells(centre)) return false;
   out = e->second.eqs;
   return true;
 }
@@ -188,9 +187,10 @@ void SourceEqs::applyThen(std::shared_ptr<const PaintLog> heard) {
   if (!in) container_.log = nullptr, container_.then = nullptr;
   else if (containerMoved_ || container_.log != heard || container_.then == nullptr) readThen(*heard, container_), container_.log = std::move(heard);
   // (the same numbers: the same objects, or whoever has them would begin anew)
-  const float power = in ? faders_.above : faders_.above * faders_.own;
-  const bool moved = power != (outside_ != nullptr ? *outside_->flat() : 1.0f);
-  if (moved) outside_ = gainFlat(power);
+  over_ = in ? faders_.above : faders_.above * faders_.own;
+  const doc::SideGains both = over_.lean() == 0.0f ? over_ : doc::SideGains{};
+  const bool moved = !(both == (outside_ != nullptr ? *outside_->flat() : doc::SideGains{}));
+  if (moved) outside_ = gainFlat(both);
   const RowGainPtr eqs = in ? nullptr : container_.eqs;
   if (moved || eqs != eqsIn_) together_ = gainProduct({eqs, outside_}), eqsIn_ = eqs;
 }

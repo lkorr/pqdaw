@@ -180,7 +180,7 @@ void StereoPane::setSources(std::span<const PrintPicture::Source> sources, RowGa
     Voice& v = voices_[i];
     const bool colours = v.source.colour != sources[i].colour || v.source.dimmed != sources[i].dimmed;
     if (v.source.now != sources[i].now || v.source.then != sources[i].then) v.read = false;
-    if (v.source.over != sources[i].over) v.read = false, v.column = std::numeric_limits<double>::quiet_NaN();  // (what sounds now, too)
+    if (!(v.source.over == sources[i].over)) v.read = false, v.column = std::numeric_limits<double>::quiet_NaN();  // (what sounds now, too)
     look = look || !v.read || v.source.revision != sources[i].revision || v.source.still != sources[i].still;
     v.source = sources[i];
     if (colours) makeColours(v), markDirty();
@@ -422,13 +422,20 @@ void StereoPane::listen() {
     } else if (n == nullptr || n->silent) {
       if (v.sounds) silence(v);
     } else if (n->centre != v.column) {
-      if (const float over = v.source.over; over == 1.0f) {
+      if (const doc::SideGains& over = v.source.over; over.one()) {
         aim(v, n->power.data(), n->side.data(), n->width.data(), n->heard.data());
-      } else {  // VS.34: behind the faders of its groups
+      } else {  // VS.34: behind the mixers of its groups
+        const float flat = over.flat(), lean = over.lean();
         std::array<float, kRows> power, side;
         std::array<float, SourceColumn::kWidthCells> around;
-        for (uint32_t r = 0; r < kRows; ++r) power[r] = over * n->power[r], side[r] = over * n->side[r];
-        for (uint32_t k = 0; k < SourceColumn::kWidthCells; ++k) around[k] = over * n->heard[k];
+        for (uint32_t r = 0; r < kRows; ++r) power[r] = flat * (n->power[r] + lean * n->side[r]), side[r] = flat * (n->side[r] + lean * n->power[r]);
+        if (lean == 0.0f) {
+          for (uint32_t k = 0; k < SourceColumn::kWidthCells; ++k) around[k] = flat * n->heard[k];
+        } else {
+          std::array<float, SourceColumn::kWidthCells> own{};
+          for (uint32_t r = 0; r < kRows; ++r) own[r / SourceColumn::kWidthRows] += power[r];
+          aroundOf(own.data(), around.data());
+        }
         aim(v, power.data(), side.data(), n->width.data(), around.data());
       }
       v.column = n->centre;
@@ -442,7 +449,7 @@ void StereoPane::listen() {
 }
 
 // Adds up what is printed of a source in a stretch of the song. `since`: only what was printed after that stamp.
-void StereoPane::addPrint(const PrintStore::View& view, uint32_t source, Columns time, uint32_t level, uint32_t since, const float* weight, Mean& m) const {
+void StereoPane::addPrint(const PrintStore::View& view, uint32_t source, Columns time, uint32_t level, uint32_t since, const float* weight, float lean, Mean& m) const {
   static_assert(SourceColumn::kWidthRows == 4 && kRows % 8 == 0);
   const float* const powers = port_.prints().levelPowers();
   view.blocks(source, time.c0, time.c1, level, [&](const PrintStore::Block& b) {
@@ -458,15 +465,16 @@ void StereoPane::addPrint(const PrintStore::View& view, uint32_t source, Columns
       const uint8_t* cell = b.levels + size_t{i} * kRows;
       const int8_t* pan = b.pans + size_t{i} * kRows;
       const uint8_t* width = b.widths + size_t{i} * PrintStore::kWidthCells;
-      const __m256 times = _mm256_set1_ps(part), perPan = _mm256_set1_ps(PrintStore::panOf(1));
+      const __m256 times = _mm256_set1_ps(part), more = _mm256_set1_ps(lean), perPan = _mm256_set1_ps(PrintStore::panOf(1));
       for (uint32_t r = 0; r < kRows; r += 8) {  // two width cells
         const __m128i eight = _mm_loadl_epi64(reinterpret_cast<const __m128i*>(cell + r));
         if (_mm_testz_si128(eight, eight) != 0) continue;
         __m256 p = _mm256_mul_ps(times, _mm256_i32gather_ps(powers, _mm256_cvtepu8_epi32(eight), 4));  // (0: 0)
         if (weight != nullptr) p = _mm256_mul_ps(p, _mm256_loadu_ps(weight + r));
         const __m256 at8 = _mm256_mul_ps(perPan, _mm256_cvtepi32_ps(_mm256_cvtepi8_epi32(_mm_loadl_epi64(reinterpret_cast<const __m128i*>(pan + r)))));
+        _mm256_store_ps(m.side.data() + r, _mm256_fmadd_ps(more, p, _mm256_fmadd_ps(p, at8, _mm256_load_ps(m.side.data() + r))));
+        p = _mm256_fmadd_ps(more, _mm256_mul_ps(p, at8), p);  // (doc::SideGains)
         _mm256_store_ps(m.power.data() + r, _mm256_add_ps(_mm256_load_ps(m.power.data() + r), p));
-        _mm256_store_ps(m.side.data() + r, _mm256_fmadd_ps(p, at8, _mm256_load_ps(m.side.data() + r)));
         const __m256 two = _mm256_hadd_ps(p, p);
         const __m128 lo = _mm256_castps256_ps128(two), hi = _mm256_extractf128_ps(two, 1);
         const float a = _mm_cvtss_f32(_mm_add_ss(lo, _mm_movehdup_ps(lo))), b4 = _mm_cvtss_f32(_mm_add_ss(hi, _mm_movehdup_ps(hi)));
@@ -479,11 +487,30 @@ void StereoPane::addPrint(const PrintStore::View& view, uint32_t source, Columns
   });
 }
 
-void StereoPane::aimAt(Voice& v, Mean& m, double columns, bool heard, float over) {
-  const float per = over * static_cast<float>(1.0 / columns);
-  std::array<float, SourceColumn::kWidthCells> around;  // (as the analyser says it: SourceColumn::heard)
-  for (uint32_t k = 0; k < SourceColumn::kWidthCells; ++k)
-    around[k] = per * (m.weight[k] + 0.5f * ((k > 0 ? m.weight[k - 1] : 0.0f) + (k + 1 < SourceColumn::kWidthCells ? m.weight[k + 1] : 0.0f)));
+// A sound's power in each width cell, with its neighbours', as the analyser says it (SourceColumn::heard).
+void StereoPane::aroundOf(const float* cells, float* out) noexcept {
+  for (uint32_t k = 0; k < SourceColumn::kWidthCells; ++k) out[k] = cells[k] + 0.5f * ((k > 0 ? cells[k - 1] : 0.0f) + (k + 1 < SourceColumn::kWidthCells ? cells[k + 1] : 0.0f));
+}
+
+void StereoPane::leanOver(Mean& m, float by) noexcept {
+  if (by == 0.0f) return;
+  for (uint32_t k = 0; k < SourceColumn::kWidthCells; ++k) {
+    float was = 0.0f, is = 0.0f;
+    for (uint32_t r = k * SourceColumn::kWidthRows; r < (k + 1) * SourceColumn::kWidthRows; ++r) {
+      const float p = m.power[r], s = m.side[r];
+      was += p, is += m.power[r] = std::max(p + by * s, 0.0f);
+      m.side[r] = s + by * p;
+    }
+    if (was > 0.0f) m.weight[k] *= is / was, m.width[k] *= is / was;
+  }
+}
+
+void StereoPane::aimAt(Voice& v, Mean& m, double columns, bool heard, const doc::SideGains& over) {
+  leanOver(m, over.lean());
+  const float per = over.flat() * static_cast<float>(1.0 / columns);
+  std::array<float, SourceColumn::kWidthCells> around;
+  aroundOf(m.weight.data(), around.data());
+  for (float& a : around) a *= per;
   for (uint32_t r = 0; r < kRows; ++r) m.power[r] *= per, m.side[r] *= per;
   for (uint32_t k = 0; k < SourceColumn::kWidthCells; ++k) m.width[k] = m.weight[k] > 0.0f ? m.width[k] / m.weight[k] : 0.0f;
   aim(v, m.power.data(), m.side.data(), m.width.data(), heard ? around.data() : nullptr);
@@ -510,7 +537,7 @@ void StereoPane::sumNow(const PrintStore::View& view, uint32_t source, Columns t
     uint32_t from = level;
     const auto whole = [&](int64_t c) { return c == time.c0 || c == time.c1 || c % PrintStore::span(from) == 0; };
     while (from > 0 && !(whole(t.c0) && whole(t.c1))) --from;
-    addPrint(view, source, t, from, 0, weight, m);
+    addPrint(view, source, t, from, 0, weight, weights.lean(), m);
     m.lost |= weights.lost();
   });
 }
@@ -580,9 +607,10 @@ void StereoPane::give(Mean& m, Columns time, const float* weight, PanSlice& out)
   out.pos = probe_.posTo, out.width = probe_.widthTo;
 }
 
-void StereoPane::slice(const PrintStore::View& view, uint32_t source, Columns time, uint32_t since, const float* weight, PanSlice& out) {
+void StereoPane::slice(const PrintStore::View& view, uint32_t source, Columns time, uint32_t since, const float* weight, float by, PanSlice& out) {
   Mean m;
   sumPrint(view, source, time, since != 0 ? 0 : levelFor(time.c1 - time.c0), since, m);
+  leanOver(m, by);
   give(m, time, weight, out);
 }
 

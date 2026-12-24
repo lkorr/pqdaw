@@ -988,7 +988,7 @@ struct VisualizerService::Row : Told {
   uint32_t slot = engine::kNoSourceSlot;
   uint32_t revision = kLooseRevision + 1;  // what is printed next carries it
   // What its print must carry to be up to date, and which older ones are right all the same: as edits leave it, and (rights()) as it is with the
-  // fader of now: what was printed too low, or muted, cannot be turned up to it.
+  // fader of now: what was printed too low, muted or panned away cannot be turned up to it.
   uint32_t edited = kLooseRevision + 1, current = kLooseRevision + 1;
   bool painted = false;      // only its exact EQs are others: a new revision with the next label()
   bool fed = false;          // only those of tracks it hears are: a new one with the next labelAll()

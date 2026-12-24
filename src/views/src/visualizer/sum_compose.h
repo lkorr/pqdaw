@@ -54,6 +54,7 @@ public:
     const float* colour = nullptr;      // mixable(), for each group of 8 rows
     bool apart = false;
     float over = 1.0f;                  // VS.34: how much of it goes in: its groups' faders (PrintPicture::Source::over)
+    const float* beside = nullptr;      // … where that is not the same for all rows (they are panned): this instead, and `gain` has it too
   };
   // `powers`: PrintStore::levelPowers(). `whole`: the sum's levels, times `gain` (null: 1). `chain`: what is done to every part
   // but those apart before it is in the sum (null: nothing). Into `levels` and `colours` what mixColumn() makes (lightColumn() draws
@@ -61,7 +62,7 @@ public:
   uint32_t column(std::span<const Part> parts, const float* powers, const uint8_t* whole, const float* gain, const float* chain, uint16_t* levels,
                   uint32_t* colours, float* shares = nullptr);
 
-  // Where clearly more goes in than comes out: 0 … 255 for each row. From kLostDb on (two equal ones 140° apart), whole at kGoneDb.
+  // Where clearly more goes in than comes out (of a Part: levels, over, beside): 0 … 255 for each row. From kLostDb on (two equal ones 140° apart), whole at kGoneDb.
   // Of a stretch longer than a beat of two partials that merely drift through each other (kLostColumns), or that would be marked.
   static constexpr float kLostDb = 9.0f, kGoneDb = 15.0f;
   static constexpr uint32_t kLostLevel = 2;  // of the PrintStore: 16 grid columns, 1/3 of a beat

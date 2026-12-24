@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "lane_time.h"
+#include "pq/document/paint_mixer.h"
 #include "print_compose.h"
 
 namespace pq::views::visualizer {
@@ -46,8 +47,9 @@ public:
   virtual std::span<const RowGainPtr> parts() const noexcept { return {}; }
   // The power factor of each of the kRows rows, the same at every tick; null: it moves.
   virtual const float* still() const noexcept { return nullptr; }
-  // VS.34: where all of these are one number (a fader): that one. null: they are not, or it moves.
-  virtual const float* flat() const noexcept { return nullptr; }
+  // VS.34: where these are one number for each side (a mixer): those two. null: they are not, or it moves. still() and over() then say what they do to a
+  // sound that is as loud on both sides: who has the cells asks a GainRatio, which hands the two out.
+  virtual const doc::SideGains* flat() const noexcept { return nullptr; }
   // The factors over the ticks [tick0, tick1), the mean of the power, into `out` (kRows, 32-byte aligned). Returns what it took,
   // in composeColumn's cells (12 ns each).
   virtual uint32_t over(double tick0, double tick1, float* out) const noexcept = 0;
@@ -55,8 +57,8 @@ public:
 
 // Several, one after the other: null gains left out, none: null, one: itself.
 RowGainPtr gainProduct(std::vector<RowGainPtr> gains);
-// The same power factor everywhere (1: null).
-RowGainPtr gainFlat(float power);
+// The same power factors in every row (1 and 1: null).
+RowGainPtr gainFlat(const doc::SideGains& sides);
 // VS.15: `g`, whose ticks are the lanes', where it is heard (null, or nothing late: itself).
 RowGainPtr gainHeard(RowGainPtr g, const LaneTime& time);
 // Where `a` does something else than `b` (null: nothing). Of products only the parts that are not the same.
@@ -67,12 +69,14 @@ TickSpan differs(const RowGain* a, const RowGain* b) noexcept;
 //   lost   what was cut by more than kLostDb is not in the print any more: what is there leaked from the rows beside it.
 //          Where most of a group of 8 rows is such and the cut is gone by kBackDb or more, its bit is set: there is nothing to
 //          be predicted from. (A flat gain leaks nothing: it is left out of this.)
-//   flat   those that are one number are one multiplication together. What was 0 then is not divided by: it left nothing to turn up.
+//   sides  those that are one number for each side (flat()) are not in `out`, but together in here: with them a cell of the power P and the pan s is
+//          P · out · sides.flat() · (1 + sides.lean() · s) (doc::SideGains). So a volume costs one multiplication and only what is panned anew has its
+//          pans read. What was 0 then is not divided by: it left nothing to turn up.
 class GainRatio {
 public:
   static constexpr float kLostDb = 30.0f, kBackDb = 6.0f;
-  // now / then over the ticks [t0, t1) into `out` (kRows, aligned; both null: 1). Returns what it took, in composeColumn's cells.
-  uint32_t over(const RowGain* now, const RowGain* then, double t0, double t1, float* out, uint64_t* lost = nullptr) noexcept;
+  // now / then over the ticks [t0, t1) into `out` (kRows, aligned; both null: 1) and `sides`. Returns what it took, in composeColumn's cells.
+  uint32_t over(const RowGain* now, const RowGain* then, double t0, double t1, float* out, doc::SideGains& sides, uint64_t* lost = nullptr) noexcept;
   // Whether it is the same at every tick.
   bool still(const RowGain* now, const RowGain* then) noexcept;
 
@@ -81,7 +85,10 @@ private:
   static constexpr size_t kMost = 64;  // parts of each that are looked at one by one
   const RowGain *up_[kMost], *down_[kMost];
   size_t ups_ = 0, downs_ = 0;
-  float flat_ = 1.0f;
+  doc::SideGains sides_;
 };
+
+// out[r] = in[r] · by · (1 + lean · the pan of the cell): what is in `in` for both sides together, with what they get each. `pans`: PrintStore's bytes.
+void leaned(const float* in, float by, float lean, const int8_t* pans, float* out) noexcept;
 
 }  // namespace pq::views::visualizer

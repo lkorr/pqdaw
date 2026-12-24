@@ -580,7 +580,8 @@ TEST_CASE("visualizer sum: After is what the chain does to all, once: a volume a
   PrintPicture& p = const_cast<PrintPicture&>(s.w->print().picture());
   {
     const PrintStore::View view = s.port.store.view(false);
-    for (const double hz : {500.0, 2000.0}) CHECK(p.chainDb(s.port.store, view, 300, 340, static_cast<uint32_t>(rowOf(hz))) == doctest::Approx(-12.04).epsilon(0.03));
+    doc::SideGains sides;
+    for (const double hz : {500.0, 2000.0}) CHECK(p.chainDb(s.port.store, view, 300, 340, static_cast<uint32_t>(rowOf(hz)), sides) == doctest::Approx(-12.04).epsilon(0.03));
   }
   // The same as tracks that were printed that much quieter.
   Summing q;

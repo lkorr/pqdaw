@@ -1077,3 +1077,36 @@ TEST_CASE("print store: a picture") {
   CHECK(pq::test::writeTestPng(path, W * zoom, 3 * H + 2 * gap, img));
   MESSAGE(path);
 }
+
+TEST_CASE("PrintStore: a sum through another pan is the sum of what was printed at it, over all pans and a range of them") {
+  std::mt19937 rng(34);
+  std::uniform_real_distribution<float> any(0.0f, 1.0f);
+  PrintStore s;
+  // One sound of cells all over the place, and the same with both sides turned up and down.
+  const float left = 0.3f, right = 1.4f, flat = 0.5f * (left + right), lean = (right - left) / (right + left);
+  for (int64_t c = 0; c < 640; ++c) {
+    SourceColumn is, was;
+    is.silent = was.silent = false;
+    for (uint32_t r = 0; r < PrintStore::kRows; ++r) {
+      const float p = std::pow(10.0f, -6.0f * any(rng)), pan = 2.0f * any(rng) - 1.0f, l = 0.5f * p * (1.0f - pan), h = 0.5f * p * (1.0f + pan);
+      was.power[r] = p, was.side[r] = p * pan;
+      is.power[r] = left * l + right * h, is.side[r] = right * h - left * l;
+    }
+    s.write(0, static_cast<double>(c) * kCol, static_cast<double>(c + 1) * kCol, 1, was);
+    s.write(1, static_cast<double>(c) * kCol, static_cast<double>(c + 1) * kCol, 1, is);
+  }
+  s.flush(0), s.flush(1);
+  std::vector<float> weight(PrintStore::kRows, flat);
+  const auto v = s.view();
+  for (const auto& [c0, c1] : {std::pair{0, 640}, std::pair{3, 4}, std::pair{17, 300}})
+    for (const auto& [p0, p1] : {std::pair{-1.0f, 1.0f}, std::pair{-1.0f, 0.1f}, std::pair{0.1f, 1.0f}, std::pair{-0.4f, 0.65f}}) {
+      CAPTURE(c0);
+      CAPTURE(p0);
+      CAPTURE(p1);
+      const PrintStore::Region g{c0 * PrintStore::kColumnTicks, c1 * PrintStore::kColumnTicks, 60.0f, 9000.0f, p0, p1};
+      CHECK(std::fabs(db(v.energy(0, {&g, 1}, weight.data(), lean)) - db(v.energy(1, {&g, 1}))) < (c1 - c0 > 1 ? 0.1 : 0.4));
+    }
+  // All to one side: of the other nothing is left.
+  const PrintStore::Region all{0, 640 * PrintStore::kColumnTicks}, half{0, 640 * PrintStore::kColumnTicks, 20.0f, 20000.0f, -1.0f, 0.99f};
+  CHECK(v.energy(0, {&half, 1}, weight.data(), 1.0f) < 1e-6 * v.energy(0, {&all, 1}, weight.data(), 1.0f));
+}

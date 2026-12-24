@@ -41,7 +41,7 @@ double HighlightMeasure::energy(const PrintStore::View& view, size_t i) {
         x.from = std::max(x.from, a), x.to = std::min(x.to, b);
         if (x.to > x.from) piece_.push_back(x);
       }
-      if (!piece_.empty()) sum += view.energy(source, piece_, weight);
+      if (!piece_.empty()) sum += view.energy(source, piece_, weight, weights_.lean());
     });
   return sum;
 }
@@ -156,13 +156,14 @@ void HighlightMeasure::readSound(StereoPane& pane, double now) {
       std::unique_ptr<Kept> k;
       if (it != kept_[i].end()) k = std::move(*it);
       const float* weight = playing ? weights_.of(view, i, sources_[i].source, revision, p.time) : nullptr;
+      const float lean = playing ? weights_.lean() : 0.0f;
       const bool weighted = playing ? weight != nullptr : weights_.any(i, sources_[i].source);
       const bool same = k != nullptr && k->newest == newest && k->count == count && !k->weighted && !weighted;
       if (k == nullptr && !spare_.empty()) k = std::move(spare_.back()), spare_.pop_back();
       if (k == nullptr) k = std::make_unique<Kept>();
       if (!same) {
         if (!playing) pane.slice(view, sources_[i].source, p.time, weights_, i, k->sound);
-        else pane.slice(view, sources_[i].source, p.time, since, weight, k->sound);
+        else pane.slice(view, sources_[i].source, p.time, since, weight, lean, k->sound);
         ++read_;
       }
       k->part = p, k->newest = newest, k->count = count, k->weighted = weighted;

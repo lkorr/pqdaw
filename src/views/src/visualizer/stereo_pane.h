@@ -130,8 +130,9 @@ public:
   // A source over a stretch of the song as it is (or would be) drawn, its power the mean over all of the stretch: what was
   // not printed counts as silence.
   // Playing: so does what was not printed again since the store's stamp was `since` (0: all counts). `weight`: a factor for the power
-  // of each of the kRows rows (null: 1); the ribbon stays where it is, which is drawn without it.
-  void slice(const dsp::PrintStore::View& view, uint32_t source, Columns time, uint32_t since, const float* weight, PanSlice& out);
+  // of each of the kRows rows (null: 1); the ribbon stays where it is, which is drawn without it, but for `lean`, what is panned anew since
+  // (PrintWeights::lean): what is heard from now on lies there too.
+  void slice(const dsp::PrintStore::View& view, uint32_t source, Columns time, uint32_t since, const float* weight, float lean, PanSlice& out);
   // Stopped: through what is done to it now, source `i` of `weights` (the same sum as the one that is drawn).
   void slice(const dsp::PrintStore::View& view, uint32_t source, Columns time, PrintWeights& weights, size_t i, PanSlice& out);
 
@@ -180,14 +181,16 @@ private:
   };
   float unit() const noexcept;
   int32_t axisW() const noexcept;  // device px
-  void sumPrint(const dsp::PrintStore::View& view, uint32_t source, Columns time, uint32_t level, uint32_t since, Mean& m) const { m = {}, addPrint(view, source, time, level, since, nullptr, m); }
-  // … on top of what `m` has, each row's power times `weight` (null: 1).
-  void addPrint(const dsp::PrintStore::View& view, uint32_t source, Columns time, uint32_t level, uint32_t since, const float* weight, Mean& m) const;
+  void sumPrint(const dsp::PrintStore::View& view, uint32_t source, Columns time, uint32_t level, uint32_t since, Mean& m) const { m = {}, addPrint(view, source, time, level, since, nullptr, 0.0f, m); }
+  // … on top of what `m` has, each row's power times `weight` (null: 1), and each cell moved to one side by `lean` (doc::SideGains).
+  void addPrint(const dsp::PrintStore::View& view, uint32_t source, Columns time, uint32_t level, uint32_t since, const float* weight, float lean, Mean& m) const;
   // … all of the stretch, as it would sound now.
   void sumNow(const dsp::PrintStore::View& view, uint32_t source, Columns time, PrintWeights& weights, size_t i, Mean& m) const;
   void give(Mean& m, Columns time, const float* weight, PanSlice& out);  // slice()'s end
   // The sums as a mean over that many columns, times `over`; `heard`: as a column of now.
-  void aimAt(Voice& v, Mean& m, double columns, bool heard = false, float over = 1.0f);
+  void aimAt(Voice& v, Mean& m, double columns, bool heard = false, const doc::SideGains& over = {});
+  static void leanOver(Mean& m, float by) noexcept;
+  static void aroundOf(const float* cells, float* out) noexcept;
   void makeColours(Voice& v) const;
   void setLevels() noexcept;  // response_'s: tilt_, least_
   // `heard`: a column's (null: a print's, for glide()).

@@ -579,7 +579,7 @@ struct Told {
     REQUIRE(store.dispatch(doc::ops::connectDepthWire(*store.current(), store.ids(), lfo, "", doc::bandInfo(*store.current(), band)->gain, std::string(doc::kValueParam))->command).ok());
   }
   // How many dB the picture draws what was printed at `revision` over it, near `hz`.
-  double change(const PaintLog& log, uint32_t revision, double hz, std::span<const doc::ParamRef> overridden = {}, double tick = 0.0, double late = 0.0) {
+  double change(const PaintLog& log, uint32_t revision, double hz, std::span<const doc::ParamRef> overridden = {}, double tick = 0.0, double late = 0.0, float pan = 0.0f) {
     VisualizerSource v;
     v.late = late;
     v.track = track, v.paint = std::make_shared<const PaintLog>(log);
@@ -587,7 +587,7 @@ struct Told {
     PrintPicture::Source out;
     eqs.apply(store.current(), 48000.0, overridden, std::span(&v, 1), std::span(&which, 1), {}, std::span(&out, 1));
     PrintPicture p;
-    return static_cast<double>(p.changeDb(out, revision, tick, tick + 160.0, static_cast<uint32_t>(dsp::sourceRowOf(static_cast<float>(hz)))));
+    return static_cast<double>(p.changeDb(out, revision, tick, tick + 160.0, static_cast<uint32_t>(dsp::sourceRowOf(static_cast<float>(hz))), pan, out.over));
   }
   SourceEqs eqs;
 };
@@ -761,6 +761,49 @@ TEST_CASE("VS.34 eqs: the fader of now over the fader it was heard at, with the 
   CHECK(t.change(here, 1, 3000.0, by) == doctest::Approx(-6.0).epsilon(0.01));
 }
 
+TEST_CASE("VS.34 eqs: the pan of now over the pan it was heard at, for a cell on the left, in the middle and on the right") {
+  Told t;
+  const auto at = [&](float pan, doc::PanMode law = doc::PanMode::Balance, bool known = true) { return PaintState{1, {t.logged()}, doc::PaintMixer{0.0f, false, true, pan, law, known}}; };
+  const auto set = [&](const doc::Command& c) { REQUIRE(t.store.dispatch(c).ok()); };
+  const auto about = [](double db) { return doctest::Approx(db).epsilon(0.001); };
+  const auto change = [&](const PaintState& heard, float lies, std::span<const doc::ParamRef> by = {}) { return t.change({heard}, 1, 3000.0, by, 0.0, 0.0, lies); };
+  const PaintState middle = at(0.0f);
+  set(doc::SetTrackPan{t.track, 0.5f});
+  CHECK(t.eqs.moved(*t.store.current(), {}));
+  CHECK(change(middle, -1.0f) == about(-6.0206));
+  CHECK(change(middle, 0.0f) == about(10.0 * std::log10(0.625)));
+  CHECK(change(middle, 1.0f) == doctest::Approx(0.0));
+  // Heard to the left, and by another law.
+  CHECK(change(at(-0.5f), -1.0f) == about(-6.0206));
+  CHECK(change(at(-0.5f), 1.0f) == about(6.0206));
+  CHECK(change(at(0.0f, doc::PanMode::ConstantPower), 1.0f) == about(3.0103));
+  CHECK(std::fabs(change(at(0.5f), -0.3f)) < 1e-4);
+  // With the volume and an EQ edit on top.
+  set(doc::SetTrackVolume{t.track, -10.0f});
+  t.gain(t.b, -9.0);
+  CHECK(change(middle, -1.0f) == doctest::Approx(-19.02).epsilon(0.02));
+  set(doc::SetTrackVolume{t.track, 0.0f});
+  // What cannot be told stays as it was printed: panned away, True Stereo, a lane.
+  const auto stays = [&](const PaintState& heard, std::span<const doc::ParamRef> by = {}) {
+    for (const float lies : {-0.9f, 0.0f, 0.9f}) CHECK(std::fabs(change(heard, lies, by)) < 1e-4);
+  };
+  stays(at(-1.0f));
+  stays(at(0.4f, doc::PanMode::Stereo));
+  stays(at(0.0f, doc::PanMode::Balance, false));
+  set(doc::SetTrackPanMode{t.track, doc::PanMode::Stereo});
+  stays(at(0.0f));
+  set(doc::SetTrackPanMode{t.track, doc::PanMode::Balance});
+  auto lane = std::make_shared<doc::AutomationLane>();
+  lane->id = t.store.ids().lane();
+  lane->param = doc::ParamRef::track(doc::ParamKind::TrackPan, t.track);
+  lane->points = {{0, -0.3f, 0.0f, t.store.ids().breakpoint()}};
+  set(doc::AddAutomationLane{t.track, lane});
+  const PaintState here = at(0.0f);
+  stays(here);
+  const doc::ParamRef by[] = {lane->param};
+  CHECK(change(here, -1.0f, by) == about(-6.0206));  // (overridden the knob plays)
+}
+
 TEST_CASE("VS.34 eqs: the faders of the groups: of those between in the source, of the one looked at and those above it over all; After has its own in it") {
   doc::DocumentStore store;
   const auto run = [&](const doc::ops::EditResult& e) {
@@ -782,22 +825,30 @@ TEST_CASE("VS.34 eqs: the faders of the groups: of those between in the source, 
     eqs.apply(store.current(), 48000.0, {}, all, which, container, shown);
     eqs.applyThen(after ? log : nullptr);
   };
-  const auto outside = [&] { return eqs.outside() != nullptr ? *eqs.outside()->flat() : 1.0f; };
+  const auto even = [](const doc::SideGains& g) {  // (none of them is panned)
+    CHECK(g.lean() == 0.0f);
+    return g.flat();
+  };
+  const auto outside = [&] {
+    CHECK(even(eqs.overAll()) == even(eqs.outside() != nullptr ? *eqs.outside()->flat() : doc::SideGains{}));
+    CHECK(eqs.panned().one());
+    return eqs.overAll().flat();
+  };
   apply(out);
   CHECK(eqs.outside() == nullptr);
   CHECK(eqs.together() == nullptr);
-  CHECK(shown[0].over == 1.0f);
+  CHECK(shown[0].over.one());
   set(in, -10.0f);
   CHECK(eqs.moved(*store.current(), {}));
   apply(out);
   CHECK_FALSE(eqs.moved(*store.current(), {}));
-  CHECK(shown[0].over == doctest::Approx(0.1f).epsilon(0.001));
-  CHECK(shown[1].over == 1.0f);
+  CHECK(even(shown[0].over) == doctest::Approx(0.1f).epsilon(0.001));
+  CHECK(shown[1].over.one());
   CHECK(eqs.outside() == nullptr);
   set(out, -20.0f);
   CHECK(eqs.moved(*store.current(), {}));
   apply(out);
-  CHECK(shown[0].over == doctest::Approx(0.1f).epsilon(0.001));
+  CHECK(even(shown[0].over) == doctest::Approx(0.1f).epsilon(0.001));
   CHECK(outside() == doctest::Approx(0.01f).epsilon(0.001));
   CHECK(eqs.together() == eqs.outside());
   // Nothing happened: the same object, and nobody measures again.
@@ -808,28 +859,41 @@ TEST_CASE("VS.34 eqs: the faders of the groups: of those between in the source, 
   apply(out, true);
   CHECK(outside() == 1.0f);
   apply(in);
-  CHECK(shown[0].over == 1.0f);
+  CHECK(shown[0].over.one());
   CHECK(outside() == doctest::Approx(0.001f).epsilon(0.001));
   apply(in, true);
   CHECK(outside() == doctest::Approx(0.01f).epsilon(0.001));
   // All of the song: each has its own; the master's fader is a listening level.
   set(store.current()->master->id, -30.0f);
   apply(store.current()->master->id);
-  CHECK(shown[0].over == doctest::Approx(0.001f).epsilon(0.001));
-  CHECK(shown[1].over == doctest::Approx(0.01f).epsilon(0.001));
+  CHECK(even(shown[0].over) == doctest::Approx(0.001f).epsilon(0.001));
+  CHECK(even(shown[1].over) == doctest::Approx(0.01f).epsilon(0.001));
   CHECK(outside() == 1.0f);
+  // Panned: that is not one number for all, so the EQ's gain is without it and each cell gets its own (PrintPicture::Chain::sides).
+  REQUIRE(store.dispatch(doc::SetTrackPan{out, 0.5f}).ok());
+  apply(out);
+  CHECK(eqs.outside() == nullptr);
+  CHECK(eqs.together() == nullptr);
+  CHECK(eqs.panned() == eqs.overAll());
+  CHECK(eqs.panned().left == doctest::Approx(0.0025f).epsilon(0.001));
+  CHECK(eqs.panned().right == doctest::Approx(0.01f).epsilon(0.001));
+  apply(store.current()->master->id);
+  CHECK(eqs.panned().one());
+  CHECK(shown[1].over.left == doctest::Approx(0.0025f).epsilon(0.001));
+  CHECK(shown[0].over.right == doctest::Approx(0.001f).epsilon(0.001));
 }
 
 TEST_CASE("VS.34 picture: what a track's groups are turned down by dims it like its own fader, also where an edit landed, and never raises a sum") {
   PrintStore store;
   fill(store, 0, 0, 256, 1, 1e-4f), fill(store, 1, 0, 256, 1, 1e-4f), fill(store, 2, 0, 256, 1, 2e-4f);
   const PrintPicture::Span span{0.0, 1.0 / static_cast<double>(PrintStore::kColumnTicks), 0.0f, 200.0f};
+  const auto even = [](float power) { return doc::SideGains{power, power}; };
   // The heights of one column, its sources turned down so.
   const auto heights = [&](float over0, float over1, const RowGainPtr& now0, uint32_t printedSince, bool summed) {
     std::vector<PrintPicture::Source> two(2);
     two[0].number = 0, two[1].number = 1;
     two[0].colour = {0.75f, 0.15f, 20.0f}, two[1].colour = {0.75f, 0.15f, 200.0f};
-    two[0].over = over0, two[1].over = over1, two[0].now = now0;
+    two[0].over = even(over0), two[1].over = even(over1), two[0].now = now0;
     two[0].then = std::make_shared<const PrintedGains>(PrintedGains{{printedSince, nullptr}});
     PrintPicture p;
     p.keepHeights(true);
@@ -852,16 +916,16 @@ TEST_CASE("VS.34 picture: what a track's groups are turned down by dims it like 
   constexpr int kNear = 40;  // of 65535
   const std::vector<uint16_t> full = heights(1.0f, 0.0f, nullptr, 1, false), down = heights(0.1f, 0.0f, nullptr, 1, false);
   CHECK(worst(full, down) > 2000);
-  CHECK(worst(down, heights(1.0f, 0.0f, gainFlat(0.1f), 1, false)) <= kNear);
+  CHECK(worst(down, heights(1.0f, 0.0f, gainFlat(even(0.1f)), 1, false)) <= kNear);
   // Printed while an edit landed (older than all that is known): its own fader cannot be told, the group's is over it all the same.
-  CHECK(worst(full, heights(1.0f, 0.0f, gainFlat(0.1f), 9, false)) <= kNear);
-  CHECK(worst(down, heights(0.1f, 0.0f, gainFlat(0.1f), 9, false)) <= kNear);
+  CHECK(worst(full, heights(1.0f, 0.0f, gainFlat(even(0.1f)), 9, false)) <= kNear);
+  CHECK(worst(down, heights(0.1f, 0.0f, gainFlat(even(0.1f)), 9, false)) <= kNear);
   // The sum was printed behind those faders: they say whose it is, not how loud.
   const std::vector<uint16_t> sum = heights(1.0f, 1.0f, nullptr, 1, true);
   CHECK(worst(sum, heights(0.01f, 1.0f, nullptr, 1, true)) <= kNear);
   // What an edit of the quiet one does to the sum is as little as there is of it in there.
-  CHECK(worst(sum, heights(0.001f, 1.0f, gainFlat(0.01f), 1, true)) <= 100);
-  CHECK(worst(sum, heights(1.0f, 1.0f, gainFlat(0.01f), 1, true)) > 500);
+  CHECK(worst(sum, heights(0.001f, 1.0f, gainFlat(even(0.01f)), 1, true)) <= 100);
+  CHECK(worst(sum, heights(1.0f, 1.0f, gainFlat(even(0.01f)), 1, true)) > 500);
 }
 
 TEST_CASE("VS.34 eqs: a fader leaks nothing: what a cut took away is told from the cut alone") {
@@ -876,22 +940,33 @@ TEST_CASE("VS.34 eqs: a fader leaks nothing: what a cut took away is told from t
   AlignedBuffer<float> out(kRows), with(kRows);
   GainRatio ratio;
   uint64_t cut = 0, both = 0, fader = 0;
-  (void)ratio.over(nullptr, deep.get(), 0.0, 160.0, out.data(), &cut);
+  doc::SideGains sides;
+  (void)ratio.over(nullptr, deep.get(), 0.0, 160.0, out.data(), sides, &cut);
   REQUIRE(cut != 0);
-  const RowGainPtr low = gainFlat(1e-5f), then = gainProduct({deep, low}), up = gainFlat(2.0f);
+  CHECK(sides.one());
+  const RowGainPtr low = gainFlat({1e-5f, 1e-5f}), then = gainProduct({deep, low}), up = gainFlat({2.0f, 2.0f});
   // Down by 50 dB then and up now: no row is lost to that, and those that were are the same ones.
-  (void)ratio.over(up.get(), low.get(), 0.0, 160.0, with.data(), &fader);
+  (void)ratio.over(up.get(), low.get(), 0.0, 160.0, with.data(), sides, &fader);
   CHECK(fader == 0);
-  CHECK(with[10] == doctest::Approx(2e5f));
-  (void)ratio.over(up.get(), then.get(), 0.0, 160.0, with.data(), &both);
+  CHECK(with[10] == 1.0f);
+  CHECK(sides.flat() == doctest::Approx(2e5f));
+  CHECK(sides.lean() == 0.0f);
+  (void)ratio.over(up.get(), then.get(), 0.0, 160.0, with.data(), sides, &both);
   CHECK(both == cut);
-  for (uint32_t r = 0; r < kRows; ++r) REQUIRE(with[r] == doctest::Approx(2e5f * out[r]).epsilon(1e-4));
+  CHECK(sides.flat() == doctest::Approx(2e5f));
+  for (uint32_t r = 0; r < kRows; ++r) REQUIRE(with[r] == out[r]);
   // Turned down to nothing there is nothing to be lost.
-  const RowGainPtr nothing = gainFlat(0.0f);
-  (void)ratio.over(nothing.get(), then.get(), 0.0, 160.0, with.data(), &both);
+  const RowGainPtr nothing = gainFlat({0.0f, 0.0f});
+  (void)ratio.over(nothing.get(), then.get(), 0.0, 160.0, with.data(), sides, &both);
   CHECK(both == 0);
-  CHECK(*std::max_element(with.data(), with.data() + kRows) == 0.0f);
-  CHECK(gainFlat(1.0f) == nullptr);
+  CHECK(sides == doc::SideGains{0.0f, 0.0f});
+  // Panned: two numbers, and what the one side had none of is the other's.
+  const RowGainPtr right = gainFlat({0.5f, 2.0f}), hard = gainFlat({0.0f, 2.0f});
+  (void)ratio.over(right.get(), low.get(), 0.0, 160.0, with.data(), sides, &both);
+  CHECK(sides.lean() == doctest::Approx(0.6f));
+  (void)ratio.over(right.get(), hard.get(), 0.0, 160.0, with.data(), sides, &both);
+  CHECK(sides.one());
+  CHECK(gainFlat({}) == nullptr);
   CHECK(ratio.still(up.get(), then.get()));
   CHECK_FALSE(differs(up.get(), low.get()).empty());
   CHECK(differs(low.get(), low.get()).empty());
@@ -911,7 +986,8 @@ TEST_CASE("VS.4b eqs: rows that were cut away hold nothing the picture could be 
   AlignedBuffer<float> out(kRows);
   GainRatio ratio;
   uint64_t lost = 0;
-  (void)ratio.over(nullptr, was.get(), 0.0, 160.0, out.data(), &lost);
+  doc::SideGains sides;
+  (void)ratio.over(nullptr, was.get(), 0.0, 160.0, out.data(), sides, &lost);
   const auto group = [](float hz) { return static_cast<uint32_t>(dsp::sourceRowOf(hz)) / 8; };
   CHECK((lost >> group(300.0f) & 1u) == 1u);
   CHECK((lost >> group(3000.0f) & 1u) == 0u);
@@ -920,7 +996,7 @@ TEST_CASE("VS.4b eqs: rows that were cut away hold nothing the picture could be 
     for (uint32_t r = 8 * g; r < 8 * g + 8; ++r) deepRows += was->still()[r] < 0.001f ? 1 : 0;
     CHECK((lost >> g & 1u) == (deepRows >= 4 ? 1u : 0u));
   }
-  (void)ratio.over(half.get(), half.get(), 0.0, 160.0, out.data(), &lost);  // (still cut: as it was heard)
+  (void)ratio.over(half.get(), half.get(), 0.0, 160.0, out.data(), sides, &lost);  // (still cut: as it was heard)
   CHECK(lost == 0);
   // In the picture they have the colour of what is from before the last edit, the rest has not.
   PrintStore store;

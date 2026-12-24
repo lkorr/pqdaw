@@ -1418,14 +1418,17 @@ drew and repaints only on a change; `PanelTarget::transportPlaying`); the readou
   something after it that answers to level (`EqPlace::Under`): its edits outdate the prints, which are drawn with it all the
   same until they are played. The highlight's shares and the box at the pointer go through the same gains; the stereo image
   shows what was heard.
-- **The mixer in the prints (VS.34: `pq/document/paint_mixer.h`)**: a track's print is taken behind its volume and mute, and nothing comes after them, so
-  they are one factor of it whatever the chain does: exact, also behind a compressor. `doc::PaintMixer` is logged with the EQs (`PaintState::mixer`) and
-  goes into `now` and `then` as a flat gain (`gainFlat`; `GainRatio` keeps those as one number). An edit of them does not outdate the track's print
-  (`doc::withoutPaintMixer`), but for what cannot be told: printed muted, more than `kMostRaiseDb` quieter than now, or while a lane plays the knob. Which
-  revisions are right for the fader of now is `VisualizerSource::still`, made in one place (`rights()`); the sums the track is heard in are outdated until
-  they are played, as with an EQ. *The groups' faders* are in no print of a track: `doc::groupFaders` gives each track the product of those it goes through
-  (`PrintPicture::Source::over`) and the container's own with those above it (`SourceEqs::outside`). Whose fader counts is one rule, `doc::dimsMembers`: a
-  group's does, the master's does not.
+- **The mixer in the prints (VS.34: `pq/document/paint_mixer.h`)**: a track's print is taken behind its volume, mute and pan, and nothing comes after them,
+  so they are a factor for each side of it whatever the chain does: exact, also behind a compressor. `doc::PaintMixer` is logged with the EQs
+  (`PaintState::mixer`) and goes into `now` and `then` as a flat gain (`gainFlat`). `GainRatio` hands those out as two numbers (`doc::SideGains`): a printed
+  cell has the power of both sides and its pan, so with its pan s it becomes P · flat · (1 + lean · s). The pans are read only where something leans.
+  An edit of them does not outdate the track's print (`doc::withoutPaintMixer`), but for what cannot be told: printed muted, more than `kMostRaiseDb`
+  quieter than now, a side that lay more than `kMostUnderDb` under the other one and is to be louder, True Stereo off the centre (it puts one side into the
+  other, and their phase is not in a print), or while a lane plays the knob. Which revisions are right for the mixer of now is `VisualizerSource::still`,
+  made in one place (`rights()`); the sums the track is heard in are outdated until they are played, as with an EQ. *The groups' mixers* are in no print
+  of a track: `doc::groupFaders` gives each track the product of those it goes through (`PrintPicture::Source::over`) and the container's own with those
+  above it (`SourceEqs::overAll`: as a gain, `outside`, or where it leans `PrintPicture::Chain::sides`). Whose mixer counts is one rule,
+  `doc::dimsMembers`: a group's does, the master's does not.
 - **Brush strokes (VS.5: `pq/document/eq_brush.h`, `edit_eq_brush.h`; `src/views/src/visualizer/eq_brush_tool.h`)**: a stroke is a
   mask of dB over time × frequency; `BrushFitJob` finds the fewest bells that sound like it, in turns of 5 ms on the UI thread
   (`EqBrushTool::turn`), and `ops::paintStroke` writes them as gain, frequency and Q lanes into bands of the EQ that

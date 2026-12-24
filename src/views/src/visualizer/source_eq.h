@@ -10,12 +10,13 @@
 //              before the edit counts as outdated too until it is played.
 //   the same   an EQ that is the same in both is the same object in both, and cancels out: what was printed with the EQs as
 //              they are now is drawn as it was printed, at no cost.
-//   the fader  VS.34: volume and mute are the last thing before the print, so they are a factor of it whatever the chain does; in both, as the EQs are
-//              (doc::PaintMixer). What was printed muted is not turned up: there is nothing there. What goes on under a lane is not told (yet).
+//   the fader  VS.34: volume, mute and pan are the last thing before the print, so they are a factor for each side of it whatever the chain does; in
+//              both, as the EQs are (doc::PaintMixer). What was printed muted is not turned up, and what was panned away not brought back: there is
+//              nothing there. What goes on under a lane is not told (yet).
 //   together   of(): what a group's or the master's EQs do to what goes into them. The tracks are tapped before those, so
 //              they are in no print of theirs, and there is no `then`. In what is printed after the chain (VS.12) they are: then().
-//   the groups' faders  VS.34: they are in no print of a track either, and dim it (doc::groupFaders): those between it and the container in
-//              PrintPicture::Source::over, the container's (unless it is in then()) and those above it in outside(), once for all.
+//   the groups' mixers  VS.34: they are in no print of a track either, and dim and move it (doc::groupFaders): those between it and the container in
+//              PrintPicture::Source::over, the container's (unless it is in then()) and those above it in overAll(), once for all.
 //
 // UI thread.
 
@@ -44,9 +45,12 @@ public:
   // (With then(), its fader too: it is in that print. What goes into them is seen as loud as it goes in.)
   const RowGainPtr& of() const noexcept { return container_.log != nullptr ? container_.now : container_.eqs; }
   const std::shared_ptr<const PrintedGains>& then() const noexcept { return container_.then; }
-  // Valid after applyThen(): the faders that are over all of them, one number (null: 1), and the container's EQs with it (without then()).
+  // Valid after applyThen(): the mixers that are over all of them. As a gain (null: none), and the container's EQs with it (without then()), as far as it is
+  // the same for both sides; what is not has to go to each of them (PrintPicture::Chain::sides).
+  const doc::SideGains& overAll() const noexcept { return over_; }
   const RowGainPtr& outside() const noexcept { return outside_; }
   const RowGainPtr& together() const noexcept { return together_; }
+  doc::SideGains panned() const noexcept { return over_.lean() != 0.0f ? over_ : doc::SideGains{}; }
   // VS.13: the EQs themselves of a track of the last apply(), or of its container: also those that make no gain (what a dynamic band
   // does is not known). For the marks (eq_marks.h).
   RowGainPtr marked(doc::TrackId track) const noexcept;
@@ -88,6 +92,7 @@ private:
   Entry container_;
   bool containerMoved_ = false;
   doc::GroupFaders faders_;
+  doc::SideGains over_;
   RowGainPtr outside_, together_, eqsIn_;  // (eqsIn_: the EQs that together_ was made of)
 };
 

@@ -10,16 +10,20 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
 
+#include "../../src/views/src/visualizer/band_level.h"
 #include "../../src/views/src/visualizer/eq_shape.h"
+#include "../../src/views/src/visualizer/print_weights.h"
 #include "../../src/views/src/visualizer/visualizer_window.h"
 #include "../ui/thread_cpu.h"
 #include "pq/core/aligned_buffer.h"
 #include "pq/document/commands.h"
 #include "pq/document/paint_eq.h"
+#include "pq/document/paint_mixer.h"
 #include "visualizer_stage.h"
 #include "visualizer_sum.h"
 
@@ -68,7 +72,7 @@ std::shared_ptr<const Drawn> still(Drawn::Db db) { return std::make_shared<const
 std::shared_ptr<const Drawn> moving(Drawn::Db db) { return std::make_shared<const Drawn>(std::move(db), true); }
 
 // An instrument as it is printed when it is played through `g`.
-void printThrough(PrintStore& store, uint32_t source, uint32_t revision, const std::string& name, double from, double to, const RowGain* g) {
+void printThrough(PrintStore& store, uint32_t source, uint32_t revision, const std::string& name, double from, double to, const RowGain* g, const doc::SideGains& sides = {}) {
   const vtest::Analysed& a = vtest::analysed(name);
   const double step = a.hop * vtest::kTicksPerFrame, t0 = from * kBeat, t1 = to * kBeat;
   alignas(32) std::array<float, kRows> f{};
@@ -79,6 +83,10 @@ void printThrough(PrintStore& store, uint32_t source, uint32_t revision, const s
     if (g != nullptr) {
       (void)g->over(a0, a1, f.data());
       for (uint32_t r = 0; r < kRows; ++r) c.power[r] *= f[r], c.side[r] *= f[r];
+    }
+    for (uint32_t r = 0; r < kRows; ++r) {
+      const float left = sides.left * 0.5f * (c.power[r] - c.side[r]), right = sides.right * 0.5f * (c.power[r] + c.side[r]);
+      if (!sides.one()) c.power[r] = left + right, c.side[r] = right - left;
     }
     store.write(source, a0, a1, revision, c);
   }
@@ -464,5 +472,157 @@ TEST_CASE("visualizer stereo now costs (perf)" * doctest::test_suite("perf")) {
     else s.at(6.0);
     MESSAGE((range ? "32 bars" : "the marker") << ": 16 sources as printed " << cost(plain, nullptr) << " ms, each its own EQ " << cost(edited, nullptr) << " ms, a moving one over all as well "
                                                << cost(edited, all) << " ms");
+  }
+}
+
+// ---- VS.34: another pan -------------------------------------------------------------------------------------------------------------
+
+namespace {
+doc::SideGains panned(float pan, float db = 0.0f, doc::PanMode law = doc::PanMode::Balance) { return doc::PaintMixer{db, false, true, pan, law, true}.sides(); }
+struct Pans {
+  doc::SideGains was, is;
+};
+const Pans kPans[] = {{panned(0.0f), panned(0.6f)},
+                      {panned(0.5f, -6.0f), panned(-0.4f)},
+                      {panned(0.0f, 0.0f, doc::PanMode::ConstantPower), panned(-1.0f)},
+                      {panned(-0.7f, 0.0f, doc::PanMode::Linear), panned(0.0f, -3.0f)}};
+}  // namespace
+
+TEST_CASE("VS.34 pan: the stereo image shows a sound at the pan of now as it will after it was played there, with the group's too") {
+  Now s;
+  for (const char* name : {"Pad", "Vocals"})
+    for (const Pans& p : kPans) {
+      CAPTURE(name);
+      CAPTURE(&p - kPans);
+      printThrough(s.port.store, 1, 1, name, 0.0, 16.0, nullptr, p.was);
+      printThrough(s.port.store, 2, 1, name, 0.0, 16.0, nullptr, p.is);
+      s.show({Now::source(1), Now::source(2)});
+      s.at(6.0);
+      CHECK(s.apart(1, 2).pos > 0.1);
+      const PrintedGains then{{1, gainFlat(p.was)}};
+      s.show({Now::source(1, 1, gainFlat(p.is), then), Now::source(2)});
+      s.same(1, 2);
+      s.over(2.0, 14.0);
+      s.same(1, 2);
+      s.pane().setRange({});
+      // The same from outside: a group's mixer over it, and one that all of them go through.
+      const doc::SideGains by = p.is.without(p.was);
+      PrintPicture::Source in = Now::source(1);
+      in.over = by;
+      s.show({in, Now::source(2)});
+      s.same(1, 2);
+      s.port.store.clear(1), s.port.store.clear(2);
+    }
+}
+
+TEST_CASE("VS.34 pan: the picture, the front edge, the pointer's and the highlight's numbers are those of the sound printed at the pan of now") {
+  vtest::TestVisualizerPort port;
+  constexpr double kColumn = static_cast<double>(PrintStore::kColumnTicks);
+  std::vector<uint16_t> sum(kRows), each(kRows), sum2(kRows), each2(kRows);
+  double worst = 0.0;
+  const RowHeights law;  // (the pictures' own)
+  // dB between two pictures' heights, where the brighter one is to be seen.
+  const auto apartDb = [&](const uint16_t* a, const uint16_t* b) {
+    REQUIRE(a != nullptr);
+    REQUIRE(b != nullptr);
+    double out = 0.0;
+    int seen = 0;
+    for (uint32_t r = 0; r < kRows; ++r) {
+      const float is = law.levelDb(r, static_cast<float>(a[r]) / 65535.0f), was = law.levelDb(r, static_cast<float>(b[r]) / 65535.0f);
+      if (std::max(is, was) < law.black[r] + 12.0f) continue;
+      ++seen, out = std::max(out, std::fabs(static_cast<double>(is - was)));
+    }
+    CHECK(seen > 20);
+    worst = std::max(worst, out);
+    return out;
+  };
+  for (const Pans& p : kPans) {
+    CAPTURE(&p - kPans);
+    PrintStore& prints = port.store;
+    printThrough(prints, 1, 1, "Pad", 0.0, 16.0, nullptr, p.was);
+    printThrough(prints, 2, 1, "Pad", 0.0, 16.0, nullptr, p.is);
+    // One that was played at both, in turns of a sixth of a beat: a wide picture has both in one column.
+    for (int k = 0; k < 96; ++k) printThrough(prints, 3, k % 2 == 0 ? 1 : 2, "Pad", k / 6.0, (k + 1) / 6.0, nullptr, k % 2 == 0 ? p.was : p.is);
+    const doc::SideGains by = p.is.without(p.was);
+    const PrintPicture::Source plain = Now::source(2), mine = Now::source(1, 1, gainFlat(p.is), {{1, gainFlat(p.was)}});
+    PrintPicture::Source under = Now::source(1);
+    under.over = by;
+    const PrintPicture::Source both = Now::source(3, 1, gainFlat(p.is), {{1, gainFlat(p.was)}, {2, gainFlat(p.is)}});
+    PrintPicture::Chain all, sums, summed, sumsAll;
+    all.sides = by;
+    sums.sum = 1, summed.sum = 2, sumsAll.sum = 1, sumsAll.sides = by;
+    struct Way {
+      const char* what;
+      PrintPicture::Source source;
+      PrintPicture::Chain chain, plain;
+    };
+    for (const Way& w : {Way{"its own pan", mine, {}, {}}, Way{"its group's", under, {}, {}}, Way{"all of theirs", Now::source(1), all, {}}, Way{"both in a column", both, {}, {}},
+                         Way{"the sum, edited in one part", mine, sums, summed}, Way{"the sum of what is panned after its print", under, summed, summed}, Way{"the sum itself", Now::source(1), sumsAll, summed}}) {
+      CAPTURE(w.what);
+      for (const double columns : {1.0, 1.0 / 16.0}) {  // pixels to a grid column: one of the song's, 16 in one
+        CAPTURE(columns);
+        const PrintPicture::Span span{0.0, columns / kColumn, 0.0f, static_cast<float>(700.0 * columns)};
+        PrintPicture is, was;
+        for (PrintPicture* x : {&is, &was}) {
+          x->keepHeights(true);
+          x->setChain(x == &is ? w.chain : w.plain);
+          x->setSources(std::span(x == &is ? &w.source : &plain, 1));
+          while (x->sync(nullptr, prints, span, PrintPicture::Look::All).more) {}
+        }
+        REQUIRE(is.columnTicks() == was.columnTicks());
+        const double each1 = is.columnTicks();
+        for (const double beat : {2.0, 5.5, 9.0, 12.25}) {
+          const auto node = static_cast<int64_t>(beat * kBeat / each1);
+          CHECK(apartDb(is.heights(node), was.heights(node)) < 1.2);
+        }
+        if (columns < 1.0) continue;
+        (void)is.front(prints, 5.0 * kBeat, kBeat, sum.data(), each.data());
+        (void)was.front(prints, 5.0 * kBeat, kBeat, sum2.data(), each2.data());
+        CHECK(apartDb(sum.data(), sum2.data()) < 1.2);
+      }
+    }
+    // The highlight's sums, over all pans and over part of them.
+    const PrintStore::View view = prints.view(false);
+    PrintWeights weights(port);
+    const auto energy = [&](const PrintPicture::Source& s, const PrintPicture::Chain& chain, float p0, float p1) {
+      (void)weights.setSources(std::span(&s, 1)), (void)weights.setAll(nullptr, chain);
+      weights.begin();
+      const PrintStore::Region g{static_cast<Ticks>(kBeat), static_cast<Ticks>(15.0 * kBeat), 80.0f, 8000.0f, p0, p1};
+      double out = 0.0;
+      weights.pieces(view, 0, s.number, {0, static_cast<int64_t>(16.0 * kBeat / kColumn)}, 1 << 20, [&](GridColumns t, const float* w) {
+        PrintStore::Region x = g;
+        x.from = std::max<Ticks>(x.from, t.c0 * PrintStore::kColumnTicks), x.to = std::min<Ticks>(x.to, t.c1 * PrintStore::kColumnTicks);
+        if (x.to > x.from) out += view.energy(s.number, {&x, 1}, w, weights.lean());
+      });
+      return out;
+    };
+    const double whole = energy(plain, {}, -1.0f, 1.0f);
+    for (const auto& [p0, p1] : {std::pair{-1.0f, 1.0f}, std::pair{-1.0f, -0.05f}, std::pair{0.15f, 1.0f}}) {
+      CAPTURE(p0);
+      const double want = energy(plain, {}, p0, p1);
+      for (const PrintPicture::Source& s : {mine, under, both}) CHECK(std::fabs(energy(s, {}, p0, p1) - want) < 0.04 * whole);
+      CHECK(std::fabs(energy(Now::source(1), all, p0, p1) - want) < 0.04 * whole);
+    }
+    for (const uint32_t n : {1u, 2u, 3u}) prints.clear(n);
+  }
+  MESSAGE("the pictures are at most " << worst << " dB apart where something is seen");
+}
+
+TEST_CASE("VS.34 pan: a line's Threshold is of what comes into the EQ, wherever the track was panned") {
+  PrintStore store;
+  const LevelBand band{dsp::BandHears::Bell, 400.0, 1.0, {}};
+  printThrough(store, 1, 1, "Pad", 0.0, 16.0, nullptr);
+  const std::optional<Loudness> want = loudUnder(store, std::array{LevelSource{1, nullptr, nullptr, {}}}, band, 0.0, 16.0 * kBeat, 48000.0);
+  REQUIRE(want);
+  for (const float pan : {-0.7f, 0.3f, 0.6f}) {
+    CAPTURE(pan);
+    const doc::SideGains was = panned(pan, -9.0f);
+    printThrough(store, 2, 1, "Pad", 0.0, 16.0, nullptr, was);
+    const auto then = std::make_shared<const PrintedGains>(PrintedGains{{1, gainFlat(was)}});
+    const std::optional<Loudness> is = loudUnder(store, std::array{LevelSource{2, nullptr, then, {}}}, band, 0.0, 16.0 * kBeat, 48000.0);
+    REQUIRE(is);
+    CHECK(std::fabs(is->loud - want->loud) < 0.4);
+    CHECK(std::fabs(is->typical - want->typical) < 0.4);
+    store.clear(2);
   }
 }

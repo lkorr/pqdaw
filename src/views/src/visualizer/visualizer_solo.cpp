@@ -145,6 +145,7 @@ void VisualizerWindow::weighCard() {
     chain = through(k.chain, k.eqs, k.summing ? timeOf(k.container) : LaneTime{}, added);
     rows.push_back(std::move(added));
   }
+  chain.sides = k.eqs.panned();
   readout_->setGains(rows, k.after ? k.eqs.outside() : k.eqs.together(), chain);
 }
 

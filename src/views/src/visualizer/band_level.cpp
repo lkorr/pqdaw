@@ -42,15 +42,17 @@ struct Heard {
   void clear(const Hearing& h) noexcept {
     std::fill(power.begin() + h.r0, power.begin() + h.r1 + 16, 0.0f), std::fill(side.begin() + h.r0, side.begin() + h.r1 + 16, 0.0f);
   }
-  // One source more (`w`: a gain for each row more).
-  void add(const Hearing& h, const float* powers, const uint8_t* level, const int8_t* pan, const float* w) noexcept {
+  // One source more (`w`: a gain for each row more; `sides`: one for each side).
+  void add(const Hearing& h, const float* powers, const uint8_t* level, const int8_t* pan, const float* w, const doc::SideGains& sides) noexcept {
+    const float per = dsp::PrintStore::panOf(1);  // (side: in steps of it)
+    const __m256 flat = _mm256_set1_ps(sides.flat()), toPower = _mm256_set1_ps(sides.flat() * sides.lean() * per), toSide = _mm256_set1_ps(sides.flat() * sides.lean() / per);
     for (uint32_t r = h.r0; r < h.r1; r += 8) {
       const __m256i at = _mm256_cvtepu8_epi32(_mm_loadl_epi64(reinterpret_cast<const __m128i*>(level + r)));
       __m256 p = _mm256_mul_ps(_mm256_i32gather_ps(powers, at, 4), _mm256_loadu_ps(h.weight.data() + r));
       if (w != nullptr) p = _mm256_mul_ps(p, _mm256_loadu_ps(w + r));
       const __m256 s = _mm256_mul_ps(p, _mm256_cvtepi32_ps(_mm256_cvtepi8_epi32(_mm_loadl_epi64(reinterpret_cast<const __m128i*>(pan + r)))));
-      _mm256_store_ps(power.data() + r + 8, _mm256_add_ps(_mm256_load_ps(power.data() + r + 8), p));
-      _mm256_store_ps(side.data() + r + 8, _mm256_add_ps(_mm256_load_ps(side.data() + r + 8), s));
+      _mm256_store_ps(power.data() + r + 8, _mm256_fmadd_ps(toPower, s, _mm256_fmadd_ps(flat, p, _mm256_load_ps(power.data() + r + 8))));
+      _mm256_store_ps(side.data() + r + 8, _mm256_fmadd_ps(toSide, p, _mm256_fmadd_ps(flat, s, _mm256_load_ps(side.data() + r + 8))));
     }
   }
   // dB: the louder channel, as the detector reads it.
@@ -116,12 +118,9 @@ std::optional<Loudness> loudUnder(dsp::PrintStore& prints, std::span<const Level
         if (revision == 0) return;
         const RowGain *now = nullptr, *then = nullptr;
         const float* w = nullptr;
-        if (gainThen(s.then.get(), revision, then) && (now = s.now.get()) != then) (void)ratio.over(now, then, t0, t1, by.data()), w = by.data();
-        if (s.over != 1.0f) {
-          if (w == nullptr) by.fill(1.0f), w = by.data();
-          for (float& x : by) x *= s.over;
-        }
-        heard.add(h, powers, b.levels + size_t{k} * kRows, b.pans + size_t{k} * kRows, w);
+        doc::SideGains sides;
+        if (gainThen(s.then.get(), revision, then) && (now = s.now.get()) != then) (void)ratio.over(now, then, t0, t1, by.data(), sides), w = by.data();
+        heard.add(h, powers, b.levels + size_t{k} * kRows, b.pans + size_t{k} * kRows, w, sides * s.over);
       });
     double out = heard.level(h) - db;
     if (own != nullptr) {  // (one number for the band: what it does at the frequency the band is at)

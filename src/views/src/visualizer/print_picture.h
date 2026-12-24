@@ -88,7 +88,7 @@ public:
     RowGainPtr now;         // VS.4: what is done to it now
     std::shared_ptr<const PrintedGains> then;  // and what was; null: never anything
     std::shared_ptr<const StillRights> still;  // VS.12: … but not these (visualizer_port.h)
-    float over = 1.0f;      // VS.34: a power factor for all of it, whenever it was printed: the faders of the groups it goes through (paint_mixer.h).
+    doc::SideGains over;    // VS.34: power factors for all of it, whenever it was printed: the mixers of the groups it goes through (paint_mixer.h).
                             // In a sum: how much of it is in there, not what an edit made of the sum
     friend bool operator==(const Source&, const Source&) = default;
   };
@@ -107,6 +107,8 @@ public:
     std::shared_ptr<const StillRights> still, inStill;  // of `revision` and `inRevision`
     LaneTime late;               // VS.15: the group's Track Delay, where `sum` is what comes out behind it. The picture is where that is
                                  // heard; all the others are from before the delay, and are read that much earlier (now, then: too)
+    doc::SideGains sides;        // VS.34: what is done to all there is, the sum itself too, after everything else, where it is not the same on both sides (the
+                                 // pan of a group they are in): a mixed column has no pan any more. What is the same comes with setAll
     bool any() const noexcept { return gain != kNone || sum != kNone || in != kNone; }
     friend bool operator==(const Chain&, const Chain&) = default;
   };
@@ -222,10 +224,14 @@ public:
   // The grid column `column` (at this level) is composed as its source is now (tests).
   bool upToDate(int64_t column) const noexcept { return !ring_.empty() && at(column).node == column && at(column).looks == looks_ && at(column).lit; }
   // How many dB row `row` of `s`, printed at `revision`, is drawn over what was printed there, over the ticks [t0, t1).
-  float changeDb(const Source& s, uint32_t revision, double t0, double t1, uint32_t row);
-  // What the chain does to a source there, by its prints in the grid columns [c0, c1), dB; to the sum: its EQ's edits since.
-  float chainDb(const dsp::PrintStore& store, const dsp::PrintStore::View& view, int64_t c0, int64_t c1, uint32_t row);
-  float sumChangeDb(uint32_t revision, double t0, double t1, uint32_t row);
+  // `pan`: that of the cell; `over`: overOf().
+  float changeDb(const Source& s, uint32_t revision, double t0, double t1, uint32_t row, float pan, const doc::SideGains& over);
+  // What the chain does to a source there, by its prints in the grid columns [c0, c1), dB; what it does to the two sides since is in `sides`, unless it is
+  // the same. To the sum: its EQ's edits since.
+  float chainDb(const dsp::PrintStore& store, const dsp::PrintStore::View& view, int64_t c0, int64_t c1, uint32_t row, doc::SideGains& sides);
+  float sumChangeDb(uint32_t revision, double t0, double t1, uint32_t row, float pan);
+  // What is done to source `s` beside what was edited since it was printed. `sides`: the chain's, for who goes through it.
+  doc::SideGains overOf(const Source& s, const doc::SideGains& sides) const noexcept { return s.number != chain_.added ? s.over * chain_.sides * sides : s.over * chain_.sides; }
   // How many dB less comes out of the sum than goes in, where that is shown (Chain::in): the most of the patch around row `row` at the grid
   // column `column` of the prints. Nothing: it is not marked there.
   std::optional<float> cancelled(dsp::PrintStore& store, int64_t column, uint32_t row);
@@ -276,13 +282,14 @@ private:
     Source source;
     alignas(32) std::array<float, 2 * 4 * kRowGroups> colour{};  // PrintLayer::colour, current and outdated
     alignas(32) std::array<float, 2 * 4 * kRowGroups> blend{};   // the same as SumMixer mixes them
-    const float* gain = nullptr;  // the same for all rows: dimmed, and Source::over
+    const float* gain = nullptr;  // the same for all rows: dimmed, and Source::over as it is for the middle
     int8_t lo = 0, hi = 0;        // of 0.5 dB: what it lies between
     AlignedBuffer<float> table;   // `gain`, where it is not one of the two that most have
     // VS.4: now / then, one per `then` met.
     struct Ratio {
       const RowGain* then = nullptr;
-      std::unique_ptr<AlignedBuffer<float>> table;  // null: it moves
+      std::unique_ptr<AlignedBuffer<float>> table;  // null: it moves. With `sides`, Source::over and the dimming, all for the middle
+      doc::SideGains sides;                         // the edits of its mixer
       int8_t lo = 0, hi = 0;
       uint64_t lost = 0;  // GainRatio's
     };
@@ -317,12 +324,16 @@ private:
   void renewAll(const TickSpan& span) noexcept;
   void renew(size_t source, const TickSpan& span, bool silence = false) noexcept;
   void remark();  // what is marked may be something else
-  // The gain of source `i` over the ticks [t0, t1), printed at `revision`, in `y`; the groups of rows it cannot be told for are added
-  // to `lost`. Returns what it took, in cells.
-  uint32_t gainAt(size_t i, uint32_t revision, double t0, double t1, PrintLayer& y, uint64_t& lost);
+  // What the edits do to source `i` over the ticks [t0, t1), printed at `revision`, in `y` (from Shown::gain on), as it is for a cell in the middle; the
+  // groups of rows it cannot be told for are added to `lost`. `sides`: those of its mixer, which are in there. Returns what it took, in cells.
+  uint32_t editsAt(size_t i, uint32_t revision, double t0, double t1, PrintLayer& y, doc::SideGains& sides, uint64_t& lost);
+  // … and all that is done to it, for each cell where it lies: `over` beside the edits (of which Shown::gain has Source::over, but in a sum nothing).
+  uint32_t gainAt(size_t i, uint32_t revision, double t0, double t1, const int8_t* pans, const doc::SideGains& over, PrintLayer& y, uint64_t& lost);
   // The same for a coarse column whose parts were heard through different EQs, each with the factor of its own (its revision
   // is that of the oldest). 0: they were not, or it cannot be told (the fine columns were dropped).
-  uint32_t partsAt(const dsp::PrintStore& store, const dsp::PrintStore::View& view, size_t i, int64_t node, PrintLayer& y, uint64_t& lost);
+  uint32_t partsAt(const dsp::PrintStore& store, const dsp::PrintStore::View& view, size_t i, int64_t node, const doc::SideGains& over, PrintLayer& y, uint64_t& lost);
+  // Of a sum's part `i`: what is done to it beside its edits (overOf), in `part`. What of that has to be in its gain as well: an edit is what that is over this.
+  doc::SideGains besideOf(size_t i, const int8_t* pans, const doc::SideGains& over, SumMixer::Part& part);
   uint64_t changedIn(const dsp::PrintStore::View& view, int64_t first, int64_t last) const;
   uint32_t compose(const dsp::PrintStore& store, const dsp::PrintStore::View& view, int64_t first, uint64_t todo, uint32_t stamp);
   // The texels of a mixed column, at `place` of the tile. Returns what it took, in cells.
@@ -339,13 +350,14 @@ private:
   }
   // Where in the picture a stretch of theirs is, with room for whole columns.
   TickSpan drawnAt(const TickSpan& s) const noexcept;
-  // The factor its EQs' edits since `revision` are, kRows of them. False: it was not edited.
-  bool chainRatio(uint32_t revision, double t0, double t1, float* out);
-  // What the chain did to all alike there: a column of its print and the edits since, in chained_. False: it is not known.
-  bool chainGain(const dsp::PrintStore& store, const uint8_t* levels, uint32_t revision, double t0, double t1);
+  // The factor its EQs' edits since `revision` are, kRows of them, and its mixer's. False: it was not edited.
+  bool chainRatio(uint32_t revision, double t0, double t1, float* out, doc::SideGains& sides);
+  // What the chain did to all alike there: a column of its print and the edits since, in chained_ and, where they are not the same on both sides, in
+  // `sides`. False: it is not known.
+  bool chainGain(const dsp::PrintStore& store, const uint8_t* levels, uint32_t revision, double t0, double t1, doc::SideGains& sides);
   uint32_t chainOn(size_t i, PrintLayer& y);
-  uint32_t mixSum(const dsp::PrintStore& store, std::span<const SumMixer::Part> parts, const uint8_t* whole, uint32_t revision, bool chained, double t0, double t1,
-                  uint16_t* levels, uint32_t* colours, float* shares);
+  uint32_t mixSum(const dsp::PrintStore& store, std::span<const SumMixer::Part> parts, const uint8_t* whole, const int8_t* pans, uint32_t revision,
+                  bool chained, double t0, double t1, uint16_t* levels, uint32_t* colours, float* shares);
   uint32_t marksOf(const dsp::PrintStore& store, const dsp::PrintStore::View& view, int64_t node, int64_t from);  // (from: the column of the prints)
   void upload(ui::TextureId to, const uint32_t* texels, int64_t first, uint64_t todo);
   void lay(int64_t first, uint64_t todo, uint64_t strokes);
@@ -385,10 +397,12 @@ private:
   std::vector<uint8_t> laid_;       // of the ring's columns: something is there
   size_t laidCount_ = 0;
   std::vector<const uint8_t*> levels_;  // per source, kTile: the column's levels (null: nothing there)
+  std::vector<const int8_t*> pans_;     // … and pans
   std::vector<uint8_t> outdated_;       // the same shape
   std::vector<uint32_t> printedAt_;     // the same shape
   GainRatio ratio_;
   AlignedBuffer<float> moved_;          // per source: the gain of the column being composed, then room for another one
+  AlignedBuffer<float> beside_;         // per source: SumMixer::Part::beside, while one is panned
   std::vector<PrintLayer> layers_;
   bool high_ = false;
   std::vector<uint16_t> heights_;   // kRows a column of the ring, from the first keepHeights(true) on

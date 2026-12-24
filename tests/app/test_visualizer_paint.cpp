@@ -141,12 +141,14 @@ TEST_CASE("VS.4 revisions: an edit of the paint EQ alone is told apart, on the t
   (void)x.line(x.g, 500.0, 1.0, 6.0);
   CHECK(outdated() == "(g)");
   x.move(x.a, low, 200.0);
-  x.dispatch(SetTrackPan{x.a, -0.5f});  // both at once
+  x.dispatch(SetTrackDelay{x.a, 1.0f});  // both at once
   CHECK(outdated() == "a g");
-  x.dispatch(SetTrackPan{x.b, -0.5f});
+  x.dispatch(SetTrackDelay{x.b, 1.0f});
   CHECK(outdated() == "b g");
-  x.dispatch(SetTrackVolume{x.b, -6.0f});  // (VS.34: as exact as the EQ)
-  CHECK(outdated() == "(b) g");
+  for (const Command& c : {Command{SetTrackVolume{x.b, -6.0f}}, Command{SetTrackPan{x.b, -0.5f}}}) {  // (VS.34: as exact as the EQ)
+    x.dispatch(c);
+    CHECK(outdated() == "(b) g");
+  }
   x.dispatch(RenameTrack{x.a, "Another"});
   CHECK(outdated() == "");
   // Any other device outdates. After an EQ: what that does goes through it too, and its edits are the track's again.
@@ -376,7 +378,7 @@ TEST_CASE("VS.4 service: lines drawn while it plays: nothing is outdated, and ev
   // The track itself is changed: all of it is outdated, whatever its EQ was.
   x.link->play(0);
   x.beats(0.5);
-  x.dispatch(SetTrackPan{x.g, -0.5f});
+  x.dispatch(SetTrackDelay{x.g, 1.0f});
   x.landed();
   CHECK(x.revision(x.g) > n.back().first);
   CHECK(x.eqAt(x.g, x.revision(x.g)) != nullptr);

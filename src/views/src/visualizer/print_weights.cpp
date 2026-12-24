@@ -54,7 +54,7 @@ SourceShare PrintWeights::chainAge(const PrintStore::View& view, GridColumns tim
   return s;
 }
 
-void PrintWeights::addChain(const PrintStore::View& view, GridColumns time, float* out) {
+void PrintWeights::addChain(const PrintStore::View& view, GridColumns time, float* out, doc::SideGains& sides) {
   float *const sum = rows(sum_), *const edit = rows(edit_);
   std::fill_n(sum, kRows, 0.0f);
   const PrintStore& store = port_.prints();
@@ -77,16 +77,16 @@ void PrintWeights::addChain(const PrintStore::View& view, GridColumns time, floa
   const float per = std::pow(10.0f, -0.1f * VisualizerChain::kGainDb) / static_cast<float>(wide);
   const RowGain* then = nullptr;
   const bool edited = gainThen(chain_.then.get(), revision, then) && chain_.now.get() != then;
-  if (edited) (void)ratio_.over(chain_.now.get(), then, static_cast<double>(time.c0) * kColumn, static_cast<double>(time.c1) * kColumn, edit);
+  if (edited) (void)ratio_.over(chain_.now.get(), then, static_cast<double>(time.c0) * kColumn, static_cast<double>(time.c1) * kColumn, edit, sides);
   for (uint32_t x = 0; x < kRows; ++x) out[x] *= per * sum[x] * (edited ? edit[x] : 1.0f);
 }
 
-const float* PrintWeights::shared(const PrintStore::View& view, bool withChain, GridColumns time) {
+const float* PrintWeights::shared(const PrintStore::View& view, bool withChain, GridColumns time, doc::SideGains& sides) {
   const float* const still = all_ != nullptr ? all_->still() : nullptr;
   if (!withChain && still != nullptr) return still;
   // (Asked for source after source, each time stretch after stretch.)
   for (size_t k = 1; k <= kept_; ++k)
-    if (const size_t n = (at_ + k) % kept_; shared_[n].time == time && shared_[n].chain == withChain) return shared_[at_ = n].by.data();
+    if (const size_t n = (at_ + k) % kept_; shared_[n].time == time && shared_[n].chain == withChain) return sides = shared_[n].sides, shared_[at_ = n].by.data();
   if (kept_ < kKept) {
     at_ = kept_++;
     if (at_ == shared_.size()) shared_.emplace_back();
@@ -94,12 +94,13 @@ const float* PrintWeights::shared(const PrintStore::View& view, bool withChain, 
     at_ = (at_ + 1) % kKept;
   }
   Shared& s = shared_[at_];
-  s.time = time, s.chain = withChain;
+  s.time = time, s.chain = withChain, s.sides = {};
   float* const out = rows(s.by);
   if (still != nullptr) std::copy_n(still, kRows, out);
   else if (all_ != nullptr) (void)all_->over(static_cast<double>(time.c0) * kColumn, static_cast<double>(time.c1) * kColumn, out);
   else std::fill_n(out, kRows, 1.0f);
-  if (withChain) addChain(view, time, out);
+  if (withChain) addChain(view, time, out, s.sides);
+  sides = s.sides;
   return out;
 }
 
@@ -107,13 +108,17 @@ const float* PrintWeights::of(const PrintStore::View& view, size_t i, uint32_t s
   lost_ = 0;
   const RowGain *now = nullptr, *then = nullptr;
   if (i < gains_.size() && gainThen(gains_[i].then.get(), revision, then)) now = gains_[i].now.get();
-  const float* const by = all_ != nullptr || goesThrough(source) ? shared(view, goesThrough(source), time) : nullptr;
-  const float over = i < gains_.size() ? gains_[i].over : 1.0f;
-  if (now == then && over == 1.0f) return by;
+  doc::SideGains chain, own;
+  const float* const by = all_ != nullptr || goesThrough(source) ? shared(view, goesThrough(source), time, chain) : nullptr;
+  const doc::SideGains over = chain * chain_.sides * (i < gains_.size() ? gains_[i].over : doc::SideGains{});
+  lean_ = 0.0f;
+  if (now == then && over.one()) return by;
   float* const out = rows(own_);
-  (void)ratio_.over(now, then, static_cast<double>(time.c0) * kColumn, static_cast<double>(time.c1) * kColumn, out, &lost_);
-  if (over != 1.0f)
-    for (uint32_t r = 0; r < kRows; ++r) out[r] *= over;
+  (void)ratio_.over(now, then, static_cast<double>(time.c0) * kColumn, static_cast<double>(time.c1) * kColumn, out, own, &lost_);
+  own = own * over;
+  lean_ = own.lean();
+  if (const float flat = own.flat(); flat != 1.0f)
+    for (uint32_t r = 0; r < kRows; ++r) out[r] *= flat;
   if (by != nullptr)
     for (uint32_t r = 0; r < kRows; ++r) out[r] *= by[r];
   return out;

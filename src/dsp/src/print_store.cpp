@@ -751,8 +751,9 @@ bool PrintStore::View::printed(uint32_t source, Ticks from, Ticks to, uint32_t r
 
 double PrintStore::rows(const uint8_t* level, const int8_t* pan, const Query& q) const noexcept {
   const float* w = q.weight;
+  const float perPan = q.lean * panOf(1);
   auto cell = [&](uint32_t r) noexcept {
-    return !q.panned || (pan[r] >= q.panLo && pan[r] <= q.panHi) ? static_cast<double>(power_[level[r]] * w[r]) : 0.0;
+    return !q.panned || (pan[r] >= q.panLo && pan[r] <= q.panHi) ? static_cast<double>(power_[level[r]] * w[r] * (1.0f + perPan * static_cast<float>(pan[r]))) : 0.0;
   };
   const auto first = static_cast<uint32_t>(q.r0);
   const auto last = std::min(static_cast<uint32_t>(q.r1), kRows);
@@ -762,20 +763,22 @@ double PrintStore::rows(const uint8_t* level, const int8_t* pan, const Query& q)
   uint32_t r = first + 1;
   const Decoder decode{_mm256_load_ps(lo_.data()), _mm256_load_ps(mid_.data()), _mm256_load_ps(hi_.data())};
   __m256 a = _mm256_setzero_ps(), b = a;
-  if (!q.panned) {
+  if (!q.panned && q.lean == 0.0f) {
     for (; r + 16 <= last; r += 16) {
       a = _mm256_fmadd_ps(decode(level + r), _mm256_loadu_ps(w + r), a);
       b = _mm256_fmadd_ps(decode(level + r + 8), _mm256_loadu_ps(w + r + 8), b);
     }
   } else {
     const __m256i lo = _mm256_set1_epi32(q.panLo - 1), hi = _mm256_set1_epi32(q.panHi + 1);
-    auto in = [&](const int8_t* p) noexcept {
+    const __m256 one = _mm256_set1_ps(1.0f), more = _mm256_set1_ps(perPan);
+    auto in = [&](const int8_t* p) noexcept {  // (1 + lean · pan), or nothing
       const __m256i v = _mm256_cvtepi8_epi32(_mm_loadl_epi64(reinterpret_cast<const __m128i*>(p)));
-      return _mm256_castsi256_ps(_mm256_and_si256(_mm256_cmpgt_epi32(v, lo), _mm256_cmpgt_epi32(hi, v)));
+      const __m256 there = _mm256_castsi256_ps(_mm256_and_si256(_mm256_cmpgt_epi32(v, lo), _mm256_cmpgt_epi32(hi, v)));
+      return _mm256_and_ps(there, _mm256_fmadd_ps(more, _mm256_cvtepi32_ps(v), one));
     };
     for (; r + 16 <= last; r += 16) {
-      a = _mm256_fmadd_ps(_mm256_and_ps(decode(level + r), in(pan + r)), _mm256_loadu_ps(w + r), a);
-      b = _mm256_fmadd_ps(_mm256_and_ps(decode(level + r + 8), in(pan + r + 8)), _mm256_loadu_ps(w + r + 8), b);
+      a = _mm256_fmadd_ps(_mm256_mul_ps(decode(level + r), in(pan + r)), _mm256_loadu_ps(w + r), a);
+      b = _mm256_fmadd_ps(_mm256_mul_ps(decode(level + r + 8), in(pan + r + 8)), _mm256_loadu_ps(w + r + 8), b);
     }
   }
   sum += static_cast<double>(sumOf(_mm256_add_ps(a, b)));
@@ -802,7 +805,7 @@ double PrintStore::sum(const Chunk& c, const Parts& parts, uint32_t level, uint3
   return t;
 }
 
-double PrintStore::View::energy(uint32_t source, std::span<const Region> regions, const float* weight) const noexcept {
+double PrintStore::View::energy(uint32_t source, std::span<const Region> regions, const float* weight, float lean) const noexcept {
   static constexpr std::array<float, kRows> kEven = [] {
     std::array<float, kRows> v{};
     v.fill(1.0f);
@@ -817,8 +820,11 @@ double PrintStore::View::energy(uint32_t source, std::span<const Region> regions
     q.r0 = std::clamp(sourceRowOf(std::max(g.fLo, 1.0f)), 0.0f, static_cast<float>(kRows));
     q.r1 = std::clamp(sourceRowOf(std::max(g.fHi, 1.0f)), 0.0f, static_cast<float>(kRows));
     if (!(q.r1 > q.r0) || g.to <= g.from) continue;
-    q.panLo = static_cast<int32_t>(std::ceil(std::clamp(g.panLo, -1.0f, 1.0f) * 127.0f - 1e-3f));
-    q.panHi = static_cast<int32_t>(std::floor(std::clamp(g.panHi, -1.0f, 1.0f) * 127.0f + 1e-3f));
+    // Where in the print what lies at `pan` now is.
+    const auto was = [&](float pan) { return pan <= -1.0f || pan >= 1.0f || lean == 0.0f ? pan : (pan - lean) / (1.0f - lean * pan); };
+    q.lean = lean;
+    q.panLo = static_cast<int32_t>(std::ceil(std::clamp(was(g.panLo), -1.0f, 1.0f) * 127.0f - 1e-3f));
+    q.panHi = static_cast<int32_t>(std::floor(std::clamp(was(g.panHi), -1.0f, 1.0f) * 127.0f + 1e-3f));
     q.panned = q.panLo > -127 || q.panHi < 127;
     const double a = std::max(0.0, static_cast<double>(g.from) / kColumn), b = static_cast<double>(g.to) / kColumn;
     const int64_t end = std::min<int64_t>(static_cast<int64_t>(std::ceil(b / kChunkColumns)), int64_t{kPages} * kPageChunks);

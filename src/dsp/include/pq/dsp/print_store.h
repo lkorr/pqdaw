@@ -212,8 +212,9 @@ public:
     bool printed(uint32_t source, Ticks from, Ticks to, uint32_t revision) const noexcept;
     // Σ power × ticks of a source's cells in the regions (which must not overlap): what shares are made of. Whole stretches
     // are read from the coarse levels: 16 sources over 8 bars take 0.05 ms, 0.8 with a pan range or as
-    // a drawn loop (bench/RESULTS.md, on a busy machine). `weight`: a factor for each of the kRows rows (null: 1).
-    double energy(uint32_t source, std::span<const Region> regions, const float* weight = nullptr) const noexcept;
+    // a drawn loop (bench/RESULTS.md, on a busy machine). `weight`: a factor for each of the kRows rows (null: 1). `lean`, −1 … 1: as if
+    // both sides had been turned up or down by what (1 + lean · pan) makes of a cell's power; the regions' pans are those after it.
+    double energy(uint32_t source, std::span<const Region> regions, const float* weight = nullptr, float lean = 0.0f) const noexcept;
 
   private:
     friend class PrintStore;
@@ -337,7 +338,8 @@ private:
   struct Query {
     float r0 = 0.0f, r1 = 0.0f;    // rows
     int32_t panLo = -127, panHi = 127;
-    bool panned = false;           // pans are looked at
+    bool panned = false;           // only the cells of those pans
+    float lean = 0.0f;             // View::energy
     const float* weight = nullptr; // never null in a sum
   };
   double rows(const uint8_t* level, const int8_t* pan, const Query& q) const noexcept;

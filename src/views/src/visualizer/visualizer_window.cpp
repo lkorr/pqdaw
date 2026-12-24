@@ -245,7 +245,7 @@ void VisualizerWindow::addBar() {
     if (tree() != nullptr && print_->visible()) tree()->setFocus(print_);
   };
   bar_->group().setUp(true);
-  bar_->group().setInfo("Group", "The group these tracks are in, with its own volume: turned down or off, it dims its tracks in the picture too. Click its name to see all of its tracks again, or the way out of it.");
+  bar_->group().setInfo("Group", "The group these tracks are in, with its own volume and pan: turned down or off, it dims its tracks in the picture too, and its pan moves them in the stereo image. Click its name to see all of its tracks again, or the way out of it.");
   bar_->group().onPick = [this](doc::TrackId group, bool) {
     ++picks_;
     if (follow_->on()) return select(pick_.only().valid() || addedOnly_ ? group : above());
@@ -832,7 +832,7 @@ std::optional<Loudness> VisualizerWindow::loudAt(const doc::PaintTarget& t, cons
   if (shown) {
     own = levels_;
     if (RowGainPtr eqs; own.size() == 1 && eqs_.behindEqs(t.track, eqs)) own[0].now = std::move(eqs), db = 0.0;
-    for (LevelSource& s : own) s.over = 1.0f;  // (its groups come after it)
+    for (LevelSource& s : own) s.over = {};  // (its groups come after it)
   }
   return loudUnder(port_.prints(), own, band, from, to, ctx_.sampleRate(), eq && eq->active ? gainHeard(std::make_shared<const EqShape>(*eq, ctx_.sampleRate()), timeOf(t.track)) : nullptr, db);
 }
@@ -1149,6 +1149,7 @@ void VisualizerWindow::applySources() {
   PrintPicture::Chain chain;
   PrintPicture::Source added;
   if (after_) chain = through(chain_, eqs_, summing_ ? timeOf(container_) : LaneTime{}, added);
+  chain.sides = eqs_.panned();
   if (kept_ != nullptr) weighCard();
   else {
     std::vector<PrintPicture::Source> measured;
@@ -1200,20 +1201,21 @@ void VisualizerWindow::applySources() {
   its.gain = plane::gainOf(its.gain, eq ? eq->id : doc::DeviceId{});
   turn().setPlane(std::move(its));
   print_->setMarked(std::move(marked));
-  // VS.34: over them the faders of the groups they are in.
+  // VS.34: over them the mixers of the groups they are in.
   RowGainPtr together = eqs == nullptr ? eqs_.outside() : eqs == eqs_.of() ? eqs_.together() : gainProduct({eqs, eqs_.outside()});
   // The stereo image: each by itself, through what the spectrogram draws it through; what the chain adds is in none of them. While it plays it shows what is
-  // heard now, which has no EQs to be made up for, but those faders: they go with each source.
+  // heard now, which has no EQs to be made up for, but those mixers: they go with each source.
   const auto dimmed = [&](std::vector<PrintPicture::Source> v) {
-    if (eqs_.outside() != nullptr)
-      for (PrintPicture::Source& s : v) s.over *= *eqs_.outside()->flat();
+    for (PrintPicture::Source& s : v) s.over = s.over * eqs_.overAll();
     return v;
   };
+  PrintPicture::Chain beside = chain;
+  beside.sides = {};
   if (addedOnly_) {
     std::vector<PrintPicture::Source> faded;
     for (size_t i = 0; i < shown_.size(); ++i) faded.push_back({all[shown_[i]].source, all[shown_[i]].revision, shownColours_[i], true, whole[i].now, whole[i].then, all[shown_[i]].still, whole[i].over});
-    stereo_->setSources(dimmed(std::move(faded)), nullptr, chain);
-  } else stereo_->setSources(dimmed(out), std::move(eqs), chain);
+    stereo_->setSources(dimmed(std::move(faded)), nullptr, beside);
+  } else stereo_->setSources(dimmed(out), std::move(eqs), beside);
   if (after_ && !only.valid()) added.now = chain.now, added.dimmed = lit && !addedOnly_ && hovered_ != kAddedTrack, out.push_back(added);
   print_->setSources(out, std::move(together), std::move(chain));
 }

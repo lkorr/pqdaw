@@ -43,12 +43,14 @@ public:
 
   bool after() const noexcept { return chain_.gain != PrintPicture::Chain::kNone; }
   // Whether anything is done to source `i`, whose prints are under the number `source`.
-  bool any(size_t i, uint32_t source) const noexcept { return all_ != nullptr || goesThrough(source) || (i < gains_.size() && gains_[i].any()); }
+  bool any(size_t i, uint32_t source) const noexcept { return all_ != nullptr || !chain_.sides.one() || goesThrough(source) || (i < gains_.size() && gains_[i].any()); }
   // What is done to it now that was not done to it when it was printed at `revision`, as a factor for the power of each of the kRows
-  // rows; null: nothing. The mean over `time` of what moves. Valid until the next call.
+  // rows; null: nothing. The mean over `time` of what moves. Valid until the next call. That is for a cell in the middle, of others it is
+  // (1 + lean() · their pan) of it (doc::SideGains).
   const float* of(const dsp::PrintStore::View& view, size_t i, uint32_t source, uint32_t revision, GridColumns time);
   // Of the last of(): the groups of 8 rows there is nothing to be told from any more (GainRatio).
   uint64_t lost() const noexcept { return lost_; }
+  float lean() const noexcept { return lean_; }
   // f(stretch, of() it) for all that is printed of the source in `time`: no stretch has two in it that were heard through different
   // EQs, and where something moves none goes over a multiple of `most`.
   template <class F>
@@ -85,22 +87,23 @@ private:
   struct Gain {
     RowGainPtr now;
     std::shared_ptr<const PrintedGains> then;
-    float over = 1.0f;
+    doc::SideGains over;
     friend bool operator==(const Gain&, const Gain&) = default;
-    bool any() const noexcept { return over != 1.0f || now != nullptr || (then != nullptr && std::any_of(then->begin(), then->end(), [](const PrintedGain& g) { return g.gain != nullptr; })); }
+    bool any() const noexcept { return !over.one() || now != nullptr || (then != nullptr && std::any_of(then->begin(), then->end(), [](const PrintedGain& g) { return g.gain != nullptr; })); }
   };
   bool goesThrough(uint32_t source) const noexcept { return after() && source != chain_.added; }
   bool moves(size_t i, uint32_t source) const noexcept;
-  // all_ and, for who goes through it, the chain's gain, over `time`.
-  const float* shared(const dsp::PrintStore::View& view, bool withChain, GridColumns time);
+  // all_ and, for who goes through it, the chain's gain, over `time`; in `sides` what its mixer's edits are of that.
+  const float* shared(const dsp::PrintStore::View& view, bool withChain, GridColumns time, doc::SideGains& sides);
   // The chain's gain over `time`, the mean, on top of `out`.
-  void addChain(const dsp::PrintStore::View& view, GridColumns time, float* out);
+  void addChain(const dsp::PrintStore::View& view, GridColumns time, float* out, doc::SideGains& sides);
 
   static constexpr size_t kKept = 72;  // stretches: more than a highlight or an image has
   struct Shared {
     GridColumns time;
     bool chain = false;
     AlignedBuffer<float> by;
+    doc::SideGains sides;
   };
   VisualizerPort& port_;
   std::vector<Gain> gains_;  // by source, or none
@@ -111,6 +114,7 @@ private:
   std::vector<Shared> shared_;
   size_t kept_ = 0, at_ = 0;  // so many of them are of now; the last one asked for
   uint64_t lost_ = 0;
+  float lean_ = 0.0f;
 };
 
 }  // namespace pq::views::visualizer

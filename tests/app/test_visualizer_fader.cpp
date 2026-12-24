@@ -1,9 +1,10 @@
-// VS.34: the Visualizer's prints and the fader (pq/document/paint_mixer.h). A track's print is taken behind its volume and its mute, so an edit of them outdates
+// VS.34: the Visualizer's prints and the mixer (pq/document/paint_mixer.h). A track's print is taken behind its volume, its mute and its pan, so an edit of them outdates
 // nothing of it: every column says at which fader it was heard, and that divided out and the one of now multiplied in is what the engine plays now. What was
 // printed muted, or too far down, cannot be turned up, and only that is outdated. What hears the track (its group) is right again when the fader is back.
 #include <doctest/doctest.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <memory>
@@ -77,9 +78,11 @@ TEST_CASE("VS.34 revisions: volume and mute are told apart like an exact EQ: on 
   CHECK(after(SetTrackMute{x.a, true}) == "a* g~ m~");
   CHECK(after(SetTrackVolume{x.g, -3.0f}) == "g* m~");
   CHECK(after(SetTrackVolume{x.store.current()->master->id, -3.0f}) == " m*");
-  CHECK(after(SetTrackPan{x.a, 0.5f}) == "a g m");  // (not yet)
+  CHECK(after(SetTrackPan{x.a, 0.5f}) == "a* g~ m~");
+  CHECK(after(SetTrackPanMode{x.a, PanMode::Linear}) == "a* g~ m~");
+  CHECK(after(SetTrackPan{x.g, -0.5f}) == "g* m~");
   // Two things at once: by more than its fader.
-  CHECK(after(Batch{"Both", {SetTrackVolume{x.b, -9.0f}, SetTrackPan{x.b, -0.5f}}}) == "b g m");
+  CHECK(after(Batch{"Both", {SetTrackVolume{x.b, -9.0f}, SetTrackDelay{x.b, 5.0f}}}) == "b g m");
 }
 
 TEST_CASE("VS.34 service: every column says at which volume it was heard, and only what cannot be turned up is outdated") {
@@ -145,8 +148,18 @@ TEST_CASE("VS.34 service: the group's print is outdated by a member's fader, and
   x.dispatch(SetTrackVolume{x.g, -9.0f});
   x.rest();
   CHECK_FALSE(x.outdated(x.g, at));
-  // A real edit, then the fader: both hold.
+  // Its pan, likewise; of what was panned away nothing can be told once it is to be back.
   x.dispatch(SetTrackPan{x.a, 0.5f});
+  x.rest();
+  CHECK_FALSE(x.outdated(x.a, at));
+  CHECK(x.outdated(x.g, at));
+  REQUIRE(x.store.undo());
+  x.dispatch(SetTrackPan{x.g, 1.0f});
+  x.rest();
+  CHECK_FALSE(x.outdated(x.g, at));
+  REQUIRE(x.store.undo());
+  // A real edit, then the fader: both hold.
+  x.dispatch(SetTrackDelay{x.a, 5.0f});
   x.dispatch(SetTrackVolume{x.a, -1.0f});
   x.rest();
   CHECK(x.outdated(x.a, at));
@@ -215,6 +228,85 @@ TEST_CASE("VS.34 service: the print behind a compressor and a limiter, turned do
     CHECK(std::fabs(10.0 * std::log10(sum / inGroup)) < std::fabs(db) - 1.0);  // … as it does here
     CHECK(x.printedAt(g, kFrom) >= x.source(g).revision);
   }
+}
+
+// The engine's word on it: printed at one pan and drawn at another is what is printed there. A sound with much on the left at 520 Hz, much on the right at 1370.
+TEST_CASE("VS.34 service: a print made at one pan is told at another as the engine plays it there, side by side, for every law; True Stereo is played again") {
+  Rig x;
+  x.signal = [](uint32_t c, int64_t t) {
+    const auto sine = [&](uint32_t k) { return std::sin(6.283185307179586 * kHz[k] / kSr * static_cast<double>(t)); };
+    return c > 1 ? 0.0 : (c == 0 ? 1.0 : 0.4) * sine(2) + (c == 0 ? 0.3 : 0.9) * sine(4) + 0.5 * sine(6);
+  };
+  const TrackId a = x.tone(0, "A");
+  x.dispatch(SetTrackAudioInput{a, AudioInput{0, 2}});
+  x.start();
+  x.svc->look(true);
+  x.beats(0.5);
+  constexpr Ticks kFrom = kPpq, kTo = 2 * kPpq;
+  using Pair = std::pair<double, double>;  // the power on the left and on the right
+  using Both = std::array<Pair, 3>;        // around each tone
+  constexpr uint32_t kTones[] = {2, 4, 6};
+  const auto sides = [&](const SideGains& by) {
+    Both out;
+    const auto v = x.svc->prints().view();
+    const float* powers = x.svc->prints().levelPowers();
+    for (size_t i = 0; i < 3; ++i) {
+      const auto row = static_cast<uint32_t>(dsp::sourceRowOf(static_cast<float>(kHz[kTones[i]])));
+      double p = 0.0, s = 0.0;
+      v.blocks(x.slot(a), kFrom / kCol, kTo / kCol, 0, [&](const dsp::PrintStore::Block& b) {
+        for (uint32_t k = 0; b.cells && k < b.columns; ++k)
+          if (const int64_t c = b.column + k; c >= kFrom / kCol && c < kTo / kCol)
+            for (uint32_t r = row - 6; r <= row + 6; ++r) {
+              const double cell = static_cast<double>(powers[b.levels[size_t{k} * dsp::PrintStore::kRows + r]]);
+              p += cell, s += cell * static_cast<double>(dsp::PrintStore::panOf(b.pans[size_t{k} * dsp::PrintStore::kRows + r]));
+            }
+      });
+      const double f = static_cast<double>(by.flat()), l = static_cast<double>(by.lean()), P = f * (p + l * s), S = f * (s + l * p);
+      out[i] = {0.5 * (P - S), 0.5 * (P + S)};
+    }
+    return out;
+  };
+  const auto play = [&] {
+    x.flush();  // (another law is another unit)
+    x.link->play(0);
+    x.beats(2.5);
+    x.link->stop();
+    x.beats(0.5);
+    x.rest();
+  };
+  struct Place {
+    PanMode law;
+    float pan, db;
+    bool told;  // from the one before
+  };
+  using enum PanMode;
+  play();
+  double worst = 0.0;
+  PaintMixer was = paintMixer(*x.store.current(), a, {});
+  for (const Place& to : {Place{Balance, 0.5f, 0.0f, true}, Place{ConstantPower, -0.4f, 0.0f, true}, Place{Linear, 0.3f, -4.0f, true}, Place{Balance, 0.0f, 0.0f, true},
+                          Place{Balance, -1.0f, 0.0f, true}, Place{Balance, 0.2f, 0.0f, false}, Place{Stereo, 0.4f, 0.0f, false}, Place{Stereo, 0.4f, -6.0f, true}, Place{Stereo, 0.0f, 0.0f, false}}) {
+    CAPTURE(panModeKey(to.law));
+    CAPTURE(to.pan);
+    x.dispatch(Batch{"There", {SetTrackPanMode{a, to.law}, SetTrackPan{a, to.pan}, SetTrackVolume{a, to.db}}});
+    x.rest();
+    const PaintMixer now = paintMixer(*x.store.current(), a, {});
+    const views::VisualizerSource& s = x.source(a);
+    const uint32_t printed = x.printedAt(a, kFrom + kCol);
+    CHECK(views::outdatedPrint(printed, s.revision, s.still.get(), static_cast<double>(kFrom), static_cast<double>(kTo)) == !to.told);
+    const Both told = sides(now.sides().without(was.comparable(now).sides()));
+    play();
+    const Both is = sides({});
+    for (size_t i = 0; to.told && i < 3; ++i) {
+      CAPTURE(i);
+      const double loud = std::max(is[i].first, is[i].second);
+      for (const auto& [x0, x1] : {Pair{told[i].first, is[i].first}, Pair{told[i].second, is[i].second}}) {
+        CHECK(std::fabs(x0 - x1) < 0.12 * x1 + 0.006 * loud);  // (half a dB, and what a pan's byte cannot say)
+        if (x1 > 0.06 * loud) worst = std::max(worst, std::fabs(10.0 * std::log10(x0 / x1)));
+      }
+    }
+    was = now;
+  }
+  MESSAGE("a side that is not 12 dB under the other: at most " << worst << " dB off");
 }
 
 TEST_CASE("VS.34 costs: the compare for one step of a fader among 30 tracks (perf)" * doctest::test_suite("perf")) {

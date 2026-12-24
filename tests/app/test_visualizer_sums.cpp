@@ -408,14 +408,14 @@ TEST_CASE("VS.12 revisions: what changed by the exact EQs of those heard in it a
   CHECK(outdated() == "||");
   CHECK(m == Master::PaintOnly);
   // Anything else on the way, and it is no longer the EQs alone.
-  (void)x.bell(x.b, -12.0, band), x.dispatch(SetTrackPan{x.a, -0.5f});
+  (void)x.bell(x.b, -12.0, band), x.dispatch(SetTrackDelay{x.a, 1.0f});
   CHECK(outdated() == "ag|b|");
   CHECK(m == Master::Changed);
-  (void)x.bell(x.b, -6.0, band), x.dispatch(SetTrackPan{x.g, -0.5f});
+  (void)x.bell(x.b, -6.0, band), x.dispatch(SetTrackDelay{x.g, 1.0f});
   CHECK(outdated() == "g|b|");
   CHECK(m == Master::Changed);
-  // (VS.34: the volume is as exact as an EQ)
-  (void)x.bell(x.b, -9.0, band), x.dispatch(SetTrackVolume{x.a, -6.0f});
+  // (VS.34: the volume and the pan are as exact as an EQ)
+  (void)x.bell(x.b, -9.0, band), x.dispatch(SetTrackVolume{x.a, -6.0f}), x.dispatch(SetTrackPan{x.a, -0.5f});
   CHECK(outdated() == "|ab|g");
   CHECK(m == Master::Fed);
   CHECK(outdated() == "||");
@@ -449,9 +449,9 @@ TEST_CASE("VS.12 still right: an EQ edit of a member and its undo: what was prin
   REQUIRE(x.store.redo());
   x.settled();
   for (const TrackId t : {x.g, m}) CHECK(x.before(t) == half);
-  // What is no EQ (and no fader) makes all of it old, for good.
+  // What is no EQ (and none of the mixer's) makes all of it old, for good.
   REQUIRE(x.store.undo());
-  x.dispatch(SetTrackPan{x.b, -0.5f});
+  x.dispatch(SetTrackDelay{x.b, 1.0f});
   x.settled();
   for (const TrackId t : {x.g, m}) { CHECK(x.before(t) == kOld); CHECK(x.after(t) == kOld); }
   CHECK(x.before(m) == kOld);
