@@ -476,6 +476,7 @@ ToolStrip::Fit ToolStrip::fitOf(float width) const noexcept {
   const float room = f.below ? width : first - lead;
   while (f.size < 2 && all(f.size) > room) ++f.size;
   f.wide = lead - kNamed.gap <= first;
+  f.split = mode_ == PlotMode::EqBrush && all(2) > room;
   if (roomForDynamic_) {
     // (Closer rather than a row more.)
     uint8_t whole = f.size;
@@ -552,11 +553,12 @@ void ToolStrip::arrange(LayoutPass& pass) {
   put(*range_, w.width, w.gap);
   if (fit.named()) put(*slopeName_, kSlopeName, 2.0f);
   put(*slope_, w.slope, w.gap);
+  if (fit.split) x = 0.0f, y += row;
   if (fit.named()) put(*sizeName_, kSizeName, 2.0f);
   put(*size_, w.size, fit.named() ? 10.0f : 4.0f);
   if (fit.named()) put(*softnessName_, kSoftnessName, 2.0f);
   put(*softness_, w.softness, w.gap);
-  if (fit.own) x = 0.0f, y += row;
+  if (fit.own && !fit.split) x = 0.0f, y += row;
   const bool spelled = &last != &kBare;
   none(spelled ? *thresholdShort_ : *thresholdName_);
   put(spelled ? *thresholdName_ : *thresholdShort_, last.thresholdName, 2.0f);

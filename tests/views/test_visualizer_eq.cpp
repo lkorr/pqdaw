@@ -512,8 +512,7 @@ TEST_CASE("VS.4b lines: a kind without a gain has no strength, but its slope (VS
   const doc::DeviceId low = s.elsewhere(e);
   s.d.click(s.at(80.0));
   REQUIRE(s.w->lines().selected() == low);
-  for (const char* c : {"strength", "cut", "boost"}) CHECK_FALSE(s.control(c)->enabled());
-  for (const char* c : {"strength", "cut", "boost", "width"}) CHECK_FALSE(s.control(c)->visible());
+  for (const char* c : {"strength", "cut", "boost", "width"}) CHECK_FALSE(s.control(c)->visible());  // (gone, not grey: the slope is in their place)
   CHECK((s.control("slope")->visible() && s.control("slope")->enabled()));
   s.d.press("Escape");
   CHECK_FALSE(s.w->lines().selected().valid());

@@ -29,7 +29,8 @@
 //
 // The controls are beside the tools where all of them fit with their names, else in a row under them, still with their names; what
 // Dynamic adds comes after them, or has a row of its own. Where that is tight the shape is its curve alone and the rest stands closer; without
-// names, the strength without its slider, only in a window too narrow for that row. Which of them depends on the width, on what is offered and
+// names, the strength without its slider, only in a window too narrow for that row, and in the narrowest the EQ Brush's Size and Softness begin
+// one more. Which of them depends on the width, on what is offered and
 // on Dynamic, never on the shape or on what is selected: a Bell's take the most room. Find's take a
 // row of their own only where they do not fit either: the picture under the strip can move by one when an EQ tool is picked up, no
 // button does.
@@ -180,10 +181,11 @@ private:
     bool below = false;  // the controls are under the tools, in a row of their own
     uint8_t size = 0;    // 0: with their names, the strength with its slider; 1: the same, closer; 2: the numbers alone
     bool own = false;    // Threshold has a row of its own
+    bool split = false;  // … that begins with the brush's Size and Softness: not even the numbers alone fit beside each other
     bool named() const noexcept { return size < 2; }
-    int rows() const noexcept { return 1 + below + own; }
+    int rows() const noexcept { return 1 + below + (own || split); }
   };
-  Fit fitOf(float width) const noexcept;  // logical px; an EQ tool's
+  Fit fitOf(float width) const noexcept;  // logical px; of the EQ tool in hand
   bool findBelow(float width) const noexcept;
   void show();
   void fitRoom();  // the row for Threshold as it is needed now, also away
