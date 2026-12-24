@@ -88,6 +88,8 @@ public:
     RowGainPtr now;         // VS.4: what is done to it now
     std::shared_ptr<const PrintedGains> then;  // and what was; null: never anything
     std::shared_ptr<const StillRights> still;  // VS.12: … but not these (visualizer_port.h)
+    float over = 1.0f;      // VS.34: a power factor for all of it, whenever it was printed: the faders of the groups it goes through (paint_mixer.h).
+                            // In a sum: how much of it is in there, not what an edit made of the sum
     friend bool operator==(const Source&, const Source&) = default;
   };
   // VS.12: what the sources go into, by the numbers of its prints. (kAddedName: what comes out of it only, in the lists.)
@@ -268,8 +270,9 @@ private:
     Source source;
     alignas(32) std::array<float, 2 * 4 * kRowGroups> colour{};  // PrintLayer::colour, current and outdated
     alignas(32) std::array<float, 2 * 4 * kRowGroups> blend{};   // the same as SumMixer mixes them
-    const float* gain = nullptr;
-    int8_t steps = 0;  // of 0.5 dB: what it is
+    const float* gain = nullptr;  // the same for all rows: dimmed, and Source::over
+    int8_t lo = 0, hi = 0;        // of 0.5 dB: what it lies between
+    AlignedBuffer<float> table;   // `gain`, where it is not one of the two that most have
     // VS.4: now / then, one per `then` met.
     struct Ratio {
       const RowGain* then = nullptr;

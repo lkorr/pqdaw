@@ -246,13 +246,13 @@ void VisualizerWindow::addBar() {
     if (tree() != nullptr && print_->visible()) tree()->setFocus(print_);
   };
   bar_->group().setUp(true);
-  bar_->group().setInfo("Group", "The group these tracks are in, with its own volume. Click its name to see all of its tracks again, or the way out of it.");
+  bar_->group().setInfo("Group", "The group these tracks are in, with its own volume: turned down or off, it dims its tracks in the picture too. Click its name to see all of its tracks again, or the way out of it.");
   bar_->group().onPick = [this](doc::TrackId group, bool) {
     ++picks_;
     if (follow_->on()) return select(pick_.only().valid() || addedOnly_ ? group : above());
     back_->onBack();
   };
-  bar_->master().setInfo("Master", "The master track. Click its name to see everything there is.");
+  bar_->master().setInfo("Master", "The master track. Its volume is for listening and does not dim the picture. Click its name to see everything there is.");
   bar_->master().onPick = [this](doc::TrackId, bool) {
     ++picks_;
     if (follow_->on()) return select({});
@@ -668,8 +668,14 @@ std::optional<Loudness> VisualizerWindow::loudAt(const doc::PaintTarget& t, cons
       if (s.track == t.track) own.push_back({s.source, nullptr, nullptr});
   if (track == nullptr || (!shown && own.empty())) return std::nullopt;
   const std::optional<doc::PaintEq> eq = doc::paintEq(*ctx_.doc(), t);
-  return loudUnder(port_.prints(), shown ? levels_ : own, band, from, to, ctx_.sampleRate(), eq && eq->active ? gainHeard(std::make_shared<const EqShape>(*eq, ctx_.sampleRate()), timeOf(t.track)) : nullptr,
-                   static_cast<double>(track->mixer.volumeDb));
+  // (The prints are behind the fader: it is taken out as it was when they were made. One that cannot be told: as it is now.)
+  double db = static_cast<double>(track->mixer.volumeDb);
+  if (shown) {
+    own = levels_;
+    if (RowGainPtr eqs; own.size() == 1 && eqs_.behindEqs(t.track, eqs)) own[0].now = std::move(eqs), db = 0.0;
+    for (LevelSource& s : own) s.over = 1.0f;  // (its groups come after it)
+  }
+  return loudUnder(port_.prints(), own, band, from, to, ctx_.sampleRate(), eq && eq->active ? gainHeard(std::make_shared<const EqShape>(*eq, ctx_.sampleRate()), timeOf(t.track)) : nullptr, db);
 }
 
 void VisualizerWindow::openSourceMenu(Vec2 at) {
@@ -970,7 +976,7 @@ void VisualizerWindow::applySources() {
     for (size_t i = 0; i < shown_.size(); ++i)
       if (goesIn(all[shown_[i]])) measured.push_back(whole[i]);
     if (after_) measured.push_back(added);
-    readout_->setGains(measured, after_ ? nullptr : eqs_.of(), chain);
+    readout_->setGains(measured, after_ ? eqs_.outside() : eqs_.together(), chain);
   }
   if (summing_) {
     chain.sum = after_ ? chain_.after : chain_.before;
@@ -986,13 +992,13 @@ void VisualizerWindow::applySources() {
     if (only.valid() && s.track != only) continue;
     if (!only.valid() && !goesIn(s)) continue;
     drawn_.push_back(shown_[i]);
-    out.push_back({s.source, s.revision, shownColours_[i], lit && !only.valid() && s.track != hovered_, whole[i].now, whole[i].then, s.still});
+    out.push_back({s.source, s.revision, shownColours_[i], lit && !only.valid() && s.track != hovered_, whole[i].now, whole[i].then, s.still, whole[i].over});
   }
   on_ = only.valid() ? paintedOn(all, drawn_) : on;
   if (addedOnly_) on_ = {PaintedOn::What::Nothing, {}, "What the effects add has no EQ of its own. Show a track, the tracks of a group, or all of them: click a name."};
-  RowGainPtr together = only.valid() || after_ ? nullptr : eqs_.of();
+  RowGainPtr eqs = only.valid() || after_ ? nullptr : eqs_.of();  // of what they go into
   levels_.clear();
-  for (const PrintPicture::Source& s : out) levels_.push_back({s.number, s.now, s.then});
+  for (const PrintPicture::Source& s : out) levels_.push_back({s.number, s.now, s.then, s.over});
   applyTool();
   // VS.13: whose marks are to be seen: of what is drawn, and of what that goes into where the picture is of it.
   std::vector<EqMarks::Layer> marked;
@@ -1004,7 +1010,7 @@ void VisualizerWindow::applySources() {
   if (PlotTool* t = print_->tool(); t != nullptr)
     if (RowGainPtr p = t->preview()) {
       const bool one = on_.what == PaintedOn::What::One;
-      RowGainPtr& to = one ? out[0].now : after_ ? chain.now : together;
+      RowGainPtr& to = one ? out[0].now : after_ ? chain.now : eqs;
       // (after a chain it is with the others' lanes: PrintPicture::Chain::late moves them all)
       to = gainProduct({to, one ? gainHeard(p, timeOf(on_.track)) : p});
       if (EqMarks::Layer* own = marked.empty() ? nullptr : one ? &marked.front() : through.valid() ? &marked.back() : nullptr; own != nullptr) own->gain = gainProduct({own->gain, std::move(p)});  // (in the lanes' ticks: Layer::time)
@@ -1015,12 +1021,20 @@ void VisualizerWindow::applySources() {
   its.gain = plane::gainOf(its.gain, eq ? eq->id : doc::DeviceId{});
   turn().setPlane(std::move(its));
   print_->setMarked(std::move(marked));
-  // The stereo image: each by itself, through what the spectrogram draws it through; what the chain adds is in none of them.
+  // VS.34: over them the faders of the groups they are in.
+  RowGainPtr together = eqs == nullptr ? eqs_.outside() : eqs == eqs_.of() ? eqs_.together() : gainProduct({eqs, eqs_.outside()});
+  // The stereo image: each by itself, through what the spectrogram draws it through; what the chain adds is in none of them. While it plays it shows what is
+  // heard now, which has no EQs to be made up for, but those faders: they go with each source.
+  const auto dimmed = [&](std::vector<PrintPicture::Source> v) {
+    if (eqs_.outside() != nullptr)
+      for (PrintPicture::Source& s : v) s.over *= *eqs_.outside()->flat();
+    return v;
+  };
   if (addedOnly_) {
     std::vector<PrintPicture::Source> faded;
-    for (size_t i = 0; i < shown_.size(); ++i) faded.push_back({all[shown_[i]].source, all[shown_[i]].revision, shownColours_[i], true, whole[i].now, whole[i].then, all[shown_[i]].still});
-    stereo_->setSources(faded, nullptr, chain);
-  } else stereo_->setSources(out, together, chain);
+    for (size_t i = 0; i < shown_.size(); ++i) faded.push_back({all[shown_[i]].source, all[shown_[i]].revision, shownColours_[i], true, whole[i].now, whole[i].then, all[shown_[i]].still, whole[i].over});
+    stereo_->setSources(dimmed(std::move(faded)), nullptr, chain);
+  } else stereo_->setSources(dimmed(out), std::move(eqs), chain);
   if (after_ && !only.valid()) added.now = chain.now, added.dimmed = lit && !addedOnly_ && hovered_ != kAddedTrack, out.push_back(added);
   print_->setSources(out, std::move(together), std::move(chain));
 }

@@ -46,6 +46,8 @@ public:
   virtual std::span<const RowGainPtr> parts() const noexcept { return {}; }
   // The power factor of each of the kRows rows, the same at every tick; null: it moves.
   virtual const float* still() const noexcept { return nullptr; }
+  // VS.34: where all of these are one number (a fader): that one. null: they are not, or it moves.
+  virtual const float* flat() const noexcept { return nullptr; }
   // The factors over the ticks [tick0, tick1), the mean of the power, into `out` (kRows, 32-byte aligned). Returns what it took,
   // in composeColumn's cells (12 ns each).
   virtual uint32_t over(double tick0, double tick1, float* out) const noexcept = 0;
@@ -53,6 +55,8 @@ public:
 
 // Several, one after the other: null gains left out, none: null, one: itself.
 RowGainPtr gainProduct(std::vector<RowGainPtr> gains);
+// The same power factor everywhere (1: null).
+RowGainPtr gainFlat(float power);
 // VS.15: `g`, whose ticks are the lanes', where it is heard (null, or nothing late: itself).
 RowGainPtr gainHeard(RowGainPtr g, const LaneTime& time);
 // Where `a` does something else than `b` (null: nothing). Of products only the parts that are not the same.
@@ -62,7 +66,8 @@ TickSpan differs(const RowGain* a, const RowGain* b) noexcept;
 //   then · x = heard, now · x = what would be heard: printed · now / then. The gains that are in both cancel out unlooked at.
 //   lost   what was cut by more than kLostDb is not in the print any more: what is there leaked from the rows beside it.
 //          Where most of a group of 8 rows is such and the cut is gone by kBackDb or more, its bit is set: there is nothing to
-//          be predicted from.
+//          be predicted from. (A flat gain leaks nothing: it is left out of this.)
+//   flat   those that are one number are one multiplication together. What was 0 then is not divided by: it left nothing to turn up.
 class GainRatio {
 public:
   static constexpr float kLostDb = 30.0f, kBackDb = 6.0f;
@@ -76,6 +81,7 @@ private:
   static constexpr size_t kMost = 64;  // parts of each that are looked at one by one
   const RowGain *up_[kMost], *down_[kMost];
   size_t ups_ = 0, downs_ = 0;
+  float flat_ = 1.0f;
 };
 
 }  // namespace pq::views::visualizer

@@ -13,7 +13,8 @@
 //   the EQs    stopped it is what would be played, as the spectrogram draws it (print_weights.h): the prints through the EQs as they are
 //              now, the group's or the master's too, with After through their chain as it was measured. So an edit is seen at
 //              once: the prints of whom it changes are added up again, at most once a frame, and nothing else ever is. While
-//              playing it is what the tracks send out: their EQs are in that, what comes after the tracks is not.
+//              playing it is what the tracks send out: their EQs are in that, what comes after the tracks is not, but for the faders of
+//              the groups they are in (VS.34, PrintPicture::Source::over).
 //   analysis   none of its own: a column's 384 rows become kPoints points. The analyser puts a partial into one or two
 //              rows; for a ribbon to hold together each row fades out over its neighbours, kSpreadDb a point; where and how
 //              wide it is is averaged further (kPlaceDb a point, kPlaceReach to each side), so the edges run and do not comb.
@@ -185,7 +186,8 @@ private:
   // … all of the stretch, as it would sound now.
   void sumNow(const dsp::PrintStore::View& view, uint32_t source, Columns time, PrintWeights& weights, size_t i, Mean& m) const;
   void give(Mean& m, Columns time, const float* weight, PanSlice& out);  // slice()'s end
-  void aimAt(Voice& v, Mean& m, double columns, bool heard = false);  // the sums as a mean over that many columns; `heard`: as a column of now
+  // The sums as a mean over that many columns, times `over`; `heard`: as a column of now.
+  void aimAt(Voice& v, Mean& m, double columns, bool heard = false, float over = 1.0f);
   void makeColours(Voice& v) const;
   void setLevels() noexcept;  // response_'s: tilt_, least_
   // `heard`: a column's (null: a print's, for glide()).

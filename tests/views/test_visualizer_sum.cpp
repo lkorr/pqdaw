@@ -1580,3 +1580,43 @@ TEST_CASE("visualizer sum costs (perf)" * doctest::test_suite("perf")) {
     std::printf("%s, 16 sources: %.1f us a column (%llu of them, %.1f ms)\n", name, best / static_cast<double>(columns), static_cast<unsigned long long>(columns), best / 1000.0);
   }
 }
+
+// A fader is dragged: each step is a document of its own, and the picture follows at the display's rate.
+TEST_CASE("VS.34 costs: a drag of a fader among 30 tracks (perf)" * doctest::test_suite("perf")) {
+  Summing s(1400, 700);
+  s.many(30);
+  std::vector<uint32_t> all;
+  for (VisualizerSource& v : s.port.list) {
+    all.push_back(v.source);
+    v.paint = std::make_shared<const PaintLog>(PaintLog{{1, {}}});
+  }
+  VisualizerChain c;
+  c.track = s.ctx.doc()->master->id, c.members = all;
+  c.before = 100, c.gain = 101, c.added = 102, c.after = 103;
+  Signal x(64);
+  for (int k = 0; k < 16; ++k) x.add(sine(80.0 * std::pow(1.4, k), 0.05));
+  vtest::print(s.port.store, c, x, x);
+  s.port.chains[c.track.value] = c;
+  s.show(0, 16);
+  for (const auto& [name, summed, after] : {std::tuple{"separate", false, false}, std::tuple{"summed", true, false}, std::tuple{"summed, after", true, true}}) {
+    s.w->setSound(Sound::Summed, summed), s.w->setSound(Sound::After, after);
+    s.d.advance(1.0);
+    constexpr int kSteps = 60;
+    const auto steps = [&](bool turned) {  // us of this thread for each 60th of a second
+      double us = 0.0;
+      for (int i = 0; i < kSteps; ++i) {
+        const double t0 = test::threadCpuUs();
+        if (turned) REQUIRE(s.ctx.store().dispatch(doc::SetTrackVolume{s.port.list[3].track, -0.2f * static_cast<float>(i + 1)}).ok());
+        s.d.advance(1.0 / 60.0);
+        us += test::threadCpuUs() - t0;
+      }
+      return us / kSteps;
+    };
+    const double still = steps(false);
+    const uint64_t had = s.w->print().picture().stats().columns;
+    const double turned = steps(true);
+    const double columns = static_cast<double>(s.w->print().picture().stats().columns - had) / kSteps;
+    std::printf("%s: %.0f us a step (%.0f with nothing turned), %.0f columns composed in it\n", name, turned, still, columns);
+    CHECK(columns > 0.0);
+  }
+}

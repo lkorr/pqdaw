@@ -22,6 +22,8 @@
 // VS.4: an edit of an EQ alone whose doing is known exactly (pq/document/paint_eq.h PaintEq::exact, the user's own ones too)
 // changes the sound in a way that can be told without playing. Such tracks are named apart: compared once more without those
 // EQs they are the same. Not what else hears them: a group's sum has changed by something that is not its own EQ.
+// VS.34: so does an edit of the track's volume or its mute, the last things before its `out` (pq/document/paint_mixer.h). What is said of exact EQs
+// here is said of them, too.
 //
 // VS.12: the master, which is in no list of tracks, is asked for by itself: takeMaster(). What hears a track whose exact EQs alone
 // moved (its group, a return, the master) has changed too, but it is again what it was once they are: such ones are named apart

@@ -71,7 +71,15 @@ void PrintPicture::makeColours(Shown& s) const {
     }
   const bool quieter = s.source.dimmed && !summed();
   s.gain = gainTable(quieter);
-  s.steps = quieter ? static_cast<int8_t>(2.0f * kDimGainDb) : int8_t{0};
+  s.lo = s.hi = quieter ? static_cast<int8_t>(2.0f * kDimGainDb) : int8_t{0};
+  if (s.source.over == 1.0f || summed()) {  // (a sum's parts: SumMixer::Part::over)
+    s.table = {};
+    return;
+  }
+  s.table = AlignedBuffer<float>(kRows);
+  std::fill_n(s.table.data(), kRows, s.gain[0]);
+  bounds(s.source.over, s.table.data(), s.lo, s.hi);
+  s.gain = s.table.data();
 }
 
 namespace {
@@ -109,7 +117,7 @@ void PrintPicture::setSources(std::span<const Source> sources) {
   for (size_t i = 0; i < sources.size() && same; ++i) {
     const Source &was = shown_[i].source, &is = sources[i];
     if (was.revision != is.revision) outdated |= uint64_t{1} << i;
-    same = was.number == is.number && was.colour == is.colour && was.dimmed == is.dimmed;
+    same = was.number == is.number && was.colour == is.colour && was.dimmed == is.dimmed && was.over == is.over;
   }
   if (same) {
     // An edit: only the columns that showed the source as it was until now look different (while a knob is dragged there
@@ -138,7 +146,7 @@ void PrintPicture::setSources(std::span<const Source> sources) {
   }
   if (sources.size() != shown_.size()) shown_.resize(sources.size());
   for (size_t i = 0; i < sources.size(); ++i) {
-    const bool colours = shown_[i].gain == nullptr || shown_[i].source.colour != sources[i].colour || shown_[i].source.dimmed != sources[i].dimmed;
+    const bool colours = shown_[i].gain == nullptr || shown_[i].source.colour != sources[i].colour || shown_[i].source.dimmed != sources[i].dimmed || shown_[i].source.over != sources[i].over;
     shown_[i].source = sources[i];
     shown_[i].ratios.clear();
     if (colours) makeColours(shown_[i]);
@@ -357,11 +365,11 @@ uint32_t PrintPicture::gainAt(size_t i, uint32_t revision, double t0, double t1,
 
 float PrintPicture::changeDb(const Source& s, uint32_t revision, double t0, double t1, uint32_t row) {
   alignas(32) std::array<float, kRows> by;
-  float factor = 1.0f;
+  float factor = s.over;
   const RowGain* then = nullptr;
   if (gainThen(s.then.get(), revision, then) && s.now.get() != then) {
     (void)ratio_.over(s.now.get(), then, t0, t1, by.data());
-    factor = by[row];
+    factor *= by[row];
   }
   if (all_ != nullptr) {
     const float* all = all_->still();
@@ -419,7 +427,7 @@ uint32_t PrintPicture::marksOf(const PrintStore& store, const PrintStore::View& 
       return out;
     };
     sumParts_.clear();
-    for (const Shown& s : shown_) sumParts_.push_back({read(s.source.number, s.source.revision, s.source.still.get(), partOld), nullptr, nullptr, s.source.number == chain_.added});
+    for (const Shown& s : shown_) sumParts_.push_back({read(s.source.number, s.source.revision, s.source.still.get(), partOld), nullptr, nullptr, s.source.number == chain_.added, s.source.over});
     cells += mixer_.lost(sumParts_, store.levelPowers(), read(chain_.in, chain_.inRevision, chain_.inStill.get(), sumOld), lost_.data());
     // The sum is from before an edit, and no part is any more (it was played soloed): they are not of the same sound.
     if (sumOld && !partOld) lost_.fill(0);
@@ -719,7 +727,7 @@ uint32_t PrintPicture::compose(const PrintStore& store, const PrintStore::View& 
       Shown& s = shown_[i];
       PrintLayer& y = layers_[sounding++];
       const bool own = s.source.number == chain_.added, before = sums ? outdated_[sumAt] != 0 : outdated_[i * kTile + place] != 0 || (unknown && !own);
-      y = {p, s.gain, s.colour.data() + (before ? 4 * size_t{kRowGroups} : 0), s.steps, s.steps};
+      y = {p, s.gain, s.colour.data() + (before ? 4 * size_t{kRowGroups} : 0), s.lo, s.hi};
       if (sums) {
         uint64_t lost = 0;
         if (s.source.now != nullptr || s.source.then != nullptr) {
@@ -731,7 +739,7 @@ uint32_t PrintPicture::compose(const PrintStore& store, const PrintStore::View& 
             cells += parts;
           } else cells += gainAt(i, printedAt_[i * kTile + place], t0, t0 + ticks, y, lost);
         }
-        sumParts_.push_back({y.levels, y.gain != s.gain ? y.gain : nullptr, s.blend.data() + (before ? 4 * size_t{kRowGroups} : 0), own});
+        sumParts_.push_back({y.levels, y.gain != s.gain ? y.gain : nullptr, s.blend.data() + (before ? 4 * size_t{kRowGroups} : 0), own, s.source.over});
         continue;
       }
       if (s.source.now == nullptr && s.source.then == nullptr) {
@@ -894,12 +902,12 @@ double PrintPicture::front(PrintStore& store, double tick, double hold, uint16_t
     newest = std::max(newest, p.end);
     if (p.levels == nullptr) continue;
     PrintLayer& y = layers_[sounding++];
-    y = {p.levels, s.gain, s.colour.data(), s.steps, s.steps};
+    y = {p.levels, s.gain, s.colour.data(), s.lo, s.hi};
     uint64_t lost = 0;
     if (s.source.now != nullptr || s.source.then != nullptr) (void)gainAt(i, p.revision, tickOf(p.column), tickOf(p.column + 1), y, lost);
     const bool own = s.source.number == chain_.added;
     if (summed()) {
-      sumParts_.push_back({y.levels, y.gain != s.gain ? y.gain : nullptr, s.blend.data(), own});
+      sumParts_.push_back({y.levels, y.gain != s.gain ? y.gain : nullptr, s.blend.data(), own, s.source.over});
       places.push_back(i);
       continue;
     }

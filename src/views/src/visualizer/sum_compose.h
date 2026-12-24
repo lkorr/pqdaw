@@ -53,6 +53,7 @@ public:
     const float* gain = nullptr;        // what an edit does to them (power factors); null: nothing
     const float* colour = nullptr;      // mixable(), for each group of 8 rows
     bool apart = false;
+    float over = 1.0f;                  // VS.34: how much of it goes in: its groups' faders (PrintPicture::Source::over)
   };
   // `powers`: PrintStore::levelPowers(). `whole`: the sum's levels, times `gain` (null: 1). `chain`: what is done to every part
   // but those apart before it is in the sum (null: nothing). Into `levels` and `colours` what mixColumn() makes (lightColumn() draws

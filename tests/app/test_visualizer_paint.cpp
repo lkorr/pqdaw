@@ -141,10 +141,12 @@ TEST_CASE("VS.4 revisions: an edit of the paint EQ alone is told apart, on the t
   (void)x.line(x.g, 500.0, 1.0, 6.0);
   CHECK(outdated() == "(g)");
   x.move(x.a, low, 200.0);
-  x.dispatch(SetTrackVolume{x.a, -6.0f});  // both at once
+  x.dispatch(SetTrackPan{x.a, -0.5f});  // both at once
   CHECK(outdated() == "a g");
-  x.dispatch(SetTrackVolume{x.b, -6.0f});
+  x.dispatch(SetTrackPan{x.b, -0.5f});
   CHECK(outdated() == "b g");
+  x.dispatch(SetTrackVolume{x.b, -6.0f});  // (VS.34: as exact as the EQ)
+  CHECK(outdated() == "(b) g");
   x.dispatch(RenameTrack{x.a, "Another"});
   CHECK(outdated() == "");
   // Any other device outdates. After an EQ: what that does goes through it too, and its edits are the track's again.
@@ -374,7 +376,7 @@ TEST_CASE("VS.4 service: lines drawn while it plays: nothing is outdated, and ev
   // The track itself is changed: all of it is outdated, whatever its EQ was.
   x.link->play(0);
   x.beats(0.5);
-  x.dispatch(SetTrackVolume{x.g, -6.0f});
+  x.dispatch(SetTrackPan{x.g, -0.5f});
   x.landed();
   CHECK(x.revision(x.g) > n.back().first);
   CHECK(x.eqAt(x.g, x.revision(x.g)) != nullptr);

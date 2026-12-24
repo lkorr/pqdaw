@@ -117,6 +117,10 @@ std::optional<Loudness> loudUnder(dsp::PrintStore& prints, std::span<const Level
         const RowGain *now = nullptr, *then = nullptr;
         const float* w = nullptr;
         if (gainThen(s.then.get(), revision, then) && (now = s.now.get()) != then) (void)ratio.over(now, then, t0, t1, by.data()), w = by.data();
+        if (s.over != 1.0f) {
+          if (w == nullptr) by.fill(1.0f), w = by.data();
+          for (float& x : by) x *= s.over;
+        }
         heard.add(h, powers, b.levels + size_t{k} * kRows, b.pans + size_t{k} * kRows, w);
       });
     double out = heard.level(h) - db;

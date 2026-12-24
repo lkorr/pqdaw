@@ -229,6 +229,7 @@ pq_add_test(pq_tests_playback PERF SHARDS 4  # T5.12: the 60-s clip render (perf
     app/test_visualizer_paint.cpp  # VS.4: the paint EQ through the link (an edit of it outdates nothing, every printed column against the EQ its revision names)
     app/test_recording_link.cpp  # T6.7: recording through the link (audio bit-exact + latency placement, loop takes, punch, Keys / Hz notes, overdub)
     ui/thread_cpu.cpp  # (VS.1 perf: the worker's own CPU time)
+    app/test_visualizer_fader.cpp  # VS.34: volume and mute outdate nothing of the track's own print, what was too quiet or muted is not turned up, the group is right again once the fader is back
     app/test_visualizer_clips.cpp  # VS.31: a clip that was moved, cut shorter, switched off or deleted leaves nothing of its print at its old place (of a group where no other one has a clip), and undo brings it back
     app/test_visualizer_sums.cpp  # VS.12: the sums of the Visualizer (antiphase, beats, the group and the master before and after their chain, latency, solo, edits)
     app/test_visualizer_late.cpp  # VS.15: painted over what a Track Delay (and latency) moves, with the real window: that hit gets quieter
@@ -857,6 +858,7 @@ pq_add_test(pq_tests_document PERF  # FD.8: a chip's op + dispatch at 16 lanes (
     document/test_stereo_lanes.cpp  # SL.1: stereo lanes (LaneShape, the lane modules / Spread / Matrix built for them, the kind along the cable, conflicts left out of the lowering, setLaneStereo one undo step for the whole cable, mask / offsets / spread packs per lane, the refusal words)
     document/test_lane_mask.cpp  # FD.5: the lane mask (LaneWidths::on, setLaneMask, the lowering, no op / state for a masked-out lane, the loop rule, stereo-only modules, the outer blame)
     document/test_apply_runs.cpp  # FD.8: a Batch's runs (blocks appended, cables, blocks removed in one pass) == the steps one by one: the chips' batches, refusals at the same step with the same words, one undo step; perf: Reverb preset / N at 16 lanes
+    document/test_paint_mixer.cpp  # VS.34: what volume and mute make of a print, what of it can be told, whose groups' faders dim a track
     document/test_paint_eq.cpp  # VS.4b: the EQ that is drawn on (chosen, at the end, before the master's limiter, or made), bands and strokes in one undo step, moved / deleted / full / frozen, what is known of it part by part, the document without it
     document/test_paint_eq_dynamic.cpp  # VS.11: dynamic bands painted: the switch, Threshold as knob and lane, what is known of them
     document/test_dynamic_band.cpp  # VS.11: the band's dynamic part (made at the first switch-on, folded away when off, the listening cable, how the input is read, stages, panels, save / load)

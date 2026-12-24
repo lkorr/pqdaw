@@ -86,6 +86,7 @@ uint32_t SumMixer::column(std::span<const Part> parts, const float* powers, cons
     float* const own = line(i);
     for (uint32_t r = 0; r < kRows; r += 8) {
       __m256 p = powersOf(powers, y.levels + r);
+      if (y.over != 1.0f) p = _mm256_mul_ps(p, _mm256_set1_ps(y.over));
       if (chain != nullptr && !y.apart) p = _mm256_mul_ps(p, _mm256_loadu_ps(chain + r));
       if (edited) _mm256_storeu_ps(total + r, _mm256_add_ps(_mm256_loadu_ps(total + r), p));
       if (y.gain != nullptr) p = _mm256_mul_ps(p, _mm256_loadu_ps(y.gain + r));
@@ -174,7 +175,8 @@ uint32_t SumMixer::lost(std::span<const Part> parts, const float* powers, const 
   std::fill_n(total, kRows, 0.0f);
   for (const Part& p : parts) {
     if (p.apart) continue;
-    for (uint32_t r = 0; r < kRows; r += 8) _mm256_storeu_ps(total + r, _mm256_add_ps(_mm256_loadu_ps(total + r), powersOf(powers, p.levels + r)));
+    const __m256 over = _mm256_set1_ps(p.over);
+    for (uint32_t r = 0; r < kRows; r += 8) _mm256_storeu_ps(total + r, _mm256_fmadd_ps(over, powersOf(powers, p.levels + r), _mm256_loadu_ps(total + r)));
   }
   for (uint32_t r = 0; r < kRows; r += 8) _mm256_storeu_ps(sum + r, powersOf(powers, whole + r));
   alignas(32) std::array<float, 8> in, is;

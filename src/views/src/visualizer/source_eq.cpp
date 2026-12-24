@@ -68,9 +68,20 @@ bool SourceEqs::readNow(const doc::Project& p, doc::TrackId track, double rate, 
     if (now.mark == nullptr && now.eq->form == doc::EqForm::Plain) now.mark = std::make_shared<const EqShape>(*now.eq, rate);
     gains.push_back(now.gain), marks.push_back(now.mark);
   }
-  if (is.size() == e.is.size() && std::equal(is.begin(), is.end(), e.is.begin(), [](const Shape& a, const Shape& b) { return a.eq == b.eq; })) return false;
-  e.is = std::move(is);
-  e.now = gainProduct(std::move(gains)), e.marks = gainProduct(std::move(marks));
+  const doc::PaintMixer mixer = doc::paintMixer(p, track, overridden_);
+  const bool edited = is.size() != e.is.size() || !std::equal(is.begin(), is.end(), e.is.begin(), [](const Shape& a, const Shape& b) { return a.eq == b.eq; });
+  if (!edited && mixer == e.mixer) return false;
+  if (edited) {
+    e.is = std::move(is);
+    e.eqs = gainProduct(std::move(gains)), e.marks = gainProduct(std::move(marks));
+  }
+  if (!(mixer == e.mixer)) {
+    // (back to what it was: that one's object)
+    const auto had = std::find_if(e.faders.begin(), e.faders.end(), [&](const auto& x) { return x.first == mixer; });
+    e.fader = !mixer.known ? nullptr : had != e.faders.end() ? had->second : gainFlat(static_cast<float>(mixer.power()));
+    e.mixer = mixer;
+  }
+  e.now = gainProduct({e.eqs, e.fader});
   return true;
 }
 
@@ -83,6 +94,7 @@ void SourceEqs::readThen(const PaintLog& log, Entry& e) {
   };
   Shapes known;
   std::vector<std::vector<RowGainPtr>> all;
+  std::vector<std::pair<doc::PaintMixer, RowGainPtr>> faders;
   auto then = std::make_shared<PrintedGains>();
   for (const PaintState& state : log) {
     std::vector<RowGainPtr> parts;
@@ -103,6 +115,24 @@ void SourceEqs::readThen(const PaintLog& log, Entry& e) {
       if (std::none_of(known.begin(), known.end(), [&](const Shape& x) { return x.eq == eq || x.eq == shape.eq; }))
         known.push_back({s != nullptr && eq != heard ? s->eq : eq, shape.gain, shape.mark});
     }
+    // What cannot be turned up is left as it was printed: as if the fader had been where it is now. (To nothing it can be turned down.)
+    if (e.mixer.known) {
+      const bool there = state.mixer.known && state.mixer.power() > 0.0;
+      RowGainPtr fader = there || e.mixer.power() == 0.0 ? nullptr : e.fader;
+      if (state.mixer == e.mixer) {
+        fader = e.fader;
+      } else if (there) {
+        const auto one = [&](const auto& x) { return x.first == state.mixer; };
+        if (const auto here = std::find_if(faders.begin(), faders.end(), one); here != faders.end()) {
+          fader = here->second;
+        } else {
+          const auto had = std::find_if(e.faders.begin(), e.faders.end(), one);
+          fader = had != e.faders.end() ? had->second : gainFlat(static_cast<float>(state.mixer.power()));
+          faders.push_back({state.mixer, fader});
+        }
+      }
+      if (fader != nullptr) parts.push_back(std::move(fader));
+    }
     // (the same as in the last look: the same object, so that nothing made of it is made again)
     const size_t i = all.size();
     const bool kept = e.then != nullptr && i < e.parts.size() && e.parts[i] == parts;
@@ -110,6 +140,8 @@ void SourceEqs::readThen(const PaintLog& log, Entry& e) {
     all.push_back(std::move(parts));
   }
   e.known = std::move(known);
+  if (e.fader != nullptr && std::none_of(faders.begin(), faders.end(), [&](const auto& x) { return x.first == e.mixer; })) faders.push_back({e.mixer, e.fader});
+  e.faders = std::move(faders);
   e.parts = std::move(all);
   if (e.then == nullptr || *e.then != *then) e.then = std::move(then);
 }
@@ -130,6 +162,8 @@ void SourceEqs::apply(const doc::Snapshot& p, double sampleRate, std::span<const
     next.emplace(s.track.value, std::move(e));
   }
   of_ = std::move(next);
+  faders_ = doc::groupFaders(*p, container, overridden_);
+  for (size_t i = 0; i < which.size(); ++i) out[i].over = faders_.of(all[which[i]].track);
   if (container != whole_) container_ = {};
   whole_ = container;
   containerMoved_ = container.valid() && readNow(*p, container, sampleRate, {}, again, container_);
@@ -142,12 +176,23 @@ RowGainPtr SourceEqs::marked(doc::TrackId track) const noexcept {
   return e != of_.end() ? e->second.marks : nullptr;
 }
 
+bool SourceEqs::behindEqs(doc::TrackId track, RowGainPtr& out) const noexcept {
+  const auto e = of_.find(track.value);
+  if (e == of_.end() || !e->second.mixer.known) return false;
+  out = e->second.eqs;
+  return true;
+}
+
 void SourceEqs::applyThen(std::shared_ptr<const PaintLog> heard) {
-  if (heard == nullptr) {
-    container_.log = nullptr, container_.then = nullptr;
-    return;
-  }
-  if (containerMoved_ || container_.log != heard || container_.then == nullptr) readThen(*heard, container_), container_.log = std::move(heard);
+  const bool in = heard != nullptr;  // (then the container's own fader is in what is shown)
+  if (!in) container_.log = nullptr, container_.then = nullptr;
+  else if (containerMoved_ || container_.log != heard || container_.then == nullptr) readThen(*heard, container_), container_.log = std::move(heard);
+  // (the same numbers: the same objects, or whoever has them would begin anew)
+  const float power = in ? faders_.above : faders_.above * faders_.own;
+  const bool moved = power != (outside_ != nullptr ? *outside_->flat() : 1.0f);
+  if (moved) outside_ = gainFlat(power);
+  const RowGainPtr eqs = in ? nullptr : container_.eqs;
+  if (moved || eqs != eqsIn_) together_ = gainProduct({eqs, outside_}), eqsIn_ = eqs;
 }
 
 bool SourceEqs::moved(const doc::Project& p, std::span<const doc::ParamRef> overridden) const noexcept {
@@ -156,6 +201,7 @@ bool SourceEqs::moved(const doc::Project& p, std::span<const doc::ParamRef> over
   if (doc_->wires != p.wires) return true;
   if (doc_->timeline != p.timeline && (!container_.time.none() || std::any_of(of_.begin(), of_.end(), [](const auto& x) { return !x.second.time.none(); }))) return true;  // (a tempo)
   if (whole_.valid() && doc::findTrackPtr(p, whole_) != container_.track) return true;
+  if ((doc_->tracks != p.tracks || doc_->master != p.master) && doc::groupFaders(p, whole_, overridden) != faders_) return true;
   return std::any_of(of_.begin(), of_.end(), [&](const auto& x) { return doc::findTrackPtr(p, doc::TrackId{x.first}) != x.second.track; });
 }
 

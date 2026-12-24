@@ -499,14 +499,16 @@ TEST_CASE("VS.1 service: solo changes no other print; a mute prints silence") {
   SUBCASE("a mute is a decision: silence, at a new revision") {
     x.dispatch(SetTrackMute{b, true});
     x.beats(0.5);
-    CHECK(x.revision(b) > revs[1]);
+    const uint32_t muted = x.source(b).paint->back().revision;
+    CHECK(muted > revs[1]);
+    CHECK(x.revision(b) == revs[1]);  // (VS.34: turned down to nothing, what was printed is right)
     CHECK(x.revision(g) > revs[3]);
     CHECK(x.revision(ret) > revs[4]);
     CHECK(x.revision(a) == revs[0]);
     CHECK(x.revision(c) == revs[2]);
     song();
     CHECK(x.all(b, 0, 4 * kPpq) == 0.0);
-    CHECK(x.printedAt(b, 2 * kPpq) == x.revision(b));
+    CHECK(x.printedAt(b, 2 * kPpq) == muted);
     CHECK(x.at(c, 2, kPpq, 3 * kPpq) == doctest::Approx(0.25).epsilon(0.08));
   }
 }
@@ -877,8 +879,9 @@ TEST_CASE("VS.1 service: a column carries the revision of what played, not of wh
   x.beats(2.0);
   x.dispatch(SetTrackVolume{a, -20.0f});
   x.beats(0.5);
-  const uint32_t r1 = x.revision(a);
+  const uint32_t r1 = x.source(a).paint->back().revision;
   CHECK(r1 == r0 + 1);
+  CHECK(x.revision(a) == r0);  // (VS.34: what was printed louder is right all the same, turned down)
   CHECK(x.revision(b) == b0);
   x.beats(1.5);
   // A compile that has not happened yet: B plays as before, printed as before.
@@ -912,7 +915,7 @@ TEST_CASE("VS.1 service: a column carries the revision of what played, not of wh
   CHECK(x.printedAt(b, 5 * kPpq) == b0);
   CHECK(x.printedAt(b, 7 * kPpq) == b1);
   // The device's edit was not one of A.
-  CHECK(x.revision(a) == r1);
+  CHECK(x.source(a).paint->back().revision == r1);
 }
 
 TEST_CASE("VS.1 service: an edit that waits for its JIT image is printed as before until it plays") {

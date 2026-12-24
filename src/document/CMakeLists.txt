@@ -34,6 +34,7 @@ pq_add_module(pq_doc
     src/edit_racks.cpp
     src/edit_eq.cpp
     src/paint_eq.cpp  # VS.4: the paint EQ (the bands drawn in the Visualizer)
+    src/paint_mixer.cpp  # VS.34: what volume and mute do to a print
     src/eq_brush.cpp  # VS.5: a brush stroke as bells (mask, fit, lanes)
     src/edit_eq_brush.cpp  # VS.5: brush strokes in the paint EQ's lanes
     src/edit_math.cpp
