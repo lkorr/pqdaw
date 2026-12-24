@@ -17,6 +17,8 @@ pq_add_module(pq_doc
     src/samples.cpp
     src/edit_common.cpp
     src/edit_tracks.cpp
+    src/track_colour.cpp  # BR25.B: the colour a new track gets
+    src/edit_track_copy.cpp  # BR25.B: tracks duplicated, copied and pasted
     src/edit_clips.cpp
     src/edit_notes.cpp
     src/edit_transform.cpp  # TF.1: note transformations

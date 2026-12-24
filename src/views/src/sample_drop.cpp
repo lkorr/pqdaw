@@ -88,7 +88,7 @@ Result<doc::ops::Edit> sampleDropEdit(const doc::Project& p, doc::IdSource& ids,
         name = audio[it.file].displayName;
         break;
       }
-    auto e = ops::createTrack(*snap, ids, TrackKind::Audio, after, std::move(name));
+    auto e = ops::createTrack(*snap, ids, TrackKind::Audio, after, std::move(name), ops::freeTrackColour(*snap, after));
     if (!e) return std::move(e).error();
     Result<Snapshot> next = apply(snap, e->command, changes);
     if (!next) return std::move(next).error();

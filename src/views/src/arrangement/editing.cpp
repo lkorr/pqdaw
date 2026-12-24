@@ -586,7 +586,7 @@ void Editor::setSelection(Selection s, bool showInClipView) {
   for (doc::TrackId t : sel_.tracks) trackIds_.push_back(t.value);
   std::sort(trackIds_.begin(), trackIds_.end());
   damageSelection(old, sel_);
-  if (old.tracks != sel_.tracks) view_.syncHeaderSelection();  // T3.10: selected headers are tinted
+  if (old.tracks != sel_.tracks || tracksAlone(old) != tracksAlone(sel_)) view_.syncHeaderSelection();  // T3.10: selected headers are tinted
   view_.setTimeSelection(sel_.time && sel_.time->end > sel_.time->start ? sel_.time : std::nullopt);
   if (showInClipView && !sel_.clips.empty()) {
     // BR23.A: a clip pressed comes up centred on the press (one on show already: at the release, a drag leaves it be).
@@ -653,7 +653,7 @@ void Editor::damageRows(const Selection& s, double t0, double t1, bool fullRows)
 }
 
 void Editor::damageSelection(const Selection& a, const Selection& b) {
-  if (a.tracks != b.tracks) {
+  if (a.tracks != b.tracks || tracksAlone(a) != tracksAlone(b)) {
     damageRows(a, 0, 0, true);
     damageRows(b, 0, 0, true);
     return;
@@ -720,23 +720,53 @@ bool Editor::clipDragHolds() const {
 
 void Editor::selectTrack(doc::TrackId id, Mods mods, bool takeFocus) {
   if (UiTree* t = view_.tree(); t != nullptr && takeFocus) t->setFocus(&view_);
+  const bool shift = (mods & mod::kShift) != 0, ctrl = (mods & mod::kCtrl) != 0;
   Selection s;
-  if (mods & (mod::kShift | mod::kCtrl)) {
-    s.tracks = sel_.tracks;
-    const auto it = std::find(s.tracks.begin(), s.tracks.end(), id);
-    if (it == s.tracks.end()) s.tracks.push_back(id);
-    else if (mods & mod::kCtrl) s.tracks.erase(it);
-    std::stable_sort(s.tracks.begin(), s.tracks.end(), [&](doc::TrackId a, doc::TrackId b) {
-      return static_cast<uint32_t>(rowOf(a)) < static_cast<uint32_t>(rowOf(b));
-    });
-    // GR.11: Shift / Ctrl keep the time selection (it now spans the tracks chosen), so a range can be put on several
-    // tracks that are not neighbours (the Groove chip then makes one region per track).
-    s.time = sel_.time;
-    s.range = sel_.range && !s.tracks.empty();
-  } else {
+  if (!shift && !ctrl) {
     s.tracks = {id};
+  } else {
+    // From where a Shift+click reaches: the track clicked last without Shift, else the first selected one.
+    const doc::TrackId from = !shift || sel_.tracks.empty() ? id : trackSelected(trackAnchor_) ? trackAnchor_ : sel_.tracks.front();
+    // In the order the tracks are listed. Those a folded group hides are not (the group stands for them), but for the group
+    // one of the two is in: both have to be met, or the range would go on to the last track.
+    const auto& views = ctx_.store().view().tracks;
+    const auto holds = [&](const auto& self, const doc::Track& t) -> bool {  // one of the two, at any depth
+      return std::any_of(t.children.begin(), t.children.end(), [&](const doc::TrackPtr& c) { return c->id == id || c->id == from || self(self, *c); });
+    };
+    const auto lists = [&](const doc::Track& t, bool shown) {
+      const auto it = views.find(t.id);
+      return (shown && (it == views.end() || !it->second.folded)) || holds(holds, t);
+    };
+    bool in = false;  // between the two
+    const auto visit = [&](const auto& self, const doc::Track& t, bool shown) -> void {
+      const bool end = t.id == id || t.id == from;
+      const bool take = (shown && in) || end;
+      if (end && id != from) in = !in;
+      const bool had = trackSelected(t.id);
+      if (shift ? take || (ctrl && had) : had != (t.id == id)) s.tracks.push_back(t.id);
+      const bool open = !t.children.empty() && lists(t, shown);
+      for (const doc::TrackPtr& c : t.children) self(self, *c, open);
+    };
+    const doc::Project& p = *ctx_.doc();
+    for (const doc::TrackPtr& t : p.tracks) visit(visit, *t, true);
+    for (const doc::TrackPtr& t : p.returns) visit(visit, *t, true);
+    if (p.master) visit(visit, *p.master, true);
+    // GR.11: they keep a time range (it now spans the tracks chosen), so one can be put on several tracks that are not
+    // neighbours (the Groove chip then makes one region per track). A mere insert marker goes, as with a plain click:
+    // what is selected are the tracks (tracksPicked).
+    if (sel_.range && !s.tracks.empty()) {
+      s.time = sel_.time;
+      s.range = true;
+    }
   }
+  if (!shift) trackAnchor_ = id;
   setSelection(std::move(s), false);
+}
+
+bool Editor::tracksPicked() const noexcept {
+  if (!tracksSelected()) return false;
+  const doc::TrackPtr& master = ctx_.doc()->master;
+  return sel_.tracks.size() > 1 || !master || sel_.tracks.front() != master->id;
 }
 
 void Editor::nudgeMarker(int32_t cells) {
@@ -1623,8 +1653,7 @@ bool Editor::deleteSelection() {
     setSelection(std::move(s), false);
     return true;
   }
-  // T3.10: tracks selected by their headers (no clips, no time selection or insert marker): delete the tracks.
-  if (sel_.clips.empty() && !sel_.time && !sel_.tracks.empty()) return deleteTracks();
+  if (tracksPicked()) return deleteTracks();  // T3.10
   if (sel_.clips.empty()) return false;
   if (!apply(doc::ops::deleteClips(*ctx_.doc(), sel_.clips), "Delete", false)) return false;
   Selection s;
@@ -1708,6 +1737,7 @@ bool Editor::fillClipboard(Clipboard& out) const {
 }
 
 bool Editor::copySelection() {
+  if (tracksPicked()) return copyTracks();  // BR25.B
   Clipboard cb;
   if (!fillClipboard(cb) || cb.clips.empty()) return false;
   ctx_.setClipClipboard(std::move(cb));
@@ -1820,6 +1850,7 @@ bool Editor::pasteAt(const Clipboard& cb, Ticks at, int32_t firstMidi, std::stri
 
 bool Editor::paste() {
   if (!hasClipboard()) return false;
+  if (!ctx_.clipboards().tracks.set.empty()) return pasteTracks();  // BR25.B: copied last
   if (!sel_.time || sel_.tracks.empty()) {
     ctx_.setStatus("Paste: click a track to choose where");
     return false;
@@ -1847,6 +1878,7 @@ bool Editor::paste() {
 }
 
 bool Editor::duplicateSelection() {
+  if (tracksPicked()) return duplicateTracks();  // BR25.B
   if (sel_.range && sel_.time && sel_.time->end > sel_.time->start) {
     // A time selection: its material on the selected tracks goes right after it, and the selection follows.
     Clipboard cb;
@@ -2241,7 +2273,7 @@ Menu* Editor::openContextMenu(Vec2 at) {
   items.push_back(MenuItem::sep());
   items.push_back(action("Insert Time", "arrangement.insertTime", "Ctrl+I"));
   items.push_back(action("Duplicate Time", "arrangement.duplicateTime", "Ctrl+Shift+D"));
-  items.push_back(action("Delete Time", "arrangement.deleteTime", "Ctrl+Shift+Del"));
+  items.push_back(action("Delete Time", "arrangement.deleteTime", "Ctrl+Shift+X"));
   items.push_back(MenuItem::sep());
   std::vector<MenuItem> adaptive;
   for (int l = kGridLevelMin; l <= kGridLevelMax; ++l) {

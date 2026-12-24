@@ -671,10 +671,12 @@ TEST_CASE("arrangement editing: delete, delete / insert time, Ctrl+L, Ctrl+Shift
   CHECK(f.get(bassA).length == kBar);
   REQUIRE(f.ctx.undo());
 
-  // Delete time (Ctrl+Shift+Delete) and insert time (Ctrl+I) over bars 2–3.
+  // Delete time (Ctrl+Shift+X) and insert time (Ctrl+I) over bars 2–3.
   f.d.drag(f.body(bassA, kBar + 200), f.body(bassA, 3 * kBar + 200), 6);
   h = f.history();
-  CHECK(f.d.press("Ctrl+Shift+Delete") == KeyResult::Action);
+  CHECK(f.d.press("Ctrl+Shift+Delete") != KeyResult::Action);  // BR25.B: its key until then
+  CHECK(f.history() == h);
+  CHECK(f.d.press("Ctrl+Shift+X") == KeyResult::Action);
   CHECK(f.history() == h + 1);
   CHECK(f.get(bassB).start == 2 * kBar);
   CHECK(*f.arr->selection().time == TickRange{kBar, kBar});

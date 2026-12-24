@@ -686,7 +686,13 @@ public:
   // The user abandoned the drag (Esc, capture or window focus lost: T3.x-fix-edit, M3 review L19): as cancelDrag, and
   // a time-selection drag puts back the selection from before its press (not the partial band).
   void abortDrag();
+  // BR25.B: what a click on a track does, the one place for all that show tracks (the headers, the mixer's strips, the
+  // Visualizer's names): it selects the track; with Ctrl it adds it, or takes it out; with Shift it selects every track
+  // listed from the one clicked before to it (a folded group is one; the returns and the master come after the tracks),
+  // with Ctrl+Shift on top of what is selected.
   void selectTrack(doc::TrackId id, ui::Mods mods, bool takeFocus = true);
+  // Tracks are what is selected: no clip, no time range and no insert marker. Ctrl+D, Ctrl+C, Ctrl+X and Delete are theirs.
+  bool tracksPicked() const noexcept;
   // Arrow keys (T3.x-fix-look): the insert marker one grid cell left / right (from the time selection's start, else
   // the start marker; the selected tracks stay), the track selection one row up / down.
   void nudgeMarker(int32_t cells);
@@ -758,7 +764,7 @@ public:
   bool reverseSelection();  // BR.E: R
   void selectAll();
   void selectTime(Ticks start, Ticks end);  // BR17.C
-  bool hasClipboard() const noexcept { return !ctx_.clipboards().clips.clips.empty(); }
+  bool hasClipboard() const noexcept { return !ctx_.clipboards().clips.clips.empty() || !ctx_.clipboards().tracks.set.empty(); }
   ui::Menu* openContextMenu(ui::Vec2 at);
   // SX.6: the clip popup (pq/views/audio_clip/clip_menu.h, a modeless ui::RadialMenu): open while the selection is
   // exactly one audio clip (popupTarget; invalid: none), around that clip's part on the surface it was last pressed on
@@ -803,6 +809,13 @@ public:
   bool draggingTracks() const noexcept { return trackDrag_.moved; }
   const std::optional<TrackDrop>& trackDrop() const noexcept { return trackDrag_.drop; }
   bool deleteTracks();
+  // BR25.B (pq/document/edit_track_copy.h): whole tracks — groups with their members — with all that is on them; a copy goes
+  // right after the last of them (a paste: after the last selected track), and the copies are selected. One undo step.
+  bool duplicateTracks();
+  bool copyTracks();
+  bool cutTracks();
+  bool tracksSelected() const noexcept { return tracksAlone(sel_); }
+  bool pasteTracks();
   bool renameSelection();
   std::vector<doc::TrackId> soloTargets() const;  // BR22.A: S
   bool soloSelection();
@@ -914,6 +927,7 @@ private:
   std::vector<int32_t> midiRows() const;
   bool dispatch(doc::Batch batch, std::string_view what);
   bool apply(const doc::ops::EditResult& e, std::string_view what, bool adoptClips);
+  bool adoptTracks(const doc::ops::EditResult& e, const doc::ops::TrackCopies& made, const char* what);
   bool needRange(std::string_view what) const;
   bool fillClipboard(Clipboard& out) const;
   bool pasteAt(const Clipboard& cb, Ticks at, int32_t firstRow, std::string_view what, bool selectRange);
@@ -953,7 +967,10 @@ private:
     bool moved = false;
     std::optional<TrackDrop> drop;      // nullopt: nothing would change there
   };
+  // What is selected are tracks: no clips, no time in them.
+  static bool tracksAlone(const ArrangementView::Selection& s) noexcept { return s.clips.empty() && !s.time && !s.tracks.empty(); }
   TrackDrag trackDrag_;
+  doc::TrackId trackAnchor_;  // BR25.B: the track clicked last without Shift
   std::optional<TrackDrop> trackDropAt(float y) const;  // y: device px from the top of the track content
   bool popupDismissed_ = false;     // Esc / Ctrl+Space, until the selected clips change
   bool popupDragHidden_ = false;    // popupHiddenByDrag at the last sync

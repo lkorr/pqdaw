@@ -181,7 +181,7 @@ Status buildWideProject(doc::DocumentStore& store, uint32_t tracks) {
   // Groups of eight.
   for (uint32_t g = 0; g + 8 <= made.size(); g += 8) {
     const std::vector<doc::TrackId> members(made.begin() + g, made.begin() + g + 8);
-    auto e = r.run(doc::ops::groupTracks(*store.current(), store.ids(), members, "Group " + std::to_string(g / 8 + 1)));
+    auto e = r.run(doc::ops::groupTracks(*store.current(), store.ids(), members, "Group " + std::to_string(g / 8 + 1), doc::Colour{}));
     if (e && !e->tracks.empty()) (void)r.device(e->tracks[0], "module:utility", K::AudioEffect);
   }
   const doc::TrackId a = r.track(doc::TrackKind::Return, {}, "A", 0x6FC7C7);

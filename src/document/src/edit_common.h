@@ -2,6 +2,7 @@
 
 // Internals shared by the edit-operation builders (T3.6). Private to pq_doc.
 
+#include <array>
 #include <iterator>
 #include <memory>
 #include <optional>
@@ -23,6 +24,27 @@ using namespace pq::doc::detail;  // invalid(), notFound(), ok(), PQ_DOC_TRY, ch
 
 Edit makeEdit(std::string label);
 Batch& batchOf(Edit& e);
+
+// ---- Tracks (edit_tracks.cpp) ------------------------------------------------------------------------------------
+
+// The tracks of a selection without repeats and without those inside another of them, in tree order (main tracks, then
+// returns). The master is refused.
+Result<std::vector<TrackId>> topmostTracks(const Project& p, std::span<const TrackId> tracks);
+
+// The names of a project's tracks and the free ones (edit_tracks.h freeTrackName); one that was taken is in use from then on.
+class TrackNames {
+public:
+  explicit TrackNames(const Project& p);
+  std::string take(TrackKind kind, std::string wanted = {});
+  // BR25.B: for a copy of the track `name`: the name itself if it is free, the next free automatic name if it is an
+  // automatic one ("2 MIDI"), else numbered on: "Bass" → "Bass 2", "Bass 2" → "Bass 3".
+  std::string takeCopy(TrackKind kind, const std::string& name);
+
+private:
+  bool used(const std::string& name) const;
+  std::vector<std::string> used_;
+  std::array<uint32_t, 5> ofKind_{};
+};
 
 // ---- Lookups ---------------------------------------------------------------------------------------------------
 

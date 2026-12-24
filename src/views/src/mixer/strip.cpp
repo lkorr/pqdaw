@@ -6,6 +6,7 @@
 #include <cstdio>
 
 #include "../common/paint.h"
+#include "../common/selected_track.h"
 #include "internal.h"
 #include "pq/document/audio_in.h"
 #include "pq/views/devices/knob_curve_menu.h"
@@ -863,6 +864,10 @@ void MixerStrip::arrangeVertical(LayoutPass& pass) {
   }
 }
 
+void MixerStrip::setSelected(bool on) {
+  if (std::exchange(selected_, on) != on) markDirty();
+}
+
 void MixerStrip::paint(PaintContext& ctx) {
   const Theme* th = ctx.res.theme;
   if (!th) return;
@@ -877,7 +882,7 @@ void MixerStrip::paint(PaintContext& ctx) {
     if (meter_ && meter_->visible()) dl.addRectFilled(meter_->rect().toRect(), m.meterWell);
     return;
   }
-  dl.addRectFilled(r.toRect(), m.background);
+  dl.addRectFilled(r.toRect(), selected_ ? selected_track::body(*th, m.background) : m.background);
   const int32_t div = std::max(1, ctx.scale.px(1.0f));
   dl.addRectFilled(IRect{r.right() - div, r.y, div, r.h}.toRect(), m.separator);
   if (layout_ == StripLayout::Bar) {  // (its name: the bar's)
@@ -895,6 +900,7 @@ void MixerStrip::paint(PaintContext& ctx) {
 void MixerStrip::paintOver(PaintContext& ctx) {
   if (!ctx.res.theme) return;
   const Theme& th = *ctx.res.theme;
+  if (selected_) selected_track::frame(ctx.dl, th, {rect().x, rect().y, rect().w - std::max(1, ctx.scale.px(1.0f)), rect().h}, ctx.scale);
   paintMidiMap(ctx);  // MM.1
   if (!automated_) return;
   const float size = static_cast<float>(std::max(2, ctx.scale.px(4.0f)));

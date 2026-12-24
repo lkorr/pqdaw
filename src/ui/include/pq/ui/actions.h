@@ -26,6 +26,7 @@ inline constexpr ActionIndex kNoAction = UINT32_MAX;
 
 struct ActionOptions {
   bool repeatable = false;  // fires on key auto-repeat too (e.g. nudge note up); toggles should not
+  std::function<bool()> repeatsWhile;  // BR25.B: a repeatable one, only while this says so (empty: always)
   // BR22.A: fires when its key is released, if nothing used the key as a hold meanwhile (no pointer press, no other key;
   // auto-repeat never fires it): a key that does one thing tapped and another held (S: solo / resize with a drag).
   bool onTap = false;
@@ -47,6 +48,11 @@ public:
   size_t size() const noexcept { return actions_.size(); }
   std::string_view id(ActionIndex a) const noexcept { return actions_[a].id; }
   const ActionOptions& options(ActionIndex a) const noexcept { return actions_[a].options; }
+  // What a dispatcher asks before it runs the action for a key's auto-repeat.
+  bool repeats(ActionIndex a) const {
+    const ActionOptions& o = actions_[a].options;
+    return o.repeatable && (!o.repeatsWhile || o.repeatsWhile());
+  }
   // True when the action has no predicate or its predicate returns true.
   bool enabled(ActionIndex a) const;
   // Runs the handler if enabled. Returns whether it ran.

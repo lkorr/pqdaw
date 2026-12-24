@@ -770,7 +770,7 @@ bool UiTree::runBinding(ScopeId scope, const KeyEvent& e, KeyResult& result) {
   const uint64_t k = bindingKey(scope, chordOf(e));
   auto it = std::lower_bound(bindings_.begin(), bindings_.end(), k, [](const Bound& b, uint64_t v) { return b.key < v; });
   if (it != bindings_.end() && it->key == k && it->action != kNoAction && actions_) {
-    if (e.repeat && !actions_->options(it->action).repeatable) {
+    if (e.repeat && !actions_->repeats(it->action)) {
       result = KeyResult::Action;  // the chord belongs to this scope; a held toggle must not re-fire
       return true;
     }

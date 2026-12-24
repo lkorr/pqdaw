@@ -167,6 +167,7 @@ private:
   // VS.33
   void addFollow();
   void select(doc::TrackId t);              // in the arrangement, and so here; invalid: the master
+  bool choose(doc::TrackId t, ui::Mods mods);  // BR25.B: there, with Shift or Ctrl: several tracks. False: none can be here
   doc::TrackId above() const;               // what the names that are shown are of: a group, else the master (invalid)
   bool handAtWork() const;                  // in this window
   doc::TrackId masterTrack() const;

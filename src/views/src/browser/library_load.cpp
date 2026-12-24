@@ -417,8 +417,8 @@ Result<doc::ClipRef> loadClipItem(ViewContext& ctx, std::string_view path, doc::
   batch.label = "Add Clip";
   const doc::Track* t = doc::findTrackPtr(*snap, track);
   if (t == nullptr || t->kind != want) {  // a new track of the clip's kind after the selected one
-    auto nt = doc::ops::createTrack(*snap, ids, want, t != nullptr && t->kind != doc::TrackKind::Return &&
-                                                          t->kind != doc::TrackKind::Master ? track : doc::TrackId{});
+    const doc::TrackId after = t != nullptr && t->kind != doc::TrackKind::Return && t->kind != doc::TrackKind::Master ? track : doc::TrackId{};
+    auto nt = doc::ops::createTrack(*snap, ids, want, after, {}, doc::ops::freeTrackColour(*snap, after));
     if (!nt) return std::move(nt).error();
     doc::ChangeSet cs;
     auto next = doc::apply(snap, nt->command, cs);

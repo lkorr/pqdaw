@@ -491,7 +491,7 @@ bool ProjectPatchView::laneKey(const ui::KeyEvent& e) {
   if (id.empty() || std::find(kLaneActions.begin(), kLaneActions.end(), id) == kLaneActions.end()) return false;
   const ui::ActionIndex a = ctx_.actions().find(id);
   if (a == ui::kNoAction) return false;
-  if (e.repeat && !ctx_.actions().options(a).repeatable) return true;  // a held chord fires once
+  if (e.repeat && !ctx_.actions().repeats(a)) return true;  // a held chord fires once
   arrangement::Surfaces::Bind bind(laneArr_->surfaces(), s);
   return ctx_.actions().invoke(a);  // disabled (nothing to act on): the canvas's own keys get it
 }

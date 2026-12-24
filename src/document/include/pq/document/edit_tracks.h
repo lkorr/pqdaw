@@ -2,6 +2,8 @@
 
 // Edit builders (BS.4: one part of the edit operations; what they are, their rules: edit_core.h).
 
+#include <array>
+#include <optional>
 #include <span>
 #include <string>
 
@@ -15,6 +17,19 @@ namespace pq::doc::ops {
 // none the kind's next free numbered one ("<n> MIDI", "<n> Audio", "<n> Group", "<letter> Return"; n from the kind's track
 // count + 1 up). Every builder that adds a track names it through this (insert, group, import, a dropped sample, bounce).
 std::string freeTrackName(const Project& p, TrackKind kind, std::string wanted = {});
+
+// BR25.B: the colours new tracks and groups get: the vivid row of every theme's clip palette without its grey
+// (tests/views/test_track_colours.cpp holds the two together).
+inline constexpr std::array<uint32_t, 13> kTrackColours = {0xEF7B7B, 0xEB805F, 0xE68632, 0xCF921A, 0xB39E16, 0x90A815, 0x4BB416,
+                                                           0x16B64C, 0x16B293, 0x18ADC4, 0x46A5E8, 0x8499F0, 0xBB86F0};
+// The one of them that looks least like the project's tracks, above all like those around the new one: `beside` = the tracks
+// it goes next to or groups (their neighbours and their group count too); none: at the end of the top level. The same
+// project always gives the same colour. O(tracks). Whatever makes a track for the user and has no colour for it asks
+// here (insert, group, bounce, import, a dropped sample or clip); a copy of a track keeps the track's colour.
+Colour freeTrackColour(const Project& p, std::span<const TrackId> beside = {});
+inline Colour freeTrackColour(const Project& p, TrackId after) {
+  return after.valid() ? freeTrackColour(p, std::span<const TrackId>(&after, 1)) : freeTrackColour(p);
+}
 
 // Ctrl+Shift+T (Midi) / Ctrl+T (Audio, T5.3) / Ctrl+Alt+G-style group / return. Inserted right after `after` among its
 // siblings (invalid `after`: at the end of the top level; Return tracks always go to the returns list, after `after` if
@@ -30,8 +45,9 @@ EditResult setTracksColour(const Project& p, std::span<const TrackId> tracks, Co
 // (invalid: at the end). Tracks inside other selected groups move with their group.
 EditResult moveTracks(const Project& p, std::span<const TrackId> tracks, TrackId parent, TrackId before = {});
 // Ctrl+G: wraps the selection (any parents, nesting allowed) in a new group placed where the first selected track
-// was. Tracks inside selected groups stay inside them.
-EditResult groupTracks(const Project& p, IdSource& ids, std::span<const TrackId> tracks, std::string name = {});
+// was. Tracks inside selected groups stay inside them. Without a `colour` the group gets a free one (freeTrackColour).
+EditResult groupTracks(const Project& p, IdSource& ids, std::span<const TrackId> tracks, std::string name = {},
+                       std::optional<Colour> colour = {});
 // Replaces each selected group by its members.
 EditResult ungroupTracks(const Project& p, std::span<const TrackId> groups);
 EditResult setTracksActive(const Project& p, std::span<const TrackId> tracks, bool active);

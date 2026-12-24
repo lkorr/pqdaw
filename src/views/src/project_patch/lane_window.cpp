@@ -25,6 +25,7 @@
 #include "../arrangement/internal.h"
 #include "../arrangement/lane_paint.h"
 #include "../common/paint.h"
+#include "../common/selected_track.h"
 #include "../common/waveform_data.h"
 #include "internal.h"
 #include "pq/document/audio_clip.h"
@@ -221,7 +222,9 @@ void paintLanes(ui::PaintContext& ctx, const ProjectCanvas& canvas, ProjectPatch
     const int32_t row = surf != nullptr ? surf->rowOfBand(bi) : -1;
     const bool editing = row >= 0 && model != nullptr;
     // TX.lane-edit: the arrangement's selected tracks are lighter here too (one selection).
-    background(body, th.arrangement.lane, editing && ed->trackSelected(t->id));
+    const bool selected = editing && ed->trackSelected(t->id), alone = selected && ed->tracksSelected();
+    background(body, th.arrangement.lane, selected && !alone);
+    if (alone) selected_track::lane(dl, th, body);
     if (!hasClipRow(band)) continue;  // TL.1: a group / return / master lane (its automation: its sub-lanes, TL.2)
 
     // Clips.

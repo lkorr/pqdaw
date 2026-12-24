@@ -17,8 +17,8 @@ namespace pq::views::visualizer {
 namespace {
 constexpr const char* kNamesFollow =
     "Every track or group by its colour, as it is selected in the arrangement. Click a name to select that track; click it again for all of its group, or for "
-    "everything. Click a group to see its tracks one by one. All selects the master track: everything there is; Esc goes up by one. Pointing at a name lights "
-    "it in the picture. Soloing tracks shows just those, as long as nothing narrower is selected.";
+    "everything. Shift+click selects all tracks up to that one, Ctrl+click one more. Click a group to see its tracks one by one. All selects the master track: "
+    "everything there is; Esc goes up by one. Pointing at a name lights it in the picture. Soloing tracks shows just those, as long as nothing narrower is selected.";
 constexpr const char* kNamesPick =
     "Every track or group by its colour. Click a name to see only that one, click it again for all of them. Double-click a "
     "group, or click its arrow, to see its tracks one by one; Esc goes back. Pointing at a name lights it in the picture. "
@@ -119,6 +119,15 @@ void VisualizerWindow::select(doc::TrackId t) {
     else ctx_.setSelectedTrack(to);
   }
   follow(true);
+}
+
+bool VisualizerWindow::choose(doc::TrackId t, ui::Mods mods) {
+  // (Follow off: the names pick what is seen in here, one at a time.)
+  auto* arr = follow_->on() && t != kAddedTrack && tree() != nullptr ? dynamic_cast<ArrangementView*>(tree()->find("main/body/top/track-area/arrangement")) : nullptr;
+  if (arr == nullptr) return false;
+  arr->selectTrack(t, mods, false);
+  follow(true);
+  return true;
 }
 
 doc::TrackId VisualizerWindow::above() const {

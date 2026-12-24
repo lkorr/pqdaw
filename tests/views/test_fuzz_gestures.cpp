@@ -64,7 +64,7 @@ struct Rng {
 constexpr const char* kKeys[] = {
     "Tab", "Shift+Tab", "Escape", "Escape", "Delete", "Backspace", "Ctrl+Z", "Ctrl+Z", "Ctrl+Shift+Z", "Ctrl+Y",
     "Ctrl+D", "Ctrl+G", "Ctrl+Shift+G", "Ctrl+A", "Ctrl+C", "Ctrl+X", "Ctrl+V", "Ctrl+E", "Ctrl+J", "Ctrl+L",
-    "Ctrl+R", "Ctrl+I", "Ctrl+U", "Ctrl+Q", "Ctrl+Space", "Ctrl+Shift+M", "Ctrl+Shift+D", "Ctrl+Shift+Delete",
+    "Ctrl+R", "Ctrl+I", "Ctrl+U", "Ctrl+Q", "Ctrl+Space", "Ctrl+Shift+M", "Ctrl+Shift+D", "Ctrl+Shift+X",
     "Ctrl+Alt+M", "Ctrl+W", "Ctrl+W", "Ctrl+Alt+L", "Ctrl+Alt+C", "Ctrl+Alt+B", "Ctrl+Shift+T", "Ctrl+T",
     "Ctrl+Alt+T", "Ctrl+1", "Ctrl+2", "Ctrl+3", "Ctrl+4", "B", "A", "G", "R", "J", "0", "Z", "X", "=", "-",
     "Up", "Down", "Left", "Right", "Shift+Up", "Shift+Down", "Shift+Left", "Shift+Right", "Alt+Up", "Alt+Left",

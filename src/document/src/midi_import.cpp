@@ -221,7 +221,7 @@ EditResult importMidi(const Project& p, IdSource& ids, const MidiNotes& notes, c
   }
   TrackId after = opt.newTracksAfter.valid() ? opt.newTracksAfter : (target != nullptr ? opt.target : TrackId{});
   for (size_t i = firstNew; i < dests.size(); ++i) {
-    EditResult t = createTrack(*snap, ids, TrackKind::Midi, after, dests[i].name);
+    EditResult t = createTrack(*snap, ids, TrackKind::Midi, after, dests[i].name, freeTrackColour(*snap, after));
     if (!t) return std::move(t).error();
     dests[i].track = t->tracks.at(0);
     after = dests[i].track;

@@ -32,6 +32,8 @@ public:
   std::function<void(doc::TrackId)> onHover;               // invalid: none
   std::function<void(doc::TrackId, bool open)> onPick;     // open: its members
   std::function<void()> onBack;
+  // BR25.B: a click with Shift or Ctrl held, as on a track's header. False: it is one like any other.
+  std::function<bool(doc::TrackId, ui::Mods)> onChoose;
   // The one the pointer is on in a picture: its name is lit, nothing else happens. Invalid: none.
   void setLit(doc::TrackId t);
   doc::TrackId lit() const noexcept { return lit_; }

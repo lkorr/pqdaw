@@ -49,7 +49,7 @@
 //               dispatched once on release: one undo step. Esc cancels. Right-click opens the edit + grid menu.
 //   edits       Ctrl+C/X/V (in-process clipboard of clips: whole selected clips, or the part of each selected
 //               track's clips inside a time selection), Ctrl+D, Delete, Ctrl+E (at the insert marker or the time
-//               selection's edges), Ctrl+J, Ctrl+L, Ctrl+Shift+M, Ctrl+I, Ctrl+Shift+D, Ctrl+Shift+Delete, 0
+//               selection's edges), Ctrl+J, Ctrl+L, Ctrl+Shift+M, Ctrl+I, Ctrl+Shift+D, Ctrl+Shift+X (Delete Time), 0
 //               (deactivates / reactivates the selected clips, else toggles the selected tracks' activators; Q15),
 //               R (reverses the selected audio clips). BR.E: with a time range, 0 and R change only the part inside
 //               it (the clips crossing its edges are split there first, in the same undo step).
@@ -69,7 +69,7 @@
 // Track headers, groups, returns and master (T3.10):
 //   rows        the main track tree scrolls; the return tracks and the master are pinned at the bottom (`bottom`,
 //               Live's layout) with their own lanes (grid only: automation lanes come with T3.15) and headers.
-//   headers     a click selects the track (Shift adds, Ctrl toggles); the bottom edge (kResizeGrab) drags the row
+//   headers     a click selects the track (Shift: all from the one before to it, Ctrl toggles); the bottom edge (kResizeGrab) drags the row
 //               height (ViewState, not undoable, Q26); right-click opens the track menu (rename, insert, group,
 //               ungroup, colour, delete); the selected tracks' headers are tinted. The mixer section on the right is
 //               T3.10's MixerStrip (pq/views/mixer/mixer.h, installed by installMixer through setHeaderDecorator).
@@ -288,12 +288,13 @@ public:
   // Ctrl+R: the title becomes a text field (all selected); Enter / focus loss commits (one undo step), Esc cancels.
   void beginRename();
   bool renaming() const noexcept { return rename_ != nullptr; }
-  // Repaints when the track's selected state changed (the header is tinted while selected).
+  // Repaints when the track's selected state changed (BR25.B: common/selected_track.h).
   void syncSelected();
   ui::TextEdit* renameField() const noexcept { return rename_; }
 
   void arrange(ui::LayoutPass& pass) override;
   void paint(ui::PaintContext& ctx) override;
+  void paintOver(ui::PaintContext& ctx) override;
   bool onPointer(const ui::PointerEvent& e) override;
   void onCaptureLost() override;
   void onInteractionCancelled() override { onCaptureLost(); }
@@ -325,6 +326,7 @@ private:
   uint32_t colour_ = 0;
   bool active_ = true;
   bool selected_ = false;
+  bool alone_ = false;  // BR25.B: the track itself, not clips or a time in it
   bool group_ = false;
   bool folded_ = false;
   uint16_t depth_ = 0;
@@ -488,7 +490,7 @@ public:
   bool toggleActive();
   void selectAll();
   // ---- tracks (T3.10; each = one undo step, false when nothing happened, the reason in the status line) --------
-  // Selects a track (a header click: Shift adds, Ctrl toggles).
+  // Selects a track (a header click: Shift all from the one clicked before to it, Ctrl toggles; arrangement::Editor::selectTrack).
   // BR22.C: `takeFocus` false: another view follows its own selection here and keeps the keyboard.
   void selectTrack(doc::TrackId id, ui::Mods mods = 0, bool takeFocus = true);
   // Ctrl+Shift+T (Midi) / Ctrl+Alt+T (Return): after the last selected track (returns: after the last selected return),

@@ -10,6 +10,7 @@
 #include <span>
 
 #include "../common/pitch_path.h"
+#include "../common/selected_track.h"
 #include "groove_strip.h"
 #include "internal.h"
 #include "lane_paint.h"
@@ -1228,12 +1229,16 @@ void LaneCanvas::paint(PaintContext& ctx) {
   view_.automation().paintLaneBackgrounds(ctx, r);  // T3.15: automation lanes a shade darker, under the grid
   view_.comper().paintBackgrounds(ctx, r);            // T6.10: take lanes too
   const Editor& ed = view_.editor();
-  if (!ed.selection().tracks.empty())
+  const bool alone = ed.tracksSelected();  // BR25.B: tracks are what is selected, not clips or a time in them
+  if (!ed.selection().tracks.empty() && !alone)
     for (auto it = first; it != last; ++it)
       if (ed.trackSelected(it->id))
         dl.addRectFilled({cx0, static_cast<float>(r.y + it->y), cx1, static_cast<float>(r.y + it->y + it->h - 1)},
                          th.arrangement.laneSelected);
   paintGrid(lp, static_cast<float>(c.y), static_cast<float>(c.bottom()));
+  if (alone)
+    for (auto it = first; it != last; ++it)
+      if (ed.trackSelected(it->id)) selected_track::lane(dl, th, {cx0, static_cast<float>(r.y + it->y), cx1, static_cast<float>(r.y + it->y + it->h - 1)});
 
   // 3. Row separators, clips, group summaries.
   bool anyAuditioned = false;
@@ -1490,10 +1495,14 @@ void BottomLanes::paint(PaintContext& ctx) {
   dl.addRectFilled(c.toRect(), th.arrangement.lane);
   const Editor& ed = view_.editor();
   const auto rows = view_.bottomRows();
+  const bool alone = ed.tracksSelected();
   for (const ArrangementRow& row : rows)
-    if (ed.trackSelected(row.id))
+    if (!alone && ed.trackSelected(row.id))
       dl.addRectFilled({cx0, static_cast<float>(r.y + row.y), cx1, static_cast<float>(r.y + row.y + row.h - 1)}, th.arrangement.laneSelected);
   paintGrid(lp, static_cast<float>(c.y), static_cast<float>(c.bottom()));
+  if (alone)
+    for (const ArrangementRow& row : rows)
+      if (ed.trackSelected(row.id)) selected_track::lane(dl, th, {cx0, static_cast<float>(r.y + row.y), cx1, static_cast<float>(r.y + row.y + row.h - 1)});
   for (const ArrangementRow& row : rows) {
     const float y1 = static_cast<float>(r.y + row.y + row.h);
     if (y1 > static_cast<float>(c.y) && y1 - 1.0f < static_cast<float>(c.bottom())) dl.addRectFilled({cx0, y1 - 1.0f, cx1, y1}, th.arrangement.separator);

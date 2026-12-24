@@ -7,6 +7,7 @@
 #include <cmath>
 
 #include "../common/paint.h"
+#include "../common/selected_track.h"
 #include "internal.h"
 #include "pq/document/edit_tracks.h"
 #include "pq/views/mixer/mixer.h"
@@ -35,7 +36,7 @@ TrackHeader::TrackHeader(std::string name, ArrangementView& view) : Control(std:
   chooser_->setCursor(Cursor::Pointer);
   lanesToggle_->setCursor(Cursor::Pointer);
   setInfo("Track Title Bar",
-          "Click to select the track (Shift adds, Ctrl toggles); drag its bottom edge to resize it; right-click for "
+          "Click to select the track (Shift: all from the last one to it, Ctrl: one more or less); drag its bottom edge to resize it; right-click for "
           "rename, insert, group and colour. A group's triangle folds or unfolds its tracks.");
 }
 
@@ -95,8 +96,10 @@ void TrackHeader::bind(const ArrangementRow& row, std::span<const ArrangementRow
     }
   }
   const bool sel = view_.editor().trackSelected(id_);
-  if (sel != selected_) {
+  const bool alone = sel && view_.editor().tracksSelected();
+  if (sel != selected_ || alone != alone_) {
     selected_ = sel;
+    alone_ = alone;
     changed = true;
   }
   // T6.10: a MIDI / audio track with take lanes folds them with the same triangle.
@@ -128,8 +131,10 @@ void TrackHeader::bind(const ArrangementRow& row, std::span<const ArrangementRow
 
 void TrackHeader::syncSelected() {
   const bool sel = id_.valid() && view_.editor().trackSelected(id_);
-  if (sel == selected_) return;
+  const bool alone = sel && view_.editor().tracksSelected();
+  if (sel == selected_ && alone == alone_) return;
   selected_ = sel;
+  alone_ = alone;
   markDirty();
 }
 
@@ -186,8 +191,10 @@ void TrackHeader::paint(PaintContext& ctx) {
   DrawList& dl = ctx.dl;
   const float x0 = static_cast<float>(r.x), y0 = static_cast<float>(r.y);
   const float x1 = static_cast<float>(r.right()), y1 = static_cast<float>(r.bottom());
-  // Selected tracks' headers are lighter (Live).
-  dl.addRectFilled({x0, y0, x1, y1 - 1.0f}, selected_ ? th.mixer.selected : th.arrangement.header);
+  // Lighter while clips or a time in the track are selected (Live); BR25.B: tinted and framed when the track itself is.
+  dl.addRectFilled({x0, y0, x1, y1 - 1.0f}, alone_      ? selected_track::body(th, th.arrangement.header)
+                                            : selected_ ? th.mixer.selected
+                                                        : th.arrangement.header);
   dl.addRectFilled({x0, y1 - 1.0f, x1, y1}, th.arrangement.separator);
   // Group stripes: one per enclosing group, in its colour, filling the indent (Live marks grouped tracks so).
   const float indent = static_cast<float>(ctx.scale.px(am::kGroupIndent));
@@ -224,6 +231,11 @@ void TrackHeader::paint(PaintContext& ctx) {
     if (!badge.empty()) padR = t.right() - badge.x + ctx.scale.px(3.0f);
     paint::text(ctx, f->bodyStrong, t, name_, text, TextAlign::Left, padL, padR);
   }
+}
+
+void TrackHeader::paintOver(PaintContext& ctx) {
+  const IRect r = rect();
+  if (alone_ && ctx.res.theme != nullptr) selected_track::frame(ctx.dl, *ctx.res.theme, {r.x, r.y, r.w, r.h - 1}, ctx.scale);
 }
 
 IRect TrackHeader::freezeBadgeRect() const noexcept {
@@ -285,8 +297,8 @@ bool TrackHeader::onPointer(const PointerEvent& e) {
     view_.toggleFold(id_);
     return true;
   }
-  // A click selects the track (Shift adds, Ctrl toggles): `0` then toggles its activator (T3.9, Q15). BR23.A: a drag
-  // moves it (Editor::pressTrack).
+  // A click selects the track (Shift, Ctrl: several, Editor::selectTrack): `0` then toggles its activator (T3.9, Q15). BR23.A:
+  // a drag moves it (Editor::pressTrack).
   if (e.type == PointerType::Down && e.button == PointerButton::Left) {
     view_.editor().pressTrack(id_, e);
     return true;

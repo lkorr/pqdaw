@@ -94,10 +94,10 @@ The "Live 12 manual section" column names the subsection of the Live Reference M
 | `arrangement.openGroove` | `G` | arrangement | (pqdaw) | implemented (GU3: groove mode: the lines on the rows and the window on the selected tracks x time range, nothing selected: the whole song; again: closes both. In the mode Ctrl+C / X / V and Delete work on grooves) |
 | `arrangement.toggleGrooveMode` | — | arrangement | (pqdaw) | implemented (GU3: View > Keep Groove Lines Visible: the lines stay on the rows with the window closed) |
 | `arrangement.selectAll` | `Ctrl+A` | arrangement | Editing | implemented (T3.9) |
-| `arrangement.copy` | `Ctrl+C` | arrangement | Editing | implemented (T3.9) |
-| `arrangement.cut` | `Ctrl+X` | arrangement | Editing | implemented (T3.9) |
-| `arrangement.paste` | `Ctrl+V` | arrangement | Editing | implemented (T3.9) |
-| `arrangement.duplicate` | `Ctrl+D` | arrangement | Editing | implemented (T3.9; BR22.A: held, it goes on duplicating, as in the note editor and the devices) |
+| `arrangement.copy` | `Ctrl+C` | arrangement | Editing | implemented (T3.9; BR25.B: with track headers clicked: the tracks) |
+| `arrangement.cut` | `Ctrl+X` | arrangement | Editing | implemented (T3.9; BR25.B: with track headers clicked: the tracks) |
+| `arrangement.paste` | `Ctrl+V` | arrangement | Editing | implemented (T3.9; BR25.B: with track headers clicked: the tracks) |
+| `arrangement.duplicate` | `Ctrl+D` | arrangement | Editing | implemented (T3.9; BR25.B: with track headers clicked: the tracks, right after the last of them, once per press; BR22.A: held, it goes on duplicating clips and ranges, as in the note editor and the devices) |
 | `arrangement.delete` | `Delete` | arrangement | Editing | implemented (T3.9) |
 | `arrangement.split` | `Ctrl+E` | arrangement | Arrangement View Commands | implemented (T3.9) |
 | `arrangement.consolidate` | `Ctrl+J` | arrangement | Arrangement View Commands | implemented (T3.9) |
@@ -105,8 +105,7 @@ The "Live 12 manual section" column names the subsection of the Live Reference M
 | `arrangement.insertMidiClip` | `Ctrl+Shift+M` | arrangement | Arrangement View Commands | implemented (T3.9) |
 | `arrangement.insertTime` | `Ctrl+I` | arrangement | Arrangement View Commands | implemented (T3.9) |
 | `arrangement.duplicateTime` | `Ctrl+Shift+D` | arrangement | Arrangement View Commands | implemented (T3.9) |
-| `arrangement.deleteTime` | `Ctrl+Shift+Delete` | arrangement | Arrangement View Commands | implemented (T3.9) |
-| `arrangement.cutTime` | `Ctrl+Shift+X` | arrangement | Arrangement View Commands | M10 (not in T3.9) |
+| `arrangement.deleteTime` | `Ctrl+Shift+X` | arrangement | Arrangement View Commands | implemented (T3.9; BR25.B: the key of Live's Cut Time, which pqdaw does not have: the clipboard stays as it is) |
 | `pianoroll.selectAll` | `Ctrl+A` | pianoroll | MIDI Note Editor | implemented (T3.11) |
 | `pianoroll.copy` | `Ctrl+C` | pianoroll | Editing | implemented (T3.11) |
 | `pianoroll.cut` | `Ctrl+X` | pianoroll | Editing | implemented (T3.11) |
@@ -226,6 +225,7 @@ Every part shows the cursor of what a press there does (the same hit test the pr
 | Beat ruler: locator flag | ↔ | — | drag moves the locator; click jumps there |
 | Beat ruler: numbers / elsewhere (also the project patch view's compact lane rulers) | ↕ | — | bug-roll-playhead, Live's scrub area: click plays from there and moves the start marker (playing: jumps there; snapped, `Alt` unsnapped); a drag that starts sideways scrubs; one that starts up / down zooms (then sideways scrolls). A click in an empty lane only moves the start marker (TL.4); `Space` plays from it, `Shift+Space` continues where playback stopped |
 | Overview | Move | — | click / drag moves the view |
+| Track header, mixer strip title | Arrow | — | BR25.B: click selects the track, `Shift`+click all from the one clicked before to it, `Ctrl`+click one more or less (the names in the Visualizer too, with Follow on) |
 | Track header / lane header bottom edge | ↕ | — | drag resizes the row / lane |
 | Fold triangle, lanes toggle, parameter choosers, lane + / −, Re-enable Automation | Pointer | (their own) | click |
 | Breakpoint | Move | handle enlarged | drag moves the selected points |
@@ -286,7 +286,7 @@ T4.4-fix1 (SPEC §15 2026-10-26): the editor works on the project's devices — 
 | wheel / `Ctrl`+wheel over a lane window (a MIDI / audio source) | canvas | scroll its time (⅛ of the span per notch) / zoom its time about the pointer (×1.25 per notch; zoomed out the windows widen, the chains move right). All windows share one time window (T5.x-one-circuit) |
 | double-click a clip in a lane window | canvas | open its editor: a MIDI clip's piano roll, an audio clip's Clip View (T5.x-one-circuit) |
 | drag / click / right-click in a lane window's body | canvas | TX.lane-edit: the arrangement's own editing on that track (one selection with the arrangement): a drag on empty lane or a clip's body selects time (across windows: over those tracks), a clip's title strip moves it (`Alt`: copy; onto another window of its kind: that track), its edges trim it, an audio clip's handles set fades / gain; right-click: the arrangement's edit menu plus Automation Mode and Draw Automation ▸ (the parameter drawn over the clips) |
-| the `arrangement` scope's edit chords after a press in a lane window | canvas | TX.lane-edit: `Ctrl+Shift+M` (Insert MIDI Clip on the time selection — the bug report guessed `Ctrl+Shift+T`, which is New MIDI Track everywhere), `Delete`, `Ctrl+C` / `X` / `V` / `D`, `Ctrl+E` / `J` / `L`, `Ctrl+I`, `Ctrl+Shift+D`, `Ctrl+Shift+Delete`, `0`, `Ctrl+A`, arrows (`Alt`, `Shift`), `Esc`, `A` (automation mode: the chosen parameter's envelope over the windows' clips; click the line adds a breakpoint, drag moves, double-click deletes, `Alt`-drag bends) — the arrangement's bindings, looked up in its scope (a rebinding follows); a press on a block or empty canvas gives the canvas its own keys back |
+| the `arrangement` scope's edit chords after a press in a lane window | canvas | TX.lane-edit: `Ctrl+Shift+M` (Insert MIDI Clip on the time selection — the bug report guessed `Ctrl+Shift+T`, which is New MIDI Track everywhere), `Delete`, `Ctrl+C` / `X` / `V` / `D`, `Ctrl+E` / `J` / `L`, `Ctrl+I`, `Ctrl+Shift+D`, `Ctrl+Shift+X`, `0`, `Ctrl+A`, arrows (`Alt`, `Shift`), `Esc`, `A` (automation mode: the chosen parameter's envelope over the windows' clips; click the line adds a breakpoint, drag moves, double-click deletes, `Alt`-drag bends) — the arrangement's bindings, looked up in its scope (a rebinding follows); a press on a block or empty canvas gives the canvas its own keys back |
 | double-click a mixer strip | canvas | expand it (each send's level beside its pin) / collapse |
 | drag an export pin (right side of a device, under its output) onto a device or a param pin | canvas | modulation wire (a menu of the device's params when dropped on its body); one undo step |
 | drag a mixer's `out` pin onto a group's, return's or the master's Σ | canvas | route the track there (a return: its send to 0 dB); one undo step |

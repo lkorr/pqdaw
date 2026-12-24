@@ -192,6 +192,8 @@ public:
   // RT.4 (header layout): hides the name column's input line (an audio track's Audio From and channel) while the
   // arrangement's automation-mode parameter chooser takes it (set by installMixer's header decorator).
   void setInputLineHidden(bool hidden);
+  void setSelected(bool on);  // BR25.B (vertical layout): the track is a selected one (the mixer view says it)
+  bool selected() const noexcept { return selected_; }
   // VS.34 (bar layout). Where the name goes that the bar draws.
   ui::IRect nameRect() const noexcept;
   // The meter is read while this is on (the bar is on the screen). The headers' and the mixer view's know by themselves.
@@ -247,6 +249,7 @@ private:
   ui::Control* audioChannel_ = nullptr;  // RT.3
   bool audioChannelShown_ = true;
   bool inputLineHidden_ = false;  // RT.4
+  bool selected_ = false;         // BR25.B
   ui::DragBox* delay_ = nullptr;  // T6.6
   ui::Label* latency_ = nullptr;
   double latencyShown_ = -1.0;
@@ -289,6 +292,7 @@ public:
 
 private:
   void sync();
+  void syncSelected();  // BR25.B: which strips are marked
   void onDocument(const doc::StoreEvent& e);
   uint64_t foldStamp() const;
   ViewContext& ctx_;

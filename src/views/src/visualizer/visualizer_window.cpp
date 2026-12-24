@@ -57,6 +57,7 @@ VisualizerWindow::VisualizerWindow(ViewContext& ctx, VisualizerPort& port) : Flo
     hovered_ = {};
     refresh();
   };
+  legend_->onChoose = [this](doc::TrackId t, ui::Mods mods) { return choose(t, mods); };
   back_->onBack = [this] {
     ++picks_;
     if (follow_->on()) return select({});

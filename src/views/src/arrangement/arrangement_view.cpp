@@ -178,6 +178,7 @@ void ArrangementView::registerActions() {
   auto hasRange = [ed, hasTime] { return ed->selection().range && hasTime(); };
   auto hasClips = [ed] { return !ed->selection().clips.empty(); };
   auto clipsOrRange = [hasClips, hasRange] { return hasClips() || hasRange(); };
+  auto anything = [ed, clipsOrRange] { return clipsOrRange() || ed->tracksPicked(); };  // BR25.B: ... or tracks, by their headers
   edit("arrangement.selectAll", [ed] { ed->selectAll(); }, {});
   // GU3: in groove mode the keys work on the grooves, as on the envelopes in automation mode: copy with the window open
   // or a time range; cut and Delete with a time range (a clip picked by its title stays a clip); paste what was copied last.
@@ -185,14 +186,16 @@ void ArrangementView::registerActions() {
   edit("arrangement.copy", [this, ed, grooves] {
     if (groove_->open() || grooves()) return (void)groove_->copy();
     (void)ed->copySelection();  // (and the grooves copied before are gone: setClipClipboard)
-  }, [this, clipsOrRange] { return groove_->open() || clipsOrRange(); });
+  }, [this, anything] { return groove_->open() || anything(); });
   edit("arrangement.cut", [this, ed, grooves] {
     if (grooves()) return (void)groove_->cut();
     (void)ed->cutSelection();
-  }, clipsOrRange);
+  }, anything);
   edit("arrangement.paste", [this, ed] { (void)(groove_->hasClipboard() ? groove_->paste() : ed->paste()); },
        [this, ed] { return groove_->hasClipboard() || ed->hasClipboard(); });
-  edit("arrangement.duplicate", [ed] { (void)ed->duplicateSelection(); }, clipsOrRange, {.repeatable = true});  // BR22.A
+  // BR22.A: held, it goes on duplicating; not whole tracks (BR25.B: their devices and plugins): one press, one copy.
+  edit("arrangement.duplicate", [ed] { (void)ed->duplicateSelection(); }, anything,
+       {.repeatable = true, .repeatsWhile = [ed] { return !ed->tracksPicked(); }});
   // Delete: clips or a range; with only tracks selected (a header click: no time selection) the tracks (T3.10);
   // selected breakpoints first (T3.15: one selection at a time).
   ArrangementAutomation* const au = automation_.get();
@@ -202,9 +205,7 @@ void ArrangementView::registerActions() {
          else if (!au->selectedPoints().empty()) (void)au->deleteSelected();
          else (void)ed->deleteSelection();
        },
-       [ed, au, clipsOrRange] {
-         return !au->selectedPoints().empty() || clipsOrRange() || (!ed->selection().tracks.empty() && !ed->selection().time);
-       });
+       [au, anything] { return !au->selectedPoints().empty() || anything(); });
   edit("arrangement.split", [ed] { (void)ed->splitSelection(); }, [ed] { return ed->selection().time.has_value(); });
   edit("arrangement.consolidate", [ed] { (void)ed->consolidateSelection(); }, clipsOrRange);
   edit("arrangement.loopSelection", [ed] { (void)ed->loopSelection(); }, hasTime);
@@ -321,6 +322,7 @@ bool ArrangementView::loopSelection() { return editor_->loopSelection(); }
 bool ArrangementView::toggleActive() { return editor_->toggleActive(); }
 void ArrangementView::selectTrack(doc::TrackId id, Mods mods, bool takeFocus) {
   comper_->clearSelection();  // T6.10: a header click ends comping (Up / Down step the tracks again)
+  automation_->clearSelection();  // one selection at a time: Delete, Ctrl+D, Ctrl+C and Ctrl+X are the tracks' now
   editor_->selectTrack(id, mods, takeFocus);
 }
 bool ArrangementView::newTrack(doc::TrackKind kind) { return editor_->newTrack(kind); }

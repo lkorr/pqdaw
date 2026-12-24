@@ -153,7 +153,7 @@ EditResult bounceToNewTrack(const Project& p, IdSource& ids, TrackId track, cons
   if (const Track* par = parentOf(p, *path)) parent = par->id;
   const uint32_t index = path->index[path->depth - 1] + 1;
   Track n = makeTrack(ids.track(), TrackKind::Audio, freeTrackName(p, TrackKind::Audio, t.name + " Bounce"));
-  n.colour = t.colour;
+  n.colour = freeTrackColour(p, track);  // (told apart from its source, right above it)
   n.mixer.volumeDb = t.mixer.volumeDb;
   n.mixer.pan = t.mixer.pan;
   n.mixer.panMode = t.mixer.panMode;

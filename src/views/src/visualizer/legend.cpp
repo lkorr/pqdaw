@@ -148,6 +148,7 @@ bool Legend::onPointer(const PointerEvent& e) {
     const IRect r = itemRect(static_cast<size_t>(i));
     const float arrow = kArrow + kPadX;
     const bool onArrow = it.group && e.pos.x >= static_cast<float>(r.right()) - arrow * (tree() != nullptr ? tree()->scale() : 1.0f);
+    if ((e.mods & (mod::kShift | mod::kCtrl)) != 0 && !onArrow && onChoose && onChoose(it.track, e.mods)) return true;
     // The second click of a double-click opens a group; on a track it is nothing more than the first one.
     if (e.clickCount == 2 && !it.group) return true;
     onPick(it.track, it.group && (onArrow || e.clickCount == 2));

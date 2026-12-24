@@ -569,6 +569,24 @@ void ViewContext::setClipClipboard(ClipClipboard c) {
   c.samples = doc::carrySamples(p, samples, sampleRes_, projectDir_);
   clipboards_->keepTakes(c.samples, unsaved_.root);
   clipboards_->clips = std::move(c);
+  clipboards_->tracks = {};
+  clipboards_->grooveRange = {};
+  clipboards_->sweep();
+}
+
+void ViewContext::setTrackClipboard(doc::ops::TrackSet tracks) {
+  TrackClipboard c;
+  c.document = store_.serial();
+  const auto walk = [&](const auto& self, const doc::Track& t) -> void {
+    for (const doc::DevicePtr& d : t.devices)
+      if (d->plugin)
+        if (std::vector<uint8_t> s = pluginStateOf(d->id); !s.empty()) c.plugins.emplace_back(d->id, std::move(s));
+    for (const doc::TrackPtr& m : t.children) self(self, *m);
+  };
+  for (const doc::TrackPtr& t : tracks.tracks) walk(walk, *t);
+  c.set = std::move(tracks);
+  clipboards_->tracks = std::move(c);
+  clipboards_->clips = {};
   clipboards_->grooveRange = {};
   clipboards_->sweep();
 }
@@ -646,7 +664,7 @@ doc::ops::EditResult ViewContext::pasteBlockClipboard(const PasteBlocksFn& make,
     }
     return made;
   }();
-  if (e) seedPastedPlugins(*e);
+  if (e) seedPastedPlugins(*e, c.plugins);
   else dropPlaced(placed);
   return e;
 }
@@ -656,8 +674,8 @@ void ViewContext::seedPluginCopies(const doc::ops::Edit& e) const {
     if (const doc::Device* d = doc::findDevice(*doc(), from).device; d != nullptr && d->plugin) seedPluginState(to, pluginStateOf(from));
 }
 
-void ViewContext::seedPastedPlugins(const doc::ops::Edit& e) const {
-  for (const auto& [id, state] : clipboards_->blocks.plugins)
+void ViewContext::seedPastedPlugins(const doc::ops::Edit& e, const PluginStates& states) const {
+  for (const auto& [id, state] : states)
     for (const auto& [from, to] : e.copies)
       if (from == id) seedPluginState(to, state);
 }

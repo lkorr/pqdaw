@@ -316,6 +316,35 @@ TEST_CASE("VS.33 follow: the names of the Visualizer select in the arrangement")
   CHECK(b.drawn() == "Drums Bass Keys FX");
 }
 
+TEST_CASE("VS.33 follow (BR25.B): Shift+click on a name selects all tracks up to it, Ctrl+click one more or less, as on the headers") {
+  Both b;
+  const auto pick = [&](const std::string& name, Mods m) {
+    b.d.click(centre(b.place(name)), m);
+    b.d.advance(0.1);
+  };
+  b.pick("Bass");
+  pick("FX", mod::kShift);
+  CHECK(b.selected() == "Bass Keys Piano Pads Strings FX");  // (Keys is open in the arrangement: what is in it is listed there)
+  CHECK(b.drawn() == "Bass Keys FX");
+  pick("Bass", mod::kCtrl);
+  CHECK(b.drawn() == "Keys FX");
+  b.header("Piano");
+  pick("Pads", mod::kShift);
+  CHECK(b.selected() == "Piano Pads");
+  CHECK(b.drawn() == "Piano Pads");
+  pick("Pads", mod::kCtrl);
+  CHECK(b.selected() == "Piano");
+  // A plain click is one track again. With Follow off the names select nothing, held key or not.
+  b.header("Drums");
+  b.pick("Bass");
+  CHECK(b.selected() == "Bass");
+  b.d.click(centre(b.w->followToggle().rect()));
+  b.d.advance(0.1);
+  REQUIRE_FALSE(b.w->followToggle().on());
+  pick("Drums", mod::kShift);
+  CHECK(b.selected() == "Bass");
+}
+
 TEST_CASE("VS.33 follow: the same track again, or another clip of it, changes nothing; a clip stays selected") {
   Both b;
   b.clip("Bass", 0);

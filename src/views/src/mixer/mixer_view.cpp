@@ -54,6 +54,7 @@ MixerView::MixerView(ViewContext& ctx, std::shared_ptr<MixerController> controll
   docSub_ = ctx_.subscribe([this](const doc::StoreEvent& e) { onDocument(e); });
   viewSub_ = ctx_.observe([this](uint32_t bits) {
     if (bits & (view_change::kTransport | view_change::kSignal)) wakeMeters();  // KB.3: a key / MIDI note while stopped
+    if (bits & view_change::kSelection) syncSelected();
     if (bits & (view_change::kAutomation | view_change::kKeyboard)) {  // T3.15: automation markers; KB.1: auto-arm
       stale_ = true;
       if (shown()) sync();
@@ -195,10 +196,16 @@ void MixerView::sync() {
   rows.returns.clear();
   for (const doc::TrackPtr& r : p.returns) rows.returns.push_back(r->id);
   (void)ctl_->updateLatencyRow();
+  syncSelected();
   for (MixerStrip* st : strips_) st->invalidateArrange();
   row_->invalidateArrange();
   scroll_->invalidateArrange();
   markDirty();
+}
+
+void MixerView::syncSelected() {
+  const std::vector<doc::TrackId>& on = ctx_.selectedTracks();
+  for (MixerStrip* s : strips_) s->setSelected(std::find(on.begin(), on.end(), s->trackId()) != on.end());
 }
 
 void MixerView::setMeterSource(MeterSource* source) {

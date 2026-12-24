@@ -1,6 +1,6 @@
 // Track commands of the arrangement (T3.10): insert MIDI / return tracks after the selection (Ctrl+Shift+T, Ctrl+Alt+T),
-// group / ungroup (Ctrl+G, Ctrl+Shift+G), rename in place (Ctrl+R), delete, colour (the palette popover), and the
-// headers' right-click menu. Each edit is one pq::doc::ops builder = one undo step; the resulting tracks become the
+// group / ungroup (Ctrl+G, Ctrl+Shift+G), rename in place (Ctrl+R), delete, duplicate, copy and paste (BR25.B), colour (the
+// palette popover), and the headers' right-click menu. Each edit is one pq::doc::ops builder = one undo step; the resulting tracks become the
 // selection.
 
 #include <algorithm>
@@ -35,15 +35,7 @@ bool Editor::newTrack(doc::TrackKind kind) {
     if (!path) continue;
     if (kind == doc::TrackKind::Return ? path->list == doc::TrackList::Returns : path->list == doc::TrackList::Main) after = *it;
   }
-  // The next colour of the palette's vivid row (Live gives each new track another colour).
-  uint32_t count = 0;
-  doc::forEachTrack(p, [&](const doc::Track&, const doc::Track*) { ++count; });
-  doc::Colour colour{0x808080};
-  if (const PaintResources* res = view_.tree() ? view_.tree()->resources() : nullptr; res && res->theme && !res->theme->clipPalette.empty()) {
-    const Rgba c = res->theme->clipPalette[(count * 5) % std::min<size_t>(res->theme->clipPalette.size(), kClipPaletteColumns - 1)];
-    colour.rgb = (static_cast<uint32_t>(redOf(c)) << 16) | (static_cast<uint32_t>(greenOf(c)) << 8) | blueOf(c);
-  }
-  const auto e = doc::ops::createTrack(p, ctx_.store().ids(), kind, after, {}, colour);
+  const auto e = doc::ops::createTrack(p, ctx_.store().ids(), kind, after, {}, doc::ops::freeTrackColour(p, after));
   const char* what = kind == doc::TrackKind::Return  ? "Insert Return Track"
                      : kind == doc::TrackKind::Audio ? "Insert Audio Track"
                                                      : "Insert MIDI Track";
@@ -218,6 +210,52 @@ bool Editor::deleteTracks() {
   return true;
 }
 
+bool Editor::duplicateTracks() {
+  doc::ops::TrackCopies made;
+  std::vector<doc::TrackId> tracks = sel_.tracks;
+  if (const doc::TrackPtr& master = ctx_.doc()->master) std::erase(tracks, master->id);
+  if (tracks.empty()) return false;
+  const doc::ops::EditResult e = doc::ops::duplicateTracks(*ctx_.doc(), ctx_.store().ids(), tracks, &made);
+  if (e) ctx_.seedPluginCopies(*e);
+  return adoptTracks(e, made, "Duplicate Track");
+}
+
+bool Editor::copyTracks() {
+  std::vector<doc::TrackId> tracks = sel_.tracks;
+  if (const doc::TrackPtr& master = ctx_.doc()->master) std::erase(tracks, master->id);
+  Result<doc::ops::TrackSet> set = doc::ops::copyTracks(*ctx_.doc(), tracks);
+  if (!set || set->empty()) return false;
+  ctx_.setTrackClipboard(std::move(*set));
+  return true;
+}
+
+bool Editor::cutTracks() { return copyTracks() && deleteTracks(); }
+
+bool Editor::pasteTracks() {
+  const TrackClipboard& c = ctx_.clipboards().tracks;
+  if (c.set.empty()) return false;
+  if (c.document != ctx_.store().serial()) {
+    ctx_.setStatus("Paste Track: these tracks were copied in another project. Copy their clips or devices instead");
+    return false;
+  }
+  doc::ops::TrackCopies made;
+  const doc::ops::EditResult e = doc::ops::pasteTracks(*ctx_.doc(), ctx_.store().ids(), c.set, sel_.tracks, &made);
+  if (e) ctx_.seedPastedTracks(*e);
+  return adoptTracks(e, made, "Paste Track");
+}
+
+// `e` makes copies of tracks: they come up as their originals look, and selected.
+bool Editor::adoptTracks(const doc::ops::EditResult& e, const doc::ops::TrackCopies& made, const char* what) {
+  doc::ViewState& view = ctx_.store().view();
+  if (e) doc::ops::copyTrackViews(view, *e, made);
+  if (!apply(e, what, false)) {
+    if (e) doc::ops::forgetTrackViews(view, *e, made);
+    return false;
+  }
+  selectTracks(e->tracks);
+  return true;
+}
+
 // The selected tracks S solos (not the master); none selected here: the track the detail views show.
 std::vector<doc::TrackId> Editor::soloTargets() const {
   const doc::Project& p = *ctx_.doc();
@@ -333,6 +371,18 @@ Menu* Editor::openTrackMenu(doc::TrackId id, Vec2 at) {
   std::vector<MenuItem> items;
   items.push_back(action("Rename", "arrangement.rename", "Ctrl+R"));
   items.push_back(MenuItem::sep());
+  // BR25.B: the tracks', whatever else is selected (a time range is kept when several headers are clicked).
+  const auto own = [&](std::string label, bool (Editor::*run)(), std::string keys, bool enabled) {
+    MenuItem m = MenuItem::item(std::move(label), [this, run] { (void)(this->*run)(); }, std::move(keys));
+    m.enabled = enabled;
+    items.push_back(std::move(m));
+  };
+  own("Cut", &Editor::cutTracks, "Ctrl+X", !master);
+  own("Copy", &Editor::copyTracks, "Ctrl+C", !master);
+  own("Paste", &Editor::pasteTracks, "Ctrl+V", !ctx_.clipboards().tracks.set.empty());
+  own("Duplicate", &Editor::duplicateTracks, "Ctrl+D", !master);
+  own("Delete", &Editor::deleteTracks, "Delete", !master);
+  items.push_back(MenuItem::sep());
   items.push_back(action("Insert Audio Track", "track.newAudio", "Ctrl+T"));
   items.push_back(action("Insert MIDI Track", "track.newMidi", "Ctrl+Shift+T"));
   items.push_back(action("Insert Return Track", "track.newReturn", "Ctrl+Alt+T"));
@@ -345,10 +395,6 @@ Menu* Editor::openTrackMenu(doc::TrackId id, Vec2 at) {
   items.push_back(action("Open Track Circuit", "view.trackCircuit", "Shift+C"));  // T5.x-circuit-chain
   items.push_back(MenuItem::sep());
   freezeItems(items);  // FZ.3
-  items.push_back(MenuItem::sep());
-  MenuItem del = MenuItem::item("Delete", [this] { (void)deleteTracks(); }, "Delete");
-  del.enabled = !master;
-  items.push_back(std::move(del));
   return ui::openContextMenu(view_, at, std::move(items));
 }
 

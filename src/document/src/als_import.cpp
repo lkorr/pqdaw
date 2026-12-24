@@ -672,7 +672,7 @@ EditResult importAls(const Project& p, IdSource& ids, const AlsSet& set, const A
     const auto parent = byLiveId.find(t.groupId);
     const bool nested = t.kind != AlsTrack::Kind::Return && t.groupId >= 0 && parent != byLiveId.end();
     EditResult c = createTrack(*sc.snap, ids, kind, nested || kind == TrackKind::Return ? TrackId{} : after, t.name,
-                               t.colour >= 0 ? alsColour(t.colour) : Colour{});
+                               t.colour >= 0 ? alsColour(t.colour) : freeTrackColour(*sc.snap, nested ? parent->second : after));
     PQ_DOC_TRY(takeAll(c));
     const TrackId id = c->tracks.at(0);
     if (nested) PQ_DOC_TRY(take(MoveTrack{id, parent->second, kAppend}));

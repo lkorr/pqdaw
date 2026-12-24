@@ -350,6 +350,7 @@ pq_add_test(pq_tests_views PERF  # T4.13: the project patch view's wall-clock ch
     views/test_groove_circle.cpp  # BR22.L: the groove window's circle: markers dragged round it (snap, Shift, Esc, seam, nested ring), beside the mode drag
     views/test_arrangement_groove.cpp  # GR.8 / GR.12 / GR.14: the groove strip under the ruler (chip → draft, first warp stores, highlight / dim, node drag, swing, bracket, delete) and groove mode (row overlays: node drag, range → draft, section click, Esc; real dispatch), goldens
     views/test_arrangement_tiles.cpp
+    views/test_track_colours.cpp  # BR25.B: new tracks and groups by the keys: a colour of their own; the palette's row in every theme
     views/test_arrangement_audio.cpp  # T5.6: audio clips in the arrangement, the audio clip view, goldens, perf
     views/test_takes.cpp  # T6.10: take lanes and comping (real dispatch: swipe, click, Up / Down, audition, delete, fold; notes), goldens, perf
     views/test_audio_clip_warp.cpp  # T6.8: warp modes and settings, warp markers, warp commands, Warp prefs tab (real dispatch), goldens
@@ -377,6 +378,7 @@ pq_add_test(pq_tests_views PERF  # T4.13: the project patch view's wall-clock ch
     views/test_macro_mode.cpp  # T8.1: macro mode (real dispatch: toggle chord, layers, the just-from-a-JI-note rule, pointer anchor, lock, undo ring, presets, the trainer's BFS fixture), goldens
     views/test_mos_chart.cpp
     views/test_mixer.cpp
+    views/test_track_selection.cpp  # BR25.B: Shift / Ctrl+click on headers and strips, Ctrl+D / C / X / V / Delete on tracks, the frame (real dispatch)
     views/test_listening.cpp  # VS.19: a solo that is only listened to (ViewContext::listen): the mixers' S buttons by real dispatch, undo, deleted tracks, saves; random steps against a model
     views/test_mos_wheel.cpp
     views/test_automation.cpp
@@ -812,6 +814,7 @@ pq_add_test(pq_tests_document PERF  # FD.8: a chip's op + dispatch at 16 lanes (
     document/test_als_import.cpp  # AL.1: Ableton Live Sets (parse plain / gzip'd, import replacing / appended, the report); AL.3: Simpler / Sampler, Drum Rack, racks + macros, PhaserNew, Delay, VST3, device automation
     document/test_edit_pitch.cpp
     document/test_edit_time.cpp
+    document/test_track_colour.cpp  # BR25.B: the colour a new track, group or bounce gets
     document/test_audibility.cpp
     document/test_main_tunings.cpp
     document/test_scala_export.cpp  # VP.8: every tuning kind as .scl + .kbm, read back
@@ -835,6 +838,7 @@ pq_add_test(pq_tests_document PERF  # FD.8: a chip's op + dispatch at 16 lanes (
     document/test_main_path.cpp  # TX.all-free: the main path, its rewiring builders, the 16 -> 17 migration, the lowering of the wiring
     document/test_knob_curves.cpp  # TX.knob-curves: knob curves, the wire laws they decide, schema 16 + migration
     document/test_carry.cpp  # TB.9: copies that go into another project (samples, sends, plugin states)
+    document/test_track_copy.cpp  # BR25.B: whole tracks duplicated, cut, copied, pasted (content, cables, sends, lanes, names, views)
     document/test_blocks.cpp  # GU.2: nested groups (rules, remove / move, nest / unnest), atom + value blocks, block sets, group presets
     document/test_one_hierarchy.cpp  # GU.11: every fixture and module preset holds only blocks, groups and native engines
     document/test_group_response.cpp  # EQ.2: a group's analytic In -> Out response (lowered once, knobs re-read)

@@ -76,19 +76,60 @@ const std::vector<TrackPtr>& listOf(const Project& p, TrackList l) { return l ==
 
 }  // namespace
 
-std::string freeTrackName(const Project& p, TrackKind kind, std::string wanted) {
-  uint32_t ofKind = 0;
-  std::vector<std::string_view> used;
+Result<std::vector<TrackId>> detail::topmostTracks(const Project& p, std::span<const TrackId> tracks) {
+  Result<std::vector<Sel>> sel = normalizeSelection(p, tracks, false);
+  if (!sel) return std::move(sel).error();
+  std::vector<TrackId> out;
+  out.reserve(sel->size());
+  for (const Sel& s : *sel) out.push_back(s.id);
+  return out;
+}
+
+detail::TrackNames::TrackNames(const Project& p) {
   forEachTrack(p, [&](const Track& t, const Track*) {
-    ofKind += t.kind == kind ? 1u : 0u;
-    used.push_back(t.name);
+    ++ofKind_[static_cast<size_t>(t.kind)];
+    used_.push_back(t.name);
   });
-  const auto taken = [&](const std::string& n) { return std::find(used.begin(), used.end(), n) != used.end(); };
-  std::string name = wanted.empty() ? numberedName(kind, ofKind + 1) : wanted;
-  // (ends within used.size() + 1 steps: every step tries another name)
-  for (uint32_t k = 2; taken(name); ++k) name = wanted.empty() ? numberedName(kind, ofKind + k) : wanted + " " + std::to_string(k);
+}
+
+bool detail::TrackNames::used(const std::string& name) const { return std::find(used_.begin(), used_.end(), name) != used_.end(); }
+
+std::string detail::TrackNames::take(TrackKind kind, std::string wanted) {
+  uint32_t& n = ofKind_[static_cast<size_t>(kind)];
+  std::string name = wanted.empty() ? numberedName(kind, n + 1) : wanted;
+  // (ends within used_.size() + 1 steps: every step tries another name)
+  for (uint32_t k = 2; used(name); ++k) name = wanted.empty() ? numberedName(kind, n + k) : wanted + " " + std::to_string(k);
+  ++n;
+  used_.push_back(name);
   return name;
 }
+
+std::string detail::TrackNames::takeCopy(TrackKind kind, const std::string& name) {
+  if (!used(name)) return take(kind, name);
+  const auto digit = [](char c) { return c >= '0' && c <= '9'; };
+  // An automatic name: "<number or letters> Kind".
+  uint32_t k = 0;
+  for (size_t i = 0; i < name.size() && i < 6 && name[i] != ' '; ++i) {
+    if (kind == TrackKind::Return ? name[i] < 'A' || name[i] > 'Z' : !digit(name[i])) break;
+    k = kind == TrackKind::Return ? k * 26 + static_cast<uint32_t>(name[i] - 'A') + 1 : k * 10 + static_cast<uint32_t>(name[i] - '0');
+  }
+  if (k != 0 && name == numberedName(kind, k)) return take(kind);
+  // "Name n": on from n.
+  size_t at = name.size();
+  while (at > 0 && name.size() - at < 2 && digit(name[at - 1])) --at;  // (two digits: "TR 808" is a name)
+  std::string base = name;
+  uint32_t n = 1;
+  if (at < name.size() && at > 1 && name[at - 1] == ' ') {
+    n = static_cast<uint32_t>(std::stoul(name.substr(at)));
+    base = name.substr(0, at - 1);
+  }
+  std::string next;
+  do next = base + " " + std::to_string(++n);
+  while (used(next));
+  return take(kind, std::move(next));
+}
+
+std::string freeTrackName(const Project& p, TrackKind kind, std::string wanted) { return detail::TrackNames(p).take(kind, std::move(wanted)); }
 
 EditResult createTrack(const Project& p, IdSource& ids, TrackKind kind, TrackId after, std::string name, Colour colour) {
   if (kind != TrackKind::Midi && kind != TrackKind::Audio && kind != TrackKind::Group && kind != TrackKind::Return)
@@ -207,7 +248,7 @@ EditResult moveTracks(const Project& p, std::span<const TrackId> tracks, TrackId
   return e;
 }
 
-EditResult groupTracks(const Project& p, IdSource& ids, std::span<const TrackId> tracks, std::string name) {
+EditResult groupTracks(const Project& p, IdSource& ids, std::span<const TrackId> tracks, std::string name, std::optional<Colour> colour) {
   Result<std::vector<Sel>> sel = normalizeSelection(p, tracks, false);
   if (!sel) return std::move(sel).error();
   if (sel->empty()) return invalid("nothing to group");
@@ -218,7 +259,9 @@ EditResult groupTracks(const Project& p, IdSource& ids, std::span<const TrackId>
   }
   name = freeTrackName(p, TrackKind::Group, std::move(name));
   const TrackId gid = ids.track();
-  g.group = std::make_shared<const Track>(makeTrack(gid, TrackKind::Group, std::move(name)));
+  Track group = makeTrack(gid, TrackKind::Group, std::move(name));
+  group.colour = colour ? *colour : freeTrackColour(p, g.tracks);
+  g.group = std::make_shared<const Track>(std::move(group));
   Edit e = makeEdit("Group Tracks");
   e.tracks.push_back(gid);
   batchOf(e).commands.push_back(std::move(g));

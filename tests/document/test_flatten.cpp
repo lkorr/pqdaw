@@ -332,7 +332,8 @@ TEST_CASE("bounce to new track: an audio track right below with the render, colo
   CHECK(g.children[1]->id == n.id);  // right below
   CHECK(n.kind == TrackKind::Audio);
   CHECK(n.name == "Keys Bounce");
-  CHECK(n.colour == Colour{0x336699});
+  CHECK_FALSE(n.colour == Colour{0x336699});  // BR25.B: a colour of its own, its clips' too
+  CHECK_FALSE(n.colour == g.colour);
   CHECK(n.mixer.volumeDb == -4.0f);
   CHECK(n.mixer.sends == d.track(d.keys).mixer.sends);
   CHECK(n.mixer.output == d.track(d.keys).mixer.output);
@@ -341,7 +342,7 @@ TEST_CASE("bounce to new track: an audio track right below with the render, colo
   REQUIRE(n.clips.size() == 1);
   CHECK(audioAt(n, 0).start == bar);
   CHECK(audioAt(n, 0).contentStartFrame == 0.0);  // file frame 0 = the selection's start
-  CHECK(audioAt(n, 0).colour == Colour{0x336699});
+  CHECK(audioAt(n, 0).colour == n.colour);
   d.roundTrips();
   REQUIRE(d.store.undo());
   CHECK(d.store.current() == before);

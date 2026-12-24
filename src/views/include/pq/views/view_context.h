@@ -577,7 +577,8 @@ public:
   // TB.1: the plugins an edit copies (Edit::copies) start as their originals are now — a paste's as they were at the copy —,
   // not as last saved. Call it before the edit is dispatched.
   void seedPluginCopies(const doc::ops::Edit& e) const;  // a duplicate
-  void seedPastedPlugins(const doc::ops::Edit& e) const;  // a paste of the block clipboard
+  using PluginStates = std::vector<std::pair<doc::DeviceId, std::vector<uint8_t>>>;
+  void seedPastedPlugins(const doc::ops::Edit& e, const PluginStates& states) const;  // a paste: `states` as they were at the copy
   // VP.6: the plugin devices' editors (pq/views/plugin_editors.h; the app's editor host). Null: none.
   void setPluginEditors(PluginEditors* e) noexcept { pluginEditors_ = e; }
   PluginEditors* pluginEditors() const noexcept { return pluginEditors_; }
@@ -682,6 +683,9 @@ public:
   // TB.10: clips copied in this document: with the samples they play and the tuning each is heard in. A paste of clips copied
   // elsewhere asks sampleEntries for `samples` and doc::adoptTuning for the tunings.
   void setClipClipboard(ClipClipboard clips);
+  void setTrackClipboard(doc::ops::TrackSet tracks);  // BR25.B
+  // The states the plugins of `tracks` had at the copy, for the ones `e` (a paste of them) makes: call it before the dispatch.
+  void seedPastedTracks(const doc::ops::Edit& e) const { seedPastedPlugins(e, clipboards_->tracks.plugins); }
   // The open document's entries for samples copied in `document` (a DocumentStore::serial): `added` has to go into its table
   // first. Copied here, only what the table has lost since (undone) is added, under its own id, and `ids` stays empty. A take
   // is put into this project's recordings (its new path in `placed`): dropPlaced when the paste does not happen after all.

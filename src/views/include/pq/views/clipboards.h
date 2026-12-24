@@ -17,6 +17,7 @@
 
 #include "pq/core/result.h"
 #include "pq/document/carry.h"
+#include "pq/document/edit_track_copy.h"
 #include "pq/document/model.h"
 
 namespace pq::views {
@@ -44,6 +45,13 @@ struct ClipClipboard {
   Ticks length = 0;       // the copied span (a range, or the clips' extent)
   uint64_t document = 0;  // DocumentStore::serial
   std::vector<doc::CarriedSample> samples;
+};
+
+// BR25.B: whole tracks. They go back into the project they are from.
+struct TrackClipboard {
+  doc::ops::TrackSet set;
+  uint64_t document = 0;  // DocumentStore::serial
+  std::vector<std::pair<doc::DeviceId, std::vector<uint8_t>>> plugins;  // their live states at the copy
 };
 
 // TB.10: notes of the clip view. They name nothing of their project: a degree is read in the tuning of the clip they land in.
@@ -83,7 +91,10 @@ public:
   Clipboards& operator=(const Clipboards&) = delete;
 
   BlockClipboard blocks;
-  ClipClipboard clips;               // of these two the arrangement pastes the one copied last: copying clips empties the grooves
+  // Of these three the arrangement pastes the one copied last: grooves if there are any, then tracks; copying clips or
+  // tracks empties the others.
+  ClipClipboard clips;
+  TrackClipboard tracks;
   GrooveRangeClipboard grooveRange;
   NoteClipboard notes;
   GrooveClipboard groove;

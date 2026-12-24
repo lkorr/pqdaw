@@ -1,0 +1,293 @@
+// BR25.B: tracks selected by their headers: Shift+click takes all from the one clicked before to this one, Ctrl+click one more or less
+// (the arrangement's headers and the mixer's strips alike), what Ctrl+D, C, X, V and Delete then act on, and how it looks.
+// (The names in the Visualizer: test_visualizer_follow.cpp.)
+
+#include <algorithm>
+#include <cstdlib>
+
+#include "pq/ui/image.h"
+#include "pq/ui/overlay.h"
+#include "pq/ui/theme.h"
+#include "pq/views/mixer/mixer.h"
+#include "tracks_fixture.h"
+
+using namespace pq;
+using namespace pq::ui;
+using namespace pq::views;
+using vtest::TracksFixture;
+
+namespace {
+constexpr Ticks kBar = kTicksPerWhole;
+}
+
+// ---- which tracks (2026-12-23_23-17-48) ----------------------------------------------------------------------------------
+
+TEST_CASE("track selection (BR25.B): Shift+click selects all tracks between, from the one clicked before; Ctrl+click one more or less") {
+  TracksFixture f;
+  f.click("Bass");
+  CHECK(f.selected() == "Bass");
+  f.click("Pads", mod::kShift);
+  CHECK(f.selected() == "Bass, Keys, Piano, Pads");
+  f.click("Piano", mod::kShift);  // still from Bass
+  CHECK(f.selected() == "Bass, Keys, Piano");
+  f.click("Drums", mod::kShift);  // and up from it
+  CHECK(f.selected() == "Drums, Bass");
+  f.click("Strings", mod::kCtrl);
+  CHECK(f.selected() == "Drums, Bass, Strings");
+  f.click("Bass", mod::kCtrl);
+  CHECK(f.selected() == "Drums, Strings");
+  // From the one Ctrl clicked last, if it is still selected; else from the first selected one.
+  f.click("Piano", mod::kShift);
+  CHECK(f.selected() == "Drums, Bass, Keys, Piano");
+  f.click("Strings");
+  f.click("Piano", mod::kCtrl);
+  f.click("Bass", mod::kShift);
+  CHECK(f.selected() == "Bass, Keys, Piano");
+  // Shift with Ctrl adds the range to what there is.
+  f.click("Drums");
+  f.click("Piano", mod::kCtrl);
+  f.click("Strings", mod::kShift | mod::kCtrl);
+  CHECK(f.selected() == "Drums, Piano, Pads, Strings");
+  // None before: that one. A plain click: one.
+  f.arr->clearSelection();
+  f.click("Bass", mod::kShift);
+  CHECK(f.selected() == "Bass");
+  f.click("Keys");
+  CHECK(f.selected() == "Keys");
+  CHECK(f.history() == 0);
+}
+
+TEST_CASE("track selection (BR25.B): a folded group stands for what is in it") {
+  TracksFixture f;
+  f.arr->toggleFold(f.id("Keys"));
+  f.d.step();
+  f.click("Bass");
+  f.click("FX", mod::kShift);  // (folded as well)
+  CHECK(f.selected() == "Bass, Keys, FX");
+  REQUIRE(f.d.press("Ctrl+D") == KeyResult::Action);
+  CHECK(f.names() == "Drums, Bass, Keys, Piano, Pads, Strings, FX, Riser, Bass 2, Keys 2, Piano 2, Pads 2, Strings 2, FX 2, Riser 2");
+}
+
+TEST_CASE("track selection (BR25.B): Shift+click after the track clicked before was folded away, in a group within a group: the range ends there") {
+  TracksFixture f;
+  f.click("Strings");  // in Pads, in Keys
+  f.arr->toggleFold(f.id("Keys"));
+  f.d.step();
+  f.click("FX", mod::kShift);
+  CHECK(f.selected() == "Strings, FX");  // (not on to the master)
+  f.click("Drums", mod::kShift);
+  CHECK(f.selected() == "Drums, Bass, Keys, Piano, Pads, Strings");
+}
+
+TEST_CASE("track selection (BR25.B): the returns and the master are in the range as they are listed") {
+  TracksFixture f("mixer");
+  f.click("Lead");
+  f.click("B Delay", mod::kShift);
+  CHECK(f.selected() == "Lead, A Reverb, B Delay");
+  f.click("Master", mod::kShift);
+  CHECK(f.selected() == "Lead, A Reverb, B Delay, Master");
+  // Tracks and a return duplicated: each in its list, the master is left out.
+  REQUIRE(f.d.press("Ctrl+D") == KeyResult::Action);
+  CHECK(f.names() == "Drums, Bass, Keys, Piano, Pad, Lead, Lead 2, A Reverb, B Delay, A Reverb 2, B Delay 2");
+  CHECK(f.selected() == "Lead 2, A Reverb 2, B Delay 2");
+}
+
+TEST_CASE("track selection (BR25.B): the mixer's strips follow the same rule, show it, and Ctrl+D works from there") {
+  TracksFixture f("mixer", 1400, 900);
+  MixerView* m = findMixer(*f.shell);
+  REQUIRE(m != nullptr);
+  REQUIRE(f.d.press("Ctrl+Alt+M") == KeyResult::Action);
+  REQUIRE(m->shown());
+  f.d.tree().layoutNow();
+  const auto click = [&](std::string_view name, Mods mods) {
+    const IRect r = m->strip(f.id(name))->rect();
+    f.d.click({static_cast<float>(r.x + r.w / 2), static_cast<float>(r.y + 8)}, mods);
+    f.d.step();
+  };
+  const auto marked = [&] {
+    std::vector<std::string> v;
+    for (const MixerStrip* s : m->strips())
+      if (s->selected()) v.push_back(s->title());
+    return TracksFixture::joined(v);
+  };
+  click("Bass", mod::kNone);
+  CHECK(marked() == "Bass");
+  click("Pad", mod::kShift);
+  CHECK(f.selected() == "Bass, Keys, Piano, Pad");
+  CHECK(marked() == f.selected());
+  click("Keys", mod::kCtrl);
+  CHECK(marked() == "Bass, Piano, Pad");
+  click("Lead", mod::kNone);
+  CHECK(marked() == "Lead");
+  REQUIRE(f.d.press("Ctrl+D") == KeyResult::Action);
+  f.d.step();
+  CHECK(f.names() == "Drums, Bass, Keys, Piano, Pad, Lead, Lead 2, A Reverb, B Delay");
+  CHECK(marked() == "Lead 2");
+}
+
+// ---- Ctrl+D and the others (2026-12-23_22-55-08) -------------------------------------------------------------------------
+
+TEST_CASE("track selection (BR25.B): Ctrl+D held copies a track once; the next press copies again") {
+  TracksFixture f;
+  f.click("Bass");
+  const std::string before = f.names();
+  for (size_t press = 1; press <= 2; ++press) {
+    f.d.keyDown('d', mod::kCtrl);
+    const std::string once = f.names();
+    CHECK(once != before);
+    for (int i = 0; i < 4; ++i) CHECK(f.d.keyDown('d', mod::kCtrl, true) == KeyResult::Action);  // (it goes no further either)
+    f.d.keyUp('d', mod::kCtrl);
+    CHECK(f.names() == once);
+    CHECK(f.history() == press);
+  }
+}
+
+TEST_CASE("track selection (BR25.B): Ctrl+D after a click on a track duplicates it: right after it, selected, one undo step") {
+  TracksFixture f;
+  f.click("Bass");
+  const size_t h = f.history();
+  const doc::Track bass = f.track("Bass");
+  REQUIRE(f.d.press("Ctrl+D") == KeyResult::Action);
+  CHECK(f.history() == h + 1);
+  CHECK(f.names() == "Drums, Bass, Bass 2, Keys, Piano, Pads, Strings, FX, Riser");
+  CHECK(f.selected() == "Bass 2");
+  CHECK(f.track("Bass 2").clips.size() == bass.clips.size());
+  CHECK(f.track("Bass 2").colour == bass.colour);
+  CHECK(f.track("Bass") == bass);
+  REQUIRE(f.d.press("Ctrl+D") == KeyResult::Action);  // once more: a copy of the copy, after it
+  CHECK(f.names() == "Drums, Bass, Bass 2, Bass 3, Keys, Piano, Pads, Strings, FX, Riser");
+  REQUIRE(f.d.press("Ctrl+Z") == KeyResult::Action);
+  REQUIRE(f.d.press("Ctrl+Z") == KeyResult::Action);
+  CHECK(f.names() == "Drums, Bass, Keys, Piano, Pads, Strings, FX, Riser");
+  CHECK(f.history() == h);
+
+  // Several, with a group: together after the last one.
+  f.click("Drums");
+  f.click("Keys", mod::kCtrl);
+  REQUIRE(f.d.press("Ctrl+D") == KeyResult::Action);
+  CHECK(f.names() == "Drums, Bass, Keys, Piano, Pads, Strings, Drums 2, Keys 2, Piano 2, Pads 2, Strings 2, FX, Riser");
+  CHECK(f.selected() == "Drums 2, Keys 2");
+  // The master alone: nothing to do.
+  f.click("Master");
+  const size_t h2 = f.history();
+  (void)f.d.press("Ctrl+D");
+  CHECK(f.history() == h2);
+}
+
+TEST_CASE("track selection (BR25.B): copy, cut, paste and Delete are about the tracks too; clips copied later win again") {
+  TracksFixture f;
+  f.click("Bass");
+  REQUIRE(f.d.press("Ctrl+C") == KeyResult::Action);
+  f.click("Keys");
+  size_t h = f.history();
+  REQUIRE(f.d.press("Ctrl+V") == KeyResult::Action);
+  CHECK(f.history() == h + 1);
+  CHECK(f.names() == "Drums, Bass, Keys, Piano, Pads, Strings, Bass 2, FX, Riser");
+  CHECK(f.selected() == "Bass 2");
+  REQUIRE(f.d.press("Ctrl+X") == KeyResult::Action);
+  CHECK(f.names() == "Drums, Bass, Keys, Piano, Pads, Strings, FX, Riser");
+  f.click("Drums");
+  REQUIRE(f.d.press("Ctrl+V") == KeyResult::Action);
+  CHECK(f.names() == "Drums, Bass 2, Bass, Keys, Piano, Pads, Strings, FX, Riser");
+  REQUIRE(f.d.press("Delete") == KeyResult::Action);
+  CHECK(f.names() == "Drums, Bass, Keys, Piano, Pads, Strings, FX, Riser");
+
+  // A clip selected: the clip is what is copied, and what is pasted next.
+  f.d.click(f.lane("Drums", kBar / 2));
+  REQUIRE(f.arr->selection().clips.size() == 1);
+  REQUIRE(f.d.press("Ctrl+C") == KeyResult::Action);
+  h = f.history();
+  REQUIRE(f.d.press("Ctrl+V") == KeyResult::Action);
+  CHECK(f.history() == h + 1);
+  CHECK(f.names() == "Drums, Bass, Keys, Piano, Pads, Strings, FX, Riser");
+}
+
+TEST_CASE("track selection (BR25.B): clips and a time range keep their Ctrl+D; a header click after a click in a lane means the track") {
+  TracksFixture f;
+  const std::string names = f.names();
+  // A clip.
+  f.d.click(f.lane("Bass", kBar / 2));
+  REQUIRE(f.arr->selection().clips.size() == 1);
+  REQUIRE(f.d.press("Ctrl+D") == KeyResult::Action);
+  CHECK(f.names() == names);
+  REQUIRE(f.ctx.undo());
+  // A range, also when more headers are clicked with Ctrl (GR.11: it then spans them).
+  f.d.drag(f.lane("Bass", kBar + 100), f.lane("Bass", 2 * kBar + 100), 6);
+  REQUIRE(f.arr->selection().range);
+  f.click("Drums", mod::kCtrl);
+  REQUIRE(f.arr->selection().range);
+  REQUIRE(f.d.press("Ctrl+D") == KeyResult::Action);
+  CHECK(f.names() == names);
+  REQUIRE(f.ctx.undo());
+  // The insert marker a click in an empty lane sets: gone with a header click, also with Ctrl or Shift (Delete did nothing then).
+  f.d.click(f.lane("Strings", kBar));
+  REQUIRE(f.arr->selection().time.has_value());
+  f.click("Drums", mod::kCtrl);
+  CHECK(f.selected() == "Drums, Strings");
+  CHECK_FALSE(f.arr->selection().time.has_value());
+  REQUIRE(f.d.press("Delete") == KeyResult::Action);
+  CHECK(f.names() == "Bass, Keys, Piano, Pads, FX, Riser");
+}
+
+TEST_CASE("track selection (BR25.B): the header's menu has Cut, Copy, Paste, Duplicate and Delete") {
+  TracksFixture f;
+  Menu* menu = f.arr->openTrackMenu(f.id("Bass"), f.title("Bass"));
+  REQUIRE(menu != nullptr);
+  const auto item = [&](std::string_view label) {
+    const auto& items = menu->items();
+    const auto it = std::find_if(items.begin(), items.end(), [&](const MenuItem& i) { return i.label == label; });
+    REQUIRE_MESSAGE(it != items.end(), std::string(label));
+    return *it;
+  };
+  for (const char* label : {"Cut", "Copy", "Duplicate", "Delete"}) CHECK(item(label).enabled);
+  CHECK_FALSE(item("Paste").enabled);  // nothing copied yet
+  item("Duplicate").onChoose();
+  CHECK(f.names() == "Drums, Bass, Bass 2, Keys, Piano, Pads, Strings, FX, Riser");
+}
+
+// ---- how it looks --------------------------------------------------------------------------------------------------------
+
+TEST_CASE("render (BR25.B): a selected track is framed in the focus colour and its lane tinted all along, on dark and pale themes; not one with a clip selected") {
+  TracksFixture f;
+  REQUIRE(f.d.enableGpu().ok());
+  for (const char* id : {"slate", "cream-board", "mandala-tiles"}) {
+    CAPTURE(id);
+    auto theme = loadTheme(themePresetPath(id));
+    REQUIRE(theme.ok());
+    const Rgba focus = theme->accent.focus;
+    REQUIRE(f.d.setTheme(std::make_shared<const Theme>(std::move(*theme))).ok());
+    const auto far = [](const uint8_t* p, const uint8_t* q) { return std::abs(p[0] - q[0]) + std::abs(p[1] - q[1]) + std::abs(p[2] - q[2]); };
+    const auto shot = [&] {
+      auto img = f.d.render();
+      REQUIRE(img.ok());
+      return std::move(*img);
+    };
+    f.click("Drums");
+    f.d.leave();
+    const Image before = shot();
+    f.click("Strings");
+    f.d.leave();
+    const Image after = shot();
+    const IRect h = f.header("Strings").rect();
+    // The frame: its corners and the middle of its right side.
+    for (const auto& [x, y] : {std::pair{h.x, h.y}, std::pair{h.x + h.w - 1, h.y + h.h / 2}, std::pair{h.x + h.w / 2, h.y + h.h - 2}}) {
+      const uint8_t* p = after.pixel(static_cast<uint32_t>(x), static_cast<uint32_t>(y));
+      CHECK(std::abs(static_cast<int>(p[0]) - static_cast<int>(redOf(focus))) <= 6);
+      CHECK(std::abs(static_cast<int>(p[1]) - static_cast<int>(greenOf(focus))) <= 6);
+      CHECK(std::abs(static_cast<int>(p[2]) - static_cast<int>(blueOf(focus))) <= 6);
+    }
+    // The lane, in a bar of either shade.
+    for (const Ticks at : {kBar / 3, kBar + kBar / 3}) {
+      const Vec2 p = f.lane("Strings", at);
+      CHECK(far(before.pixel(static_cast<uint32_t>(p.x), static_cast<uint32_t>(p.y)), after.pixel(static_cast<uint32_t>(p.x), static_cast<uint32_t>(p.y))) >= 12);
+    }
+    // A clip selected on it: no frame.
+    f.d.click(f.lane("Piano", kBar / 2));
+    REQUIRE(f.arr->selection().clips.size() == 1);
+    f.d.leave();
+    const IRect q = f.header("Piano").rect();
+    const Image clip = shot();
+    const uint8_t* p = clip.pixel(static_cast<uint32_t>(q.x + q.w - 1), static_cast<uint32_t>(q.y + q.h / 2));
+    CHECK(std::abs(static_cast<int>(p[0]) - static_cast<int>(redOf(focus))) + std::abs(static_cast<int>(p[1]) - static_cast<int>(greenOf(focus))) > 20);
+  }
+}
