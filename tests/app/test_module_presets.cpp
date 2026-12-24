@@ -152,6 +152,9 @@ TEST_CASE("GU.4 modules: the presets render as the meta modules (PA diff 0, VCA 
       // SW.J1 the curve's Exp shape uses pq::accurateExpm1, 1 ulp from SVML's: pa_signed's Frequency moved 6e-8).
       if (const char* up = std::getenv("PQ_UPDATE_GOLDENS"); pa && up != nullptr && *up != '\0' && *up != '0')
         REQUIRE(engine::writeWav(caseDir(name) / "reference.wav", a, static_cast<uint32_t>(kRate)).ok());
+      // VS.47: vca_driven's reference is this render, no longer the meta module's: a lane moves its gain, and since the param
+      // ramps follow a moving lane one call late instead of 20 ms, nothing renders the old timing any more (-2 dB between them
+      // on this steep curve). With the old ramp the preset was at -115.7 dB of the meta module's render.
       auto ref = engine::readWav(caseDir(name) / "reference.wav");
       REQUIRE(ref.ok());
       const double d = maxDiff(ref->channels, a), peak = peakOf(ref->channels);
