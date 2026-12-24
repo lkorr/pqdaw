@@ -5032,3 +5032,9 @@ stripes), and the Display tab golden with the new rows. Not checked live.
 - Find: drag with the left button on the land, that is the highlight now.
 - Tell me: is 0.3 degrees per pixel right, or too fast or slow? In a low, wide window the land gets small when it is seen steeply from
   above (all of it stays in the window): all right, or rather larger and cut off?
+
+## 2026-12-23 · VS.20b, VS.24 👁 Copies of a painted EQ, strokes that stay on, the 3D mouse
+- Paint on an EQ, then Ctrl+C / Ctrl+V or Ctrl+D it: the copy has the strokes. Load a preset: the painted bands stay as they are.
+- In the EQ's panel painted bands look different from yours; turning one's Frequency, Gain or Q turns its strokes.
+- Paint a few strokes of different sizes: "its automation is off" must not come up any more.
+- 3D: move the land aside, then resize the window: it stays in sight. In Front, zoomed in, a right drag that begins above the land doesn't throw it away. Press Flat and touch the wheel: it arrives. In Flat with EQ Line, scrolling doesn't change a line that comes by.
