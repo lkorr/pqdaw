@@ -261,6 +261,7 @@ private:
   bool waits_ = false;                     // there is a newer one, and a hand at work
   bool whole_ = false;                     // all of the song or of a group was asked for in spite of a solo (drawOn); until the next selection
   PlotMode refused_ = PlotMode::Find;      // the tool that was in hand until something was selected that cannot be drawn on
+  uint32_t applied_ = 0;                   // how often applyTool() was called
   bool unsoloed_ = false;                  // soloed(): without the card's
   bool keepTool_ = false;                  // refresh(): what is drawn on may reach further now, the tool stays
   uint32_t picks_ = 0;                     // VS.32: what is shown was picked in this window so many times

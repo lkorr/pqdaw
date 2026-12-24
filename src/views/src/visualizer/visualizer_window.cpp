@@ -498,6 +498,7 @@ uint32_t VisualizerWindow::numberOf(doc::TrackId track) const noexcept {
 }
 
 void VisualizerWindow::applyTool() {
+  const uint32_t mine = ++applied_;
   const doc::PaintTarget t = target();
   const std::string refusal = t.track.valid() ? doc::paintRefusal(*ctx_.doc(), t) : on_.refusal;
   tools_->setEq(eqText(t, refusal));
@@ -511,6 +512,9 @@ void VisualizerWindow::applyTool() {
   lines_->setTarget(t);  // (whatever is in hand: its filters come in from the picture's edges, and turned there is the plane)
   edges_->setRefusal(refusal);
   brush_->setTarget(brush ? t : doc::PaintTarget{});
+  // A gesture that was going on ended there, and what else went back with it (a solo, a new track) has changed whose EQ it is: this was
+  // called on the way, and what is known here is older. Once more: nothing is held now.
+  if (mine != applied_) return applyTool();
   const LaneTime time = drawnTime();
   brush_->setTime(time);
   const std::optional<doc::PaintEq> eq = t.track.valid() ? doc::paintEq(*ctx_.doc(), t) : std::nullopt;

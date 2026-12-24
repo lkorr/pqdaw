@@ -86,13 +86,14 @@ struct Live : vtest::Stage {
   doc::TrackId master() const { return ctx.doc()->master->id; }
 };
 
-// The tracks whose blocks or lanes differ.
+// The tracks whose blocks or lanes differ. (One that was not there is none: no input makes a track, but a gesture that ends without an
+// edit brings back what was deleted elsewhere since the press.)
 std::vector<doc::TrackId> edited(const doc::Snapshot& a, const doc::Snapshot& b) {
   std::vector<doc::TrackId> out;
   if (a == b) return out;
   doc::forEachTrack(*b, [&](const doc::Track& t, const doc::Track*) {
     const doc::Track* was = doc::findTrackPtr(*a, t.id);
-    if (was == nullptr || was->devices != t.devices || was->lanes != t.lanes) out.push_back(t.id);
+    if (was != nullptr && (was->devices != t.devices || was->lanes != t.lanes)) out.push_back(t.id);
   });
   return out;
 }
@@ -142,7 +143,6 @@ TEST_CASE("VS.4b target: an edit lands on the track the strip names, whatever ha
     };
     for (int step = 0; step < 60; ++step) {
       CAPTURE(step);
-      if (!visualizerOpen(*s.from)) break;  // (Esc, with nothing left to let go of)
       const Vec2 p = s.at(80.0 * std::exp2(0.1 * pick(70)));
       switch (pick(14)) {
         case 0: if (const auto& items = s.w->legend().items(); !items.empty()) s.d.click(vtest::centre(s.w->legend().itemRect(static_cast<size_t>(pick(static_cast<int>(items.size())))))); break;
@@ -180,6 +180,7 @@ TEST_CASE("VS.4b target: an edit lands on the track the strip names, whatever ha
           CHECK_FALSE(s.ctx.store().inGesture());
           break;
       }
+      if (!visualizerOpen(*s.from)) break;  // (Esc, with nothing left to let go of)
       if (!s.w->tools().eq().visible()) continue;
       // (VS.35: also while another tool is in hand: the filters at the picture's edges are its.)
       const std::string tool = s.nameOf(s.w->lines().target().track), window = s.nameOf(s.w->target().track), strip = s.chip();
