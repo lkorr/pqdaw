@@ -1514,7 +1514,8 @@ Lanes: w2 = Math (pqdaw-w2), w3 = everything else (pqdaw-w3). Ticket 2026-11-28_
 - [x] TB.8 One sample memory budget
 - [x] TB.9 Paste blocks, devices and racks across projects
 - [x] TB.10 Paste clips, notes, grooves and panel elements across projects
-- [ ] TB.11 Measure: switch time, idle CPU, memory per tab
+- [x] TB.11 Measure: switch time, idle CPU, memory per tab (a switch 2 ms, no idle CPU, +101 MB a tab after MA.1; not tried by hand)
+- [x] MA.1 The program's malloc is the CRT's on a segment heap, not the rpmalloc inside LLVM's library: half the memory of a project, level through edits
 
 ## DC · Dictation (user 2026-12-23)
 - [x] DC.1 👁 Speak a bug report instead of typing it: Dictate / Ctrl+D in the F12 panel, recognised on this computer (whisper.cpp)

@@ -28,6 +28,7 @@ function(pq_add_bench name)
   add_executable(${name} ${A_SOURCES})
   target_link_libraries(${name} PRIVATE pq_bench_support ${A_DEPS})
   pq_target_defaults(${name})
+  pq_segment_heap(${name})  # as the app's
   set(_dirs "")
   foreach(_s IN LISTS A_SOURCES)
     cmake_path(ABSOLUTE_PATH _s BASE_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
@@ -199,3 +200,6 @@ target_compile_definitions(pq_bench_project_patch PRIVATE PQ_SOURCE_DIR=pq_build
 # FD.8: what a click on a lane module's chip costs (the Matrix's Stages / N, the Reverb's preset / N): the compile
 # pipeline by stage, and the same clicks in a headless app (views + link + an engine thread).
 pq_add_bench(pq_bench_module_switch SOURCES app/bench_module_switch.cpp DEPS pq_app pq_views pq_ui)
+# TB.11: several projects open in tabs: switch time, idle CPU, memory (the app's shell without a window).
+pq_add_bench(pq_bench_tabs SOURCES app/bench_tabs.cpp DEPS pq_app pq_views pq_ui SDL3::SDL3-static psapi)
+target_include_directories(pq_bench_tabs PRIVATE ${CMAKE_SOURCE_DIR}/src/app/src)  # shell_app.h

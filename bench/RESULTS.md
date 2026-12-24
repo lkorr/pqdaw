@@ -2310,3 +2310,38 @@ samples a frame (ideal 800; "Waterfall: a slice stands at its own time").
 | 2026-12-22 | VS.1 (on e8b7be41b) | visualizer/print query 8 bars | ship (LTCG), pq_bench_dsp, 48 kHz, one source | 49900 ns/16 sources median (min 48081, p99 70394, n=40) | indicative: system load 49 % > 25 %; 11th Gen Intel(R) Core(TM) i7-11700F @ 2.50GHz, 16 logical CPUs, Windows 11; system load 49 %; runner (pq_bench.h); VS.1 part A: 93.75 columns a second at 48 kHz, 1 us per column = 0.0094 % of a core |
 | 2026-12-22 | VS.1 (on e8b7be41b) | visualizer/print query 8 bars, a pan range | ship (LTCG), pq_bench_dsp, 48 kHz, one source | 794700 ns/16 sources median (min 697350, p99 1037620, n=40) | indicative: system load 49 % > 25 %; 11th Gen Intel(R) Core(TM) i7-11700F @ 2.50GHz, 16 logical CPUs, Windows 11; system load 49 %; runner (pq_bench.h); VS.1 part A: 93.75 columns a second at 48 kHz, 1 us per column = 0.0094 % of a core |
 | 2026-12-22 | VS.1 (on e8b7be41b) | visualizer/print query a loop over 8 bars | ship (LTCG), pq_bench_dsp, 48 kHz, one source | 842450 ns/16 sources median (min 588300, p99 975075, n=40) | indicative: system load 49 % > 25 %; 11th Gen Intel(R) Core(TM) i7-11700F @ 2.50GHz, 16 logical CPUs, Windows 11; system load 49 %; runner (pq_bench.h); VS.1 part A: 93.75 columns a second at 48 kHz, 1 us per column = 0.0094 % of a core |
+
+## TB.11, MA.1: several projects in tabs, and the program's allocator (pq_bench_tabs)
+The app's own shell over SDL's dummy video driver, frames drawn offscreen by the real renderer at 1920x1080, nothing playing.
+Five of the user's projects from bug reports, opened one after the other (2026-12-21_21-47-30, 12-21_22-33-16, 12-23_21-06-05,
+12-17_23-52-58, 12-08_20-53-17). i7-11700F, RTX 3060 Ti; Discord and explorer.exe used about a core meanwhile.
+
+**Tabs** (ship at 8f3594b49, warm JIT cache; without / with the default audio device open; 20 switches a row):
+
+| Date | Case | without a device | with it |
+|---|---|---|---|
+| 2026-12-24 | a switch, 3 tabs: activate + layout + paint + draw, ms median / worst | 1.7 / 5.6 | 1.8 / 3.6 |
+| 2026-12-24 | a switch, 5 tabs | 2.1 / 12.9 | 1.7 / 5.8 |
+| 2026-12-24 | idle CPU with 1 / 3 / 5 tabs, % of a core | 1.22 / 0.95 / 1.07 | 1.40 / 1.26 / 1.00 |
+| 2026-12-24 | opening another tab, ms | 31 to 61 | 22 to 40 |
+
+The target was 50 ms a switch, and more tabs cost no idle CPU, so nothing asks for shared compile or table workers (docs/plans/TB.md).
+
+**Allocator** (MA.1: rpmalloc out of LLVMSupport.lib, the process heap a segment heap). Private MB (of it in RAM); check, no device:
+
+| Date | Case | rpmalloc | segment heap |
+|---|---|---|---|
+| 2026-12-24 | 1 / 3 / 5 tabs, warm JIT cache | 530 / 1035 / 1346 (863 in RAM) | 359 / 646 / 763 (731 in RAM) |
+| 2026-12-24 | a tab more (5 open) | +204 (121) | +101 (99) |
+| 2026-12-24 | 2026-12-24_00-01-36 loaded, every unit compiled | 775 | 414 |
+| 2026-12-24 | the same after 10 / 20 / 30 rounds of `--edits` (a track off and on) | 928 / 953 / 953 | 425 / 467 / 436 |
+| 2026-12-24 | its 21 compiles, sum of their times, median of 5 cold loads | 5.07 s | 5.41 s |
+| 2026-12-24 | the longest of them | 715 ms | 734 ms |
+
+The CRT's malloc on the default heap: 433 MB, 5.67 s against 4.87 s of rpmalloc in the same rounds. The user's session of 97 minutes
+that ended at 5475 MB was not repeated: what the change does to it is not measured. A second part of it is known: a wavetable's
+replaced tables stay after a drag (`--wavetables`: +174 and +115 MB for two of eight).
+
+**The song of 2026-12-24_00-01-36**, loop of bar 9, buffer 512 (pq_bench_patch_cpu --play 9, release at 6d5b1ec07, output RMS 0.377):
+paced 11.7 / 11.3 % of a core, median block 1.2 ms, the dearest 2.5 to 2.8 of 10.7 ms; unpaced 8.4 %. One kernel, the moving
+1-lane `Svf`, has 25 % of the samples.

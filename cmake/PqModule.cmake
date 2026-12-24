@@ -84,6 +84,12 @@ else()
 endif()
 option(PQ_ALLOC_TRAP_IN_APPS "Link the RtScope allocation trap into pq_add_executable targets" ${_pq_trap_default})
 
+# MA.1: the process heap is a segment heap (Windows 10 2004 on; ignored before). malloc and new live there; against the older
+# heap it holds a little less and LLVM's compile threads wait for each other less. Asked for in the program's manifest.
+function(pq_segment_heap target)
+  target_sources(${target} PRIVATE ${PQ_SOURCE_DIR}/cmake/segment_heap.manifest)
+endfunction()
+
 # Every app executable gets the startup CPU baseline check (pq/core/cpu_baseline.h): it exits with a
 # message instead of crashing on a CPU without AVX2/FMA.
 function(pq_add_executable name)
@@ -95,6 +101,7 @@ function(pq_add_executable name)
     target_compile_definitions(${name} PRIVATE PQ_ALLOC_TRAP=1)
   endif()
   pq_target_defaults(${name})
+  pq_segment_heap(${name})
   pq_graph_record(executable ${name} "${CMAKE_CURRENT_SOURCE_DIR}")
 endfunction()
 

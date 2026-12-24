@@ -26,6 +26,29 @@ message(STATUS "pqdaw: LLVM ${LLVM_PACKAGE_VERSION} from ${LLVM_DIR}")
 llvm_map_components_to_libnames(PQ_LLVM_LIBS
   core support orcjit native passes analysis target transformutils)
 
+# MA.1: the prebuilt LLVMSupport.lib holds rpmalloc (LLVM_INTEGRATED_CRT_ALLOC), which defines malloc, free and the CRT's
+# _malloc_base family: linked as it is, everything the program allocates goes through it. It takes memory in chunks of 4 MB
+# and gives one back only when all of it is free: twice the memory of a project, and rising with every edit
+# (bench/RESULTS.md, MA.1). So LLVM is linked from a copy without that member, and malloc is the CRT's again, on the process
+# heap (a segment heap: pq_segment_heap, PqModule.cmake). Naming libucrt.lib first does not do: LNK2005. A distribution
+# without the member is linked as it is. The test: tests/smoke/test_llvm_jit.cpp.
+get_target_property(_support LLVMSupport LOCATION)
+set(_support_copy "${CMAKE_BINARY_DIR}/llvm/LLVMSupport.lib")
+if(NOT EXISTS "${_support_copy}" OR "${_support}" IS_NEWER_THAN "${_support_copy}")
+  find_program(PQ_MSVC_LIB lib REQUIRED)  # (MSVC's own: llvm-lib has no /remove)
+  execute_process(COMMAND "${PQ_MSVC_LIB}" /nologo /list "${_support}" OUTPUT_VARIABLE _members COMMAND_ERROR_IS_FATAL ANY)
+  string(REGEX MATCHALL "[^\r\n]*rpmalloc[^\r\n]*" _rpmalloc "${_members}")
+  set(_remove "")
+  foreach(_m IN LISTS _rpmalloc)
+    string(STRIP "${_m}" _m)
+    list(APPEND _remove "/remove:${_m}")
+  endforeach()
+  file(MAKE_DIRECTORY "${CMAKE_BINARY_DIR}/llvm")
+  execute_process(COMMAND "${PQ_MSVC_LIB}" /nologo ${_remove} "/out:${_support_copy}" "${_support}" COMMAND_ERROR_IS_FATAL ANY)
+  message(STATUS "pqdaw: LLVMSupport.lib without its allocator: ${_rpmalloc}")
+endif()
+set_target_properties(LLVMSupport PROPERTIES IMPORTED_LOCATION_RELEASE "${_support_copy}")
+
 add_library(pq_llvm INTERFACE)
 target_include_directories(pq_llvm SYSTEM INTERFACE ${LLVM_INCLUDE_DIRS})
 separate_arguments(_llvm_defs NATIVE_COMMAND "${LLVM_DEFINITIONS}")
