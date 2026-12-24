@@ -272,8 +272,8 @@ TEST_CASE("TB.8 unpark: a sample the shown project took from memory comes back w
   Project p(false, 50.0f, false, pc);
   auto& ids = p.f.store.ids();
   const doc::SampleProbeFn probe = [](std::string_view) -> Result<doc::SampleProbe> { return doc::SampleProbe{6 * 44100, 44100.0, 2}; };
-  const std::u8string file = wav("a.wav").u8string(), folder = local.dir.u8string();
-  auto ref = doc::makeSampleRef(ids, std::string(file.begin(), file.end()), std::string(folder.begin(), folder.end()), probe);
+  const std::u8string file = wav("a.wav").u8string();
+  auto ref = doc::makeSampleRef(ids, std::string(file.begin(), file.end()), {}, probe);  // (the link has no project folder: an absolute path)
   REQUIRE(ref.ok());
   auto tr = doc::ops::createTrack(*p.f.snap(), ids, doc::TrackKind::Audio, p.f.lead, "Loop");
   REQUIRE(tr.ok());
@@ -288,7 +288,7 @@ TEST_CASE("TB.8 unpark: a sample the shown project took from memory comes back w
   const media::SampleRef s = p.link->audioImage()->sample(0).pooled;
   REQUIRE(s != nullptr);
   REQUIRE_FALSE(s->view().streamed());
-  const bool copy = s->atRate() != nullptr;
+  REQUIRE(s->atRate() != nullptr);  // (the engine runs at 48 kHz)
   p.link->park({});
   {
     EpochReclaimer reclaimer(1);
@@ -301,11 +301,12 @@ TEST_CASE("TB.8 unpark: a sample the shown project took from memory comes back w
       loaded.push_back(*l);
     }
     CHECK(s->view().streamed());
+    CHECK(s->atRate() == nullptr);
   }  // (closed)
   p.link->unpark();
   REQUIRE(p.link->waitForSamples(30.0));
   CHECK_FALSE(s->view().streamed());
-  CHECK((s->atRate() != nullptr) == copy);
+  CHECK(s->atRate() != nullptr);
   CHECK(p.link->samplePool().stats().streamedSamples == 0);
 }
 
