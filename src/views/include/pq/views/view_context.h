@@ -476,6 +476,13 @@ public:
   // the playback link asks a few times a second while a track sleeps (such a track wakes). `fn` must not subscribe.
   [[nodiscard]] Subscription addCircuitsShown(std::function<void(std::vector<doc::TrackId>&)> fn);
   void circuitsShown(std::vector<doc::TrackId>& out) const;
+  // CP.13a: a display on screen shows what block `d` does NOW, and would stand still if the block did not run: a control that
+  // live modulation moves, the step an arpeggiator plays. The panels say so at their ticks (Face::tellShown).
+  void liveShown(doc::DeviceId d);
+  // The tracks of the blocks shown so for kGlanceSeconds (what only scrolls past is none) and gone for no longer than
+  // kGoneSeconds, appended (they may repeat). The playback link asks as it asks for circuitsShown.
+  void liveTracksShown(std::vector<doc::TrackId>& out);
+  static constexpr double kGlanceSeconds = 0.25, kGoneSeconds = 0.5;
 
   // --- project I/O (explicit paths) ---
   // New default project; history cleared; the project becomes untitled. Stops the transport.
@@ -1740,6 +1747,12 @@ private:
 
   uint32_t nextObserver_ = 1;
   std::vector<std::pair<uint32_t, std::function<void(std::vector<doc::TrackId>&)>>> circuitsShown_;  // AF.2
+  struct LiveShown {
+    doc::DeviceId device;
+    double since = 0.0, last = 0.0;  // MetaFace::clockNow
+  };
+  std::vector<LiveShown> liveShown_;  // CP.13a: those not gone
+  void forgetGone(double now);
   int notifyDepth_ = 0;
   std::vector<std::pair<uint32_t, std::function<void(uint32_t)>>> observers_;
   std::optional<std::vector<doc::TrackId>> listening_;  // VS.19

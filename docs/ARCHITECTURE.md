@@ -1338,7 +1338,9 @@ drew and repaints only on a change; `PanelTarget::transportPlaying`); the readou
   - *What wakes it*: the change that touches its freeze document, before it is applied, a loop change, a stop, a locate out
     of the loop (urgent); arming, monitoring, a view that shows its inside (calm): the
     selected track, the open clip, a tap a display reads, and `ViewContext::circuitsShown` (every `ProjectPatchView`: the
-    tracks with an opened group on screen; the app hands it to `setInsideShown`). A touch uses the request up; a loop change
+    tracks with an opened group on screen) with `ViewContext::liveTracksShown` (CP.13a: what the visible part of a panel shows of
+    the playback without a tap: a control that a cable moves, a note device's step; `Face::tellShown`); the app hands both to
+    `setInsideShown`. A touch uses the request up; a loop change
     and a stop do not. A calm wake waits until both sides agreed for as long as the circuit remembers (`TrackAwake::settle`,
     1 to 4 s; 4 s with a delay line or a convolution), 10 s at most, then goes the urgent way; calm wakes run together only
     up to 25 % of a core. Live, everything goes back: the stream, the clip slot, the understudy.

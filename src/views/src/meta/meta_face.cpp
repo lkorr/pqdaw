@@ -308,6 +308,15 @@ bool MetaFace::ghostsLive() const {
   return false;
 }
 
+void MetaFace::tellShown(const ui::Rect& part) {
+  if (target_ == nullptr) return;
+  for (size_t i = 0; i < type_->params.size(); ++i) {
+    if (!target_->modulated(i)) continue;
+    const std::optional<ui::Rect> r = paramRect(i);  // (none: the face does not say where it draws it)
+    if (!r || (r->x0 < part.x1 && r->x1 > part.x0 && r->y0 < part.y1 && r->y1 > part.y0)) target_->liveParam(i);
+  }
+}
+
 bool MetaFace::pollGhosts() {
   if (target_ == nullptr) return false;
   bool any = false;

@@ -62,6 +62,8 @@ public:
   std::optional<double> shownPosition(const doc::Binding& b) const override { return in_.shownPosition(b); }
   std::optional<double> ghostPosition(const doc::Binding& b) const override { return in_.ghostPosition(b); }
   uint64_t modulationSerial() override { return in_.modulationSerial(); }
+  void liveControl(const doc::Binding& b) override { in_.liveControl(b); }
+  void liveStage(doc::DeviceId device) override { in_.liveStage(device); }
   bool modulationLive() const override { return in_.modulationLive(); }
   bool ghostPass() const noexcept override { return in_.ghostPass(); }
   double tempoBpm() const override { return in_.tempoBpm(); }

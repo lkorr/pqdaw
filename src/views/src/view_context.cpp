@@ -39,6 +39,7 @@
 #include "pq/views/macro/macro_mode.h"
 #include "pq/views/mos_wheel/mos_wheel.h"
 #include "pq/views/live_modulation.h"
+#include "pq/views/meta/meta_face.h"
 #include "pq/views/panel/group_responses.h"
 #include "pq/views/render_edit_port.h"
 #include "pq/views/sample_analysis.h"
@@ -267,6 +268,28 @@ ViewContext::Subscription ViewContext::addCircuitsShown(std::function<void(std::
 
 void ViewContext::circuitsShown(std::vector<doc::TrackId>& out) const {
   for (const auto& c : circuitsShown_) c.second(out);
+}
+
+void ViewContext::forgetGone(double now) {  // (a clock that went back: a test's)
+  std::erase_if(liveShown_, [now](const LiveShown& s) { return now < s.last || now - s.last > kGoneSeconds; });
+}
+
+void ViewContext::liveShown(doc::DeviceId d) {
+  const double now = MetaFace::clockNow();
+  const auto at = std::find_if(liveShown_.begin(), liveShown_.end(), [d](const LiveShown& s) { return s.device == d; });
+  if (at != liveShown_.end() && now >= at->last && now - at->last <= kGoneSeconds) {
+    at->last = now;
+    return;
+  }
+  forgetGone(now);
+  liveShown_.push_back({d, now, now});
+}
+
+void ViewContext::liveTracksShown(std::vector<doc::TrackId>& out) {
+  forgetGone(MetaFace::clockNow());
+  for (const LiveShown& s : liveShown_)
+    if (s.last - s.since >= kGlanceSeconds)
+      if (const doc::Track* t = findDevice(s.device).track; t != nullptr) out.push_back(t->id);
 }
 
 void ViewContext::notify(uint32_t bits) {

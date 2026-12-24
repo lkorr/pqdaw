@@ -676,6 +676,10 @@ public:
     return lit_ != was;
   }
   bool ticking() const noexcept override { return open() && status_.s != nullptr && (playing_ || lit_ >= 0); }
+  void tellShown(PanelTarget& t, const Rect& part) const override {  // CP.13a
+    if (const doc::Binding* b = binding(kOn); open() && b != nullptr) t.liveStage(b->device);
+    ValueElement::tellShown(t, part);
+  }
   // tests
   int32_t litStep() const noexcept { return lit_; }
   Rect cell(int32_t i) const noexcept { return cellRect(i); }
@@ -1299,6 +1303,10 @@ public:
     return st != nullptr && read(*st, t);
   }
   bool ticking() const noexcept override { return status_.s != nullptr && (playing_ || held_ > 0); }
+  void tellShown(PanelTarget& t, const Rect& part) const override {  // CP.13a
+    if (const doc::Binding* b = binding(); b != nullptr) t.liveStage(b->device);
+    Element::tellShown(t, part);
+  }
   void describe(const PanelTarget&, std::string& title, std::string& body) const override {
     title = "Pattern";
     body = "The whole cycle the arpeggiator plays from the held notes (pitch up, time across): the held notes solid, what "
@@ -2135,6 +2143,10 @@ public:
     return st != nullptr && read(*st);
   }
   bool ticking() const noexcept override { return status_.s != nullptr && (playing_ || held_ > 0); }
+  void tellShown(PanelTarget& t, const Rect& part) const override {  // CP.13a
+    if (const doc::Binding* b = binding(kDevice); b != nullptr) t.liveStage(b->device);
+    Element::tellShown(t, part);
+  }
   void describe(const PanelTarget&, std::string& title, std::string& body) const override {
     title = "Pulse";
     body = "The polyrhythm: a row per held note (lowest at the bottom), the Cycle across, a dot per pulse. Every row "

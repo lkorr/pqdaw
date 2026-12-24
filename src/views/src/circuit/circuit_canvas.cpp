@@ -644,6 +644,7 @@ struct CircuitCanvas::Impl final : FaceHost {
       const bool ghosts = h.face->pollGhosts();  // bug-mod-ghost
       const bool ticked = frame | ghosts;
       if (built != facesBuilt) break;  // BR.B: rebuilt by a face's call
+      h.face->tellShown(facePart(h, on));  // CP.13a
       live = live || h.face->ticking() || h.face->ghostsLive();
       if (rd == nullptr && !ticked) continue;
       if (rd != nullptr) h.face->setShownPart(facePart(h, on));  // AQ.9
@@ -700,7 +701,13 @@ struct CircuitCanvas::Impl final : FaceHost {
       Hosted& h = faces[i];
       const SceneNode& n = scene->nodes[h.node];
       if (level >= 0 && n.level != level) continue;
-      showFace(h, faceVisible(h));  // SM.10 (a compare when unchanged; every pass: the same answer)
+      const bool on = faceVisible(h), came = on && h.shown != 1;
+      showFace(h, on);  // SM.10 (a compare when unchanged; every pass: the same answer)
+      if (came) (void)h.face->frameTick();  // CP.13a: (as PanelHost::paint)
+      if (built != facesBuilt) {            // BR.B (see below)
+        facesRebuiltInPaint = true;
+        return;
+      }
       if (n.hidden || !showNode(h.node)) continue;  // TX.block-drag: a lifted face in the lifted pass
       const float sc = s() * h.scale;  // TX.resize: a scaled node's face at its own px per unit
       const float x0 = devX(n.x), y0 = devY(n.y), x1 = devX(n.x + n.w), y1 = devY(n.y + n.h);

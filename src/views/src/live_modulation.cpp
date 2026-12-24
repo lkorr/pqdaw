@@ -68,6 +68,8 @@ void LiveModulation::read(std::span<const uint32_t> own) {
     values_.assign(targets_.size(), ModSweep{});
     moved_.assign(targets_.size(), 0);
     shownAt_.assign(targets_.size(), -std::numeric_limits<double>::infinity());
+    changedAt_.assign(targets_.size(), -std::numeric_limits<double>::infinity());
+    askedAt_ = inViewAt_ = changedAt_;
     shown_.clear();
     query_.clear();
     lastRead_ = -1.0;
@@ -121,6 +123,7 @@ void LiveModulation::read(std::span<const uint32_t> own) {
     if (!changed) ++serial_;
     changed = true;
     moved_[i] = serial_;
+    changedAt_[i] = t;
     values_[i] = fresh_[k];
   }
   lit_ = lit;
@@ -129,6 +132,16 @@ void LiveModulation::read(std::span<const uint32_t> own) {
 bool LiveModulation::live() const {
   const ModulationSource* src = ctx_.modulationSource();
   return src != nullptr && (lit_ || src->modulationLive()) && !targets_.empty();
+}
+
+bool LiveModulation::moves(doc::DeviceId device, std::string_view param) {
+  size_t i = 0;
+  if (valuesFor_ != targetsGen_ || find(device, param, &i) == nullptr) return false;
+  const double t = MetaFace::clockNow();
+  if (t - shownAt_[i] >= kShownSeconds) return false;
+  if (t - askedAt_[i] >= kShownSeconds) inViewAt_[i] = t;
+  askedAt_[i] = t;
+  return t - std::max(changedAt_[i], inViewAt_[i]) < kStillSeconds;
 }
 
 bool LiveModulation::modulated(doc::DeviceId device, std::string_view param) const {

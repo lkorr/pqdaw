@@ -65,7 +65,16 @@ repeats is tested on songs built in tests/app/test_track_awake.cpp; the "AF.1 su
   meters play it, and it goes live when it is heard again.
 - Before the first note or bar line after a start, a phase shows what the last run left: change over after it, not before.
 - `ProjectLink::setInsideShown` is wired (AF.2) to the open circuit views (in place, floating, rows, device strip): an opened
-  group on screen counts, a closed block does not (its displays do, through their taps). The rings that draw modulation ranges on knobs do not count.
+  group on screen counts, a closed block does not (its displays do, through their taps).
+- CP.13a (changed: the rings that draw modulation on knobs did not count): a control on screen that a cable moves counts, and so
+  does the panel of an arpeggiator or a drum sequencer. They have no tap that somebody registers with, and asleep they stood
+  still on a panel that was neither the selected track's nor in an opened group. Only what lies in the visible part of a panel
+  counts, for as long as it moves (its value changed in the last 10 s) and once it was there for 0.25 s: most cables bring a
+  value that never moves, and a page of still knobs must not keep a song awake. The light on cables does not count: a page of
+  a circuit shows the cables of many tracks. (`Face::tellShown` → `ViewContext::liveShown` → `liveTracksShown`.)
+  Two limits: a value that stands still for more than 10 s while its track is awake stops counting, so the track may fall asleep;
+  the ring then stands still where the value would move again, until it was out of sight for half a second. And slow scrolling
+  past panels can wake their tracks one after another, each for half a minute or longer.
 
 The survey (rerun 2026-12-22 evening; `fast` build, JIT code optimised, PC in use): 20 songs of bug_reports (40 older states
 of the same songs left out, 5 are silent where their clips are and are not counted), 31 tracks, 45.5 % of a core together.

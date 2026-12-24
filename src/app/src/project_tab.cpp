@@ -157,7 +157,10 @@ void ProjectTab::attachLink(bool projectLoaded, bool firstTab, double startMs) {
   views::ViewContext* vc = ctx_.get();
   lk->setUiPoster(poster());  // T5.4: a finished sample load republishes the audio sequences on the UI thread
   lk->attach(*vc);
-  lk->setInsideShown([vc](std::vector<doc::TrackId>& out) { vc->circuitsShown(out); });  // AF.2
+  lk->setInsideShown([vc](std::vector<doc::TrackId>& out) {
+    vc->circuitsShown(out);    // AF.2
+    vc->liveTracksShown(out);  // CP.13a
+  });
   if (firstTab) markStartupPhase("  link: attach");  // PX.0: the split of the link phase
   // KB.3: engine activity after the meters went quiet (a key, MIDI in) re-arms them; posted from the producer's
   // thread (the MIDI callback's too: no allocation here).

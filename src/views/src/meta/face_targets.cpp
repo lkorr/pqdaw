@@ -102,6 +102,10 @@ uint64_t DocTarget::modulationSerial() {  // AQ.6: this device's controls only
 }
 bool DocTarget::modulationLive() const { return ctx_.liveModulation().live(); }
 
+void DocTarget::liveParam(size_t param) {
+  if (path_.empty() && param < type_.params.size() && ctx_.liveModulation().moves(device_, type_.params[param].name)) ctx_.liveShown(device_);
+}
+
 bool DocTarget::editable() const noexcept { return dev() != nullptr; }
 
 void DocTarget::begin(const char* label) {

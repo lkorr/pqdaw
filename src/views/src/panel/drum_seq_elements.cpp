@@ -290,6 +290,10 @@ public:
     return changed || (moved && inputKey(t) != key_);
   }
   bool ticking() const noexcept override { return status_ != nullptr && (playing_ || litStep_ >= 0); }
+  void tellShown(PanelTarget& t, const Rect& part) const override {  // CP.13a
+    if (const doc::Binding* b = binding(); b != nullptr) t.liveStage(b->device);
+    Element::tellShown(t, part);
+  }
   void describe(const PanelTarget&, std::string& title, std::string& body) const override {
     if (hoverRow_ >= 0 && static_cast<size_t>(hoverRow_) < pat_.rows.size()) {
       title = pat_.rows[static_cast<size_t>(hoverRow_)].name;
