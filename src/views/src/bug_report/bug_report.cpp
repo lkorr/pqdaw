@@ -303,6 +303,12 @@ ui::Image downscale(const ui::Image& img, uint32_t maxW, uint32_t maxH) {
   return out;
 }
 
+ui::Image drawnImage(const Shot& s) {
+  ui::Image out = s.image;
+  burnMarks(out, s.marks);
+  return out;
+}
+
 ui::PngOptions shotPngOptions() noexcept {
   // pq_bench_bug_report on real DAW frames (bench/RESULTS.md, 2026-10-31): RGB (alpha is always 255) with the adaptive
   // filter at level 6 is within 1-2 % of level 9's size at a fraction of its time; Z_RLE / fixed Up filters are larger.
@@ -417,15 +423,22 @@ Status writeShots(const fs::path& dir, const Draft& d, int first, std::string_vi
     const Shot& s = d.shots[i];
     const int n = first + static_cast<int>(i);
     const fs::path png = dir / ("shot_" + std::to_string(n) + ".png");
-    if (Status st = writePngFile(png, s.image, r.bytes); !st) return st;
+    if (Status st = writePngFile(png, s.marks.empty() ? s.image : drawnImage(s), r.bytes); !st) return st;
     written.push_back(png);
+    std::string drawn;
+    if (!s.marks.empty()) {
+      const std::string clean = "shot_" + std::to_string(n) + "_clean.png";
+      if (Status st = writePngFile(dir / clean, s.image, r.bytes); !st) return st;
+      written.push_back(dir / clean);
+      drawn = "- drawn on it by the user: " + describeMarks(s.marks) + " (without the drawing: `" + clean + "`)\n";
+    }
     const bool crop = s.crop.width > 0;
     if (crop) {
       const fs::path cp = dir / ("shot_" + std::to_string(n) + "_cursor.png");
       if (Status st = writePngFile(cp, s.crop, r.bytes); !st) return st;
       written.push_back(cp);
     }
-    std::string body = std::string(extraBody) + s.context;
+    std::string body = std::string(extraBody) + drawn + s.context;
     sections += shotSection(n, s.image.width, s.image.height, crop, body);
     r.shotNumbers.push_back(n);
   }

@@ -16,6 +16,7 @@
 #include "pq/ui/text.h"
 #include "pq/ui/theme.h"
 #include "pq/ui/tile_atlas.h"
+#include "pq/views/bug_report/shot_draw.h"
 
 namespace pq::views::bugreport {
 
@@ -64,7 +65,8 @@ void drawImage(PaintContext& ctx, TileImage& cache, const Image& img, const IRec
         }
     }
   }
-  if (tiles && same && !cache.failed && tiles->valid(cache.tile)) {
+  // (Also a tile written just now: the frame uploads it before it draws.)
+  if (tiles && cache.data == img.rgba.data() && cache.w == w && cache.h == h && !cache.failed && tiles->valid(cache.tile)) {
     tiles->touch(cache.tile.page);
     const float inv = tiles->uvScale();
     const BlendMode before = ctx.dl.blend();
@@ -386,10 +388,10 @@ public:
         drawImage(ctx, tc, *list[i].img, fit(pic, list[i].img->width, list[i].img->height));
       }
       if (list[i].old) ctx.dl.addRectFilled(pic.toRect(), rgba(0, 0, 0, 110));
-      ctx.dl.addRectStroke(pic.toRect(), list[i].old ? th->surface.divider : th->accent.focus);
+      ctx.dl.addRectStroke(pic.toRect(), list[i].old ? th->surface.divider : th->accent.focus, !list[i].old && hoverShot_ == static_cast<int>(list[i].index) ? ctx.scale.exact(2.0f) : 1.0f);
       const IRect label{s.x, s.bottom() + ctx.scale.px(2.0f), s.w, ctx.scale.px(16.0f)};
       const std::string text = list[i].old ? "on the ticket: shot " + std::to_string(list[i].index + 1)
-                                            : "new shot " + std::to_string(++newNo);
+                                            : "new shot " + std::to_string(++newNo) + " \xC2\xB7 click to draw";
       paint::text(ctx, ctx.res.uiFonts->small, label, text, list[i].old ? th->text.disabled : th->text.secondary, TextAlign::Left);
       if (!list[i].old) {
         const IRect x = removeBox(s);
@@ -402,19 +404,24 @@ public:
   bool onPointer(const PointerEvent& e) override {
     const auto list = items();
     if (e.type == PointerType::Move || e.type == PointerType::Down) {
-      int over = -1;
-      for (size_t i = 0; i < list.size(); ++i)
-        if (!list[i].old && removeBox(slot(i)).contains(e.pos)) over = static_cast<int>(list[i].index);
-      if (over != hoverX_) {
+      int over = -1, shot = -1;
+      for (size_t i = 0; i < list.size(); ++i) {
+        if (list[i].old || !slot(i).contains(e.pos)) continue;
+        shot = static_cast<int>(list[i].index);
+        if (removeBox(slot(i)).contains(e.pos)) over = shot;
+      }
+      if (over != hoverX_ || shot != hoverShot_) {
         hoverX_ = over;
-        setCursor(over >= 0 ? Cursor::Pointer : Cursor::Inherit);
+        hoverShot_ = shot;
+        setCursor(shot >= 0 ? Cursor::Pointer : Cursor::Inherit);
         markDirty();
       }
       if (e.type == PointerType::Down && e.button == PointerButton::Left && over >= 0) {
-        hoverX_ = -1;
+        hoverX_ = hoverShot_ = -1;
         panel_.removeShot(static_cast<size_t>(over));
         return true;
       }
+      if (e.type == PointerType::Down && e.button == PointerButton::Left) pressed_ = shot;
       return e.type == PointerType::Down;
     }
     if (e.type == PointerType::Wheel) {
@@ -425,12 +432,25 @@ public:
       markDirty();
       return true;
     }
+    if (e.type == PointerType::Leave && (hoverX_ >= 0 || hoverShot_ >= 0)) {
+      hoverX_ = hoverShot_ = -1;
+      markDirty();
+    }
+    if (e.type == PointerType::Up && e.button == PointerButton::Left) {
+      const int shot = std::exchange(pressed_, -1);
+      for (size_t i = 0; shot >= 0 && i < list.size(); ++i)
+        if (!list[i].old && list[i].index == static_cast<size_t>(shot) && slot(i).contains(e.pos)) {
+          panel_.openDrawing(static_cast<size_t>(shot));  // SD.1
+          break;
+        }
+    }
     return e.type == PointerType::Up;
   }
+  void onCaptureLost() override { pressed_ = -1; }
 
 private:
   BugReportPanel& panel_;
-  int hoverX_ = -1;
+  int hoverX_ = -1, hoverShot_ = -1, pressed_ = -1;  // into the draft's shots
 };
 
 // ---- tag chips --------------------------------------------------------------------------------------------------
@@ -610,6 +630,7 @@ BugReportPanel::BugReportPanel(Draft& draft, fs::path root, PanelHooks hooks)
   submit_->onClick = [this] {
     if (hooks_.submit) hooks_.submit();
   };
+  draw_ = &add<ShotDraw>(draft_, [this] { closeDrawing(); });
   refresh();
   shotsChanged();
 }
@@ -738,7 +759,8 @@ void BugReportPanel::shotsChanged() {
   const UiScale s = tree() ? tree()->uiScale() : UiScale{};
   const auto w = static_cast<uint32_t>(s.px(kThumbW)), h = static_cast<uint32_t>(s.px(kThumbH));
   for (Shot& shot : draft_.shots)
-    if (shot.thumb.width == 0 || (shot.thumb.width != w && shot.thumb.height != h)) shot.thumb = downscale(shot.image, w, h);
+    if (shot.thumb.width == 0 || (shot.thumb.width != w && shot.thumb.height != h))
+      shot.thumb = downscale(shot.marks.empty() ? shot.image : drawnImage(shot), w, h);
   updateLabels();
   if (strip_) strip_->markDirty();
 }
@@ -749,6 +771,20 @@ void BugReportPanel::removeShot(size_t index) {
   if (strip_) strip_->tiles.clear();  // the cached tiles follow the images
   updateLabels();
   markDirty();
+}
+
+void BugReportPanel::openDrawing(size_t index) {
+  if (index < draft_.shots.size()) draw_->open(index);
+}
+
+void BugReportPanel::closeDrawing() {
+  if (!draw_->visible()) return;
+  const size_t i = draw_->shot();
+  draw_->close();
+  if (i < draft_.shots.size()) draft_.shots[i].thumb = {};
+  if (strip_) strip_->tiles.clear();  // the cached tiles follow the images
+  shotsChanged();
+  focusDescription();
 }
 
 void BugReportPanel::setMessage(std::string text) {
@@ -819,6 +855,7 @@ void BugReportPanel::arrange(LayoutPass& pass) {
   card_ = {r.x + (r.w - cw) / 2, r.y + (r.h - ch) / 2, std::max(cw, 0), std::max(ch, 0)};
   const int32_t pad = pass.px(14.0f), gap = pass.px(8.0f), rowH = pass.px(24.0f);
   const IRect c{card_.x + pad, card_.y + pad, card_.w - 2 * pad, card_.h - 2 * pad};
+  pass.place(*draw_, r);
   // Header.
   pass.place(*title_, {c.x, c.y, pass.px(240.0f), rowH});
   const int32_t closeW = pass.px(64.0f), toggleW = pass.px(96.0f);

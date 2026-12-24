@@ -3,6 +3,7 @@
 // disk and by the panel's x).
 #include <doctest/doctest.h>
 
+#include <algorithm>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -27,6 +28,7 @@
 #include "pq/views/bug_report/bug_report.h"
 #include "pq/views/bug_report/input_log.h"
 #include "pq/views/bug_report/report_project.h"
+#include "pq/views/bug_report/shot_draw.h"
 
 using namespace pq;
 using namespace pq::views::bugreport;
@@ -765,4 +767,222 @@ TEST_CASE("bug report (DC.2): words the user has changed stay; only what is new 
   caret = 0;
   CHECK(say("Click on the spot in the sample and cut it.") == "");
   CHECK(say("Click on the spot in the sample and cut it. Twice.") == "Twice.");
+}
+
+// SD.1: drawing on a screenshot.
+TEST_CASE("bug report (SD.1): marks burned into a picture stay on their line; the rest of it is untouched") {
+  const ui::Image before = uiLike(400, 300);
+  ui::Image img = before;
+  const Mark circle{MarkTool::Circle, kMarkColors[0].color, 6.0f, {{100, 100}, {200, 160}}};
+  const Mark arrow{MarkTool::Arrow, kMarkColors[4].color, 4.0f, {{300, 250}, {350, 200}}};
+  const Mark off{MarkTool::Line, kMarkColors[0].color, 4.0f, {{-50, -20}, {500, 320}}};  // reaches outside
+  const Mark marks[] = {circle, arrow};
+  burnMarks(img, marks);
+  const auto is = [&](uint32_t x, uint32_t y, ui::Rgba c) {
+    const uint8_t* p = img.pixel(x, y);
+    return p[0] == ui::redOf(c) && p[1] == ui::greenOf(c) && p[2] == ui::blueOf(c) && p[3] == 255;
+  };
+  CHECK(is(150, 100, circle.color));  // its top, right, bottom, left
+  CHECK(is(200, 130, circle.color));
+  CHECK(is(150, 160, circle.color));
+  CHECK(is(100, 130, circle.color));
+  CHECK(is(325, 225, arrow.color));
+  uint32_t outside = 0;
+  for (uint32_t y = 0; y < img.height; ++y)
+    for (uint32_t x = 0; x < img.width; ++x) {
+      const bool changed = !std::equal(img.pixel(x, y), img.pixel(x, y) + 4, before.pixel(x, y));
+      const ui::Vec2 p{static_cast<float>(x) + 0.5f, static_cast<float>(y) + 0.5f};
+      if (changed && !markTouched(circle, p, 1.0f) && !markTouched(arrow, p, 1.0f)) ++outside;
+    }
+  CHECK(outside == 0);
+  burnMarks(img, {&off, 1});
+  CHECK(is(225, 150, off.color));
+  CHECK(describeMarks(marks) == "red circle at [97,97 106x66], blue arrow from 300,250 to 350,200");
+}
+
+TEST_CASE("bug report (SD.1): a shot that was drawn on is written with the marks, and once without them") {
+  const fs::path root = fs::temp_directory_path() / "pq_bug_drawn_test";
+  Draft d;
+  d.text = "Look here.";
+  d.shots.resize(2);
+  d.shots[0].image = uiLike(320, 200);
+  d.shots[1].image = uiLike(320, 200);
+  d.shots[1].marks.push_back({MarkTool::Box, kMarkColors[2].color, 4.0f, {{40, 40}, {120, 90}}});
+  auto r = writeReport(root, d, "2026-12-24_09-00-00", "2026-12-24 09:00:00");
+  REQUIRE(r.ok());
+  CHECK_FALSE(fs::exists(r->dir / "shot_1_clean.png"));
+  const auto load = [&](const char* name) {
+    const std::string png = readAll(r->dir / name);
+    auto img = ui::decodePng(reinterpret_cast<const uint8_t*>(png.data()), png.size());
+    REQUIRE(img.ok());
+    return std::move(*img);
+  };
+  CHECK(load("shot_2_clean.png").rgba == d.shots[1].image.rgba);
+  CHECK(load("shot_2.png").rgba == drawnImage(d.shots[1]).rgba);
+  CHECK(load("shot_2.png").rgba != d.shots[1].image.rgba);
+  const std::string md = readAll(r->dir / "report.md");
+  CHECK(md.find("- drawn on it by the user: yellow box at [38,38 84x54] (without the drawing: `shot_2_clean.png`)") != std::string::npos);
+  // The clean picture is no shot of its own: the list has two, and the next one appended is number 3.
+  const std::vector<Ticket> list = listTickets(root, false);
+  REQUIRE(list.size() == 1);
+  CHECK(list[0].shots.size() == 2);
+  Draft more;
+  more.target = r->dir;
+  more.shots.resize(1);
+  more.shots[0].image = uiLike(64, 64);
+  auto r2 = writeReport(root, more, "x", "y");
+  REQUIRE(r2.ok());
+  CHECK(r2->shotNumbers == std::vector<int>{3});
+  std::error_code ec;
+  fs::remove_all(root, ec);
+}
+
+TEST_CASE("bug report panel (SD.1, real dispatch): a click on a shot opens it; draw, undo, erase, done") {
+  const fs::path root = fs::temp_directory_path() / "pq_bug_draw_panel_test";
+  ui::TestDriver d(1280, 800);
+  REQUIRE(d.enableGpu().ok());
+  ui::Widget& r = d.setRoot<ui::Widget>();
+  auto& layer = r.add<ui::OverlayLayer>("overlay");
+  d.tree().layoutNow();
+  Draft draft;
+  draft.shots.resize(2);
+  draft.shots[0].image = uiLike(1280, 800);
+  draft.shots[1].image = uiLike(2560, 1000);  // taken in a larger window: shown at half size
+  bool submitted = false, closed = false;
+  PanelHooks hooks;
+  hooks.submit = [&] { submitted = true; };
+  hooks.close = [&] { closed = true; };
+  BugReportPanel* p = openBugReportPanel(layer, draft, root, std::move(hooks));
+  REQUIRE(p != nullptr);
+  d.tree().layoutNow();
+  d.step();
+  ShotDraw& draw = p->drawing();
+  CHECK_FALSE(draw.visible());
+  const ui::IRect strip = d.rect("overlay/bug-report/shots");
+  const auto thumb = [&](int i) { return ui::Vec2{static_cast<float>(strip.x + i * 168 + 60), static_cast<float>(strip.y + 45)}; };
+  d.click(thumb(0));
+  REQUIRE(draw.visible());
+  d.step();
+  CHECK(draw.pictureRect().w == 1280);  // pixel for pixel
+  CHECK(draw.pictureRect().x == 0);
+  std::vector<Mark>& marks = draft.shots[0].marks;
+
+  // The pen is in hand; a drag is one mark, in the shot's pixels.
+  d.drag({300, 300}, {400, 350}, 6);
+  REQUIRE(marks.size() == 1);
+  CHECK(marks[0].tool == MarkTool::Pen);
+  CHECK(marks[0].color == kMarkColors[0].color);
+  CHECK(marks[0].pts.size() > 3);
+  CHECK(marks[0].pts.front().x == doctest::Approx(300));
+  CHECK(marks[0].pts.back().y == doctest::Approx(350));
+  // The bar: the circle, blue; Shift: round. A click without a drag leaves no shape.
+  d.click(d.center("overlay/bug-report/draw/bar/circle"));
+  CHECK(draw.tool() == MarkTool::Circle);
+  const ui::IRect style = d.rect("overlay/bug-report/draw/bar/style");
+  REQUIRE_FALSE(style.empty());
+  d.click({static_cast<float>(style.x) + 4.5f * static_cast<float>(style.w) / 11.0f, static_cast<float>(style.y + style.h / 2)});
+  d.click({600, 600});
+  CHECK(marks.size() == 1);
+  d.drag({600, 400}, {700, 440}, 4, ui::mod::kShift);
+  REQUIRE(marks.size() == 2);
+  CHECK(marks[1].tool == MarkTool::Circle);
+  CHECK(marks[1].color == kMarkColors[4].color);
+  CHECK(marks[1].pts.back().y == doctest::Approx(500));
+  // On screen as it will be in the picture.
+  auto shown = d.render();
+  REQUIRE(shown.ok());
+  const uint8_t* top = shown->pixel(650, 400);
+  CHECK(top[2] > 240);
+  CHECK(top[0] < 70);
+  const uint8_t* plain = shown->pixel(500, 600);
+  const uint8_t* source = draft.shots[0].image.pixel(500, 600);
+  for (int c = 0; c < 3; ++c) CHECK(std::abs(plain[c] - source[c]) <= 1);
+  // Undo, redo, the eraser (one step however many it takes), clear.
+  d.press("Ctrl+Z");
+  CHECK(marks.size() == 1);
+  d.press("Ctrl+Y");
+  REQUIRE(marks.size() == 2);
+  d.press("E");
+  d.drag({350, 260}, {350, 400}, 20);  // across the pen's line
+  REQUIRE(marks.size() == 1);
+  CHECK(marks[0].tool == MarkTool::Circle);
+  d.drag({650, 380}, {650, 420}, 10);
+  CHECK(marks.empty());
+  d.press("Ctrl+Z");
+  CHECK(marks.size() == 1);
+  d.press("Ctrl+Z");
+  CHECK(marks.size() == 2);
+  d.click(d.center("overlay/bug-report/draw/bar/clear"));
+  CHECK(marks.empty());
+  d.click(d.center("overlay/bug-report/draw/bar/undo"));
+  CHECK(marks.size() == 2);
+  // Under the bar: it gets out of the way of a line, and comes back; it can go to the other edge.
+  const ui::IRect bar = draw.bar().rect();
+  d.press("L");
+  const ui::Vec2 under{static_cast<float>(bar.x + 40), static_cast<float>(bar.y + 10)};
+  d.move({200, 300});
+  d.down({200, 300});
+  d.move(under);
+  CHECK_FALSE(draw.bar().visible());
+  d.up(under);
+  CHECK(draw.bar().visible());
+  REQUIRE(marks.size() == 3);
+  CHECK(marks[2].pts.back().y == doctest::Approx(under.y));
+  d.tree().layoutNow();
+  d.click(d.center("overlay/bug-report/draw/bar/move"));
+  d.tree().layoutNow();
+  CHECK(draw.bar().rect().y > 700);
+  // Esc drops the line in hand, then goes back to the report; nothing went through to the report meanwhile.
+  d.down({200, 300});
+  d.move({260, 330});
+  d.press("Escape");
+  CHECK(draw.visible());
+  d.up({260, 330});
+  CHECK(marks.size() == 3);
+  const std::vector<uint8_t> plainThumb = draft.shots[0].thumb.rgba;
+  d.press("Escape");
+  CHECK_FALSE(draw.visible());
+  CHECK_FALSE(closed);
+  CHECK_FALSE(submitted);
+  CHECK(draft.text.empty());
+  CHECK(draft.shots[0].thumb.rgba != plainThumb);  // the marks are on the thumbnail
+  // The thumbnail is there in the first frame, pixel by pixel and not as a mosaic.
+  d.tree().layoutNow();
+  auto panel = d.render();
+  REQUIRE(panel.ok());
+  const ui::Image& small = draft.shots[0].thumb;
+  const uint8_t* got = panel->pixel(static_cast<uint32_t>(strip.x) + (160 - small.width) / 2 + 40, static_cast<uint32_t>(strip.y) + (90 - small.height) / 2 + 37);
+  for (int c = 0; c < 3; ++c) CHECK(std::abs(got[c] - small.pixel(40, 37)[c]) <= 2);
+  CHECK(p->description().focused());
+
+  // The larger shot: drawn at half size, kept in its own pixels, the tool still in hand.
+  d.tree().layoutNow();
+  d.click(thumb(1));
+  REQUIRE(draw.visible());
+  d.step();
+  CHECK(draw.pictureRect().w == 1280);
+  CHECK(draw.pictureRect().y == 150);
+  d.drag({200, 250}, {300, 250}, 4);
+  REQUIRE(draft.shots[1].marks.size() == 1);
+  CHECK(draft.shots[1].marks[0].tool == MarkTool::Line);
+  CHECK(draft.shots[1].marks[0].pts.front().x == doctest::Approx(400));
+  CHECK(draft.shots[1].marks[0].pts.front().y == doctest::Approx(200));
+  CHECK(draft.shots[1].marks[0].width == doctest::Approx(10));
+  if (const char* keep = std::getenv("PQ_SHOT_DRAW_PICTURES"); keep != nullptr && *keep != '\0') {  // to look at
+    REQUIRE(ui::writePng(std::string(keep) + "/draw_scaled.png", *d.render()).ok());
+    d.press("Enter");
+    d.tree().layoutNow();
+    REQUIRE(ui::writePng(std::string(keep) + "/panel.png", *d.render()).ok());
+    d.click(thumb(0));
+    d.tree().layoutNow();
+    d.press("A");
+    d.press("3");
+    d.drag({900, 600}, {760, 500}, 4);
+    d.press("B");
+    d.press("6");
+    d.drag({800, 100}, {1000, 200}, 4);
+    REQUIRE(ui::writePng(std::string(keep) + "/draw.png", *d.render()).ok());
+  }
+  layer.closeAll();
+  d.step();
 }

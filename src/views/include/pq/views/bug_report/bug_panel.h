@@ -25,6 +25,8 @@
 // remembered in bug_reports/tags.txt), "attach project", beside it (BR26) the switch that leaves out all but the tracks the
 // user was on, with the size of what goes into the report, and the buttons.
 //
+// A click on a new shot opens it for drawing (SD.1, shot_draw.h).
+//
 // Keys: Esc closes keeping the draft (F12 / Shift+F12 bring it back), Ctrl+Enter submits, Ctrl+D dictates. The panel
 // swallows every other key so the DAW's shortcuts do not fire behind it.
 //
@@ -81,6 +83,7 @@ struct PanelHooks {
 
 class TicketList;
 class ShotStrip;
+class ShotDraw;
 class TagChips;
 class MicLevel;
 
@@ -108,6 +111,10 @@ public:
   // The draft's shots changed (a shot was added while the panel was hidden): thumbnails and labels follow.
   void shotsChanged();
   void removeShot(size_t index);
+  // SD.1: draws on shot `index`, over the whole window; back to the panel, the thumbnail with the marks.
+  void openDrawing(size_t index);
+  void closeDrawing();
+  ShotDraw& drawing() const noexcept { return *draw_; }
   // A line under the buttons (validation errors, "writing…").
   void setMessage(std::string text);
   const std::string& message() const noexcept { return message_; }
@@ -164,6 +171,7 @@ private:
   TicketList* list_ = nullptr;
   ShotStrip* strip_ = nullptr;
   TagChips* chips_ = nullptr;
+  ShotDraw* draw_ = nullptr;  // the last child: over everything else
   std::unique_ptr<Loader> loader_;
   std::shared_ptr<BugReportPanel*> alive_;
 };

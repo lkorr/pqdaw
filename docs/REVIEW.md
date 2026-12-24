@@ -5325,6 +5325,10 @@ stripes), and the Display tab golden with the new rows. Not checked live.
 - Tell me: whether "Only" should be on by default for songs with many recordings.
 - Not tried in the live app.
 
+## SD.1 · Drawing on F12 screenshots (2026-12-24)
+- F12, then click the screenshot: it fills the window with a tool bar. P pen, A arrow, L line, B box, C circle, E eraser, 1 to 8 colours; Shift makes circles and squares even; Ctrl+Z / Ctrl+Y; Esc or Enter goes back to the report.
+- Not tried in the live app.
+
 ## BR25.A3 👁 Displays inside a module that runs once per lane
 - A Spectrum, Stereo Image or Phase Scope inside a module with lanes on a knob showed the lanes added up: at the module's input 9.5 dB too much
   with 3 lanes. It shows the input as it is now, and at the output what the mixer plays (3 equal lanes: 4.8 dB over one). The Stereo Imager's
