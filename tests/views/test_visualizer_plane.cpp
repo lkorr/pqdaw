@@ -505,6 +505,7 @@ TEST_CASE("visualizer plane: in every pane and at every angle it is in the pane 
       for (const float F : {-1.0f, 1.0f})
         for (const float T : {-1.0f, 1.0f})
           for (const float H : {-turn::kHeight, st.at - 6.0f * st.perDb, st.at + 6.0f * st.perDb}) {
+            if (!(pose == home)) continue;  // (VS.28: turned by hand it stays as large as it is, and may stand out of a low pane)
             const Vec2 v = p(F, H, T);
             CHECK(v.x >= r.x0);
             CHECK(v.x <= r.x1);
@@ -804,6 +805,7 @@ TEST_CASE("visualizer plane: seen from low down its far part lies behind the rid
     std::array<Image, 2> out;
     for (size_t i = 0; i < out.size(); ++i) {
       s.turnTo(i == 0 ? cam3d::Pose{33.0f, 32.0f} : cam3d::Pose{40.0f, 2.0f});
+      for (size_t k = 0; k < 2 * i; ++k) s.d.wheel(s.middle(), 1.0f);  // (ridges high enough to tell a pixel on them from one beside them)
       s.d.leave();
       s.settle(1.0);
       REQUIRE(s.turn().stand().there == 1.0f);

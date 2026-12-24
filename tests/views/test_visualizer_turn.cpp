@@ -2,6 +2,8 @@
 //   the mapping    from above the terrain is the spectrogram: corner by corner on paper, pixel by pixel on the GPU; along every way
 //                  between the views nothing is mirrored, upside down or rolled
 //   the lens       at every angle and in panes of every shape what is upright stands upright, the floor is one floor, nothing jumps (VS.22)
+//   a drag         turns a rigid land on a turntable, about the middle of what is seen: six points of the box keep their distances, measured
+//                  from the picture alone (VS.28)
 //   the hand       right drag, middle drag, the wheel, double-clicks, releases near an end: the pose event by event, by real dispatch
 //   the window     the buttons, the choice remembered (painting in it: test_visualizer_land.cpp)
 //   time           the front edge: the start marker, the playhead; what comes before and after it
@@ -14,6 +16,7 @@
 #include <doctest/doctest.h>
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -84,6 +87,41 @@ std::vector<cam3d::Pose> poses() {
   out.push_back({33.0f, 32.0f, 0.0f, 2.5f, 0.4f, -0.3f}), out.push_back({-40.0f, 20.0f, 0.0f, 0.6f, -0.2f, 0.1f}), out.push_back({70.0f, 60.0f, 0.0f, 1.4f, 0.0f, 0.5f});
   return out;
 }
+// What is seen on a button's way from a to b.
+turn::Lens onWay(const cam3d::Pose& p, const cam3d::Pose& a, const cam3d::Pose& b, const Rect& flat, const Rect& turned) { return turn::projector(p, flat, turned, turn::kHeight, turn::endsOf(a, b)); }
+// Angles between which a drag changes nothing but the angles: not in the last degrees before Flat or Front.
+bool between(const cam3d::Pose& p) { return turn::awayOf(p) == 1.0f && turn::frontOf(p) == 0.0f; }
+
+// A place in the box as it stands before the viewer, measured from the screen alone: a short upright there is the shorter the further away it
+// is, and by the same measure a way across the screen is a longer one. In lengths of that upright, right, up and towards the viewer.
+struct Stands {
+  double x = 0.0, y = 0.0, z = 0.0;
+};
+struct Six {
+  std::array<Stands, 6> at;
+  double tall = 0.0;  // px of an upright in the box' middle, seen from the side
+};
+constexpr float kSix[6][3] = {{-1, -0.58f, 1}, {1, -0.58f, 1}, {1, 0.3f, -1}, {-0.4f, 0.58f, -0.7f}, {0.1f, -0.2f, 0.2f}, {-1, 0.58f, -1}};
+// `focal`: how large a thing is, times how far away; no drag changes it.
+Six six(const turn::Lens& v, double pitch, double focal) {
+  constexpr float eps = 0.05f;
+  const double cp = std::cos(pitch / 57.29577951), sp = std::sin(pitch / 57.29577951);
+  const auto tall = [&](float f, float h, float t) { return static_cast<double>(v(f, h - eps, t).y - v(f, h + eps, t).y) / cp; };
+  const Vec2 o = v(0, 0, 0);
+  Six s;
+  s.tall = tall(0, 0, 0);
+  const double away = focal / s.tall;  // from the viewer to the box' middle
+  for (size_t i = 0; i < 6; ++i) {
+    const float* const q = kSix[i];
+    const double unit = tall(q[0], q[1], q[2]);
+    const Vec2 p = v(q[0], q[1], q[2]);
+    const double floor = away * (1.0 - s.tall / unit);  // (the depth its place on the floor has)
+    s.at[i] = {static_cast<double>(p.x - o.x) / unit, static_cast<double>(o.y - p.y) / unit, floor + sp * static_cast<double>(q[1]) / static_cast<double>(2.0f * eps)};
+  }
+  return s;
+}
+double focalOf(const turn::Lens& v) { return static_cast<double>(v.s) / static_cast<double>(v.perspK); }
+
 double degreesOf(Vec2 way) { return std::atan2(static_cast<double>(way.x), -static_cast<double>(way.y)) * 57.29577951; }  // from upright
 
 }  // namespace
@@ -121,7 +159,7 @@ TEST_CASE("visualizer turn: on no way between two views is anything mirrored, up
     float before[3] = {};
     bool first = true;
     for (const cam3d::Pose& p : way(a, b)) {
-      const turn::Lens v = turn::projector(p, flat, turned);
+      const turn::Lens v = onWay(p, a, b, flat, turned);
       const float* R = v.R;
       const float det = R[0] * (R[4] * R[8] - R[5] * R[7]) - R[1] * (R[3] * R[8] - R[5] * R[6]) + R[2] * (R[3] * R[7] - R[4] * R[6]);
       CHECK(det == doctest::Approx(1.0f).epsilon(1e-4));
@@ -141,13 +179,9 @@ TEST_CASE("visualizer turn: on no way between two views is anything mirrored, up
         }
       std::copy_n(now, 3, before);
       first = false;
-      // All of the box is in the rect it moves through.
-      for (const float f : {-1.0f, 1.0f})
-        for (const float h : {-turn::kHeight, turn::kHeight})
-          for (const float t : {-1.0f, 1.0f}) {
-            const Vec2 c = v(f, h, t);
-            CHECK(c.x >= -0.01f); CHECK(c.x <= 800.01f); CHECK(c.y >= -0.01f); CHECK(c.y <= 400.01f);
-          }
+      // It stays in the pane, but for a corner of it that swings past an edge halfway (VS.28: it is not made smaller for that).
+      const Rect o = turn::outlineOf(v);
+      CHECK(o.x0 >= -80.0f); CHECK(o.x1 <= 880.0f); CHECK(o.y0 >= -40.0f); CHECK(o.y1 <= 440.0f);
     }
   }
   // Wherever a drag may go: the floor is seen from above, the front edge from in front.
@@ -191,27 +225,11 @@ TEST_CASE("visualizer turn: at every angle and in every pane what is upright sta
   }
 }
 
-TEST_CASE("visualizer turn: at every angle all of the land is in the pane, the highest peak there can be included; where 3D opens it fills it") {
+TEST_CASE("visualizer turn: where 3D opens all of the land is in the pane, the highest peak there can be included, and fills it") {
   for (const auto& [flat, turned] : kPanes) {
     CAPTURE(turned.x1 - turned.x0); CAPTURE(turned.y1 - turned.y0);
-    for (const cam3d::Pose& p : poses()) {
-      if (p.zoom != 1.0f) continue;
-      CAPTURE(p.yaw); CAPTURE(p.pitch);
-      const turn::Lens v = turn::projector(p, flat, turned);
-      const Rect r{std::min(flat.x0, turned.x0) - 0.01f, std::min(flat.y0, turned.y0) - 0.01f, std::max(flat.x1, turned.x1) + 0.01f, std::max(flat.y1, turned.y1) + 0.01f};
-      float x0 = 1e9f, x1 = -1e9f, y0 = 1e9f, y1 = -1e9f;
-      for (const float f : {-1.0f, 1.0f})
-        for (const float h : {-turn::kHeight, turn::kHeight})
-          for (const float t : {-1.0f, 1.0f}) {
-            const Vec2 c = v(f, h, t);
-            x0 = std::min(x0, c.x), x1 = std::max(x1, c.x), y0 = std::min(y0, c.y), y1 = std::max(y1, c.y);
-          }
-      CHECK(x0 >= r.x0); CHECK(x1 <= r.x1); CHECK(y0 >= r.y0); CHECK(y1 <= r.y1);
-      CHECK(std::max((x1 - x0) / (turned.x1 - turned.x0), (y1 - y0) / (turned.y1 - turned.y0)) > 0.95f);
-    }
-    const cam3d::Pose home = turn::home(turned);
-    Rect o;
-    const turn::Lens v = turn::fitted(home, flat, turned, o);
+    const turn::Lens v = turn::projector(turn::home(turned), flat, turned);
+    const Rect o = turn::outlineOf(v);
     CHECK(o.x0 >= turned.x0 - 0.01f); CHECK(o.x1 <= turned.x1 + 0.01f); CHECK(o.y0 >= turned.y0 - 0.01f); CHECK(o.y1 <= turned.y1 + 0.01f);
     const float across = (o.x1 - o.x0) / (turned.x1 - turned.x0), up = (o.y1 - o.y0) / (turned.y1 - turned.y0);
     CHECK(std::max(across, up) > 0.99f);
@@ -229,12 +247,82 @@ TEST_CASE("visualizer turn: at every angle all of the land is in the pane, the h
   }
 }
 
+TEST_CASE("visualizer turn: a drag from anywhere to anywhere turns a rigid land about one point: it is not stretched, not resized, not moved, not rolled") {
+  // Zoomed, moved, and from where a drag before it left it.
+  constexpr cam3d::Pose kFrom[] = {{0, 0}, {0, 0, 0, 1.8f, 0.3f, -0.4f}, {0, 0, 0, 0.6f, -0.5f, 0.2f}};
+  double most = 0.0, moved = 0.0, tilt = 0.0;
+  int drags = 0;
+  for (const auto& [flat, turned] : kPanes)
+    for (const cam3d::Pose& how : kFrom)
+      for (const auto& [yaw, pitch] : {std::pair{33.0f, 32.0f}, std::pair{-50.0f, 12.0f}, std::pair{88.0f, 40.0f}, std::pair{-10.0f, 80.0f}}) {
+        cam3d::Pose p = how;
+        p.yaw = yaw, p.pitch = pitch;
+        const turn::Lens from = turn::projector(p, flat, turned);
+        const turn::Point about = how.zoom == 1.0f ? turn::Point{} : turn::middleOf(from, turned);
+        const turn::Hold hold = turn::holdOf(p, about, flat, turned);
+        const double focal = focalOf(from);
+        const Six was = six(from, static_cast<double>(pitch), focal);
+        const Vec2 there = from(about.F, about.H, about.T);
+        for (float y = turn::kLimits.yaw0; y <= turn::kLimits.yaw1; y += 10.0f)
+          for (const float x : {0.0f, 14.0f, 30.0f, 47.0f, 70.0f, 84.0f}) {
+            cam3d::Pose q = p;
+            q.yaw = y, q.pitch = x;
+            if (!between(q)) continue;
+            turn::turnedAbout(q, hold, flat, turned);
+            CAPTURE(turned.x1 - turned.x0); CAPTURE(how.zoom); CAPTURE(yaw); CAPTURE(pitch); CAPTURE(y); CAPTURE(x);
+            const turn::Lens v = turn::projector(q, flat, turned);
+            CHECK(q.zoom == p.zoom);
+            const Vec2 now = v(about.F, about.H, about.T);
+            moved = std::max(moved, std::hypot(static_cast<double>(now.x - there.x), static_cast<double>(now.y - there.y)));
+            // Level: a line on the floor that runs across the line of sight is a level one on the screen; no roll.
+            const Vec2 l = v(-0.5f * v.R[0] / v.len[0], -turn::kHeight, -0.5f * v.R[2] / v.len[2]), r = v(0.5f * v.R[0] / v.len[0], -turn::kHeight, 0.5f * v.R[2] / v.len[2]);
+            tilt = std::max(tilt, static_cast<double>(std::fabs(l.y - r.y)));
+            CHECK(r.x > l.x);
+            const Six is = six(v, static_cast<double>(x), focal);
+            for (size_t i = 0; i < 6; ++i)
+              for (size_t k = i + 1; k < 6; ++k) {
+                const auto gap = [&](const Six& a) { return std::hypot(a.at[i].x - a.at[k].x, a.at[i].y - a.at[k].y, a.at[i].z - a.at[k].z); };
+                most = std::max(most, std::fabs(gap(is) / gap(was) - 1.0));
+              }
+            CHECK(is.tall == doctest::Approx(was.tall).epsilon(0.001));  // (it is as large, and its middle as far away)
+            ++drags;
+          }
+      }
+  MESSAGE(drags << " drags: the distances between six points change by " << most << " of themselves, the point it turns about by " << moved << " px, a level line by " << tilt << " px");
+  CHECK(drags > 1000);
+  CHECK(most < 0.003);
+  CHECK(moved < 0.05);
+  CHECK(tilt < 0.05);
+}
+
+TEST_CASE("visualizer turn: what it turns about is the middle of what is seen of it, and to take hold of it again changes nothing") {
+  for (const auto& [flat, turned] : kPanes) {
+    CAPTURE(turned.x1 - turned.x0); CAPTURE(turned.y1 - turned.y0);
+    const float w = turned.x1 - turned.x0, h = turned.y1 - turned.y0;
+    for (const cam3d::Pose& how : {cam3d::Pose{33, 32, 0, 1.0f, 0.25f, 0.1f}, cam3d::Pose{33, 32, 0, 4.0f, 0.6f, -0.8f}, cam3d::Pose{-40, 60, 0, 2.0f, -0.4f, 0.3f}, cam3d::Pose{75, 20, 0, 0.5f, 0.6f, 0.0f}}) {
+      const turn::Lens v = turn::projector(how, flat, turned);
+      const Rect o = turn::outlineOf(v);
+      const Vec2 middle{0.5f * (std::clamp(o.x0, turned.x0, turned.x1) + std::clamp(o.x1, turned.x0, turned.x1)), 0.5f * (std::clamp(o.y0, turned.y0, turned.y1) + std::clamp(o.y1, turned.y0, turned.y1))};
+      const turn::Point about = turn::middleOf(v, turned);
+      const Vec2 at = v(about.F, about.H, about.T);
+      CAPTURE(how.zoom); CAPTURE(how.yaw);
+      CHECK(std::fabs(at.x - middle.x) < 0.1f * w); CHECK(std::fabs(at.y - middle.y) < 0.2f * h);
+      cam3d::Pose q = how;
+      const turn::Hold hold = turn::holdOf(how, about, flat, turned);
+      turn::turnedAbout(q, hold, flat, turned);
+      CHECK(q.panX == doctest::Approx(how.panX).epsilon(1e-3)); CHECK(q.panY == doctest::Approx(how.panY).epsilon(1e-3));
+      // There and back by any way: as it was.
+      for (const auto& [y, x] : {std::pair{-60.0f, 0.0f}, std::pair{90.0f, 90.0f}, std::pair{10.0f, 45.0f}, std::pair{how.yaw, how.pitch}}) q.yaw = y, q.pitch = x, turn::turnedAbout(q, hold, flat, turned);
+      CHECK(q.panX == doctest::Approx(how.panX).epsilon(1e-3)); CHECK(q.panY == doctest::Approx(how.panY).epsilon(1e-3));
+    }
+  }
+}
+
 TEST_CASE("visualizer turn: on no way and in no drag does the picture jump") {
   for (const auto& [flat, turned] : kPanes) {
     CAPTURE(turned.x1 - turned.x0); CAPTURE(turned.y1 - turned.y0);
     const float across = turned.x1 - turned.x0;
-    const auto apartBy = [&](const cam3d::Pose& a, const cam3d::Pose& b) {
-      const turn::Lens v = turn::projector(a, flat, turned), w = turn::projector(b, flat, turned);
+    const auto apartBy = [&](const turn::Lens& v, const turn::Lens& w) {
       float most = 0.0f;
       for (const float f : {-1.0f, 1.0f})
         for (const float h : {-turn::kHeight, turn::kHeight})
@@ -249,16 +337,16 @@ TEST_CASE("visualizer turn: on no way and in no drag does the picture jump") {
     float most = 0.0f;
     for (const auto& [a, b] : {std::pair{turn::kFlat, home}, std::pair{home, turn::kFlat}, std::pair{home, turn::kFront}, std::pair{turn::kFront, home}, std::pair{turn::kFlat, turn::kFront}, std::pair{turn::kFront, turn::kFlat}}) {
       const std::vector<cam3d::Pose> w = way(a, b);
-      for (size_t i = 0; i + 1 < w.size(); ++i) most = std::max(most, apartBy(w[i], w[i + 1]));
+      for (size_t i = 0; i + 1 < w.size(); ++i) most = std::max(most, apartBy(onWay(w[i], a, b, flat, turned), onWay(w[i + 1], a, b, flat, turned)));
     }
-    // By hand, a pixel at a time, from anywhere: the largest of what turning does and of its size, which goes along so that it fills the pane.
+    // By hand, a pixel at a time, from anywhere: the largest of what turning does and, in the last degrees before the ends, of its lengths.
     float hand = 0.0f;
     for (const cam3d::Pose& p : poses()) {
       if (p.zoom != 1.0f) continue;
       for (const auto& [y, x] : {std::pair{TurnView::kTurn, 0.0f}, std::pair{0.0f, TurnView::kTurn}}) {
         cam3d::Pose q = p;
         q.yaw = std::min(q.yaw + y, 90.0f), q.pitch = std::min(q.pitch + x, 90.0f);
-        hand = std::max(hand, apartBy(p, q));
+        hand = std::max(hand, apartBy(turn::projector(p, flat, turned), turn::projector(q, flat, turned)));
       }
     }
     MESSAGE("a pane of " << across << " x " << (turned.y1 - turned.y0) << ": a step of a way " << most << " px, a pixel of a drag " << hand << " px");
@@ -274,7 +362,7 @@ TEST_CASE("visualizer turn: moved, zoomed about a place, and never lost") {
     float F = 0.0f, H = 0.0f;
     REQUIRE(turn::onPlane(turn::projector(p, flat, turned), at, 1.0f, F, H));
     for (const float by : {1.3f, 1.3f, 0.7f, 1.5f, 0.4f}) {
-      turn::zoomAt(p, by, at, turned);
+      turn::zoomAt(p, by, at, turn::projector(p, flat, turned), turned);
       const Vec2 now = turn::projector(p, flat, turned)(F, H, 1.0f);
       CHECK(std::hypot(now.x - at.x, now.y - at.y) < 0.05f);
     }
@@ -287,7 +375,7 @@ TEST_CASE("visualizer turn: moved, zoomed about a place, and never lost") {
         cam3d::Pose q = turn::home(turned);
         q.zoom = zoom;
         turn::moveBy(q, d, turned);
-        turn::keepIn(q, flat, turned);
+        turn::keepIn(q, turn::outlineOf(turn::projector(q, flat, turned)), turned);
         const turn::Lens v = turn::projector(q, flat, turned);
         float x0 = 1e9f, x1 = -1e9f, y0 = 1e9f, y1 = -1e9f;
         for (const float f : {-1.0f, 1.0f})
@@ -564,20 +652,21 @@ TEST_CASE("visualizer turn: the right button turns it as fast sideways as up and
       CHECK(s.turn().pose().pitch - then.pitch == doctest::Approx(80.0f * TurnView::kTurn).epsilon(0.001));
       CHECK(s.turn().pose().yaw == then.yaw);
     }
-  // Zoomed: about the place it was taken at, which stays where it is.
+  // Zoomed: about the middle of what is seen, wherever it was taken; it stays where it is.
   s.to("turned");
   s.hold(PlotMode::Find);
   const Vec2 at{s.middle().x - 60.0f, s.middle().y + 20.0f};
   for (int i = 0; i < 4; ++i) s.d.wheel(at, 1.0f);
   s.settle(0.1);
-  const auto met = s.turn().ground().under(at);
-  REQUIRE(met.has_value());
+  const turn::Point about = turn::middleOf(s.turn().projector(), s.turn().rect().toRect());
+  const Vec2 there = s.turn().projector()(about.F, about.H, about.T);
+  CHECK(std::hypot(there.x - s.middle().x, there.y - s.middle().y) < 60.0f);
   s.d.down(at, PointerButton::Right);
   for (int i = 1; i <= 30; ++i) {
     s.d.move({at.x + 2.0f * static_cast<float>(i), at.y + 0.5f * static_cast<float>(i)});
     s.d.advance(0.02);
-    const Vec2 now = s.turn().projector()(met->F, met->H, met->T);
-    CHECK(std::hypot(now.x - at.x, now.y - at.y) < 0.1f);
+    const Vec2 now = s.turn().projector()(about.F, about.H, about.T);
+    CHECK(std::hypot(now.x - there.x, now.y - there.y) < 0.1f);
   }
   s.d.up({at.x + 60.0f, at.y + 15.0f}, PointerButton::Right);
   CHECK(s.turn().pose().zoom > 1.5f);
@@ -959,47 +1048,96 @@ TEST_CASE("visualizer turn: the wheel does nothing under a button that is presse
   CHECK(s.steps() == steps);
 }
 
-TEST_CASE("visualizer turn: close by it turns about where it was taken, over the land and beside it too") {
+TEST_CASE("visualizer turn: close by it turns about the middle of what is seen, taken over the land or beside it") {
   Turned s;
   s.two();
   s.show(4, 12);
   const IRect r = s.w->print().rect();
   const auto in = [&](float x, float y) { return Vec2{static_cast<float>(r.x) + x * static_cast<float>(r.w), static_cast<float>(r.y) + y * static_cast<float>(r.h)}; };
-  const auto land = [&] {  // what the land fills (TurnView::turnedRect)
-    const Rect all = s.turn().rect().toRect();
-    return Rect{all.x0 + 34.0f, all.y0 + 16.0f, all.x1 - 34.0f, all.y1 - 26.0f};
-  };
   for (const char* view : {"turned", "front"}) {
     CAPTURE(std::string(view));
-    s.to(view);
-    const Vec2 mid = in(0.7f, 0.5f);
-    for (int i = 0; i < 12; ++i) s.d.wheel(mid, 1.0f);
-    s.settle(0.1);
-    REQUIRE(s.turn().pose().zoom > 4.0f);
-    int sky = 0;
-    for (const float y : {0.08f, 0.2f, 0.35f, 0.5f, 0.8f})
-      for (const float x : {0.3f, 0.7f}) {
-        const Vec2 at = in(x, y);
-        float F = 0.0f, H = 0.0f;
-        if (s.turn().ground().under(at) || !turn::onPlane(s.turn().projector(), at, 1.0f, F, H) || std::fabs(F) > 1.0f || std::fabs(H) > turn::kHeight) continue;
-        ++sky;
-        CAPTURE(x); CAPTURE(y);
-        // Ten degrees: what of the box is at the pointer runs nowhere.
-        s.d.down(at, PointerButton::Right);
-        float far = 0.0f;
-        for (int i = 1; i <= 12; ++i) {
-          s.d.move({at.x + 3.0f * static_cast<float>(i), at.y}), s.d.advance(0.02);
-          const Vec2 now = turn::projector(s.turn().pose(), s.w->print().plotRect().toRect(), land())(F, H, 1.0f);
-          far = std::max(far, std::hypot(now.x - at.x, now.y - at.y));
-        }
-        s.d.up({at.x + 36.0f, at.y}, PointerButton::Right);
-        CHECK(far < 1.0f);
-        s.to(view);
-        for (int i = 0; i < 12; ++i) s.d.wheel(mid, 1.0f);
-        s.settle(0.1);
+    for (const Vec2 at : {in(0.3f, 0.08f), in(0.7f, 0.2f), in(0.3f, 0.5f), in(0.7f, 0.8f)}) {
+      s.to(view);
+      for (int i = 0; i < 12; ++i) s.d.wheel(in(0.7f, 0.5f), 1.0f);
+      s.settle(0.1);
+      REQUIRE(s.turn().pose().zoom > 4.0f);
+      CAPTURE(at.x); CAPTURE(at.y);
+      const turn::Point about = turn::middleOf(s.turn().projector(), s.turn().rect().toRect());
+      const Vec2 there = s.turn().projector()(about.F, about.H, about.T);
+      // Ten degrees to the side: what is seen in the middle runs nowhere, out of Front neither, where the land takes on its own lengths.
+      s.d.down(at, PointerButton::Right);
+      float far = 0.0f;
+      for (int i = 1; i <= 12; ++i) {
+        s.d.move({at.x + 3.0f * static_cast<float>(i), at.y}), s.d.advance(0.02);
+        const Vec2 now = s.turn().projector()(about.F, about.H, about.T);
+        far = std::max(far, std::hypot(now.x - there.x, now.y - there.y));
       }
-    if (view[0] == 'f') CHECK(sky > 3);
+      s.d.up({at.x + 36.0f, at.y}, PointerButton::Right);
+      CHECK(far < 0.1f);
+    }
   }
+}
+
+TEST_CASE("visualizer turn: whatever is done with the mouse, each drag of the right button turns a rigid land about one point (the ticket of 2026-12-23 18:20)") {
+  Turned s(922, 420);
+  s.song();
+  s.show(8, 24);
+  s.to("turned");
+  const IRect r = s.turn().rect();
+  const auto at = [&](float x, float y) { return Vec2{static_cast<float>(r.x) + (x - 201.0f) / 920.0f * static_cast<float>(r.w), static_cast<float>(r.y) + (y - 535.0f) / 323.0f * static_cast<float>(r.h)}; };
+  const auto drag = [&](PointerButton b, Vec2 from, Vec2 to, const auto& each) {
+    s.d.move(from);
+    s.d.down(from, b);
+    for (int k = 1; k <= 20; ++k) {
+      const float by = static_cast<float>(k) / 20.0f;
+      s.d.move({from.x + (to.x - from.x) * by, from.y + (to.y - from.y) * by}), s.d.advance(1.0 / 60.0);
+      each();
+    }
+    s.d.up(to, b);
+    s.d.advance(0.05);
+  };
+  const turn::Lens home = s.turn().projector();
+  const double focal = focalOf(home);
+  const Six was = six(home, static_cast<double>(s.turn().pose().pitch), focal);
+  double most = 0.0, moved = 0.0;
+  int seen = 0;
+  const auto turnBy = [&](float x0, float y0, float x1, float y1) {
+    // The point that stays: found from the pictures, of all places of the box the one that goes least.
+    std::vector<turn::Lens> all;
+    if (between(s.turn().pose())) all.push_back(s.turn().projector());
+    drag(PointerButton::Right, at(x0, y0), at(x1, y1), [&] {
+      if (!between(s.turn().pose())) return;
+      const Six is = six(s.turn().projector(), static_cast<double>(s.turn().pose().pitch), focal * static_cast<double>(s.turn().pose().zoom));
+      for (size_t i = 0; i < 6; ++i)
+        for (size_t k = i + 1; k < 6; ++k) {
+          const auto gap = [&](const Six& a) { return std::hypot(a.at[i].x - a.at[k].x, a.at[i].y - a.at[k].y, a.at[i].z - a.at[k].z); };
+          most = std::max(most, std::fabs(gap(is) / gap(was) - 1.0));
+        }
+      all.push_back(s.turn().projector()), ++seen;
+    });
+    double least = 1e9;
+    for (float f = -1.0f; f <= 1.0f; f += 0.05f)
+      for (float t = -1.0f; t <= 1.0f; t += 0.05f)
+        for (float h = -turn::kHeight; h <= turn::kHeight + 0.01f; h += 0.058f) {
+          double far = 0.0;
+          const Vec2 a = all.front()(f, h, t);
+          for (const turn::Lens& v : all) {
+            const Vec2 b = v(f, h, t);
+            far = std::max(far, std::hypot(static_cast<double>(b.x - a.x), static_cast<double>(b.y - a.y)));
+          }
+          least = std::min(least, far);
+        }
+    moved = std::max(moved, least);
+  };
+  const auto pan = [&](float x0, float y0, float x1, float y1) { drag(PointerButton::Middle, at(x0, y0), at(x1, y1), [] {}); };
+  turnBy(766, 698, 920, 692), pan(906, 677, 923, 675), turnBy(882, 695, 886, 671), turnBy(881, 671, 889, 662), turnBy(817, 653, 545, 614), pan(741, 650, 511, 586);
+  turnBy(626, 670, 1055, 640), pan(590, 641, 828, 703), turnBy(801, 683, 800, 748), pan(640, 623, 681, 570), turnBy(875, 678, 876, 625), pan(836, 624, 893, 834);
+  turnBy(848, 707, 834, 937), pan(934, 661, 832, 869), turnBy(826, 787, 954, 634), pan(926, 660, 784, 492), turnBy(775, 631, 826, 722), turnBy(897, 648, 892, 638);
+  pan(901, 639, 802, 692), turnBy(801, 697, 826, 608);
+  MESSAGE(seen << " moves: distances change by " << most << " of themselves; the place that stays, found on a grid, goes " << moved << " px at most");
+  CHECK(seen > 100);
+  CHECK(most < 0.003);
+  CHECK(moved < 9.0);  // (the grid is that coarse: 0.05 of the box is some 13 px)
 }
 
 TEST_CASE("visualizer turn: moved aside it is not lost when the window gets another shape") {

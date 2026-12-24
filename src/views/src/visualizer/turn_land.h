@@ -66,14 +66,9 @@ private:
     uint32_t a = 0, b = 0;
     float mix = 0.0f, T = 0.0f, rise = 1.0f;
   };
-  struct Sight {
-    float A[3], B[3];    // the place at depth z: A + B z
-    float over = 1.0f;   // times this, what grows evenly over the screen does (led)
-    float z0 = 0.0f, z1 = 0.0f;  // the far end and the near one
-  };
+  using Sight = turn::Sight;
   float rowAt(float F) const;
   float along(const Row& r, uint32_t row, float mix) const noexcept;
-  Sight sightOf(ui::Vec2 px) const noexcept;
   bool clip(Sight& s) const noexcept;  // to the box; false: it passes it by
 
   std::vector<float> cloth_, tops_;  // kRows a slot; the highest of every kBlock rows as they are drawn

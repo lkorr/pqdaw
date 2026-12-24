@@ -278,7 +278,7 @@ TEST_CASE("visualizer land: from its start on a straight way over it is a straig
     int ways = 0;
     double most = 0.0;  // of the box, in a pixel
     for (float x = 100.0f; x < 900.0f; x += 90.0f)
-      for (float y = 60.0f; y < 460.0f; y += 40.0f) {
+      for (float y = 60.0f; y < 460.0f; y += 20.0f) {
         const auto from = s.land.under({x, y});
         if (!from) continue;
         const Land::Place start = s.land.led({x, y}, *from);

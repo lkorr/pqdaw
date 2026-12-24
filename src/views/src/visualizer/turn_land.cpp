@@ -136,22 +136,6 @@ float Land::cloth(float F, float T) const {
   return h + (along(b, r, mix) - h) * (T - a.T) / (b.T - a.T);
 }
 
-// The lens' x w = R₀·p, y w = R₁·p, with p in the box' own lengths, z = R₂·p, and w = 1 − k (z − R₇ p₁), the depth without the height's part.
-// The rows of R are a basis and R₁ = 0, so p₁ = R₄ y w + R₇ z, and with it w = (1 − k (1 − R₇²) z) / (1 − k R₇ R₄ y): p is linear in z.
-Land::Sight Land::sightOf(ui::Vec2 px) const noexcept {
-  const float x = (px.x - view_.cx) / view_.s, y = (view_.cy - px.y) / view_.s, k = view_.perspK, up = view_.R[7];
-  Sight s;
-  s.over = 1.0f - k * up * view_.R[4] * y;
-  if (std::fabs(s.over) < 1e-4f) s.over = 1e-4f;
-  const float w0 = 1.0f / s.over, w1 = -k * (1.0f - up * up) * w0;
-  for (int i = 0; i < 3; ++i) {
-    const float at = view_.R[i] * x + view_.R[3 + i] * y;
-    s.A[i] = at * w0 / view_.len[i], s.B[i] = (at * w1 + view_.R[6 + i]) / view_.len[i];
-  }
-  s.z1 = 4.0f, s.z0 = -4.0f;  // (no corner of the box is as far away)
-  return s;
-}
-
 bool Land::clip(Sight& s) const noexcept {
   if (rows_.empty()) return false;
   const float lo[3] = {-1.0f, -turn::kHeight, rows_.front().T}, hi[3] = {1.0f, turn::kHeight, rows_.back().T};
@@ -167,7 +151,7 @@ bool Land::clip(Sight& s) const noexcept {
 }
 
 std::optional<Land::Place> Land::under(ui::Vec2 px) const {
-  Sight s = sightOf(px);
+  Sight s = turn::sightOf(view_, px);
   if (cloth_.empty() || !clip(s)) return std::nullopt;
   const auto placeAt = [&](float z) { return Place{s.A[0] + s.B[0] * z, s.A[1] + s.B[1] * z, s.A[2] + s.B[2] * z}; };
   const auto below = [&](const Place& p) { return p.H <= cloth(p.F, p.T) + kOn; };
@@ -208,11 +192,11 @@ Land::Place Land::past(ui::Vec2 px, const Place& from) const {
   const auto steep = [&](const Sight& s) { return up[0] * s.B[0] + up[1] * s.B[1] + up[2] * s.B[2]; };
   const auto even = [&](const Sight& s) { return steep(s) * s.over; };  // (evenly over the screen; 0 at the horizon)
   const ui::Vec2 start = view_(from.F, from.H, from.T);
-  const float first = even(sightOf(start)), least = kNear * first;
-  Sight s = sightOf(px);
+  const float first = even(turn::sightOf(view_, start)), least = kNear * first;
+  Sight s = turn::sightOf(view_, px);
   if (const float d = even(s); d < least) {
     const float way = (first - least) / (first - d);
-    s = sightOf({start.x + (px.x - start.x) * way, start.y + (px.y - start.y) * way});
+    s = turn::sightOf(view_, {start.x + (px.x - start.x) * way, start.y + (px.y - start.y) * way});
   }
   const float z = (up[0] * (from.F - s.A[0]) + up[1] * (from.H - s.A[1]) + up[2] * (from.T - s.A[2])) / steep(s);
   return {s.A[0] + s.B[0] * z, s.A[1] + s.B[1] * z, s.A[2] + s.B[2] * z};
@@ -220,7 +204,7 @@ Land::Place Land::past(ui::Vec2 px, const Place& from) const {
 
 bool Land::seen(const Place& p) const {
   if (tops_.empty() || rows_.empty()) return true;
-  Sight s = sightOf(view_(p.F, p.H, p.T));
+  Sight s = turn::sightOf(view_, view_(p.F, p.H, p.T));
   if (!clip(s)) return true;
   (void)rowAt(0.0f);  // (there is a table)
   constexpr uint32_t kBlocks = kRows / kBlock;

@@ -147,11 +147,13 @@ void TurnView::setMode(TurnMode m, bool turning) {
   (void)cancel();
   if (m != TurnMode::Flat) leave();
   setModeNow(m);
+  about_.reset(), moved_ = false;
   if (turning) {
+    ends_ = turn::endsOf(orbit_.pose, to);
     orbit_.turnTo(to, kTurnSeconds, turn::leadOf(orbit_.pose, to));
   } else {
     orbit_.stopSnap();
-    orbit_.pose = to;
+    orbit_.pose = to, ends_ = {};
     if (m == TurnMode::Flat) {
       land();
       return;
@@ -176,7 +178,7 @@ void TurnView::land() {
   picture_.keepHeights(false);
   hover_ = {}, pointer_.reset(), pointed_.clear();
   hand_.reset(), land_.clear(), plane_.forget();
-  away_ = 0.0f, front_ = 0.0f;
+  away_ = 0.0f, front_ = 0.0f, ends_ = {};
   edited_ = {};
   eq_.reset(), nodes_.clear(), stands_ = false;
   terrain_.release();  // (its textures: 15 MB in a large window; attach() makes them again)
@@ -307,7 +309,7 @@ bool TurnView::readTime(float dt) {
 }
 
 void TurnView::lay() {
-  away_ = turn::awayOf(orbit_.pose), front_ = turn::frontOf(orbit_.pose);
+  away_ = turn::awayOf(orbit_.pose, ends_), front_ = turn::frontOf(orbit_.pose, ends_);
   const double from = pane_.originTick();
   const double way = end_ + slip_ * (1.0 - static_cast<double>(turn::smooth(slipWay_))) - flatTicks_ - from;
   const double s = std::max(0.0, static_cast<double>(away_ - kOver) / (1.0 - static_cast<double>(kOver)));  // (what the flat pane draws over the picture does not slide)
@@ -819,7 +821,8 @@ void TurnView::mixed(std::span<const std::complex<double>> wet, std::vector<floa
   for (size_t k = 0; k < wet.size(); ++k) db[k] = dbOf(1.0 + much * (wet[k] - 1.0));
 }
 
-float TurnView::topAt(const cam3d::Pose& p) const noexcept { return plane_.stand(turn::awayOf(p), turn::frontOf(p), kFlatPerDb, plane::deeperIn(turnedRect())).top; }
+float TurnView::turnedTop() const noexcept { return plane_.stand(1.0f, 0.0f, kFlatPerDb, plane::deeperIn(turnedRect())).top; }
+turn::Lens TurnView::lensAt(const cam3d::Pose& p) const noexcept { return turn::projector(p, pane_.plotRect().toRect(), turnedRect(), turnedTop(), ends_); }
 
 float TurnView::heightOfDb(double db) const noexcept {
   return stand_.at + std::clamp(static_cast<float>(db), -plane::kMostDb, plane::kMostDb) * stand_.perDb;
@@ -936,7 +939,10 @@ bool TurnView::prepare(TexturePool* images) {
   if (!timed_) (void)readTime(0.0f);
   if (const cam3d::Pose at = home(); !(at == home_) && !orbit_.snapping()) {  // (another pane: where 3D opens is another place; on its way it arrives first)
     if (mode_ == TurnMode::Turned && orbit_.pose == home_) orbit_.pose = at;
-    else turn::keepIn(orbit_.pose, pane_.plotRect().toRect(), turnedRect(), topAt(orbit_.pose));
+    else {
+      turn::keepIn(orbit_.pose, turn::outlineOf(lensAt(orbit_.pose), turnedTop()), turnedRect());
+      if (orbit_.pose.panX != 0.0f || orbit_.pose.panY != 0.0f) moved_ = true;  // (something else of it is in the middle)
+    }
     home_ = at;
   }
   lay();
@@ -948,7 +954,7 @@ bool TurnView::prepare(TexturePool* images) {
   const float deeper = plane::deeperIn(turnedRect());
   const auto putUp = [&] {
     stand_ = plane_.stand(away_, front_, kFlatPerDb, deeper);
-    view_ = turn::projector(orbit_.pose, pane_.plotRect().toRect(), turnedRect(), stand_.top);
+    view_ = lensAt(orbit_.pose);
   };
   putUp();
   across_ = {pane_.row0(), pane_.row1(), away_};
@@ -1210,7 +1216,7 @@ void TurnView::onFrame(double now) {
   last_ = now;
   if (!on_) return;
   ++frames_;
-  const bool turns = orbit_.tick(dt);
+  const bool turns = orbit_.tick(dt) || settle(dt);
   if (orbit_.pose == turn::kFlat && !orbit_.snapping() && !turning_) {
     last_ = 0.0;
     land();
@@ -1628,8 +1634,9 @@ bool TurnView::onPointer(const PointerEvent& e) {
           if (to != was) ctx_.placeStart(to);
         }
       } else {
-        turn::zoomAt(orbit_.pose, std::exp(0.14f * e.wheel.y), e.pos, turnedRect());
-        viewChanged(false);
+        const turn::Lens now = lensAt(orbit_.pose);
+        turn::zoomAt(orbit_.pose, std::exp(0.14f * e.wheel.y), e.pos, now, turnedRect());
+        viewChanged(false, now);
       }
       return true;
     }
@@ -1663,16 +1670,9 @@ void TurnView::beginTurn(Vec2 at, bool flat) {
   turning_ = true, lifts_ = flat, turnFrom_ = {press_.x + click * way.x, press_.y + click * way.y};
   orbit_.stopSnap();
   if (flat) leave(), orbit_.pose = turn::kFlat;
-  const cam3d::Pose& p = orbit_.pose;
-  pivot_.reset();
-  if (!flat && (p.zoom != 1.0f || p.panX != 0.0f || p.panY != 0.0f)) {
-    // Over the land or beside it: the place in the front edge that is nearest. (Seen from close by it would fly away otherwise.)
-    const turn::Lens now = turn::projector(p, pane_.plotRect().toRect(), turnedRect(), topAt(p));
-    float F = 0.0f, H = 0.0f;
-    pivot_ = land_.under(press_);
-    if (!pivot_ && turn::onPlane(now, press_, 1.0f, F, H)) pivot_ = Land::Place{std::clamp(F, -1.0f, 1.0f), std::clamp(H, -turn::kHeight, stand_.top), 1.0f};
-    if (pivot_) pivotAt_ = now(pivot_->F, pivot_->H, pivot_->T);
-  }
+  if (flat) about_.reset(), moved_ = false;
+  if (std::exchange(moved_, false)) about_ = turn::middleOf(lensAt(orbit_.pose), rect().toRect(), turnedTop());
+  if (about_) hold_ = turn::holdOf(orbit_.pose, *about_, pane_.plotRect().toRect(), turnedRect(), turnedTop(), ends_);
   pointed_.clear();
   setModeNow(TurnMode::Turned);
 }
@@ -1688,25 +1688,22 @@ void TurnView::turnTo(Vec2 at) {
     turnFrom_ = at;
     p.yaw = std::clamp(p.yaw + kTurn * way.x, turn::kLimits.yaw0, turn::kLimits.yaw1);
     p.pitch = std::clamp(p.pitch + kTurn * way.y, turn::kLimits.pitch0, turn::kLimits.pitch1);
-    const Rect flat = pane_.plotRect().toRect(), turned = turnedRect();
-    if (pivot_) {
-      const Vec2 now = turn::projector(p, flat, turned, topAt(p))(pivot_->F, pivot_->H, pivot_->T);
-      turn::moveBy(p, {pivotAt_.x - now.x, pivotAt_.y - now.y}, turned);
-    }
-    turn::keepIn(p, flat, turned, topAt(p));
+    if (about_) turn::turnedAbout(p, hold_, pane_.plotRect().toRect(), turnedRect(), turnedTop(), ends_);
   }
   if (!(was == p)) wake(), changed();
 }
 
 void TurnView::endTurn() {
   turning_ = lifts_ = false;
-  pivot_.reset();
   const cam3d::Pose at = orbit_.pose;
   if (at.yaw > 90.0f - kEnd && at.pitch > 90.0f - kEnd) {
     setMode(TurnMode::Flat);
   } else if (std::fabs(at.yaw) < kEnd && at.pitch < kEnd) {  // (as near and as far aside as it is)
     setModeNow(TurnMode::Front);
-    orbit_.turnTo({turn::kFront.yaw, turn::kFront.pitch, 0.0f, at.zoom, at.panX, at.panY}, 0.5f * kTurnSeconds);
+    cam3d::Pose to = at;
+    to.yaw = turn::kFront.yaw, to.pitch = turn::kFront.pitch;
+    if (about_) turn::turnedAbout(to, hold_, pane_.plotRect().toRect(), turnedRect(), turnedTop(), ends_);
+    orbit_.turnTo(to, 0.5f * kTurnSeconds);
   }
   wake();
 }
@@ -1735,9 +1732,20 @@ void TurnView::pull(const PointerEvent& e) {
   }
 }
 
-void TurnView::viewChanged(bool stops) {
+bool TurnView::settle(float dt) {
+  if (ends_ == turn::Ends{} || orbit_.snapping()) return false;
+  const cam3d::Pose& p = orbit_.pose;
+  const bool there = turn::awayOf(p) == turn::awayOf(p, ends_) && turn::frontOf(p) == turn::frontOf(p, ends_);
+  const auto less = [&](float& e) { e = there ? turn::kEnds : std::max(turn::kEnds, e - 75.0f * dt / 0.15f); };
+  less(ends_.flat), less(ends_.front);
+  return !there;
+}
+
+void TurnView::viewChanged(bool stops, const turn::Lens& was) {
   if (stops) setModeNow(TurnMode::Turned);
-  turn::keepIn(orbit_.pose, pane_.plotRect().toRect(), turnedRect(), stand_.top);
+  const Rect before = turn::outlineOf(was, turnedTop());
+  turn::keepIn(orbit_.pose, turn::outlineOf(lensAt(orbit_.pose), turnedTop()), turnedRect(), &before);
+  moved_ = true;
   pointed_.clear();
   wake(), changed();
 }
@@ -1754,8 +1762,9 @@ void TurnView::panBy(Vec2 d) {
   if (stops || !(orbit_.pose == panSet_)) panPose_ = orbit_.pose, panWay_ = {};  // (zoomed or turned meanwhile: on from there)
   panWay_.x += d.x, panWay_.y += d.y;
   orbit_.pose = panPose_;
+  const turn::Lens was = lensAt(orbit_.pose);
   turn::moveBy(orbit_.pose, panWay_, turnedRect());
-  viewChanged(stops);
+  viewChanged(stops, was);
   panSet_ = orbit_.pose;
 }
 
@@ -1778,7 +1787,7 @@ bool TurnView::cancel() {
   const bool any = dragged_.valid() || turning_ || shifting_, pulled = std::exchange(pulled_, false) && turning_;
   if (std::exchange(dragged_, {}).valid() && edited_.lines != nullptr) edited_.lines->end(false);
   armed_ = false;
-  turning_ = lifts_ = false, pivot_.reset();
+  turning_ = lifts_ = false;
   if (std::exchange(shifting_, false)) pane_.panEnd();
   if (pulled) setMode(TurnMode::Flat);  // (taken out of the flat picture: as if it had not been)
   if (any) changed();

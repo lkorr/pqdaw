@@ -256,7 +256,7 @@ private:
   void beginTurn(ui::Vec2 at, bool flat);
   void turnTo(ui::Vec2 at);
   void endTurn();
-  void viewChanged(bool stops);  // moved or zoomed by hand; `stops`: on its way to a view it does not get there now
+  void viewChanged(bool stops, const turn::Lens& was);  // moved or zoomed by hand; `stops`: on its way to a view it does not get there now
   void leave();                // Flat → turned
   void land();                 // … and back
   void setModeNow(TurnMode m);
@@ -295,7 +295,9 @@ private:
   const doc::PaintBand* band(doc::DeviceId id) const noexcept;
   bool wheelNode(const ui::PointerEvent& e);
   void dragNode(const ui::PointerEvent& e);
-  float topAt(const cam3d::Pose& p) const noexcept;  // how high what stands in the box is, seen from there
+  float turnedTop() const noexcept;                          // how high what stands in the box is, once it is turned
+  turn::Lens lensAt(const cam3d::Pose& p) const noexcept;    // the view from there
+  bool settle(float dt);                                     // ends_ after a button's way that was broken off; true: they are others
   float heightOfDb(double db) const noexcept;  // of the EQ's curve, wherever it stands
   bool readPlane(EqPlane::Frame f);
   bool held() const;
@@ -337,8 +339,10 @@ private:
   ui::Vec2 press_{};
   ui::Vec2 turnFrom_{};               // the drag that turns: where the pointer was last; lifts_: where it began
   bool lifts_ = false;                // … out of Flat
-  std::optional<Land::Place> pivot_;  // … about this, which stays where it was seen:
-  ui::Vec2 pivotAt_{};
+  std::optional<turn::Point> about_;  // … about this, which stays where it is seen: the land's middle (null); once it was moved or zoomed by
+  bool moved_ = false;                //   hand (moved_), what is in the middle then
+  turn::Hold hold_;                   // … as the drag took hold of it
+  turn::Ends ends_;                   // on how many degrees before Flat and Front it becomes what is seen there
   cam3d::Pose home_ = turn::home({});  // where 3D opened last: while nothing was touched it goes with the pane
   cam3d::Pose panPose_, panSet_;      // the drag that moves: the pose it began with, the one it made
   ui::Vec2 panWay_{};
