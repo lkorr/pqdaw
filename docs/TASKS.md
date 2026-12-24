@@ -1536,3 +1536,18 @@ Lanes: w2 = Math (pqdaw-w2), w3 = everything else (pqdaw-w3). Ticket 2026-11-28_
 - [x] BR25.B 👁 Tracks: Ctrl+D on a clicked track, a clear highlight, Shift+click selects the range, groups get their own colours, Delete Time is Ctrl+Shift+X (tickets 22-55-08, 23-17-48, 23-18-56, 23-26-17) (first part on main 2026-12-24; second part (copies keep cables, returns get their sends back) follows)
 - [x] BR25.C 👁 Groove does nothing for the user (ticket 23-26-54) (on main 2026-12-24; notes a groove pushes past a clip's end follow)
 - [x] BR25.D 👁 A click on a clip always puts the marker at the nearest division; Live's keys slide a clip's content; waveforms without the RMS shape (tickets 23-31-30, 23-33-20, 22-36-58) *(on main 2026-12-24)*
+
+## AU1224 · Follow-ups of the audit of 2026-12-24 (docs/reviews/AU-1224.md)
+- [ ] AU1224.1 Racks, second part: an effect behind a chain's deleted instrument gets the notes and is replaced by the next one; an effect rack of several chains loses all but its first in a chain without an instrument, or when anything in its chain is moved *(written and reviewed, in round C2)*
+- [ ] AU1224.2 A wavetable swap fades in every chunk (thin buzz while a baked control is dragged, a step in feedback loops) *(written and reviewed, in round C2)*
+- [ ] AU1224.3 `test_jit_loop_fuzz` red once (seed 1, sample 2820): the test's wall clock, proven: with a stall of 0.6 s in the render it is red at exactly 2820, without one green. The test publishes on song time now *(in round C2)*
+- [ ] AU1224.4 Racks, found by reading: (L1) Per-Voice Chains goes off when a one-chain rack's instrument is deleted and another added: store it instead of reading it from the cable. (T) On the track itself: delete the instrument in front of an effect rack of two chains, add another: only the first chain is cabled. (L2) Two groups without a chain mixer, parallel behind an instrument: replacing it cables only the first
+- [ ] AU1224.5 Racks, silent or odd cases, by reading: an instrument dragged out to the left of its rack is silent; an empty Instrument Rack in a chain, dragged out from in front of an effect, leaves it the notes; a group that holds only an instrument passes the notes out as audio once it is deleted; a hand-made group with an Envelope deleted in front of a Math leaves the Math without the notes
+- [ ] AU1224.6 The first save to another drive copies the takes on the UI thread (about 12 s for 10 min of stereo at 20 MB/s, computed): a job like Collect; plan in the set's report
+- [ ] AU1224.7 Automation in parts of 64 frames (jitspeed-1): measure the upper bound first; only from 0.3 % of a core
+- [ ] AU1224.8 F12 reports keep the takes of an unsaved project (hard links beside project.pqd); the recovery window says when another project plays from that folder
+- [ ] AU1224.9 `Library::deleteWavetable` erases for good: use the Recycle Bin like the browser's Delete
+- [ ] AU1224.10 A mapped hardware knob for a groove's Swing, Hardness or Mode is not heard where the lane has points
+- [ ] AU1224.11 Cables inside the cream group of the theme Mandala Tiles are cream on cream (about 1.1 : 1)
+- [ ] AU1224.12 "Unused Files…": lists recordings and bounces no project uses, Recycle Bin only, never by itself (needs the user's yes)
+- [ ] AU1224.13 Known small gaps: one block of the old scale at the new generator in a tuning drag; a clip that loops inside a Tones / Texture voice claims its stream again; a circuit's lane windows, ruler and track headers do not scroll during a drag

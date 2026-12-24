@@ -5305,3 +5305,12 @@ stripes), and the Display tab golden with the new rows. Not checked live.
   sample window. Clips that are not warped slide too (in Live only warped ones do); audio stops where its file ends.
 - The clip view and the sample window draw one waveform, without the darker core inside it.
 - Not tried in the live app.
+
+## AU.1224 👁 An icon on each track for its background render, and the audit's visible changes
+- **Track icon** (arrangement and mixer; needs Preferences > Audio > Heavy Tracks > Flatten Heavy Tracks): dots = waiting its turn, ring = being rendered, bold
+  snowflake = the render plays, faint snowflake = rendered but playing live now, "!" = failed. Hover it for the words, also for why a heavy track can't be flattened.
+- Attack, Decay and Release go down to 0 ms on new devices; devices already in a project keep their old range.
+- Shift in the middle of a drag goes on finely from where the value is. A bare number typed into a control takes the unit it shows.
+- Discarded takes go to the Recycle Bin. "Don't save" and "Discard" are still the words to be careful with.
+- Tell me: whether the faint snowflake is clear, and whether typing "5" on a 20 Hz to 20 kHz control should mean 5 kHz (now) or stop at 20 Hz.
+- Not tried in the live app.
