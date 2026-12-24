@@ -1534,6 +1534,59 @@ TEST_CASE("visualizer turn: while it plays one slice is uploaded for each new on
   s.ctx.togglePlay();
 }
 
+TEST_CASE("visualizer turn: between 3D and Front, and back from half way, it uploads what it does standing still") {
+  for (const bool ahead : {false, true}) {
+    CAPTURE(ahead);
+    Turned s;
+    s.many(4);
+    s.show(4, 12);
+    s.ctx.setStartMarker(12 * kBar);
+    s.to("turned");
+    if (ahead) s.press("ahead");
+    double tick = 9.0 * static_cast<double>(kBar);
+    // So many frames, 72 to a turn; the most slices uploaded in one of them. (Without render(), it is another update at the same time.)
+    const auto frames = [&](int n, bool playing) {
+      uint64_t most = 0;
+      for (int i = 0; i < n; ++i) {
+        const uint64_t sent = s.turn().terrain().slicesUploaded();
+        if (playing) tick += static_cast<double>(kPpq) * 2.0 / 144.0, s.transport.setPlayheadTick(static_cast<Ticks>(tick));
+        s.d.advance(1.0 / 144.0);
+        most = std::max(most, s.turn().terrain().slicesUploaded() - sent);
+      }
+      REQUIRE(s.d.render().ok());
+      return most;
+    };
+    for (const bool playing : {false, true}) {
+      CAPTURE(playing);
+      if (playing) s.transport.setPlayheadTick(static_cast<Ticks>(tick)), s.ctx.play();
+      (void)frames(150, playing);
+      const uint64_t still = frames(72, playing), renders = s.turn().terrain().renders();
+      const auto way = [&] { return s.turn().terrain().picture().second; };
+      CHECK(way() == 0.0f);
+      s.press("front");
+      uint64_t most = frames(30, playing);
+      CHECK(way() > 0.0f);
+      CHECK(way() < 1.0f);
+      s.press("turned");
+      most = std::max(most, frames(20, playing));
+      CHECK(way() > 0.0f);
+      s.press("front");
+      most = std::max(most, frames(100, playing));
+      CHECK(way() == 1.0f);
+      const uint64_t front = frames(72, playing);
+      s.press("turned");
+      most = std::max(most, frames(100, playing));
+      CHECK(way() == 0.0f);
+      CHECK(s.turn().terrain().renders() - renders > 150);  // (it did turn)
+      MESSAGE(std::string(ahead ? "Ahead, " : "") << (playing ? "playing: " : "stopped: ") << still << " slices in a frame at most in 3D, " << front << " in Front, " << most << " on the way between them");
+      // (What comes next goes away on the way to Front: the box moves back by a third of itself, some 100 slices in a turn.)
+      CHECK(most <= std::max(still, front) + (ahead ? 6 : 1));
+      if (!playing) CHECK(most == 0);
+    }
+    s.ctx.togglePlay();
+  }
+}
+
 // ---- the EQ ----------------------------------------------------------------------------------------------------------------------
 
 TEST_CASE("visualizer turn: a minimised application draws nothing, and goes on when it is back") {

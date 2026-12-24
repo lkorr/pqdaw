@@ -382,7 +382,7 @@ Status Renderer::TerrainGpu::bind(uint32_t slot) {
                          {c.tint, 1.0f / c.rows, 1.0f / (c.lines + 2.0f), c.risen},
                          {},
                          {c.field.alpha, c.field.veil ? 1.0f : 0.0f, c.field.widthPx, c.field.dash},
-                         {c.field.above.r, c.field.above.g, c.field.above.b, 0.0f},
+                         {c.field.above.r, c.field.above.g, c.field.above.b, static_cast<float>(p.d.second)},
                          {c.field.below.r, c.field.below.g, c.field.below.b, 0.0f},
                          {p.d.sheet.at, p.d.sheet.perDb, p.d.sheet.even, p.d.sheet.heights != 0 ? p.d.sheet.alpha : 0.0f},
                          {p.d.sheet.fill, p.d.sheet.rim, 1.0f / std::max(p.d.sheet.fullDb, 1e-3f), p.d.sheet.behind},
@@ -392,7 +392,7 @@ Status Renderer::TerrainGpu::bind(uint32_t slot) {
                          {p.d.sheet.above.r, p.d.sheet.above.g, p.d.sheet.above.b, p.rows.front().T},
                          {p.d.sheet.below.r, p.d.sheet.below.g, p.d.sheet.below.b, p.rows.back().T},
                          {p.d.sheet.flat.r, p.d.sheet.flat.g, p.d.sheet.flat.b, p.d.sheet.before},
-                         {std::max(p.d.sheet.over, 1e-4f), std::max(p.d.sheet.under, 1e-4f), 0.0f, c.back}};
+                         {std::max(p.d.sheet.over, 1e-4f), std::max(p.d.sheet.under, 1e-4f), p.d.second != 0 ? c.second : 0.0f, c.back}};
     std::copy(std::begin(c.rules), std::end(c.rules), b.rules);
     for (uint32_t i = 0; i < kTerrainTints; ++i) std::copy_n(&c.tints[i].r, 3, b.tints[i]);
     if (c.texture != 0) {

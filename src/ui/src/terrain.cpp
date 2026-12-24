@@ -29,6 +29,7 @@ void Terrain::release() {
       if (id != 0) pool_->destroy(id);
   pool_.reset();
   levels_ = palette_ = out_ = sheet_ = 0;
+  second_ = 0;
   sheetCols_ = 0, sheetLook_ = {}, ribs_.clear();
   outW_ = outH_ = w_ = h_ = 0;
   rows_.clear();
@@ -36,13 +37,14 @@ void Terrain::release() {
   dirty_ = true;
 }
 
-bool Terrain::attach(TexturePool* pool, uint32_t more) {
-  if (pool == pool_.get() && attached() && slots_ == kTerrainSlots + 1 + more) return false;
+bool Terrain::attach(TexturePool* pool, uint32_t more, bool second) {
+  if (pool == pool_.get() && attached() && slots_ == kTerrainSlots + 1 + more && second == (second_ != 0)) return false;
   release();
   if (pool == nullptr || !pool->attached()) return false;
   pool_ = pool->share();
   slots_ = kTerrainSlots + 1 + more;
-  auto levels = pool_->createLevels(kTerrainCols, slots_, -200.0f);
+  second_ = second ? slots_ : 0;
+  auto levels = pool_->createLevels(kTerrainCols, slots_ + (second ? kTerrainSlots : 0), -200.0f);
   if (levels) levels_ = *levels;
   auto palette = pool_->create(kTerrainPalette, kTerrainPalette, TextureFilter::Linear);
   if (palette) palette_ = *palette;
@@ -58,6 +60,14 @@ void Terrain::setLevels(uint32_t slot, std::span<const float> levels) {
   if (!attached() || n == 0 || slot + n > slots_) return;
   (void)pool_->update(levels_, {0, slot, kTerrainCols, n}, {reinterpret_cast<const uint8_t*>(levels.data()), levels.size_bytes()});
   slices_ += n;
+  dirty_ = true;
+}
+
+void Terrain::setSecond(uint32_t slot, std::span<const float> levels, uint32_t cols) {
+  if (!attached() || second_ == 0 || cols == 0 || cols > kTerrainCols) return;
+  const auto n = static_cast<uint32_t>(levels.size() / cols);
+  if (n == 0 || slot + n > kTerrainSlots) return;
+  (void)pool_->update(levels_, {0, second_ + slot, cols, n}, {reinterpret_cast<const uint8_t*>(levels.data()), levels.size_bytes()});
   dirty_ = true;
 }
 
@@ -119,7 +129,7 @@ bool Terrain::renderPass(uint32_t w, uint32_t h, const TerrainPass& s) {
     outH_ = th;
   }
   TerrainPass pass = s;
-  pass.out = out_, pass.levels = levels_, pass.palette = palette_, pass.w = w, pass.h = h;
+  pass.out = out_, pass.levels = levels_, pass.palette = palette_, pass.second = second_, pass.w = w, pass.h = h;
   if (!pool_->renderTerrain(pass)) {
     dirty_ = true;
     w_ = h_ = 0;  // (nothing to draw)

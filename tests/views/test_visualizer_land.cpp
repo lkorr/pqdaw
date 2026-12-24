@@ -238,6 +238,47 @@ TEST_CASE("visualizer land: the cloth over a slice falls by kFall a row from wha
   }
 }
 
+TEST_CASE("visualizer land: on the way between a slice's two heights it is between the lands of either, and never under what is drawn") {
+  constexpr uint32_t kSlices = 60;
+  Hilly eased(kHome, kSlices), printed(kHome, kSlices), both(kHome, kSlices);
+  const auto grass = [](uint32_t i, uint32_t r) { return Hilly::hill(r + 0.5, 2.0 * i / (kSlices - 1.0) - 1.0) + 0.14f * static_cast<float>((r * 7u + i * 13u) % 17u) / 16.0f; };
+  std::array<float, kRows> a, b;
+  for (uint32_t i = 0; i < kSlices; ++i) {
+    for (uint32_t r = 0; r < kRows; ++r) a[r] = Hilly::hill(r + 0.5, 2.0 * i / (kSlices - 1.0) - 1.0), b[r] = grass(i, r);
+    printed.land.put(i, b.data()), both.land.put(i, a.data(), b.data());
+  }
+  // What is live has one height.
+  a.fill(0.6f);
+  for (Hilly* s : {&eased, &printed, &both}) {
+    s->land.putNow(a.data());
+    s->rows.back().slotA = s->rows.back().slotB = static_cast<float>(kTerrainLiveSlot);
+  }
+  const turn::Lens v = turn::projector(kHome, kFlatPane, kTurnedPane);
+  for (Hilly* s : {&eased, &printed}) s->land.lay(s->rows, s->looks, v, s->across);
+  uint64_t stamp = both.land.stamp();
+  for (const float way : {0.0f, 0.25f, 0.5f, 0.75f, 1.0f}) {
+    CAPTURE(way);
+    both.land.lay(both.rows, both.looks, v, both.across, way);
+    CHECK(both.land.stamp() != stamp);
+    stamp = both.land.stamp();
+    both.land.lay(both.rows, both.looks, v, both.across, way);
+    CHECK(both.land.stamp() == stamp);
+    int hidden = 0;
+    for (uint32_t i = 0; i < kSlices; i += 3)
+      for (uint32_t r = 2; r < kRows - 2; r += 5) {
+        const float F = both.across.at(r + 0.5), T = both.rows[i].T, is = both.land.cloth(F, T), e = eased.land.cloth(F, T), p = printed.land.cloth(F, T);
+        CHECK(is == doctest::Approx(e + (p - e) * way).epsilon(1e-4).scale(1.0));
+        const float drawn = i + 1 == kSlices ? 0.6f : Hilly::hill(r + 0.5, 2.0 * i / (kSlices - 1.0) - 1.0) * (1.0f - way) + grass(i, r) * way;
+        CHECK(is >= (2.0f * drawn - 1.0f) * turn::kHeight - 1e-4f);
+        const Land::Place at{F, is, T};
+        hidden += both.land.seen(at) ? 0 : 1;
+        if (way == 0.0f) CHECK(both.land.seen(at) == eased.land.seen(at));
+        if (way == 1.0f) CHECK(both.land.seen(at) == printed.land.seen(at));
+      }
+    CHECK(hidden > 0);
+  }
+}
+
 TEST_CASE("visualizer land: the pointer meets the first surface, at every angle") {
   for (const float bend : {0.0f, 0.6f, 1.0f})
     for (const cam3d::Pose& p : {kHome, cam3d::Pose{60.0f, 55.0f}, cam3d::Pose{-35.0f, 25.0f}, cam3d::Pose{88.0f, 88.0f}, cam3d::Pose{12.0f, 12.0f, 0.0f, 1.8f, 0.1f, -0.2f}}) {

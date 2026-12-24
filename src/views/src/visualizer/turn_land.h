@@ -40,11 +40,11 @@ public:
     float F = 0.0f, H = 0.0f, T = 0.0f;  // in the box (turn_pose.h)
   };
 
-  // What the terrain was given: a slice's heights (kRows, 0 … 1), those of now.
-  void put(uint32_t slot, const float* heights);
+  // What the terrain was given: a slice's heights (kRows, 0 … 1) and its second ones (null: it has one height), those of now.
+  void put(uint32_t slot, const float* heights, const float* second = nullptr);
   void putNow(const float* heights) { put(ui::kTerrainLiveSlot, heights); }
-  // The rows as they are drawn, and from where.
-  void lay(std::span<const ui::TerrainRow> rows, std::span<const ui::TerrainRowLook> looks, const turn::Lens& view, const turn::Across& across);
+  // The rows as they are drawn, and from where; `way`: how far from the slices' heights to their second ones (TerrainPicture::second).
+  void lay(std::span<const ui::TerrainRow> rows, std::span<const ui::TerrainRowLook> looks, const turn::Lens& view, const turn::Across& across, float way = 0.0f);
   void clear();  // nothing is turned: no memory
   uint64_t stamp() const noexcept { return stamp_; }  // another one after anything of it changed (the view is not of it)
 
@@ -61,6 +61,7 @@ private:
   static constexpr float kFall = 0.02f;                // of the whole height
   static constexpr uint32_t kGap = 12;                 // rows: a gap of up to twice this is spanned
   static constexpr uint32_t kBlock = 8, kBins = 128;   // rows; of the time axis
+  static constexpr uint32_t kSecond = ui::kTerrainSlots + 1, kSlots = kSecond + ui::kTerrainSlots;  // where the slots' second ones begin; all
   static constexpr float kLeast = 30.0f;               // degrees: the plane is seen no flatter than this
   static constexpr float kNear = 0.25f;                // its horizon: where it is this much of what it was at the start (> 10 boxes away)
   struct Row {
@@ -71,10 +72,18 @@ private:
   using Sight = turn::Sight;
   float rowAt(float F) const;
   float along(const Row& r, uint32_t row, float mix) const noexcept;
+  // Of `each` values a slot, the one at `of` for that slot, as it is drawn: on the way between its two. (Halfway the cloth is the one between
+  // both cloths: nowhere under what is drawn.)
+  float drawn(const float* of, size_t each, uint32_t slot) const noexcept {
+    const float a = of[slot * each];
+    return way_ == 0.0f || slot >= ui::kTerrainSlots ? a : a + (of[(kSecond + slot) * each] - a) * way_;
+  }
+  static float drape(const float* heights, float* cloth, float* tops) noexcept;  // the highest of them
   bool clip(Sight& s) const noexcept;  // to the box; false: it passes it by
 
   std::vector<float> cloth_, tops_;  // kRows a slot; the highest of every kBlock rows as they are drawn
-  std::array<float, ui::kTerrainSlots + 1> top_{};  // … of a slot
+  std::array<float, kSlots> top_{};  // … of a slot
+  float way_ = 0.0f;
   float highest_ = turn::kHeight;   // of all that is drawn
   std::vector<Row> rows_;
   uint64_t stamp_ = 0;

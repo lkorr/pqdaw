@@ -1597,8 +1597,9 @@ drew and repaints only on a change; `PanelTarget::transportPlaying`); the readou
   never over a seam or into another pass, and the box asks the picture for those columns too. What is slope and no print has no colour in the picture:
   it goes with the height (`terrainSlope`: 4 bits a channel in the whole part of a level), that of the cell it comes from, before any mark.
   Where the picture is darker than the land is high the two are weighed by how bright the picture is there (`sloped`), so what was printed stays as it is.
-  In Front nothing is eased (on the way there less and less, every slice anew in every frame): all slices stand in one plane there, beside a
-  curve of single columns. The light makes nothing brighter than its colour where there is no height: the empty ground stays as dark as it is.
+  In Front nothing is eased: all slices stand in one plane there, beside a curve of single columns. A slice has both heights in the terrain, and
+  one number a frame (`TurnView::front_`: how far it is turned) says how much of either is drawn, so the way there and back uploads nothing;
+  `Land` keeps both too and answers with the same mix. The light makes nothing brighter than its colour where there is no height: the empty ground stays as dark as it is.
 - **Time in the land (VS.23, VS.31: `LandTime`, `TurnView::Piece`, `hear`)**: behind now lies what was heard, in its order: over a loop's seam the
   box goes on without a jump. Each place of the song is there once, where it was heard last; its older places are empty floor. Up to now
   only what this pass has printed is drawn, at the front edge and behind it, so a silent pass shows nothing of the one before it. "Ahead"
@@ -1701,7 +1702,8 @@ drew and repaints only on a change; `PanelTarget::transportPlaying`); the readou
 - **GPU terrains** (VS.0, `pq/ui/terrain.h`, `src/ui/src/renderer_terrain.*`, `shaders/terrain*`; ported from PQ Meter's
   waterfall_gl): a height field drawn into a texture. `Terrain` is a face's handle: `attach(pool)` (true: upload all of it
   again), `setLevels(slot, dB)` (512 levels a slot, 320 slots + a live one, an R32F texture: a slice is uploaded once,
-  2 KB), `setPalette` (64 × 64, frequency × level), `render(w, h, rows, view, line)`, `draw(dl, x, y)`. A `TerrainRow` is a
+  2 KB), `setSecond(slot, levels)` (asked for in `attach`: another height for each of the 320, 640 KB; the vertex shader mixes the two by
+  `TerrainPicture::second` and reads only one of them at 0 and at 1), `setPalette` (64 × 64, frequency × level), `render(w, h, rows, view, line)`, `draw(dl, x, y)`. A `TerrainRow` is a
   cross-section: a blend of two slots at a depth T, and the row behind it for the slope; who the levels come from is not the
   renderer's business (the Waterfall face today; VS.9's compressor feeds the same rows). `render` queues a `TerrainPass` only
   when the levels, palette, rows, view or line differ from the last one: a display at rest costs nothing.

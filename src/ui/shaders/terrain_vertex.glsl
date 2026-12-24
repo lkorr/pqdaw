@@ -31,11 +31,18 @@ vec4 slopeIn(float v) {
   int c = int(v);
   return vec4(vec3(float(c & 15), float((c >> 4) & 15), float(c >> 8)) / 15.0, 1.0) * fract(v);
 }
+// How high row k of a slot is: its level, its second one, or on the way between them (what is live, and a curve, has one).
+const int SLOTS = 320;  // ui::kTerrainSlots
+float heightIn(int k, int slot) {
+  if (u.sheet5.z == 0.0 || slot >= SLOTS) return levelIn(texelFetch(levels, ivec2(k, slot), 0).r);
+  float second = texelFetch(levels, ivec2(k, slot + int(u.above.w)), 0).r;
+  return u.sheet5.z == 1.0 ? second : mix(levelIn(texelFetch(levels, ivec2(k, slot), 0).r), second, u.sheet5.z);
+}
 // A slot's heights at a row of the picture, between the middles of its two nearest ones.
 float rowLevel(int slot, float row) {
   float x = betweenRows(row);
   int a = int(x), b = min(a + 1, int(u.pic0.x) - 1);
-  return mix(levelIn(texelFetch(levels, ivec2(a, slot), 0).r), levelIn(texelFetch(levels, ivec2(b, slot), 0).r), x - float(a));
+  return mix(heightIn(a, slot), heightIn(b, slot), x - float(a));
 }
 float rowLevelAt(vec3 s, float row) {
   float v = rowLevel(int(s.x + 0.5), row);

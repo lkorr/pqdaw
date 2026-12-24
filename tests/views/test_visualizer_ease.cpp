@@ -185,7 +185,7 @@ TEST_CASE("visualizer ease: from the front everything is as high as it was print
   s.settle(2.0);
   const Image turned = s.Turned::picture();
   s.press("front");
-  s.d.advance(0.1);
+  s.d.advance(0.25);  // (half of it)
   REQUIRE(s.d.render().ok());
   int between = 0;
   for (int64_t n = a; n < b; ++n) {
@@ -197,6 +197,22 @@ TEST_CASE("visualizer ease: from the front everything is as high as it was print
     }
   }
   CHECK(between > 1000);
+  // … and so are the terrain, which mixes the two by itself, and the pointer's land.
+  const float way = turn::frontOf(s.turn().pose(), turn::endsOf(s.home(), turn::kFront));
+  REQUIRE(way > 0.05f);
+  REQUIRE(way < 0.95f);
+  CHECK(s.turn().terrain().picture().second == doctest::Approx(way));
+  const TurnView::Window& w = s.turn().window();
+  for (int64_t n = a; n < b; n += 7) {
+    const std::vector<float> was = s.peaks(n), is = s.eased(n), &eased = land[static_cast<size_t>(n - a)];
+    const auto T = static_cast<float>(2.0 * ((static_cast<double>(n) + 0.5) * static_cast<double>(s.per()) * kColumn - w.t0) / (w.t1 - w.t0) - 1.0);
+    for (uint32_t r = 1; r + 1 < kRows; ++r) {
+      CHECK(is[r] == doctest::Approx(eased[r] + (was[r] - eased[r]) * way).epsilon(1e-4).scale(1.0));
+      const float ground = s.turn().ground().cloth(s.turn().across().at(static_cast<double>(r) + 0.5), T), drawn = (2.0f * is[r] - 1.0f) * turn::kHeight;
+      CHECK(ground >= drawn - 2e-3f);
+      if (r == kTone) CHECK(ground == doctest::Approx(drawn).epsilon(2e-3).scale(1.0));
+    }
+  }
   s.settle();
   const RowHeights& law = s.picture().high();
   double less = 0.0, off = 0.0;
@@ -209,7 +225,7 @@ TEST_CASE("visualizer ease: from the front everything is as high as it was print
   MESSAGE("a slice of the noise is " << less << " dB higher from the front");
   CHECK(off < 1e-6);
   CHECK(less > 2.0);
-  // Every slice that is drawn was made anew, there and back.
+  // The slices that are drawn are the ones one would make now, there and back.
   s.d.leave();
   s.settle(2.0);
   const Image front = s.Turned::picture();

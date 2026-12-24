@@ -38,7 +38,9 @@
 //               song's tick that lies there. Off it is no work at all.
 //   slices      a slice is S of the picture's columns, S the least with which the box fits into the terrain's 320 slots (longer
 //               ranges: coarser slices, like the spectrogram's own columns); it lies fixed on the song and takes the PEAK of its
-//               columns, so nothing flickers while it passes. One is uploaded when it changed, 2 KB.
+//               columns, so nothing flickers while it passes. One is uploaded when it changed, 3.5 KB:
+//               it has two heights, eased (land_ease.h) for 3D and as printed for Front. The terrain and the pointer's land mix them by how
+//               far it is turned to the front, so a turn makes and uploads no slice.
 //   now         the front edge as finely as it was printed (10 ms at 120 BPM), not a slice: a wall with a line for each source in
 //               its colour. While playing it rises at once and falls in kFall.
 //   EQ          of the EQ that is painted on (EqLines: one for all that is shown), its response and its bands' nodes stand in the
@@ -214,10 +216,12 @@ public:
     std::array<float, kMaskCells> field{};     // what the marks' lines are drawn from (EqMarks::OnLand)
     std::array<uint8_t, kMaskCells> broken{};
   };
-  // Slice `n`: its heights, kRows of 0 … 1: its columns' peaks, eased (land_ease.h; the less the further it is turned to the front), pushed
-  // down; its coat. Returns what the dynamic bands did there (Moves::key).
+  // Slice `n`: its columns' peaks, kRows of 0 … 1, eased (land_ease.h) and as they were printed, both pushed down; its coat. Returns what the
+  // dynamic bands did there (Moves::key).
+  uint32_t slice(int64_t n, float* eased, float* printed, Coat& coat, const LandEase::Part& part = {}) const;
+  // … its heights as it is drawn now: the further it is turned to the front, the nearer to the printed ones.
   uint32_t slice(int64_t n, float* heights, Coat& coat, const LandEase::Part& part = {}) const;
-  // Whose colour the slopes in the last one have, RGB8 (LandEase::tints). Not in Front: there are none.
+  // Whose colour the slopes in the last one have, RGB8 (LandEase::tints). (In Front none is seen.)
   const std::array<uint32_t, kRows>& tints() const noexcept { return ease_.tints(); }
 
   // ---- tests ----
@@ -299,7 +303,6 @@ private:
     bool stale = true;
     uint32_t moved = 0;        // what the dynamic bands did there, as a number (Moves::key)
     LandEase::Part part;       // the columns there are before it
-    float front = 0.0f;        // how far it was turned to the front
   };
   struct Moves {
     std::array<BandMove, doc::kMaxBandsPerChain> all;
@@ -509,7 +512,7 @@ private:
   float rest_ = 0.0f;                 // nobody turns it: it is all in one of them, wherever it stands
   int64_t per_ = 0;                   // columns a slice
   double column_ = 0.0;               // ticks each
-  std::vector<float> batch_;
+  std::vector<float> batch_, printed_;  // slices on their way to the terrain; their second heights
   std::vector<ui::TerrainRow> rows_;
   std::vector<ui::TerrainRowLook> looks_;
   std::vector<ui::TerrainCurve> curves_;

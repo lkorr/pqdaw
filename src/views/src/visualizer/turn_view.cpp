@@ -760,30 +760,34 @@ bool TurnView::pushOf(const Moves& m, double tick, float* db, Coat* coat) const 
   return true;
 }
 
-uint32_t TurnView::slice(int64_t n, float* out, Coat& coat, const LandEase::Part& part) const {
-  if (front_ < 1.0f) ease_.slice(picture_, n, part, out);
+uint32_t TurnView::slice(int64_t n, float* heights, Coat& coat, const LandEase::Part& part) const {
+  std::array<float, kRows> printed;
+  const uint32_t moved = slice(n, heights, printed.data(), coat, part);
+  for (uint32_t r = 0; r < kRows; ++r) heights[r] = mix(heights[r], printed[r], front_);
+  return moved;
+}
+
+// Both heights at once, whichever is seen: the terrain has them both, so a turn makes and uploads none.
+uint32_t TurnView::slice(int64_t n, float* eased, float* printed, Coat& coat, const LandEase::Part& part) const {
+  ease_.slice(picture_, n, part, eased);
   // From the front all slices stand in one plane, and what they are compared with is a curve of single columns: there they are as high as they
   // were printed. (Noise at its average would have an outline 5 dB lower there.)
-  if (front_ > 0.0f) {
-    alignas(32) std::array<uint16_t, kRows> most{};
-    for (int64_t c = n * per_; c < (n + 1) * per_; ++c)
-      if (const uint16_t* h = picture_.heights(c); h != nullptr)
-        for (uint32_t r = 0; r < kRows; r += 16)
-          _mm256_store_si256(reinterpret_cast<__m256i*>(most.data() + r),
-                             _mm256_max_epu16(_mm256_load_si256(reinterpret_cast<const __m256i*>(most.data() + r)), _mm256_loadu_si256(reinterpret_cast<const __m256i*>(h + r))));
-    for (uint32_t r = 0; r < kRows; ++r) {
-      const float printed = static_cast<float>(most[r]) * (1.0f / 65535.0f);
-      out[r] = front_ < 1.0f ? mix(out[r], printed, front_) : printed;
-    }
-  }
+  alignas(32) std::array<uint16_t, kRows> most{};
+  for (int64_t c = n * per_; c < (n + 1) * per_; ++c)
+    if (const uint16_t* h = picture_.heights(c); h != nullptr)
+      for (uint32_t r = 0; r < kRows; r += 16)
+        _mm256_store_si256(reinterpret_cast<__m256i*>(most.data() + r),
+                           _mm256_max_epu16(_mm256_load_si256(reinterpret_cast<const __m256i*>(most.data() + r)), _mm256_loadu_si256(reinterpret_cast<const __m256i*>(h + r))));
+  for (uint32_t r = 0; r < kRows; ++r) printed[r] = static_cast<float>(most[r]) * (1.0f / 65535.0f);
   const double middle = (static_cast<double>(n) + 0.5) * column_ * static_cast<double>(per_);
   coat = {};
   Moves moves;
   std::array<float, kRows> db;
   const bool pushed = movesAt(middle, moves) && pushOf(moves, middle, db.data(), &coat);
   if (pushed && edited_.together)
-    for (uint32_t r = 0; r < kRows; ++r)
-      if (out[r] > 0.0f) out[r] = picture_.high().moved(r, out[r], db[r]);
+    for (float* const h : {eased, printed})
+      for (uint32_t r = 0; r < kRows; ++r)
+        if (h[r] > 0.0f) h[r] = picture_.high().moved(r, h[r], db[r]);
   const double half = 0.5 * column_ * static_cast<double>(per_);
   veil(coat, pushed ? db.data() : nullptr, middle - half, middle + half);
   return moves.key();
@@ -797,10 +801,10 @@ void TurnView::slices(const Piece& p, int64_t first, int64_t last) {
   stretches.clear();
   size_t at = 0;
   uint32_t begin = 0;
-  batch_.clear();
+  batch_.clear(), printed_.clear();
   const auto flush = [&] {
-    if (!batch_.empty()) terrain_->setLevels(begin, batch_);
-    batch_.clear();
+    if (!batch_.empty()) terrain_->setLevels(begin, batch_), terrain_->setSecond(begin, printed_, kRows);
+    batch_.clear(), printed_.clear();
   };
   picture_.lookAt(p.columns);
   LandEase::Part part, older;  // (what lies over a seam isn't played before it, and what this pass printed not before what is left of the last one)
@@ -810,17 +814,18 @@ void TurnView::slices(const Piece& p, int64_t first, int64_t last) {
     const uint32_t slot = slotOf(p, n);
     Slot& s = slots_[slot];
     const LandEase::Part here = LandEase::near(n < newest_ ? part : older, n, per_);
-    if (s.slice == n && (s.part != here || s.front != front_)) s.stale = true;
+    if (s.slice == n && s.part != here) s.stale = true;
     if (slot == 0 || (s.slice == n && !s.stale)) flush();
     if (s.slice == n && !s.stale) continue;
     if (batch_.empty()) begin = slot;
     const size_t base = batch_.size();
     batch_.resize(base + kTerrainCols, 0.0f);
-    float* out = batch_.data() + base;
+    printed_.resize(printed_.size() + kRows);
+    float *const out = batch_.data() + base, *const printed = printed_.data() + printed_.size() - kRows;
     Coat coat;
-    s = {n, false, slice(n, out, coat, here), here, front_};
-    land_.put(slot, out);
-    for (uint32_t r = 0; r < kRows; ++r) out[r] = terrainSlope(out[r], front_ >= 1.0f ? 0u : ease_.tints()[r]);
+    s = {n, false, slice(n, out, printed, coat, here), here};
+    land_.put(slot, out, printed);
+    for (uint32_t r = 0; r < kRows; ++r) out[r] = terrainSlope(out[r], ease_.tints()[r]);
     const bool shaped = !shape_.empty();
     std::array<bool, kMaskCells> lit{};
     if (shaped && !std::exchange(cut, true))
@@ -1211,11 +1216,11 @@ struct TurnView::Around {
 bool TurnView::prepare(TexturePool* images) {
   const IRect r = rect();
   if (images == nullptr || r.empty()) return there_ = false;
-  if (terrain_->attach(images, kMostCurves + 2)) {
+  if (terrain_->attach(images, kMostCurves + 2, true)) {
     for (Slot& s : slots_) s = {};
     nowStale_ = true;
   }
-  if (beside_ != nullptr && beside_->terrain->attach(images, kMostCurves + 2)) {
+  if (beside_ != nullptr && beside_->terrain->attach(images, kMostCurves + 2, true)) {
     for (Slot& s : beside_->slots) s = {};
     nowStale_ = true;
   }
@@ -1270,7 +1275,7 @@ bool TurnView::prepare(TexturePool* images) {
     Around of;
     there_ = false;
     if ((flat_ ? under_ : over_) <= 0.0f || !layRows(of)) return;
-    land_.lay(rows_, looks_, view_, across_);
+    land_.lay(rows_, looks_, view_, across_, front_);
     if (!flat_ && stand_.there > 0.0f) plane_.lay(ctx_.doc()->timeline->sigMap, rows_, looks_, view_, stand_, tree()->scale());
     there_ = draw(of);
   };
@@ -1489,7 +1494,7 @@ bool TurnView::draw(const Around& of) {
   pic.ground[0] = static_cast<float>(redOf(kGround)) / 255.0f * lift, pic.ground[1] = static_cast<float>(greenOf(kGround)) / 255.0f * lift;
   pic.ground[2] = static_cast<float>(blueOf(kGround)) / 255.0f * lift;
   pic.lift = 0.85f * away_ * (1.0f - 0.5f * front_);
-  pic.thin = front_;
+  pic.thin = front_, pic.second = front_;
   pic.back = wall_ ? kBack * front_ : 0.0f;
   pic.risen = std::min(1.0f, 2.0f * away_) * (1.0f - front_);  // (sooner than it turns, or it goes dark on the way)
   pic.lit = kMaskDark * dark * away_;

@@ -24,7 +24,7 @@ layout(set = 0, binding = 2, std140) uniform View {
   vec4 tints[10];   // the coats' colours
   // VS.17 (ui::TerrainPicture::Field): what lies on it:
   vec4 field;       // how strong it is (0: there is none), 1: a veil (else a line at a half), the line's px, its dash (bars)
-  vec4 above, below;  // its colours
+  vec4 above, below;  // its colours; above.w: the line of the levels where the slots' second ones begin
   // VS.25 (ui::TerrainSheet):
   vec4 sheet0;      // the height of 0 dB, of a dB, how far from 0 dB that holds (H), how strong all of it is (0: there is none)
   vec4 sheet1;      // the surface far from flat, how much more of it where it is seen edge-on, 1 / the dB on the way there; its fade behind the front wall
@@ -33,7 +33,8 @@ layout(set = 0, binding = 2, std140) uniform View {
   vec4 sheet4;      // 1 / the rows from line to line along time, how many across it to a bar, its edges
   vec4 sheetAbove, sheetBelow;  // its colours; w: T of its two ends
   vec4 sheetFlat;   // … ; its fade before the front wall
-  vec4 sheet5;      // the room for what goes further, up, down; w: how far a picture steps back (TerrainPicture::back)
+  vec4 sheet5;      // the room for what goes further, up, down; z: how far from the slots' levels to their second ones (TerrainPicture::second); w: how far
+                    // a picture steps back (… ::back)
 } u;
 // How far from flat it looks (0 … 1): a dB or two are told from none, while the height stays even.
 float muchOf(float db) { return 1.0 - exp(-pow(abs(db) * u.sheet1.z, 0.75)); }

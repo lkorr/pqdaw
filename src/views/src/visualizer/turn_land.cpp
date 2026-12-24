@@ -26,12 +26,18 @@ void slide(float* v, size_t n, Most most) noexcept {
 }
 }  // namespace
 
-void Land::put(uint32_t slot, const float* heights) {
+void Land::put(uint32_t slot, const float* heights, const float* second) {
   ++stamp_;
-  constexpr size_t kSlots = ui::kTerrainSlots + 1;
-  if (cloth_.empty()) cloth_.assign(kSlots * kRows, 0.0f), tops_.assign(kSlots * (kRows / kBlock), 0.0f);
+  constexpr size_t kBlocks = kRows / kBlock;
+  if (cloth_.empty()) cloth_.assign(size_t{kSlots} * kRows, 0.0f), tops_.assign(kSlots * kBlocks, 0.0f);
+  const auto into = [&](size_t at, const float* of) { top_[at] = drape(of, cloth_.data() + at * kRows, tops_.data() + at * kBlocks); };
+  into(slot, heights);
+  if (slot < ui::kTerrainSlots) into(kSecond + slot, second != nullptr ? second : heights);
+}
+
+float Land::drape(const float* heights, float* cloth, float* tops) noexcept {
   static_assert(kBlock == 8 && kRows % 8 == 0);
-  float *top = tops_.data() + size_t{slot} * (kRows / kBlock), highest = 0.0f;
+  float *top = tops, highest = 0.0f;
   for (uint32_t r = 0; r < kRows; r += kBlock) {
     const __m256 v = _mm256_loadu_ps(heights + r);
     __m128 h = _mm_max_ps(_mm256_castps256_ps128(v), _mm256_extractf128_ps(v, 1));
@@ -39,7 +45,6 @@ void Land::put(uint32_t slot, const float* heights) {
     *top = std::min(1.0f, _mm_cvtss_f32(_mm_max_ss(h, _mm_movehdup_ps(h))));
     highest = std::max(highest, *top++);
   }
-  top_[slot] = highest;
   // The gaps filled: the highest within kGap rows, and of that the lowest within as many.
   constexpr size_t kSpan = 2 * kGap + 1;
   std::array<float, kRows + 2 * kGap + kSpan + 7> filled;
@@ -67,13 +72,14 @@ void Land::put(uint32_t slot, const float* heights) {
     const __m256 fall = _mm256_set1_ps(kFall * static_cast<float>(d));
     for (size_t r = 0; r < kRows; r += 8) _mm256_store_ps(v + r, _mm256_max_ps(_mm256_load_ps(v + r), _mm256_sub_ps(_mm256_loadu_ps(v + r + d), fall)));
   }
-  float* const cloth = cloth_.data() + size_t{slot} * kRows;
   for (size_t r = 0; r < kRows; r += 8) _mm256_storeu_ps(cloth + r, _mm256_min_ps(_mm256_load_ps(v + r), _mm256_loadu_ps(filled.data() + r)));
+  return highest;
 }
 
-void Land::lay(std::span<const ui::TerrainRow> rows, std::span<const ui::TerrainRowLook> looks, const turn::Lens& view, const turn::Across& across) {
+void Land::lay(std::span<const ui::TerrainRow> rows, std::span<const ui::TerrainRowLook> looks, const turn::Lens& view, const turn::Across& across, float way) {
   const size_t n = std::min(rows.size(), looks.size());
-  bool other = rows_.size() != n || !(across == across_);
+  bool other = rows_.size() != n || !(across == across_) || way != way_;
+  way_ = way;
   rows_.resize(n);
   for (size_t i = 0; i < n; ++i) {
     const Row r{static_cast<uint32_t>(rows[i].slotA + 0.5f), static_cast<uint32_t>(rows[i].slotB + 0.5f), rows[i].mix, rows[i].T, looks[i].rise};
@@ -83,7 +89,7 @@ void Land::lay(std::span<const ui::TerrainRow> rows, std::span<const ui::Terrain
   if (other) ++stamp_;
   if (!rows_.empty()) {
     float high = 0.0f;
-    for (const Row& r : rows_) high = std::max(high, std::max(top_[r.a], top_[r.b]) * r.rise);
+    for (const Row& r : rows_) high = std::max(high, std::max(drawn(top_.data(), 1, r.a), drawn(top_.data(), 1, r.b)) * r.rise);
     highest_ = (2.0f * high - 1.0f) * turn::kHeight;
     size_t i = 0;
     for (uint32_t b = 0; b < kBins; ++b) {
@@ -107,8 +113,8 @@ void Land::clear() {
 
 float Land::along(const Row& r, uint32_t row, float mix) const noexcept {
   const auto of = [&](uint32_t slot) {
-    const float* h = cloth_.data() + size_t{slot} * kRows + row;
-    return h[0] + (h[1] - h[0]) * mix;
+    const float *h = cloth_.data() + row, a = drawn(h, kRows, slot);
+    return a + (drawn(h + 1, kRows, slot) - a) * mix;
   };
   float level = of(r.a);
   if (r.mix != 0.0f) level += (of(r.b) - level) * r.mix;
@@ -227,7 +233,7 @@ bool Land::seen(const Place& p) const {
     const auto t = static_cast<uint32_t>(std::clamp(0.5f * (s.A[2] + s.B[2] * z + 1.0f), 0.0f, 0.9999f) * kBins);
     const Row& row = rows_[rowIn_[t]];
     const uint32_t block = std::min(static_cast<uint32_t>(rowAt_[f]) / kBlock, kBlocks - 1);
-    if (h < (2.0f * tops_[size_t{row.a} * kBlocks + block] * row.rise - 1.0f) * turn::kHeight - kBefore) return false;
+    if (h < (2.0f * drawn(tops_.data() + block, kBlocks, row.a) * row.rise - 1.0f) * turn::kHeight - kBefore) return false;
   }
   return true;
 }

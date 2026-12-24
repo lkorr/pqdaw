@@ -24,6 +24,7 @@
 //   before it over them;
 //   places its columns by the picture's rows, evenly or along the EQ display's frequency axis or in between (`bend`);
 //   carries frequency rules and bar lines on its surface, a lit patch, and coats of colour (marks beside each slot's levels);
+//   can have two heights everywhere (setSecond) and is drawn anywhere between them: on the way from one to the other nothing is uploaded;
 //   writes no depth (nothing asks for it);
 //   seen straight from the front, where its strips lie over each other by the dozen, is drawn into its own texture with one sample a
 //   pixel, its edges smoothed by the shader (terrain_front.vert): the same picture for a third of the GPU's time.
@@ -147,6 +148,7 @@ struct TerrainPicture {
   // VS.30: how much what is darker than it is high is filled up with the colour of the cell its height comes from (terrainSlope), and how much
   // softer its light is.
   float risen = 0.0f;
+  float second = 0.0f;            // how far its heights are from the slots' levels to their second ones (Terrain::setSecond; 1: these alone)
   float back = 0.0f;              // how far it steps back behind the front wall: so much of its colour is the ground's, the rest is greyer; not its coat
   float lit = 0.0f;               // how much darker everything outside the lit patch is (0: there is none)
   float ruleAlpha = 0.0f, barAlpha = 0.0f, wallAlpha = 1.0f;
@@ -202,6 +204,7 @@ struct TerrainSheet {
 // texels of `out`. (VS.7's planes and VS.9's second row set are further members here and further draws in the pass.)
 struct TerrainPass {
   TextureId out = 0, levels = 0, palette = 0;
+  uint32_t second = 0;  // the line of `levels` where the slots' second ones begin (0: there are none)
   uint32_t w = 0, h = 0;
   std::span<const TerrainRow> rows;
   TerrainView view;
@@ -221,14 +224,17 @@ public:
   Terrain& operator=(const Terrain&) = delete;
 
   // Uses `pool` from now on (null or detached: none). True: the textures are new — upload every slice and the palette.
-  // `more`: slots after the live one (VS.10: the front wall's curves).
-  bool attach(TexturePool* pool, uint32_t more = 0);
+  // `more`: slots after the live one (VS.10: the front wall's curves). `second`: with room for setSecond().
+  bool attach(TexturePool* pool, uint32_t more = 0, bool second = false);
   bool attached() const noexcept;
   void release();  // gives the textures back (a hidden face)
 
   // Levels (dB) of the consecutive slots [slot, slot + levels.size() / kTerrainCols). (With a picture: 0 … 1 for a view whose floor
   // is 0 and range 1, the marks after them.)
   void setLevels(uint32_t slot, std::span<const float> levels);
+  // The second levels (0 … 1) of slots before the live one, `cols` each: with a picture they can be as high as that instead, or anything between
+  // (TerrainPicture::second). What is live, and the curves, have one height.
+  void setSecond(uint32_t slot, std::span<const float> levels, uint32_t cols);
   void setPalette(std::span<const Rgba> colours);  // kTerrainPalette² entries
   // The terrain seen by `view` in a w × h px target, in `rows` (≤ kTerrainMaxRows + kTerrainMoreRows). False: nothing to draw.
   bool render(uint32_t w, uint32_t h, std::span<const TerrainRow> rows, const TerrainView& view, const TerrainLine& line);
@@ -245,13 +251,14 @@ public:
 
   // Tests: passes asked for so far, slices uploaded.
   uint64_t renders() const noexcept { return renders_; }
-  uint64_t slicesUploaded() const noexcept { return slices_; }
+  uint64_t slicesUploaded() const noexcept { return slices_; }  // (one with a second height is one)
   uint64_t sheetsUploaded() const noexcept { return sheets_; }  // lines of the sheet
+  const TerrainPicture& picture() const noexcept { return picture_; }  // as it was drawn last
 
 private:
   bool renderPass(uint32_t w, uint32_t h, const TerrainPass& scene);
   std::shared_ptr<TexturePool> pool_;
-  uint32_t slots_ = 0;
+  uint32_t slots_ = 0, second_ = 0;  // second_: TerrainPass::second
   TextureId levels_ = 0, palette_ = 0, out_ = 0, sheet_ = 0;
   uint32_t sheetCols_ = 0;
   uint32_t outW_ = 0, outH_ = 0, w_ = 0, h_ = 0;

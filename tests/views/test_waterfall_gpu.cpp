@@ -409,6 +409,103 @@ TEST_CASE("Terrain: somebody else's levels, seen from the front: the height and 
   CHECK(Gpu::get().ctx->validationErrorCount() == 0);
 }
 
+// VS.30: a picture's terrain with two heights a slot (Terrain::setSecond), next to one that is given the mix of them.
+TEST_CASE("Terrain: on the way between its slots' two heights it is drawn as if it were that high, from the side and from the front, and nothing is uploaded") {
+  constexpr uint32_t kAcross = 384, kSlices = 40, kFirst = kTerrainSlots - kSlices;
+  const auto pool = Gpu::get().renderer->images();
+  const auto texture = pool->create(kAcross, kSlices + 2, TextureFilter::Linear);
+  REQUIRE(texture.ok());
+  std::vector<Rgba> cells;
+  for (uint32_t n = 0; n < kSlices + 2; ++n)
+    for (uint32_t r = 0; r < kAcross; ++r) cells.push_back(rgba(static_cast<uint8_t>(60 + r / 3), static_cast<uint8_t>(90 + 3 * n), 120));
+  REQUIRE(pool->update(*texture, {0, 0, kAcross, kSlices + 2}, {reinterpret_cast<const uint8_t*>(cells.data()), cells.size() * sizeof(Rgba)}).ok());
+  // Hills, and the same ones with grass on them.
+  std::vector<float> low, high;
+  for (uint32_t n = 0; n < kSlices; ++n)
+    for (uint32_t r = 0; r < kAcross; ++r) {
+      low.push_back(0.35f + 0.25f * std::sin(0.03f * static_cast<float>(r) + 0.4f * static_cast<float>(n)));
+      high.push_back(low.back() + 0.2f * static_cast<float>((r * 7u + n * 13u) % 17u) / 16.0f);
+    }
+  const std::vector<float> now(kTerrainCols, 0.4f);
+  const auto lines = [&](float way) {  // (its slopes' colours are in it, too)
+    std::vector<float> out(size_t{kSlices} * kTerrainCols, 0.0f);
+    for (uint32_t n = 0; n < kSlices; ++n)
+      for (uint32_t r = 0; r < kAcross; ++r) {
+        const float a = low[size_t{n} * kAcross + r], b = high[size_t{n} * kAcross + r];
+        out[size_t{n} * kTerrainCols + r] = terrainSlope(a + (b - a) * way, 0x40A0F0);
+      }
+    return out;
+  };
+  Terrain both, one;
+  REQUIRE(both.attach(pool.get(), 2, true));
+  CHECK_FALSE(both.attach(pool.get(), 2, true));
+  REQUIRE(one.attach(pool.get(), 2));
+  both.setLevels(kFirst, lines(0.0f));
+  both.setSecond(kFirst, high, kAcross);
+  for (Terrain* t : {&both, &one}) t->setLevels(kTerrainLiveSlot, now);
+  // A row a slice, one between two of them, what is live at the front.
+  std::vector<TerrainRow> rows;
+  std::vector<TerrainRowLook> looks;
+  for (uint32_t n = 0; n <= kSlices; ++n) {
+    TerrainRow row;
+    row.slotA = row.slotB = static_cast<float>(n < kSlices ? kFirst + n : kTerrainLiveSlot);
+    if (n == 20) row.slotB += 1.0f, row.mix = 0.5f;
+    row.T = 2.0f * static_cast<float>(n) / kSlices - 1.0f;
+    if (n > 0) row.refA = rows.back().slotA, row.refB = rows.back().slotB, row.refMix = rows.back().mix, row.invDT = 0.5f * kSlices;
+    rows.push_back(row);
+    TerrainRowLook look;
+    look.column = static_cast<float>(n) + 0.5f;
+    looks.push_back(look);
+  }
+  const uint64_t sent = both.slicesUploaded();
+  for (const bool front : {false, true}) {
+    const cam3d::Projector p(cam3d::Pose{front ? 0.0f : 40.0f, front ? 0.0f : 35.0f, 0.0f, 1.0f, 0.0f, 0.0f}, false, 0.0f, Rect{0.0f, 0.0f, 400.0f, 300.0f});
+    TerrainView v;
+    std::copy_n(p.R, 9, v.R);
+    if (front) v.R[2] = v.R[5] = 0.0f;
+    v.sx = p.sx, v.sy = p.sy, v.cx = p.cx, v.cy = p.cy;
+    v.floorDb = 0.0f, v.invRange = 1.0f, v.height = 0.5f;
+    v.shading = front ? 0.0f : 0.75f;
+    TerrainPicture pic;
+    pic.texture = *texture;
+    pic.lines = static_cast<float>(kSlices), pic.rows = pic.row1 = static_cast<float>(kAcross);
+    pic.front = kSlices, pic.thin = front ? 1.0f : 0.0f;
+    std::fill(std::begin(pic.rules), std::end(pic.rules), -1.0f);
+    Image before;
+    for (const float way : {0.0f, 0.25f, 0.5f, 0.75f, 1.0f}) {
+      CAPTURE(front);
+      CAPTURE(way);
+      one.setLevels(kFirst, lines(way));
+      std::array<Image, 2> img;
+      for (size_t i = 0; i < 2; ++i) {
+        Terrain& t = i == 0 ? both : one;
+        pic.second = i == 0 ? way : 0.0f;
+        REQUIRE(t.render(400, 300, rows, v, pic, looks, {}));
+        Canvas cv(400, 300);
+        cv.begin();
+        t.draw(cv.dl, 0.0f, 0.0f);
+        img[i] = cv.image();
+      }
+      int64_t apart = 0, moved = 0;
+      int others = 0;
+      for (size_t k = 0; k < img[0].rgba.size(); ++k) {
+        const int d = std::abs(int{img[0].rgba[k]} - int{img[1].rgba[k]});
+        apart += d, others += d > 8 ? 1 : 0;
+        if (way > 0.0f) moved += std::abs(int{img[0].rgba[k]} - int{before.rgba[k]});
+      }
+      MESSAGE(std::string(front ? "from the front, " : "from the side, ") << way << " of the way: " << apart << " apart in all, " << others << " by more than 8; " << moved
+                                                                         << " from the step before");
+      if (way == 0.0f) CHECK(apart == 0);
+      CHECK(others <= 40);  // (of 480 000: heights to 1 / 4096, so a pixel on an edge here and there)
+      if (way > 0.0f) CHECK(100 * apart < moved);
+      before = std::move(img[0]);
+    }
+  }
+  CHECK(both.slicesUploaded() == sent);
+  pool->destroy(*texture);
+  CHECK(Gpu::get().ctx->validationErrorCount() == 0);
+}
+
 // Which side of the surface a pixel shows is read from its triangle's winding, which turns over with the order of the rows
 // and of the columns: a wrong case would light the top as an underside.
 TEST_CASE("Terrain: a flat surface has the same light from every side above it, and is dimmer from below") {
