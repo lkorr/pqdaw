@@ -19,6 +19,12 @@
 //              responses with the same lifetime: prepared the first time a display asks at a structural revision (its
 //              own inference: a transfer display is one per panel, not 67), its controls re-read per snapshot, its curve
 //              re-evaluated only when its stamp moves.
+//   fit        VS.45 (eqface_grid): a group that is one second-order section (a band: whatever circuit makes it) is evaluated at 8
+//              frequencies spread over the caller's, and at the 3 about its pole; the section through 5 of them, checked at the others
+//              (graph::fitSecondOrder, matches), gives the rest in closed form, on every grid asked for at the same values. What does
+//              not match (more stages, a delay, a chain) is evaluated at every frequency.
+//   series     VS.45: of a chain with independent channels the product of the members at rest is kept, so that a frame multiplies the
+//              moving ones only.
 //   ghost      bug-mod-ghost: the DRIVEN controls (doc::GroupEvaluator::driven: a wire, a lane, a mapping on them) are
 //              held at the knob, or — while a ghost pass's target is in use (usePositions(t, true): its responses()) —
 //              at their ghost positions (PanelTarget::ghostPosition: where live modulation has them now). The two are
@@ -28,6 +34,7 @@
 //
 // UI thread only. Not RT code.
 
+#include <array>
 #include <complex>
 #include <deque>
 #include <cstdint>
@@ -39,6 +46,7 @@
 #include "pq/document/group_response.h"
 #include "pq/document/lower.h"
 #include "pq/document/store.h"
+#include "pq/graph/response_fit.h"
 
 namespace pq::views {
 
@@ -103,6 +111,8 @@ public:
   // Tests: response evaluations so far (bug-mod-ghost: the solid curve and the silhouette are each evaluated only when
   // their own values move).
   uint64_t evaluations() const noexcept { return evaluations_; }
+  // … and at how many frequencies a circuit was solved for them (VS.45: 11 for a band, not one per point).
+  uint64_t solvedPoints() const noexcept { return solved_; }
 
   // bug-mod-ghost (see the file comment): whose ghost positions the driven controls read (null: none: the knobs), and
   // whether they are held there (a ghost pass) or at the knob. A target calls it in its responses(); release(t) when
@@ -131,11 +141,22 @@ public:
   bool waiting() const noexcept { return waiting_; }
 
 private:
+  static constexpr size_t kFitEntries = 4;  // In × Out channels of a group that is fitted (stereo)
+  enum class Fit : uint8_t { Untried, None, Found };
   struct Cached {  // one evaluation of a group (one grid)
     Curve curve;
     uint64_t stamp = 0, key = 0, used = 0;
     size_t points = 0;
     double rate = 0.0;  // (the rate it was evaluated at)
+    Fit fit = Fit::Untried;  // VS.45: whether it is one section per channel pair, at these values
+    std::array<graph::SecondOrder, kFitEntries> sections;
+    std::array<uint8_t, kFitEntries> same{};  // the first channel pair with this one's section (itself: it is the first)
+  };
+  // VS.45: a grid's frequencies as a section reads them.
+  struct FitGrid {
+    uint64_t key = 0;
+    double rate = 0.0, first = 0.0, last = 0.0;
+    std::vector<graph::FitPoint> points;
   };
   // Grids per group: the displays' grid and the delay area's shifted one, each at the knob and at the ghost positions.
   static constexpr size_t kKeys = 4;
@@ -163,12 +184,22 @@ private:
     std::vector<uint64_t> versions;  // the members' evaluations it was made from (0: passed through)
     uint64_t key = 0;
     Curve curve;
+    // VS.45: the product of the members that rest while others move, so that a frame multiplies the moving ones only: which evaluations
+    // are in it (0: that member is not). Independent channels only: there the order of the factors is free.
+    std::vector<std::complex<double>> rest;
+    std::vector<uint64_t> resting;
   };
   void sync();  // a new structural revision: drop what was prepared
   void clear();
   // Without an app: the document lowered here (once per structural revision); false: no lowering (lowerError_).
   bool lowerHere();
   Entry* find(doc::DeviceId g) noexcept;
+  // VS.45: `r`'s sections into c.sections (c.fit says whether it has them), and its curve on `hz` from them.
+  void fitSections(doc::GroupResponse& r, std::span<const double> hz, double rate, Cached& c) noexcept;
+  void drawSections(std::span<const double> hz, uint64_t key, double rate, Cached& c);
+  // VS.45: s.curve starts as the product of the members at rest (s.rest, made anew when it has to be), or as 1.
+  void multiplyRested(Series& s, std::span<const Curve* const> cs, std::span<const uint64_t> vs, size_t size);
+  static constexpr uint32_t kRestAgain = 4;  // this many members at rest beside it: it is made again with them
   // bug-mod-ghost: the driven controls held at the knob or at their ghost positions (see usePositions).
   void holdDriven(doc::GroupEvaluator& e) noexcept;
   // The series cache's key of grid `key` in the current mode (a series' product is kept per mode).
@@ -192,6 +223,11 @@ private:
   const panel::PanelTarget* positions_ = nullptr;
   bool ghost_ = false, sawGhost_ = false;
   uint64_t versions_ = 0, uses_ = 0;
+  std::array<FitGrid, 4> fitGrids_;  // VS.45 (the displays' two grids, and room for others: the oldest goes)
+  size_t nextFitGrid_ = 0;
+  uint64_t solved_ = 0;
+  std::vector<uint8_t> scratchRested_;   // per member of a series
+  std::vector<uint32_t> scratchPlace_;  // per member with a curve: its place in the series
 };
 
 }  // namespace pq::views

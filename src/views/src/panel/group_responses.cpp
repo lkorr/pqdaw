@@ -158,6 +158,92 @@ bool isDiagonal(const GroupResponses::Curve& c) noexcept {
 }
 }  // namespace
 
+void GroupResponses::fitSections(doc::GroupResponse& r, std::span<const double> hz, double rate, Cached& c) noexcept {
+  using Cx = std::complex<double>;
+  c.fit = Fit::None;
+  const size_t in = c.curve.in, out = c.curve.out, per = in * out;
+  if (per > kFitEntries || hz.size() < 64) return;
+  // Eight of the caller's frequencies: five the section is made from (they come first), three it is checked at.
+  constexpr uint32_t kMade = 5, kSpread = graph::kFitPoints;
+  constexpr uint32_t kOrder[kSpread] = {0, 2, 3, 5, 7, 1, 4, 6};
+  double at[kSpread];
+  graph::FitPoint p[kSpread];
+  Cx h[kSpread * kFitEntries], one[kSpread];
+  for (uint32_t i = 0; i < kSpread; ++i) {
+    at[i] = hz[(2 * kOrder[i] + 1) * hz.size() / (2 * kSpread)];
+    p[i] = graph::fitPoint(at[i], rate);
+  }
+  c.curve.kind = r.evaluate(at, rate, h);
+  solved_ += kSpread;
+  if (c.curve.kind == graph::ResponseKind::Unavailable) return;
+  double peaks[3 * kFitEntries];
+  uint32_t numPeaks = 0;
+  for (size_t e = 0; e < per; ++e) {
+    for (uint32_t i = 0; i < kSpread; ++i) one[i] = h[i * per + e];
+    // (a stereo band's two channels are one section)
+    size_t same = 0;
+    for (; same < e; ++same) {
+      uint32_t i = 0;
+      while (i < kSpread && h[i * per + same] == one[i]) ++i;
+      if (i == kSpread) break;
+    }
+    c.same[e] = static_cast<uint8_t>(same);
+    if (same < e) {
+      c.sections[e] = c.sections[same];
+      continue;
+    }
+    const std::optional<graph::SecondOrder> f = graph::fitSecondOrder(std::span(p, kMade), std::span<const Cx>(one, kMade));
+    if (!f || !graph::matches(*f, std::span(p + kMade, kSpread - kMade), std::span<const Cx>(one + kMade, kSpread - kMade))) return;
+    c.sections[e] = *f;
+    double sharp[3];
+    const uint32_t n = f->peak(rate, sharp);
+    std::copy_n(sharp, n, peaks + numPeaks);
+    numPeaks += n;
+  }
+  // … and where it is sharpest, which none of those may be near.
+  if (numPeaks != 0) {
+    Cx hp[3 * kFitEntries * kFitEntries];
+    if (r.evaluate(std::span<const double>(peaks, numPeaks), rate, hp) == graph::ResponseKind::Unavailable) return;
+    solved_ += numPeaks;
+    for (uint32_t i = 0; i < numPeaks; ++i) {
+      const graph::FitPoint q = graph::fitPoint(peaks[i], rate);
+      for (size_t e = 0; e < per; ++e)
+        if (!graph::matches(c.sections[e], std::span(&q, 1), std::span<const Cx>(hp + i * per + e, 1))) return;
+    }
+  }
+  c.fit = Fit::Found;
+}
+
+void GroupResponses::drawSections(std::span<const double> hz, uint64_t key, double rate, Cached& c) {
+  FitGrid* g = nullptr;
+  for (FitGrid& x : fitGrids_)
+    if (x.key == key && x.rate == rate && x.points.size() == hz.size() && x.first == hz.front() && x.last == hz.back()) g = &x;
+  if (g == nullptr) {
+    g = &fitGrids_[nextFitGrid_++ % fitGrids_.size()];
+    g->key = key;
+    g->rate = rate;
+    g->first = hz.front();
+    g->last = hz.back();
+    g->points.resize(hz.size());
+    for (size_t k = 0; k < hz.size(); ++k) g->points[k] = graph::fitPoint(hz[k], rate);
+  }
+  const size_t per = static_cast<size_t>(c.curve.in) * c.curve.out;
+  bool crossed = false;
+  for (size_t e = 0; e < per; ++e) {
+    const graph::SecondOrder f = c.sections[e];
+    std::complex<double>* h = c.curve.h.data() + e;
+    const std::ptrdiff_t back = static_cast<std::ptrdiff_t>(e) - c.same[e];  // (stereo: right is left, and nothing crosses)
+    crossed = crossed || (!f.zero() && e / c.curve.out != e % c.curve.out);
+    if (f.zero())
+      for (size_t k = 0; k < g->points.size(); ++k, h += per) *h = 0.0;
+    else if (back != 0)
+      for (size_t k = 0; k < g->points.size(); ++k, h += per) *h = h[-back];
+    else
+      for (size_t k = 0; k < g->points.size(); ++k, h += per) *h = f.at(g->points[k]);
+  }
+  c.curve.diagonal = c.curve.in == c.curve.out && !crossed;
+}
+
 const GroupResponses::Curve* GroupResponses::curve(doc::DeviceId group, std::span<const double> hz, uint64_t key) {
   doc::GroupResponse* r = get(group);
   if (r == nullptr) return nullptr;
@@ -180,8 +266,25 @@ const GroupResponses::Curve* GroupResponses::curve(doc::DeviceId group, std::spa
   out.in = std::max<uint16_t>(1, r->inChannels());
   out.out = std::max<uint16_t>(1, r->outChannels());
   out.h.resize(hz.size() * out.in * out.out);
-  out.kind = r->evaluate(hz, rate, out.h);
-  out.diagonal = isDiagonal(out);
+  // VS.45: one section per channel pair? Another grid at these values knows already.
+  const Cached* known = nullptr;
+  for (const Cached& x : e.cached)
+    if (&x != c && x.fit != Fit::Untried && x.curve.version != 0 && x.stamp == stamp && x.rate == rate) known = &x;
+  if (known != nullptr) {
+    c->fit = known->fit;
+    c->sections = known->sections;
+    c->same = known->same;
+    out.kind = known->curve.kind;
+  } else {
+    fitSections(*r, hz, rate, *c);
+  }
+  if (c->fit == Fit::Found) {
+    drawSections(hz, key, rate, *c);
+  } else {
+    out.kind = r->evaluate(hz, rate, out.h);
+    solved_ += hz.size();
+    out.diagonal = isDiagonal(out);
+  }
   ++evaluations_;
   out.version = ++versions_;
   c->stamp = r->stamp();
@@ -189,6 +292,48 @@ const GroupResponses::Curve* GroupResponses::curve(doc::DeviceId group, std::spa
   c->points = hz.size();
   c->rate = rate;
   return &out;
+}
+
+void GroupResponses::multiplyRested(Series& s, std::span<const Curve* const> cs, std::span<const uint64_t> vs, size_t size) {
+  using Cx = std::complex<double>;
+  // cs holds the members with a curve: where each stands in vs.
+  scratchPlace_.clear();
+  for (uint32_t i = 0; i < vs.size(); ++i)
+    if (vs[i] != 0) scratchPlace_.push_back(i);
+  const size_t w = s.curve.in, ww = w * w;
+  // Good while everything in it still is what it was. It is made again when something in it moved, or when enough came to rest beside it.
+  bool good = s.resting.size() == vs.size() && s.rest.size() == size;
+  uint32_t rested = 0, beside = 0;
+  for (size_t i = 0; i < vs.size(); ++i) {
+    rested += scratchRested_[i];
+    if (!good) continue;
+    if (s.resting[i] != 0) good = s.resting[i] == vs[i];
+    else beside += scratchRested_[i];
+  }
+  if (!good || beside >= kRestAgain) {
+    s.resting.assign(vs.size(), 0);
+    if (rested >= 2) {
+      s.rest.assign(size, Cx(0.0));
+      for (size_t k = 0; k < size; k += ww)
+        for (size_t i = 0; i < ww; i += w + 1) s.rest[k + i] = 1.0;
+      for (size_t m = 0; m < cs.size(); ++m) {
+        if (scratchRested_[scratchPlace_[m]] == 0) continue;
+        s.resting[scratchPlace_[m]] = vs[scratchPlace_[m]];
+        const Cx* h = cs[m]->h.data();
+        for (size_t k = 0; k < size; k += ww)
+          for (size_t i = 0; i < ww; i += w + 1) s.rest[k + i] *= h[k + i];
+      }
+    } else {
+      s.rest.clear();  // (nearly all move: nothing to keep)
+    }
+  }
+  if (!s.rest.empty()) {
+    std::copy(s.rest.begin(), s.rest.end(), s.curve.h.begin());
+    return;
+  }
+  std::fill(s.curve.h.begin(), s.curve.h.end(), Cx(0.0));
+  for (size_t k = 0; k < size; k += ww)
+    for (size_t i = 0; i < ww; i += w + 1) s.curve.h[k + i] = 1.0;
 }
 
 const GroupResponses::Curve* GroupResponses::series(doc::DeviceId name, std::span<const doc::DeviceId> members,
@@ -224,6 +369,9 @@ const GroupResponses::Curve* GroupResponses::series(doc::DeviceId name, std::spa
   }
   Curve& out = s->curve;
   if (out.version != 0 && s->versions == vs && out.h.size() == hz.size() * out.in * out.out) return &out;
+  scratchRested_.assign(vs.size(), 0);  // (which members are as they were the last time)
+  if (s->versions.size() == vs.size())
+    for (size_t i = 0; i < vs.size(); ++i) scratchRested_[i] = vs[i] != 0 && vs[i] == s->versions[i] ? 1 : 0;
   s->versions = vs;
   out.in = cs.empty() ? 1 : cs.front()->in;
   out.out = cs.empty() ? 1 : cs.back()->out;
@@ -233,19 +381,21 @@ const GroupResponses::Curve* GroupResponses::series(doc::DeviceId name, std::spa
     if (c->kind == graph::ResponseKind::Unavailable) out.kind = graph::ResponseKind::Unavailable;
     else if (c->kind == graph::ResponseKind::Approximate && out.kind == graph::ResponseKind::Exact) out.kind = graph::ResponseKind::Approximate;
   const size_t n = hz.size();
-  out.h.assign(n * out.in * out.out, std::complex<double>(0.0));
+  out.h.resize(n * out.in * out.out);  // (every branch below writes all of it)
   using Cx = std::complex<double>;
   if (cs.empty()) {
     for (size_t k = 0; k < n; ++k) out.h[k] = 1.0;  // (nothing in the series: In = Out)
   } else if (std::all_of(cs.begin(), cs.end(), [&](const Curve* c) { return c->in == out.in && c->out == out.in; }) && out.in <= 4) {
     // The usual chain: every member W × W (W = 1: mono, 2: stereo). In place, member after member, points inner.
     const size_t w = out.in, ww = w * w;
-    std::copy(cs.front()->h.begin(), cs.front()->h.begin() + static_cast<std::ptrdiff_t>(n * ww), out.h.begin());
     // SW.P4: every member diagonal (independent channels): the product is the diagonals' (w multiplies a point, not
     // w³ multiply-adds; a stereo chain's product was ~half of a 32-band EQ's drag frame).
     const bool diagonal = std::all_of(cs.begin(), cs.end(), [](const Curve* c) { return c->diagonal; });
     out.diagonal = diagonal;
-    for (size_t m = 1; m < cs.size(); ++m) {
+    if (diagonal) multiplyRested(*s, cs, vs, n * ww);
+    else std::copy(cs.front()->h.begin(), cs.front()->h.begin() + static_cast<std::ptrdiff_t>(n * ww), out.h.begin());
+    for (size_t m = diagonal ? 0 : 1; m < cs.size(); ++m) {
+      if (diagonal && s->resting[scratchPlace_[m]] != 0) continue;  // (in the product already)
       const Cx* hm = cs[m]->h.data();
       Cx* acc = out.h.data();
       if (w == 1) {

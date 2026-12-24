@@ -467,6 +467,7 @@ pq_add_test(pq_tests_views PERF  # T4.13: the project patch view's wall-clock ch
     views/test_device_affordances.cpp  # T4.16c: Device view keys (arrows, Shift, Ctrl, Home / End, chains), cursors, rename
     views/test_hidden_displays.cpp  # AQ.9: panels, sections and displays nobody sees let go and rest; what stands still is followed again; the hub's sweep
     views/test_eq_displays.cpp  # EQ.4: the response / phase displays and the EQ panel (curve = GroupResponse, real-dispatch gestures, goldens, perf)
+    views/test_response_fit.cpp  # VS.45: a band's response curve from a few evaluations of its circuit against all of them; how many a frame solves
     views/test_dynamic_band_panel.cpp  # VS.11: the switch and the controls in the strip and on a band's own panel, the response display's two curves, the Visualizer button (real dispatch), goldens
     views/test_depth_arcs.cpp  # MD.1: depth arcs by real dispatch at three zooms (focus by cable / source, arc drag = depth, knob drag, Alt+click polarity, the cable menu, undo); goldens depth-arcs-unipolar / -bipolar / -stacked
     views/test_depth_arcs_everywhere.cpp  # MD.2: depth arcs / bands on every control type by real dispatch at three zooms (slider, a native face's control, the VCA dial, an arc control); goldens depth-band-slider / depth-arcs-vca / depth-band-envelope

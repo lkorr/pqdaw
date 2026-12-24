@@ -29,6 +29,7 @@ pq_add_module(pq_graph
     src/response_rules.cpp
     src/control_eval.cpp
     src/response.cpp
+    src/response_fit.cpp  # VS.45: a response that is one second-order section, from a few of its values
     src/transfer.cpp
     src/latency.cpp
     src/song_position.cpp  # AF.1
