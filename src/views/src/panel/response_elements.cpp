@@ -467,8 +467,10 @@ public:
     if (!phase && !delay) return;
     const uint32_t act = shown_.active;
     const GroupResponses::Curve* tot = shown_.total(r, act, grid(), kGridKey);
-    if (delay || phase) deriveDelay(tot, tot != nullptr ? shown_.total(r, act, shiftedGrid(), kShiftedKey) : nullptr, ghostDelay_, lane);
-    if (phase) derivePhase(tot, unwrap_, &ghostDelay_, ghostPhase_, lane);
+    if (phase && !unwrap_) derivePhase(tot, false, nullptr, ghostPhase_, lane);
+    if (delay || (phase && (unwrap_ || turnsFast(ghostPhase_)))) deriveDelay(tot, tot != nullptr ? shown_.total(r, act, shiftedGrid(), kShiftedKey) : nullptr, ghostDelay_, lane);
+    else ghostDelay_.clear();
+    if (phase && unwrap_) derivePhase(tot, true, &ghostDelay_, ghostPhase_, lane);
     const Rgba m = th.device.response;
     auto draw = [&](int32_t a, const Derived& d) {
       if (!d.valid()) return;
@@ -1023,15 +1025,23 @@ private:
     const GroupResponses::Curve* tot = shown_.total(*r, act, hz, kGridKey);
     const GroupResponses::Curve* one = sel != nullptr ? r->curve(sel->group, hz, kGridKey) : nullptr;
     // The delay (the delay area; the unwrapped phase's turn counts; BR.G: where the wrapped phase turns too fast to draw):
-    // the second evaluation, on the shifted grid.
-    if (delay || phase) {
+    // the second evaluation, on the shifted grid. It costs as much as the first, and an automated band is evaluated at every frame: not
+    // for a wrapped phase that turns too fast nowhere.
+    if (phase && !unwrap) {
+      derivePhase(tot, false, nullptr, phaseTotal_, lane);
+      derivePhase(one, false, nullptr, phaseSel_, lane);
+    }
+    if (!delay && !unwrap && !turnsFast(phaseTotal_) && !turnsFast(phaseSel_)) {
+      delayTotal_.clear();
+      delaySel_.clear();
+    } else {
       const std::vector<double>& sh = shiftedGrid();
       deriveDelay(tot, tot != nullptr ? shown_.total(*r, act, sh, kShiftedKey) : nullptr, delayTotal_, lane);
       deriveDelay(one, one != nullptr ? r->curve(sel->group, sh, kShiftedKey) : nullptr, delaySel_, lane);
     }
-    if (phase) {
-      derivePhase(tot, unwrap, &delayTotal_, phaseTotal_, lane);
-      derivePhase(one, unwrap, &delaySel_, phaseSel_, lane);
+    if (unwrap) {
+      derivePhase(tot, true, &delayTotal_, phaseTotal_, lane);
+      derivePhase(one, true, &delaySel_, phaseSel_, lane);
     }
   }
 
@@ -1381,6 +1391,17 @@ private:
   // 23-stage allpass turns ~0.7 times per point near its centre). Gaps shorter than half a turn's width between two
   // dense steps are closed so a span does not flicker apart. Null when no step is dense (or tau is unknown).
   static constexpr float kTurnUnits = 8.0f;
+  // Whether a wrapped phase may have such a step: one of its own is at least that long (the shortest way round). A true one that is a
+  // whole turn away from a short one is not found: tau, sampled at the same points, does not get there without passing the long ones.
+  bool turnsFast(const Derived& wrapped) const noexcept {
+    if (!wrapped.valid()) return false;
+    const float limit = 0.5f * 360.0f * desc_.w / (kPoints - 1) / kTurnUnits;  // (half of denseSteps' limit)
+    for (uint32_t k = 1; k < kPoints; ++k) {
+      const float d = std::fabs(wrapped.v[k] - wrapped.v[k - 1]);
+      if (!(std::min(d, 360.0f - d) <= limit)) return true;
+    }
+    return false;
+  }
   const std::vector<uint8_t>* denseSteps(const Derived& tau, std::vector<uint8_t>& mask) const {
     if (!tau.valid() || tau.v.size() != kPoints) return nullptr;
     const std::vector<double>& f = grid();

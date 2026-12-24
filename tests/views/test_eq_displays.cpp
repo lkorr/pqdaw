@@ -409,9 +409,9 @@ TEST_CASE("bug-mod-ghost response: a band whose Frequency an LFO cable drives ke
   CHECK(peakHz(drawn(true)) == doctest::Approx(800.0).epsilon(0.03));
   CHECK(peakHz(drawn(false)) == doctest::Approx(400.0).epsilon(0.03));
   CHECK(gr.lowerings() == lowerings);
-  // (the silhouette's band, and — BR.G — its total on the shifted grid: the open wrapped phase area's dense spans need its
-  // group delay; the solid curve is the cached one)
-  CHECK(gr.evaluations() == evals + 2);
+  // (the silhouette's band; the solid curve is the cached one. Not — BR.G — its total on the shifted grid as well: the open wrapped
+  // phase area's dense spans need its group delay, and a bell's phase turns that fast nowhere)
+  CHECK(gr.evaluations() == evals + 1);
   // The silhouette at 800 Hz is exactly the curve with the knob itself at 800 Hz (the ring gone: stopped).
   const std::vector<float> live = drawn(true);
   setUnits(a.st(), band.frequency, 800.0);
