@@ -46,6 +46,7 @@ public:
   // The rows as they are drawn, and from where.
   void lay(std::span<const ui::TerrainRow> rows, std::span<const ui::TerrainRowLook> looks, const turn::Lens& view, const turn::Across& across);
   void clear();  // nothing is turned: no memory
+  uint64_t stamp() const noexcept { return stamp_; }  // another one after anything of it changed (the view is not of it)
 
   // Where the pointer (device px) meets the land; null: nowhere.
   std::optional<Place> under(ui::Vec2 px) const;
@@ -65,6 +66,7 @@ private:
   struct Row {
     uint32_t a = 0, b = 0;
     float mix = 0.0f, T = 0.0f, rise = 1.0f;
+    bool operator==(const Row&) const = default;
   };
   using Sight = turn::Sight;
   float rowAt(float F) const;
@@ -75,6 +77,7 @@ private:
   std::array<float, ui::kTerrainSlots + 1> top_{};  // … of a slot
   float highest_ = turn::kHeight;   // of all that is drawn
   std::vector<Row> rows_;
+  uint64_t stamp_ = 0;
   std::array<uint16_t, kBins> rowIn_{};  // the row nearest to the middle of each bin
   turn::Lens view_;
   turn::Across across_;

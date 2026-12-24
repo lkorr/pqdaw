@@ -40,16 +40,22 @@ void BrushOutline::begin(double cell, double perX, double perRow) {
   all_ = true;
 }
 
-// Every second node is left. (What they know is in px: it stays right.)
+// Every second node is left. (What they know is in px: it stays right.) They reach as far as before or a node further: nothing painted may
+// come to lie at the grid's edge, where an outline would stay open.
 void BrushOutline::coarser() {
-  const int64_t i0 = (i0_ + 1) >> 1, j0 = (j0_ + 1) >> 1;
-  const auto w = static_cast<int32_t>(((i0_ + w_ - 1) >> 1) - i0 + 1), h = static_cast<int32_t>(((j0_ + h_ - 1) >> 1) - j0 + 1);
-  const auto from = [&](int32_t i, int32_t j) { return static_cast<size_t>((j0 + j) * 2 - j0_) * static_cast<size_t>(w_) + static_cast<size_t>((i0 + i) * 2 - i0_); };
-  if (w_ > 0)
-    for (int32_t j = 0; j < h; ++j)
-      for (int32_t i = 0; i < w; ++i) f_[static_cast<size_t>(j) * static_cast<size_t>(w) + static_cast<size_t>(i)] = f_[from(i, j)];
-  if (w_ > 0) i0_ = i0, j0_ = j0, w_ = w, h_ = h;
-  f_.resize(static_cast<size_t>(w_) * static_cast<size_t>(h_));
+  if (w_ > 0) {
+    const int64_t i0 = i0_ >> 1, j0 = j0_ >> 1;
+    const auto w = static_cast<int32_t>(((i0_ + w_) >> 1) - i0 + 1), h = static_cast<int32_t>(((j0_ + h_) >> 1) - j0 + 1);
+    spare_.assign(static_cast<size_t>(w) * static_cast<size_t>(h), kOutside);
+    for (int32_t j = 0; j < h; ++j) {
+      const int64_t y = (j0 + j) * 2 - j0_;
+      if (y < 0 || y >= h_) continue;
+      for (int32_t i = 0; i < w; ++i)
+        if (const int64_t x = (i0 + i) * 2 - i0_; x >= 0 && x < w_) spare_[static_cast<size_t>(j) * static_cast<size_t>(w) + static_cast<size_t>(i)] = f_[static_cast<size_t>(y * w_ + x)];
+    }
+    f_.swap(spare_);
+    i0_ = i0, j0_ = j0, w_ = w, h_ = h;
+  }
   cell_ *= 2.0;
   all_ = true;
 }

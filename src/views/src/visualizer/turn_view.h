@@ -86,6 +86,7 @@
 #include <limits>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -323,6 +324,7 @@ private:
   void allStale() noexcept;    // every slice is worked out again
   int64_t slicesFor(double ticks) const noexcept;  // Piece::slices of the next one, that many ticks earlier in the song than this one's end
   size_t pieceAt(double box) const noexcept;       // pieces_ is not empty
+  std::span<const Piece> nearPieces() const noexcept;  // those nearest to now: what is drawn as often as a loop is seen is drawn in these
   double boxAt(float T) const noexcept { return window_.t0 + 0.5 * (static_cast<double>(T) + 1.0) * (window_.t1 - window_.t0); }
   float depthOf(double box) const noexcept { return static_cast<float>(2.0 * (box - window_.t0) / (window_.t1 - window_.t0) - 1.0); }
   PlotMap mapOf(const Piece& p) const noexcept;
@@ -397,11 +399,24 @@ private:
     ui::Rgba colour = 0;
     float width = 1.0f;
     bool under = false, dashed = false;
+    float step = 5.0f;   // px of the picture from one place where it lies on the land to the next
+    bool spare = false;  // on the screen straight stretches of it have two points
+  };
+  struct Rope {  // such a place
+    float F, T, H, way, ground;  // H: of the line
+    bool in = false, seen = true;
   };
   // (as far as they lie in `on`: where the song jumps they go on in the next piece, by its own map)
   void layOver(ui::DrawList& dl, const PlotMap& m, const Piece& on, std::span<const ui::Vec2> points, const Laid& how);
+  struct Reach;
+  void stepAlong(const PlotMap& m, std::span<const ui::Vec2> points, float step);  // → rope_: where it goes …
+  void lookAlong(const Reach& reach, std::span<Rope> rope, float step, size_t from, size_t to);  // … how high, and is it seen
+  void strokeAlong(ui::DrawList& dl, std::span<const Rope> rope, const Laid& how, float scale);
   void paintTool(ui::PaintContext& ctx, float alpha);
-  void layEdge(ui::DrawList& dl, const PlotMap& m, const Piece& on);  // the highlight's
+  template <class F>
+  void eachEdge(const PlotMap& m, const Piece& on, F&& f);  // the highlight's: f(points, how)
+  void keepEdge(const PlotMap& m);
+  void layEdge(ui::DrawList& dl, const PlotMap& m, const Piece& on);
   void tellPlace();
 
   ViewContext& ctx_;
@@ -504,13 +519,10 @@ private:
   bool jumped_ = false;               // … by a jump: until its side of a loop's seam is found again
   bool sizing_ = false;               // its gesture is about the way on the screen: from here, there it was
   ui::Vec2 sizeFrom_{}, sizeAt_{};
-  std::vector<ui::Vec2> laid_, outline_, part_;
-  struct Rope {
-    float F, T, H, way;
-    bool in = false, seen = true;
-  };
+  std::vector<ui::Vec2> laid_, shade_, outline_, part_, thin_;
   std::vector<Rope> rope_;
   std::vector<float> ropeHeights_;
+  turn::AcrossRows acrossRows_;
   std::vector<Grip> grips_;           // PlotTool::Line::grips, where they are seen, as they were drawn
 
   // now
@@ -539,6 +551,26 @@ private:
     double row0 = 0.0, row1 = 0.0, ticks = 0.0;
     bool operator==(const Seen&) const = default;
   };
+  // Its edge as it lies on the land. Where it goes is worked out once, for some way beyond the box: a song that plays only moves it. How
+  // high it lies there and what hides it is looked up again while the song plays, some of it in every frame; else when anything changed.
+  struct Rim {
+    struct Part {
+      int64_t turn;  // of its piece
+      size_t end;    // of steps
+    };
+    bool laid = false, whole = false;  // whole: all of it was looked up since anything changed
+    size_t next = 0;                   // which part is next
+    turn::Lens view;
+    turn::Across across;
+    int32_t high = 0;  // of the box, px
+    double from = 0.0, t0 = 0.0, ticks = 0.0;  // the box: where it was when the edge was laid, and is for the steps; its length
+    uint64_t land = 0;
+    uint32_t run = 0;
+    int64_t turn = 0;
+    Laid how;
+    std::vector<Rope> steps;
+    std::vector<Part> parts;
+  } rim_;
   std::optional<Seen> toldFrom_;     // tellPlace(): seen like this …
   std::optional<ui::IRect> told_;    // … it was there
   bool tells_ = false;               // … which the next frame says

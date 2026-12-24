@@ -27,6 +27,7 @@ void slide(float* v, size_t n, Most most) noexcept {
 }  // namespace
 
 void Land::put(uint32_t slot, const float* heights) {
+  ++stamp_;
   constexpr size_t kSlots = ui::kTerrainSlots + 1;
   if (cloth_.empty()) cloth_.assign(kSlots * kRows, 0.0f), tops_.assign(kSlots * (kRows / kBlock), 0.0f);
   static_assert(kBlock == 8 && kRows % 8 == 0);
@@ -71,9 +72,15 @@ void Land::put(uint32_t slot, const float* heights) {
 }
 
 void Land::lay(std::span<const ui::TerrainRow> rows, std::span<const ui::TerrainRowLook> looks, const turn::Lens& view, const turn::Across& across) {
-  rows_.resize(std::min(rows.size(), looks.size()));
-  for (size_t i = 0; i < rows_.size(); ++i)
-    rows_[i] = {static_cast<uint32_t>(rows[i].slotA + 0.5f), static_cast<uint32_t>(rows[i].slotB + 0.5f), rows[i].mix, rows[i].T, looks[i].rise};
+  const size_t n = std::min(rows.size(), looks.size());
+  bool other = rows_.size() != n || !(across == across_);
+  rows_.resize(n);
+  for (size_t i = 0; i < n; ++i) {
+    const Row r{static_cast<uint32_t>(rows[i].slotA + 0.5f), static_cast<uint32_t>(rows[i].slotB + 0.5f), rows[i].mix, rows[i].T, looks[i].rise};
+    other = other || !(r == rows_[i]);
+    rows_[i] = r;
+  }
+  if (other) ++stamp_;
   if (!rows_.empty()) {
     float high = 0.0f;
     for (const Row& r : rows_) high = std::max(high, std::max(top_[r.a], top_[r.b]) * r.rise);
@@ -88,13 +95,14 @@ void Land::lay(std::span<const ui::TerrainRow> rows, std::span<const ui::Terrain
     }
   }
   view_ = view;
-  if (across.row0 != across_.row0 || across.row1 != across_.row1 || across.bend != across_.bend) rowsRead_ = false;
+  if (!(across == across_)) rowsRead_ = false;
   across_ = across;
 }
 
 void Land::clear() {
   cloth_ = {}, tops_ = {};
   rows_ = {};
+  ++stamp_;
 }
 
 float Land::along(const Row& r, uint32_t row, float mix) const noexcept {

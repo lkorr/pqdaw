@@ -176,5 +176,37 @@ inline std::pair<int, double> apart(const Image& a, const Image& b, const IRect&
       }
   return {most, sum / (3.0 * r.w * r.h)};
 }
+// The light line around a highlight as the last frame drew it (HighlightTool::edge: white, fainter where the land hides it).
+struct LightLine {
+  std::vector<Vec2> points;
+  std::vector<std::pair<Vec2, Vec2>> edges;
+  explicit LightLine(const DrawList& dl) {
+    const auto vertices = dl.vertices();
+    const auto light = [&](uint32_t i) { return (vertices[i].col & 0x00FFFFFFu) == 0x00FFFFFFu && (alphaOf(vertices[i].col) == 235 || alphaOf(vertices[i].col) == 94); };
+    for (uint32_t i = 0; i < vertices.size(); ++i)
+      if (light(i)) points.push_back(vertices[i].pos);
+    const auto of = dl.indices();
+    for (size_t t = 0; t + 2 < of.size(); t += 3)
+      for (size_t k = 0; k < 3; ++k)
+        if (const uint32_t p = of[t + k], q = of[t + (k + 1) % 3]; light(p) && light(q)) edges.emplace_back(vertices[p].pos, vertices[q].pos);
+  }
+  // How far a point of either is from the other one, at most, px.
+  static double apart(const LightLine& a, const LightLine& b) { return std::max(a.from(b), b.from(a)); }
+
+private:
+  double from(const LightLine& other) const {
+    double most = 0.0;
+    for (size_t i = 0; i < points.size(); i += 5) {
+      const Vec2 p = points[i];
+      double least = 1.0e9;
+      for (const auto& [a, b] : other.edges) {
+        const float dx = b.x - a.x, dy = b.y - a.y, length = dx * dx + dy * dy, t = length > 0.0f ? std::clamp(((p.x - a.x) * dx + (p.y - a.y) * dy) / length, 0.0f, 1.0f) : 0.0f;
+        least = std::min(least, static_cast<double>(std::hypot(p.x - a.x - t * dx, p.y - a.y - t * dy)));
+      }
+      most = std::max(most, least);
+    }
+    return most;
+  }
+};
 
 }  // namespace pq::views::vtest

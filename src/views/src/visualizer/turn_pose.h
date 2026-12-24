@@ -26,6 +26,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <vector>
 
 #include "../meta/camera3d.h"
 #include "pq/dsp/source_analyzer.h"
@@ -91,6 +92,7 @@ struct Lens {
   float R[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};  // the rotation (cam3d::rotation; no roll: R[1] = 0)
   float len[3] = {1.0f, 1.0f, 1.0f};         // what 1 is along F, H, T
   float s = 1.0f, cx = 0.0f, cy = 0.0f, perspK = 0.0f;
+  bool operator==(const Lens&) const = default;
   ui::Vec2 operator()(float f, float h, float t) const noexcept {
     f *= len[0], h *= len[1], t *= len[2];
     const float w = 1.0f / std::max(0.35f, 1.0f - perspK * (R[6] * f + R[8] * t));  // (the floor's part of the depth)
@@ -274,8 +276,11 @@ inline cam3d::Pose lifted(ui::Vec2 d, float degreesPerPx) noexcept {
 // The frequency axis across the box: rows of the picture ↔ F. bend 0: evenly, as Flat has them; 1: as the EQ's display has its
 // frequencies (log(1 + Hz / 10)); the same function as the terrain's vertex shader (acrossAt).
 struct Across {
-  double row0 = 0.0, row1 = static_cast<double>(dsp::SourceColumn::kRows);
-  float bend = 0.0f;
+  double row0, row1;  // (not set apart from the rest: what they are bent to goes with them)
+  float bend;
+  Across() noexcept : Across(0.0, static_cast<double>(dsp::SourceColumn::kRows), 0.0f) {}
+  Across(double from, double to, float by) noexcept : row0(from), row1(to), bend(by), lo_(bent(from)), hi_(bent(to)) {}
+  bool operator==(const Across&) const = default;
   static double bent(double row) noexcept {
     const double hz = static_cast<double>(dsp::SourceColumn::kFMin) *
                       std::pow(static_cast<double>(dsp::SourceColumn::kFMax) / static_cast<double>(dsp::SourceColumn::kFMin), row / static_cast<double>(dsp::SourceColumn::kRows));
@@ -284,7 +289,7 @@ struct Across {
   float at(double row) const noexcept {
     const double even = 2.0 * (row - row0) / (row1 - row0) - 1.0;
     if (bend == 0.0f) return static_cast<float>(even);
-    const double lo = bent(row0), hi = bent(row1), to = 2.0 * (bent(row) - lo) / (hi - lo) - 1.0;
+    const double to = 2.0 * (bent(row) - lo_) / (hi_ - lo_) - 1.0;
     return static_cast<float>(even + (to - even) * static_cast<double>(bend));
   }
   double rowOf(float f) const noexcept {
@@ -295,6 +300,29 @@ struct Across {
     }
     return 0.5 * (lo + hi);
   }
+
+private:
+  double lo_, hi_;
+};
+
+// at() for many places: looked up in a row of them (a power and a logarithm each), and evenly from one to the next. A thousandth of a px off.
+class AcrossRows {
+public:
+  void set(const Across& a) {
+    if (!at_.empty() && a == of_) return;
+    of_ = a;
+    at_.resize(dsp::SourceColumn::kRows + 1);
+    for (size_t r = 0; r < at_.size(); ++r) at_[r] = a.at(static_cast<double>(r));
+  }
+  float at(double row) const noexcept {
+    if (at_.empty() || !(row >= 0.0 && row < static_cast<double>(at_.size() - 1))) return of_.at(row);
+    const auto r = static_cast<size_t>(row);
+    return at_[r] + (at_[r + 1] - at_[r]) * static_cast<float>(row - static_cast<double>(r));
+  }
+
+private:
+  Across of_;
+  std::vector<float> at_;
 };
 
 }  // namespace turn

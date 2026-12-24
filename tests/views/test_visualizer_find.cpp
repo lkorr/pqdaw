@@ -90,14 +90,18 @@ double regionArea(const HighlightShape& s, size_t* count = nullptr, double above
 // ---- the outline -----------------------------------------------------------------------------------------------------------
 
 TEST_CASE("visualizer find: a stroke covers what lies within its radius of the way, once") {
+  // How far beside the true edge a place may be taken for the other side. Paint that is not there: where two parts of a stroke leave a gap
+  // narrower than a cell (2 px at most) between them, no node may lie in it, and it is closed: half a cell, and what the points that are
+  // left out make (kLeast). It is 1 px at most in 3000 strokes, and nothing one sees. Paint that is missing: no more than kLeast.
+  constexpr double kClosed = 1.0 + BrushOutline::kLeast, kMissing = BrushOutline::kLeast + 0.05;
   std::mt19937 rng(40), places(41);
   std::uniform_real_distribution<double> u(0.0, 1.0);
-  for (int round = 0; round < 60; ++round) {
+  for (int round = 0; round < 120; ++round) {
     CAPTURE(round);
     const double radius = 4.0 + 60.0 * u(rng) * u(rng), cell = std::min(2.0, radius / 8.0);
     std::vector<HighlightPoint> way{{100.0 + 600.0 * u(rng), 80.0 + 300.0 * u(rng)}};
     double turn = 6.28 * u(rng);
-    for (int i = 0; i < 40 + round * 4; ++i) {  // a hand's scribble: small steps, now and then a long one
+    for (int i = 0; i < 40 + round * 2; ++i) {  // a hand's scribble: small steps, now and then a long one
       turn += 1.2 * (u(rng) - 0.5) + (u(rng) < 0.05 ? 3.0 : 0.0);
       const double step = u(rng) < 0.06 ? 150.0 : 3.0 + 12.0 * u(rng);
       const HighlightPoint& p = way.back();
@@ -106,15 +110,23 @@ TEST_CASE("visualizer find: a stroke covers what lies within its radius of the w
     const HighlightShape s = stroke(way, radius, cell);
     REQUIRE_FALSE(s.empty());
     int in = 0, wrong = 0, close = 0, inside = 0;
-    constexpr int kTries = 4000;
+    constexpr int kTries = 3000;
     const double x0 = -80.0, wide = 1060.0, high = 660.0;
     for (int i = 0; i < kTries; ++i) {
       const HighlightPoint p{x0 + wide * u(rng), x0 + high * u(rng)};
       const double d = away(p, way);
       inside += d < radius ? 1 : 0;
       in += s.contains(p) ? 1 : 0;
-      if (std::fabs(d - radius) < 0.5) ++close;
+      if (d > radius - kMissing && d < radius + kClosed) ++close;
       else wrong += s.contains(p) != (d < radius) ? 1 : 0;
+    }
+    // … and where it matters: close to the edge.
+    for (int i = 0; i < 1000; ++i) {
+      const size_t k = 1 + static_cast<size_t>(u(places) * static_cast<double>(way.size() - 1)) % (way.size() - 1);
+      const double t = u(places), a = 6.2831853 * u(places), r = radius + 4.0 * (u(places) - 0.5);
+      const HighlightPoint p{way[k - 1].x + t * (way[k].x - way[k - 1].x) + r * std::cos(a), way[k - 1].row + t * (way[k].row - way[k - 1].row) + r * std::sin(a)};
+      const double d = away(p, way);
+      if (d <= radius - kMissing || d >= radius + kClosed) wrong += s.contains(p) != (d < radius) ? 1 : 0;
     }
     CHECK(wrong == 0);
     CHECK(std::abs(in - inside) <= close);
@@ -134,9 +146,36 @@ TEST_CASE("visualizer find: a stroke covers what lies within its radius of the w
     int other = 0;
     for (int i = 0; i < 1000; ++i) {
       const HighlightPoint p{x0 + wide * u(places), x0 + high * u(places)};
-      if (std::fabs(away(p, way) - radius) >= 0.5) other += twice.contains(p) != once.contains(p) ? 1 : 0;
+      if (const double d = away(p, way); d <= radius - kMissing || d >= radius + kClosed) other += twice.contains(p) != once.contains(p) ? 1 : 0;
     }
     CHECK(other == 0);
+  }
+}
+
+TEST_CASE("visualizer find: a small brush goes over a large picture: the grid gets coarser, and what was painted first stays whole") {
+  std::mt19937 rng(43);
+  std::uniform_real_distribution<double> u(0.0, 1.0);
+  for (int round = 0; round < 60; ++round) {
+    CAPTURE(round);
+    // It begins at one corner and goes away from there, so far that the nodes' distance is doubled two or three times; it does not come back.
+    const double radius = 4.0 + 6.0 * u(rng), sx = round % 2 != 0 ? 1.0 : -1.0, sy = round % 4 < 2 ? 1.0 : -1.0;
+    const HighlightPoint first{500.0 * u(rng), 300.0 * u(rng)};
+    const auto at = [&](double x, double y) { return HighlightPoint{first.x + sx * x, first.row + sy * y}; };
+    const std::vector<HighlightPoint> way{first, at(40.0, 30.0), at(900.0, 60.0), at(2400.0, 70.0), at(2380.0, 1300.0)};
+    std::vector<HighlightPoint> steps{first};
+    for (size_t i = 1; i < way.size(); ++i)
+      for (int k = 1; k <= 40; ++k) steps.push_back({way[i - 1].x + (way[i].x - way[i - 1].x) * k / 40.0, way[i - 1].row + (way[i].row - way[i - 1].row) * k / 40.0});
+    const HighlightShape s = stroke(steps, radius, radius / 8.0);
+    int wrong = 0;
+    for (int i = 0; i < 2000; ++i) {
+      const size_t k = 1 + static_cast<size_t>(i) % (way.size() - 1);
+      const double t = i < 400 ? 0.0 : u(rng), a = 6.2831853 * u(rng), r = i % 2 != 0 ? 0.6 * radius : radius + 4.0;
+      const HighlightPoint p{way[k - 1].x + t * (way[k].x - way[k - 1].x) + r * std::cos(a), way[k - 1].row + t * (way[k].row - way[k - 1].row) + r * std::sin(a)};
+      const double d = away(p, way);
+      if (d <= 0.6 * radius + 1e-6 || d >= radius + 4.0 - 1e-6) wrong += s.contains(p) != (d < radius) ? 1 : 0;
+    }
+    CHECK(wrong == 0);
+    CHECK(outlinesOf(s) == 1);
   }
 }
 
@@ -998,6 +1037,72 @@ TEST_CASE("visualizer find: turned, a light line goes around what is painted, wh
     CHECK(n.hidden > 5);
     CHECK(n.faint >= 0.7 * n.hidden);
   }
+}
+
+TEST_CASE("visualizer find: turned, the light line is where it belongs also in the frames that only move it along") {
+  Finding s(1100, 560);
+  s.two();
+  s.show(4, 12);
+  s.ctx.setStartMarker(12 * kBar);
+  s.w->readout().setVisible(false);
+  s.to("turned");
+  s.go({s.turn().onLand(8.0 * kB, 300.0), s.turn().onLand(9.0 * kB, 700.0)});
+  REQUIRE(s.tool().shows());
+  const HighlightShape was = s.shape();
+  s.ctx.setStartMarker(12 * kBar);
+  s.d.leave();
+  s.settle();
+  using vtest::LightLine;
+  const auto frame = [&] {
+    REQUIRE(s.d.render().ok());
+    return LightLine(s.d.drawList());
+  };
+  // The same frame with the line laid from the beginning.
+  const auto anew = [&] {
+    s.w->readout().put({}, {}, On::None);
+    REQUIRE(frame().points.empty());
+    s.w->readout().put(was, {}, On::Song);
+    s.ctx.setStartMarker(12 * kBar);
+    return frame();
+  };
+  const LightLine there = frame();
+  REQUIRE(there.points.size() > 40);
+  CHECK(LightLine::apart(there, anew()) < 0.01);
+  // The land is turned under it, and gets another shape there.
+  s.turnBy(25.0, 5.0);
+  s.d.leave();
+  s.settle();
+  const LightLine turned = frame();
+  CHECK(LightLine::apart(turned, there) > 30.0);
+  CHECK(LightLine::apart(turned, anew()) < 0.01);
+  dsp::SourceColumn loud;
+  std::fill(loud.power.begin(), loud.power.end(), 1.0e-2f);
+  loud.frames = 512.0, loud.silent = false;
+  const VisualizerSource& v = *s.port.byName("Pad");
+  s.port.store.write(v.source, 32.0 * kBeat, 36.0 * kBeat, v.revision, loud), s.port.store.flush(v.source);
+  s.port.changed();
+  s.settle();
+  const LightLine higher = frame();
+  CHECK(LightLine::apart(higher, turned) > 10.0);
+  CHECK(LightLine::apart(higher, anew()) < 0.01);
+  // The song plays, one frame after the other; the land has gone under it for up to a bar and a half when it is looked at.
+  s.ctx.play();
+  double at = 12.0, most = 0.0, moved = 1.0e9;
+  LightLine last = frame();
+  for (int i = 1; i <= 180; ++i) {
+    at += 1.0 / 120.0;
+    s.transport.setPlayheadTick(static_cast<Ticks>(at * kB));
+    s.d.advance(1.0 / 60.0);
+    LightLine now = frame();
+    if (i % 23 != 0) continue;
+    moved = std::min(moved, LightLine::apart(now, last));
+    most = std::max(most, LightLine::apart(now, anew()));
+    last = std::move(now);
+  }
+  MESSAGE("while the song plays: " << most << " px at most from the line laid anew; it moved by " << moved << " px at least");
+  CHECK(moved > 10.0);
+  CHECK(most < 3.0);
+  s.ctx.togglePlay();
 }
 
 TEST_CASE("visualizer find: turned, the card stands beside what is painted, on one side from a stroke's beginning to its end; a song that plays leaves it there") {

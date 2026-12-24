@@ -1347,6 +1347,52 @@ TEST_CASE("visualizer ahead: a highlight is painted over the seam, and added to 
     }
 }
 
+// VS.39: the line around it only moves along while the song plays. At the seam all of the box goes back by the loop's length.
+TEST_CASE("visualizer ahead: the light line around a highlight is there in every frame over the seam") {
+  // A loop of half the box, and one so short that it goes back by no more than the line is laid beyond it.
+  for (const auto& [ahead, bars] : {std::pair{false, 4.0}, std::pair{true, 4.0}, std::pair{false, 0.5}, std::pair{true, 0.5}}) {
+    CAPTURE(ahead);
+    CAPTURE(bars);
+    Rounds s(1100, 560);
+    s.open(16.0);
+    s.loop(12.0 - bars, 12.0);
+    if (ahead) s.press("ahead");
+    s.play(11.6, 0.3 + 6.0 * bars);  // at 11.9
+    s.w->readout().setVisible(false);
+    HighlightShape box;
+    box.box({(12.0 - 0.45 * bars) * kB, 90.0}, {(12.0 - 0.2 * bars) * kB, 190.0});
+    const auto frame = [&] {
+      REQUIRE(s.d.render().ok());
+      return vtest::LightLine(s.d.drawList());
+    };
+    const auto put = [&](const HighlightShape& h, HighlightReadout::On on) {
+      s.w->readout().put(h, {}, on);
+      return frame();
+    };
+    (void)put(box, HighlightReadout::On::Song);
+    double most = 0.0;
+    int rounds = 0;
+    for (int i = 0; i < 24; ++i) {
+      CAPTURE(i);
+      const double before = s.at;
+      s.at += Rounds::kStep;
+      if (s.at >= s.b) s.at -= s.b - s.a;
+      rounds += s.at < before ? 1 : 0;
+      s.transport.setPlayheadTick(static_cast<Ticks>(s.at * kB));
+      s.d.advance(1.0 / 60.0);
+      const vtest::LightLine kept = frame();
+      REQUIRE(put({}, HighlightReadout::On::None).points.empty());
+      const vtest::LightLine anew = put(box, HighlightReadout::On::Song);  // (laid from the beginning)
+      REQUIRE(anew.points.size() > 40);
+      REQUIRE(kept.points.size() > 40);
+      most = std::max(most, vtest::LightLine::apart(kept, anew));
+    }
+    MESSAGE(std::string(ahead ? "with what comes" : "without") << ", " << bars << " bars: " << most << " px at most from the line laid anew");
+    CHECK(most < 3.0);
+    REQUIRE(rounds == 1);
+  }
+}
+
 TEST_CASE("visualizer ahead: a highlight that is held while the seam comes and goes by under it") {
   Rounds s(1500, 700);
   s.open(16.0);

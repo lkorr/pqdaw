@@ -44,7 +44,7 @@ constexpr float kComingNear = 0.5f;        // … and where it reaches now it is
 constexpr double kLeastLoop = 1.0 / 64.0;  // of what the box shows: a shorter one is not laid out
 constexpr size_t kMostPieces = (kTerrainMoreRows - 4) / 3;
 constexpr size_t kMostLaid = 8;            // pieces a tool draws in: those nearest to now
-constexpr float kBeyond = 30.0f;           // logical px of an outline that are laid out beyond its piece: the line is evened out over as many
+constexpr float kBeyond = 120.0f;          // logical px of an outline that are laid out beyond its piece: what a song that plays brings into the box next
 constexpr size_t kLooks = 24, kLeastLooks = 6;  // strips of a highlight that are looked at for where it is on the screen, of all pieces, of one
 constexpr int kLooksUp = 8;                // … and as many places up each
 constexpr float kEqReach = 0.92f;          // ± kEqDb, of the box' half height
@@ -56,9 +56,14 @@ constexpr float kEndBelow = 4.0f;          // … and so far under it: what is s
 constexpr float kEndBack = 4.0f;           // … and as near to it that it is back there, and gone
 constexpr float kNearEdge = 22.0f;         // … between a pointer and the raised EQ's curve that still point at it, where the land is seen behind
 constexpr float kLaidOver = 0.012f;        // a line that lies on the land: over it by this much of the height,
-constexpr std::ptrdiff_t kRopeReach = 5;   // … as high as the highest within this many steps (of 5 px) of it, evened out over as many
-constexpr size_t kRopeGap = 3;             // … not told apart by fewer steps that are hidden,
+constexpr float kRopeReach = 25.0f;        // … as high as the highest within this many logical px of it, evened out over as many
+constexpr float kRopeGap = 15.0f;          // … not told apart by less of it that is hidden,
 constexpr float kBehind = 0.4f;            // … and this strong where it is;
+constexpr float kEdgeStep = 12.0f;         // a highlight's edge has long and many-cornered lines: it is laid in longer steps,
+constexpr float kThin = 0.75f;             // … by those of its points that are this much of one apart (its corners stay),
+constexpr size_t kEdgeParts = 6;           // … and while the song plays its height and what hides it are looked up in as many frames
+constexpr float kNearNow = 60.0f;          // … but in every one of them so many logical px round now and round where the land ends: there it changes
+constexpr float kStraight = 0.3f, kStraightUnder = 1.0f;  // px of the screen it, and the dark under it, may be off by the points that are left out there
 constexpr float kRopeDash = 2.0f;          // longer dashes than flat: most of them are seen at a slant
 constexpr float kMarkCoat = 0.16f;         // of a mark's colour on the land, at most: the picture it wears has its tint, and the track's own colour stays
 constexpr uint32_t kCutTint = kTerrainTints - 2, kBoostTint = kTerrainTints - 1;
@@ -102,6 +107,46 @@ bool onCurve(const turn::Lens& view, const plane::Stand& stand, std::span<const 
 // The same bands under the same ids (PaintEq's == is about the sound alone).
 bool sameBands(const doc::PaintEq& a, const doc::PaintEq& b) noexcept {
   return a.id == b.id && a == b && std::equal(a.bands.begin(), a.bands.end(), b.bands.begin(), b.bands.end(), [](const doc::PaintBand& x, const doc::PaintBand& y) { return x.id == y.id; });
+}
+
+// Fewer points of a line that has one every few px, `least` apart; its corners and its ends stay.
+void thinned(std::span<const Vec2> line, float least, std::vector<Vec2>& out) {
+  out.clear();
+  for (size_t i = 0; i < line.size(); ++i) {
+    const Vec2 p = line[i];
+    if (i > 0 && i + 1 < line.size()) {
+      const Vec2 from = out.back(), to = line[i + 1], a{p.x - from.x, p.y - from.y}, b{to.x - p.x, to.y - p.y};
+      const float come = std::hypot(a.x, a.y);
+      if (come < least && a.x * b.x + a.y * b.y >= 0.8f * come * std::hypot(b.x, b.y)) continue;
+    }
+    out.push_back(p);
+  }
+}
+
+// Fewer points of a line on the screen: no more than `off` px away from it. (A point stays when the next one is out of the sleeve: of all that
+// is seen from the last one that stayed through the gaps of ± off round those between.)
+void straightened(std::vector<Vec2>& line, float off) {
+  if (line.size() < 3) return;
+  const auto cross = [](Vec2 u, Vec2 v) { return u.x * v.y - u.y * v.x; };
+  size_t kept = 1;
+  Vec2 a = line[0], lo{}, hi{};
+  float reached = -1.0f;  // by what is in the sleeve (none: < 0)
+  for (size_t i = 1; i < line.size(); ++i) {
+    Vec2 d{line[i].x - a.x, line[i].y - a.y};
+    float length = std::hypot(d.x, d.y);
+    if (reached >= 0.0f && (cross(lo, d) < 0.0f || cross(hi, d) > 0.0f || length < reached - off)) {
+      a = line[kept++] = line[i - 1];
+      reached = -1.0f;
+      d = {line[i].x - a.x, line[i].y - a.y}, length = std::hypot(d.x, d.y);
+    }
+    if (length <= off) continue;
+    const Vec2 side{-d.y * off / length, d.x * off / length}, l{d.x - side.x, d.y - side.y}, h{d.x + side.x, d.y + side.y};
+    if (reached < 0.0f || cross(lo, l) > 0.0f) lo = l;
+    if (reached < 0.0f || cross(hi, h) < 0.0f) hi = h;
+    reached = std::max(reached, length);
+  }
+  line[kept++] = line.back();
+  line.resize(kept);
 }
 
 // What of a line lies between x0 and x1, cut off there: f(points), for each part. A closed one that is cut begins where it comes in.
@@ -315,6 +360,7 @@ bool TurnView::readTime(float dt) {
     at_.columns += column_ > 0.0 ? PrintPicture::shiftFor(length / column_, flatTicks_ / column_) : 0;
     const double back = time_.cross();
     now_ += back, end_ += back, began_ += back;
+    rim_.laid = false;
     if (pane_.holder_ != nullptr) heldBy_ -= back;
     nowStale_ = true;
   }
@@ -492,6 +538,12 @@ size_t TurnView::pieceAt(double box) const noexcept {
   return next == pieces_.begin() ? 0 : static_cast<size_t>(next - pieces_.begin()) - 1;
 }
 
+std::span<const TurnView::Piece> TurnView::nearPieces() const noexcept {
+  if (pieces_.empty()) return {};
+  const size_t about = pieceAt(now_), first = about > kMostLaid / 2 ? about - kMostLaid / 2 : 0;
+  return std::span(pieces_).subspan(first, std::min(kMostLaid, pieces_.size() - first));
+}
+
 void TurnView::layPieces() {
   pieces_.clear();
   const LandTime& time = landTime();
@@ -593,6 +645,7 @@ bool TurnView::read(PrintPicture::Look look, double from, double to) {
 void TurnView::readShape() {
   const bool has = highlight_ != nullptr && highlight_->shows();  // (a loop is its line alone while it is drawn: paintTool)
   if (has ? shape_ == highlight_->shape() : shape_.empty()) return;
+  rim_.laid = false;
   // Only the slices in which another part is lit than before.
   const double each = column_ * static_cast<double>(per_);
   shape_.cut(HighlightShape::Cut::X, 0.0, each, -HUGE_VAL, HUGE_VAL, lit_[0]);
@@ -2406,8 +2459,7 @@ Vec2 TurnView::onLand(double tick, double hz) const {
 std::optional<IRect> TurnView::placeOf(const HighlightShape& s) const {
   if (!laidOut() || s.empty()) return std::nullopt;
   if (pieces_.empty()) return std::nullopt;
-  const size_t about = pieceAt(now_), first = about > kMostLaid / 2 ? about - kMostLaid / 2 : 0;
-  const std::span<const Piece> passes = std::span(pieces_).subspan(first, std::min(kMostLaid, pieces_.size() - first));  // (as paintTool)
+  const std::span<const Piece> passes = nearPieces();
   const size_t strips = std::max(kLeastLooks, kLooks / passes.size());
   const double each = std::min(s.bounds().x1 - s.bounds().x0, window_.t1 - window_.t0) / static_cast<double>(strips);
   const double back = boxAt(rows_.front().T), front = boxAt(rows_.back().T);
@@ -2459,55 +2511,84 @@ std::optional<TurnView::Spot> TurnView::spotAt(Vec2 p) const {
   return Spot{m.tickAt(at->x), static_cast<double>(m.hzAt(at->y))};
 }
 
+// The depths of a piece that are there.
+struct TurnView::Reach {
+  float begin, last, gone0, gone1;
+  Reach(const TurnView& v, const Piece& on)
+      : begin(std::max(v.rows_.front().T, v.depthOf(on.from))), last(std::min(v.rows_.back().T, v.depthOf(on.to))), gone0(v.depthOf(on.gone0)), gone1(v.depthOf(on.gone1)) {}
+  bool has(float T) const noexcept { return T >= begin && T <= last && !(T > gone0 && T < gone1); }
+  bool ends(float T, float by) const noexcept {  // near a depth where the land ends or begins
+    const auto close = [&](float at) { return std::fabs(T - at) <= by; };
+    return close(begin) || close(last) || (gone0 < gone1 && (close(gone0) || close(gone1)));
+  }
+  float border(float in, float out) const noexcept { return out > last ? last : out < begin ? begin : in <= gone0 ? gone0 : gone1; }  // between a depth that is and one that is not
+};
+
 // Its lines over the land: bent with it, faint where something of it stands before them.
 void TurnView::layOver(DrawList& dl, const PlotMap& m, const Piece& on, std::span<const Vec2> points, const Laid& how) {
   if (points.size() < 2) return;
-  const float step = 5.0f * m.scale, begin = std::max(rows_.front().T, depthOf(on.from)), last = std::min(rows_.back().T, depthOf(on.to));
-  const float gone0 = depthOf(on.gone0), gone1 = depthOf(on.gone1);
-  // Where it goes.
+  const Reach reach(*this, on);
+  stepAlong(m, points, how.step);
+  lookAlong(reach, rope_, how.step, 0, rope_.size());
+  for (Rope& r : rope_) r.in = r.in && reach.has(r.T);
+  strokeAlong(dl, rope_, how, m.scale);
+}
+
+void TurnView::stepAlong(const PlotMap& m, std::span<const Vec2> points, float step) {
+  acrossRows_.set(across_);
   rope_.clear();
+  const float deep = 2.0f / static_cast<float>(std::max(1, m.rect.w));
   float way = 0.0f;  // along the line, in the picture: its dashes stay where they are, however it is turned
   for (size_t i = 0; i + 1 < points.size(); ++i) {
     const Vec2 a = points[i], b = points[i + 1];
     const float length = std::hypot(b.x - a.x, b.y - a.y);
-    const int n = std::max(1, static_cast<int>(std::ceil(length / step)));
+    const int n = std::max(1, static_cast<int>(std::ceil(length / (step * m.scale))));
     for (int k = i == 0 ? 0 : 1; k <= n; ++k) {
       const float s = static_cast<float>(k) / static_cast<float>(n);
       const Vec2 at{mix(a.x, b.x, s), mix(a.y, b.y, s)};
-      Rope r{across_.at(m.rowAt(at.y)), 2.0f * (at.x - static_cast<float>(m.rect.x)) / static_cast<float>(std::max(1, m.rect.w)) - 1.0f, -turn::kHeight, way + s * length};
-      r.in = std::fabs(r.F) <= 1.0f && r.T >= begin && r.T <= last && !(r.T > gone0 && r.T < gone1);
-      if (r.in) r.H = land_.cloth(r.F, r.T);
+      Rope r{acrossRows_.at(m.rowAt(at.y)), deep * (at.x - static_cast<float>(m.rect.x)) - 1.0f, -turn::kHeight, way + s * length, -turn::kHeight};
+      r.in = std::fabs(r.F) <= 1.0f;
       rope_.push_back(r);
     }
     way += length;
   }
-  // How high: the highest of what is near, then the mean of that.
-  const auto n = static_cast<std::ptrdiff_t>(rope_.size());
-  const bool round = std::hypot(points.front().x - points.back().x, points.front().y - points.back().y) < 0.5f && n > 2 * kRopeReach;
-  const auto beside = [&](std::ptrdiff_t i) { return round ? (i + n - 1) % (n - 1) : std::clamp<std::ptrdiff_t>(i, 0, n - 1); };  // (its two ends are one point)
-  ropeHeights_.resize(rope_.size());
-  for (std::ptrdiff_t i = 0; i < n; ++i) {
-    float high = -turn::kHeight;
-    for (std::ptrdiff_t k = -kRopeReach; k <= kRopeReach; ++k) high = std::max(high, rope_[static_cast<size_t>(beside(i + k))].H);
-    ropeHeights_[static_cast<size_t>(i)] = high;
+}
+
+void TurnView::lookAlong(const Reach& reach, std::span<Rope> rope, float step, size_t from, size_t to) {
+  const std::ptrdiff_t n = std::ssize(rope), wide = std::lround(kRopeReach / step), a = static_cast<std::ptrdiff_t>(from), z = static_cast<std::ptrdiff_t>(to);
+  if (z <= a) return;
+  const bool round = n > 2 * wide && std::fabs(rope.front().F - rope.back().F) + std::fabs(rope.front().T - rope.back().T) < 1e-3f;  // (its two ends are one point)
+  for (Rope& r : rope.subspan(from, to - from)) r.ground = r.in && reach.has(r.T) ? land_.cloth(r.F, r.T) : -turn::kHeight;
+  // How high: the highest of what is near, then the mean of that. (high[i]: of rope[a − wide + i])
+  ropeHeights_.resize(static_cast<size_t>(z - a + 4 * wide));
+  float* const high = ropeHeights_.data();
+  for (std::ptrdiff_t i = a - 2 * wide; i < z + 2 * wide; ++i)
+    high[i - a + 2 * wide] = rope[static_cast<size_t>(round ? (i + 2 * (n - 1)) % (n - 1) : std::clamp<std::ptrdiff_t>(i, 0, n - 1))].ground;
+  for (std::ptrdiff_t i = 0; i < z - a + 2 * wide; ++i) high[i] = *std::max_element(high + i, high + i + 2 * wide + 1);
+  if (!round) {  // (beyond its ends: as at them)
+    for (std::ptrdiff_t i = 0; i < wide - a; ++i) high[i] = high[wide - a];
+    for (std::ptrdiff_t i = n - a + wide; i < z - a + 2 * wide; ++i) high[i] = high[n - 1 - a + wide];
   }
-  const float over = kLaidOver * turn::kHeight;
-  for (std::ptrdiff_t i = 0; i < n; ++i) {
+  const float over = kLaidOver * turn::kHeight, share = 1.0f / static_cast<float>(2 * wide + 1);
+  for (std::ptrdiff_t i = a; i < z; ++i) {
     float sum = 0.0f;
-    for (std::ptrdiff_t k = -kRopeReach; k <= kRopeReach; ++k) sum += ropeHeights_[static_cast<size_t>(beside(i + k))];
-    Rope& r = rope_[static_cast<size_t>(i)];
-    r.H = sum / static_cast<float>(2 * kRopeReach + 1) + over;
-    if (r.in) r.seen = (i & 1) != 0 ? rope_[static_cast<size_t>(i - 1)].seen : land_.seen({r.F, r.H, r.T});  // (every second step will do)
+    for (std::ptrdiff_t k = 0; k <= 2 * wide; ++k) sum += high[i - a + k];
+    Rope& r = rope[static_cast<size_t>(i)];
+    r.H = sum * share + over;
+    r.seen = !r.in || !reach.has(r.T) || ((i & 1) != 0 ? rope[static_cast<size_t>(i - 1)].seen : land_.seen({r.F, r.H, r.T}));  // (every second step will do)
   }
   // A crest that stands before a few steps of it, or a gap in what does, is not worth two ends.
-  for (size_t i = 1; i + 1 < rope_.size(); ++i) {
-    if (rope_[i].seen == rope_[i - 1].seen) continue;
+  const auto gap = static_cast<size_t>(std::lround(kRopeGap / step));
+  for (size_t i = std::max<size_t>(1, from); i < to && i + 1 < rope.size(); ++i) {
+    if (rope[i].seen == rope[i - 1].seen) continue;
     size_t k = i;
-    while (k < rope_.size() && rope_[k].seen == rope_[i].seen) ++k;
-    if (k < rope_.size() && k - i <= kRopeGap)
-      for (size_t j = i; j < k; ++j) rope_[j].seen = rope_[i - 1].seen;
+    while (k < rope.size() && rope[k].seen == rope[i].seen) ++k;
+    if (k < rope.size() && k - i <= gap)
+      for (size_t j = i; j < k; ++j) rope[j].seen = rope[i - 1].seen;
   }
+}
 
+void TurnView::strokeAlong(DrawList& dl, std::span<const Rope> rope, const Laid& how, float scale) {
   struct Look {
     bool seen = true, on = true;
     bool operator==(const Look&) const = default;
@@ -2516,13 +2597,18 @@ void TurnView::layOver(DrawList& dl, const PlotMap& m, const Piece& on, std::spa
   const auto end = [&] {
     if (laid_.size() >= 2 && look.on && alphaOf(how.colour) != 0) {  // (VS.37: one that is only there to be taken hold of has its grips from rope_)
       const float strong = look.seen ? 1.0f : kBehind;
-      if (how.under && look.seen) strokePolyline(dl, laid_, mulAlpha(rgba(0, 0, 0, 120), strong), how.width + 2.0f * m.scale);
+      if (how.spare) straightened(laid_, kStraight);
+      if (how.under && look.seen) {
+        shade_ = laid_;
+        if (how.spare) straightened(shade_, kStraightUnder);
+        strokePolyline(dl, shade_, mulAlpha(rgba(0, 0, 0, 120), strong), how.width + 2.0f * scale);
+      }
       strokePolyline(dl, laid_, mulAlpha(how.colour, strong), how.width);
     }
     laid_.clear();
   };
-  const float dash = kRopeDash * kMarkDash * m.scale, period = kRopeDash * (kMarkDash + kMarkGap) * m.scale;
-  for (const Rope& r : rope_) {
+  const float dash = kRopeDash * kMarkDash * scale, period = kRopeDash * (kMarkDash + kMarkGap) * scale;
+  for (const Rope& r : rope) {
     if (!r.in) {
       end();
       continue;
@@ -2541,13 +2627,93 @@ void TurnView::layOver(DrawList& dl, const PlotMap& m, const Piece& on, std::spa
 
 // The light line around the highlight, which the flat picture has as well (HighlightTool::paint). From the front there is no time to be seen,
 // and a line around some of it would be a scribble.
+template <class F>
+void TurnView::eachEdge(const PlotMap& m, const Piece& on, F&& f) {
+  const float x0 = m.xOf(on.song(on.from)) - kBeyond * m.scale, x1 = m.xOf(on.song(on.to)) + kBeyond * m.scale;
+  highlight_->edge(m, [&](const PlotTool::Line& line) {
+    partsWithin(line.points, x0, x1, part_, [&](std::span<const Vec2> way) {
+      thinned(way, kThin * kEdgeStep * m.scale, thin_);
+      f(std::span<const Vec2>(thin_), Laid{line.colour, line.width, line.under, false, kEdgeStep, true});
+    });
+  });
+}
+
+void TurnView::keepEdge(const PlotMap& m) {
+  Rim& e = rim_;
+  if (highlight_ == nullptr || !highlight_->shows() || front_ >= 1.0f || pieces_.empty()) return;
+  const double gone = std::fabs(window_.t0 - e.from) / flatTicks_ * static_cast<double>(m.rect.w);  // px
+  const bool there = e.laid && e.across == across_ && e.high == m.rect.h && e.ticks == flatTicks_ && e.run == run_ && e.turn == pieces_.back().turn && gone <= static_cast<double>((kBeyond - 2.0f * kRopeReach) * m.scale);
+  if (!there) {
+    e.laid = true;
+    e.across = across_, e.high = m.rect.h, e.from = window_.t0, e.ticks = flatTicks_, e.run = run_, e.turn = pieces_.back().turn;
+    e.steps.clear(), e.parts.clear();
+    for (const Piece& p : nearPieces()) {
+      const PlotMap map = mapOf(p);
+      eachEdge(map, p, [&](std::span<const Vec2> points, const Laid& how) {
+        if (points.size() < 2) return;
+        stepAlong(map, points, how.step);
+        e.how = how;
+        e.steps.insert(e.steps.end(), rope_.begin(), rope_.end());
+        e.parts.push_back({p.turn, e.steps.size()});
+      });
+    }
+  } else if (e.t0 != window_.t0) {
+    const auto by = static_cast<float>(2.0 * (e.t0 - window_.t0) / flatTicks_);
+    for (Rope& r : e.steps) r.T += by;
+  }
+  const bool some = playing_ && there;
+  if (!some && there && e.whole && e.t0 == window_.t0 && e.view == view_ && e.land == land_.stamp()) return;
+  e.whole = !some, e.t0 = window_.t0, e.view = view_, e.land = land_.stamp();
+  const size_t part = std::exchange(e.next, (e.next + 1) % kEdgeParts);
+  size_t i = 0;
+  for (const Rim::Part& p : e.parts) {
+    const std::span<Rope> steps = std::span(e.steps).subspan(i, p.end - i);
+    i = p.end;
+    const auto on = std::find_if(pieces_.begin(), pieces_.end(), [&](const Piece& x) { return x.turn == p.turn; });
+    if (on == pieces_.end()) continue;
+    const Reach reach(*this, *on);
+    const size_t n = steps.size();
+    lookAlong(reach, steps, e.how.step, some ? n * part / kEdgeParts : 0, some ? n * (part + 1) / kEdgeParts : n);
+    if (!some) continue;
+    const float now = depthOf(now_), about = 2.0f * kNearNow * m.scale / static_cast<float>(std::max(1, m.rect.w));
+    const auto close = [&](size_t k) { return std::fabs(steps[k].T - now) <= about || reach.ends(steps[k].T, about); };
+    for (size_t k = 0, to = 0; k < n; k = to + 1) {
+      for (to = k; to < n && close(to); ++to) {}
+      lookAlong(reach, steps, e.how.step, k, to);
+    }
+  }
+}
+
 void TurnView::layEdge(DrawList& dl, const PlotMap& m, const Piece& on) {
   if (highlight_ == nullptr || !highlight_->shows() || front_ >= 1.0f) return;
   const uint32_t from = dl.vtxCurrentIdx();
-  const float x0 = m.xOf(on.song(on.from)) - kBeyond * m.scale, x1 = m.xOf(on.song(on.to)) + kBeyond * m.scale;
-  highlight_->edge(m, [&](const PlotTool::Line& line) {
-    partsWithin(line.points, x0, x1, part_, [&](std::span<const Vec2> way) { layOver(dl, m, on, way, {line.colour, line.width, line.under}); });
-  });
+  if (beside_ != nullptr) {  // (on the way between Flat and 3D all of it moves)
+    eachEdge(m, on, [&](std::span<const Vec2> points, const Laid& how) { layOver(dl, m, on, points, how); });
+  } else {
+    const Reach reach(*this, on);
+    size_t i = 0;
+    for (const Rim::Part& p : rim_.parts) {
+      const std::span<const Rope> steps = std::span<const Rope>(rim_.steps).subspan(i, p.end - i);
+      i = p.end;
+      if (p.turn != on.turn) continue;
+      rope_.clear();
+      bool was = false;
+      for (Rope r : steps) {
+        const bool in = r.in && reach.has(r.T);
+        if (!rope_.empty() && was && r.in && in != rope_.back().in) {  // it goes on to where the land ends
+          const Rope a = rope_.back();
+          Rope end = in ? r : a;
+          end.T = reach.border(end.T, in ? a.T : r.T);
+          const float s = (end.T - a.T) / (r.T - a.T);
+          end.F = mix(a.F, r.F, s), end.H = mix(a.H, r.H, s), end.in = true;
+          rope_.push_back(end);
+        }
+        was = std::exchange(r.in, in);
+        rope_.push_back(r);
+      }
+      strokeAlong(dl, rope_, rim_.how, m.scale);
+    }
+  }
   if (front_ > 0.0f) dl.fadeSince(from, 1.0f - front_);
 }
 
@@ -2558,6 +2724,8 @@ void TurnView::paintTool(PaintContext& ctx, float alpha) {
   grips_.clear();
   if (t == nullptr || alpha <= 0.0f || rows_.empty()) return;
   const PlotMap m = landMap();
+  if (beside_ == nullptr) keepEdge(m);
+  else rim_.laid = false;
   const uint32_t all = ctx.dl.vtxCurrentIdx();
   const bool held = pane_.holder_ != nullptr && pointer_ && hand_ && !sizing_ && mode_ != TurnMode::Front;
   const float wide = static_cast<float>(std::max(1, m.rect.w)), high = static_cast<float>(std::max(1, m.rect.h));
@@ -2601,9 +2769,7 @@ void TurnView::paintTool(PaintContext& ctx, float alpha) {
   };
   // What it has in a loop is there as often as the loop is.
   const auto pieces = [&, flat = flat_] {
-    const size_t about = pieces_.empty() ? 0 : pieceAt(now_), p0 = about > kMostLaid / 2 ? about - kMostLaid / 2 : 0;
-    for (size_t i = p0; i < std::min(pieces_.size(), p0 + kMostLaid); ++i) {
-      const Piece& p = pieces_[i];
+    for (const Piece& p : nearPieces()) {
       const bool both = !both_.empty() && p.by == 0.0;
       if ((p.gone0 > p.from || p.gone1 < p.to) && (!both || !flat)) on(p, both ? 1.0f : comes);
     }
