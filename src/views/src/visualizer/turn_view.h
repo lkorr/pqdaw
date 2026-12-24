@@ -379,6 +379,8 @@ private:
   void changed() { markDirty(); }
   void arrange(ui::LayoutPass& pass) override;
   // ---- the tool in hand ----
+  std::optional<PointedAt> pointedAt() const;  // what pointerLines() is about
+  void offer(ui::Vec2 at);                    // PrintPane::onMenu, for a right click nobody took
   std::optional<ui::Vec2> placeAt(ui::Vec2 p, bool held) const;  // in landMap()
   bool overSong(ui::Vec2 p) const;  // a hand that holds a tool: there is something of the song in the box where it is
   // What a pointer that holds nothing is on: a line of the tool, as it is drawn (over the peaks, so not where the land under the
@@ -572,6 +574,7 @@ private:
   std::optional<ui::Vec2> pointer_;
   std::vector<PointerLine> pointed_;
   ui::Vec2 ringBy_{};                 // … that much further from the pointer (pointerBox)
+  std::optional<PointedAt> edge_;     // … and what that is about, where it is the front edge
   std::vector<ui::Vec2> pts_, base_, dev_;
   std::vector<ui::Rgba> cols_;
   std::vector<uint32_t> idx_;

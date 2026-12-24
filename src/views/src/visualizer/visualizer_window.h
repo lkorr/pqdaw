@@ -39,6 +39,7 @@
 #include "pq/views/visualizer_port.h"
 #include "band_history.h"
 #include "band_level.h"
+#include "cut_here.h"
 #include "highlight_readout.h"
 #include "legend.h"
 #include "print_pane.h"
@@ -158,16 +159,26 @@ private:
   bool goesIn(const VisualizerSource& s) const noexcept;
   void onPointerDown(ui::Vec2 at) override;  // TreeObserver, from the first stroke that waited on
   void choose(const doc::PaintTarget& t);
+  doc::PaintTarget chosenOn(doc::TrackId track) const;
   std::optional<EqChip::Text> eqText(const doc::PaintTarget& t, const std::string& refusal) const;
   void openEqMenu(ui::Vec2 at);
   void openMarksMenu(ui::Vec2 at);
   void openViewMenu(ui::Vec2 at);  // kViewBelow
+  // cut_here.h: the sound of `track` at `place` (its moment in ticks of the track's print; `sound`, `moment`: as they are called), a menu of what can
+  // be done about it. `noMoment`: why it has none. From the card: EQ Line too, but not what a click on its name does.
+  void openCutMenu(ui::Vec2 at, const VisualizerSource& of, CutPlace place, bool card, const std::string& sound, const std::string& moment, const std::string& noMoment);
+  void pointedMenu(ui::Vec2 at, const PointedAt& what);
+  void cardMenu(ui::Vec2 at, doc::TrackId track);
+  void cut(doc::TrackId track, const CutPlace& place, Cut how, const std::string& said);
+  doc::PaintTarget cutTarget(doc::TrackId track) const;
+  void selectTrack(doc::TrackId t);
   std::vector<ui::MenuItem> markLooks();
   // VS.11
   void followBands();                    // the dynamic bands of the EQ that is painted on, while the window is on the screen
   void openSourceMenu(ui::Vec2 at);      // what the selected line listens to
   void listenTo(const doc::PaintBand& b, const std::optional<panel::PickedSource>& source);
   std::optional<Loudness> loudAt(const doc::PaintTarget& t, const LevelBand& band, double from, double to) const;
+  std::optional<Loudness> loudFor(const doc::PaintTarget& t, const std::optional<doc::PaintEq>& eq, const CutPlace& place) const;
   // VS.33
   void addFollow();
   void select(doc::TrackId t);              // in the arrangement, and so here; invalid: the master

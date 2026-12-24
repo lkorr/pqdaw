@@ -1782,6 +1782,19 @@ void TurnView::paintEq(PaintContext& ctx, float alpha) {
 
 // ---- the pointer -----------------------------------------------------------------------------------------------------------
 
+std::optional<PointedAt> TurnView::pointedAt() const {
+  if (edge_) return edge_;
+  if (!hand_ || mode_ == TurnMode::Front || hover_.valid() || pullsAt_) return std::nullopt;
+  return pane_.pointedAt(*hand_, landMap(hand_->x));
+}
+
+void TurnView::offer(Vec2 at) {
+  if (pane_.tool() != nullptr || !pane_.onMenu) return;
+  if (!on_) return pane_.onMenu(at, pane_.pointedAt(at, pane_.plotMap()));
+  readPointer();
+  if (const std::optional<PointedAt> what = pointedAt()) pane_.onMenu(at, *what);
+}
+
 // Over the front edge: which frequency, who is loudest there now, how loud. With a paint tool in 3D: the same of the place on the land
 // where it would act, and when that is, as in Flat; while it paints, what it has painted there (PlotTool::tells). Under the EQ's plane most of the
 // land is seen through the raised front edge (VS.25): there the edge is its curve, and the rest is the land.
@@ -1793,6 +1806,7 @@ void TurnView::readPointer() {
       PrintPane::said(*pane_.holder_, *hand_, m, lines);
       ringBy_ = reachAt(*hand_, *reach);
     }
+  edge_.reset();
   float F = 0.0f, H = 0.0f;
   const bool free = pointer_ && !turning_ && !pullsAt_ && pane_.holder_ == nullptr;
   if (pullsAt_ && editable() && !turning_) {
@@ -1850,6 +1864,8 @@ void TurnView::readPointer() {
     if (const PlotTool* t = pane_.tool(); t != nullptr && hand_) {  // (what is painted there, at this moment)
       PrintPane::said(*t, *hand_, landMap(hand_->x), lines);
     }
+    edge_ = PointedAt{first.first > 0.0f ? std::optional(sources[first.second].number) : std::nullopt, held_[r] > 0.0f && mostly, static_cast<double>(hz),
+                      now_ - static_cast<double>(picture_.earlier(now_, kColumn)) * kColumn};
     char freq[24], note[24], text[64];
     stereo::hzText(hz, freq, sizeof freq);
     stereo::noteText(hz, note, sizeof note);
@@ -1983,6 +1999,7 @@ bool TurnView::onPointer(const PointerEvent& e) {
         PointerEvent press = e;
         press.type = PointerType::Down;
         if (give(press)) (void)give(e);
+        else offer(e.pos);
         return true;
       }
       if (turning_) endTurn();
@@ -2113,7 +2130,11 @@ void TurnView::pull(const PointerEvent& e) {
     }
     PointerEvent press = e;
     press.type = PointerType::Down;
-    if (pane_.toolPointer(press, pane_.plotMap())) (void)pane_.toolPointer(e, pane_.plotMap());
+    if (pane_.toolPointer(press, pane_.plotMap())) {
+      (void)pane_.toolPointer(e, pane_.plotMap());
+    } else {
+      offer(e.pos);
+    }
   }
 }
 

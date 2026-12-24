@@ -677,6 +677,17 @@ void PrintPane::said(const PlotTool& t, Vec2 at, const PlotMap& map, std::vector
   for (std::string& s : told) lines.push_back({std::move(s), 0, rgba(255, 255, 255, 210), {}});
 }
 
+PointedAt PrintPane::pointedAt(Vec2 at, const PlotMap& map) {
+  std::vector<PointerLine> lines;
+  PointedAt out;
+  out.source = tell(at, map, lines);
+  out.other = std::any_of(lines.begin(), lines.end(), [](const PointerLine& l) { return l.text == kOtherName; });
+  out.hz = static_cast<double>(map.hzAt(at.y));
+  out.tick = map.tickAt(at.x);
+  out.tick -= static_cast<double>(picture_.earlier(out.tick, kColumn)) * kColumn;
+  return out;
+}
+
 void PrintPane::readPointer() {
   std::vector<PointerLine> lines;
   IRect box;

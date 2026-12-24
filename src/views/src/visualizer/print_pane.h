@@ -61,6 +61,7 @@ public:
   ~PrintPane() override;
 
   std::function<void()> onAway;  // while playing: it left the screen, or is back
+  std::function<void(ui::Vec2 at, const PointedAt&)> onMenu;  // a right click while no tool is in hand
   std::function<void(std::optional<uint32_t>)> onPointed;  // another source (its number) is the strongest under the pointer
 
   // `all`: what is done to all of them together (PrintPicture::setAll).
@@ -199,6 +200,7 @@ private:
   // What is heard at a place of `map`, as the pointer's lines: the source's number, if there is one to see.
   std::optional<uint32_t> tell(ui::Vec2 at, const PlotMap& map, std::vector<PointerLine>& lines);
   static void said(const PlotTool& t, ui::Vec2 at, const PlotMap& map, std::vector<PointerLine>& lines);  // PlotTool::told
+  PointedAt pointedAt(ui::Vec2 at, const PlotMap& map);
   void hold(PlotTool*& place, PlotTool* tool);
   // `turned`: from the turned view, with its own map; only the tool in hand has it then, not the highlight.
   bool toolPointer(const ui::PointerEvent& e, const PlotMap& map, bool turned = false);

@@ -84,7 +84,13 @@ public:
 
   std::function<void(doc::TrackId)> onHover;  // a row is pointed at; invalid: none
   std::function<void(doc::TrackId)> onPick;   // clicked
-  std::function<void(doc::TrackId)> onEq;     // its EQ button (VS.4b)
+  std::function<void(doc::TrackId, ui::Vec2 at)> onEq;  // its EQ button (VS.4b); at: beside it, for a menu
+  // Where the highlight of the card is. ticks: as the picture has them; none: it is in the stereo image alone, which has no bars.
+  struct Place {
+    double lowHz = 0.0, highHz = 0.0;
+    std::optional<std::pair<double, double>> ticks;
+  };
+  std::optional<Place> place() const;
   std::function<void()> onSolo;               // VS.19: others are listened to, or "Show only soloed" was switched
 
   // Everything that is shown, also what `only` leaves out of the pictures. `within`: of what they are the parts ("in Drums"; empty: of all).
@@ -164,6 +170,7 @@ private:
   void reposition(bool numbers = false);  // `numbers`: only what the card says is another thing
   void damageCard();
   int hit(ui::Vec2 p) const noexcept;
+  bool barsKnown() const noexcept { return on_ == On::Song || (songTool_.has() && !stereo_.playing()); }  // it is about those of the song's highlight
   enum class Part : uint8_t { Row, Solo, Eq, Shows };  // of the card
   Part partAt(int row, ui::Vec2 p) const noexcept;
   void hover(int row, Part part = Part::Row);

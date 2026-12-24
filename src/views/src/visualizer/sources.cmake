@@ -1,6 +1,7 @@
 set(PQ_VIEWS_VISUALIZER_SOURCES
   src/visualizer/band_history.cpp
   src/visualizer/band_level.cpp
+  src/visualizer/cut_here.cpp
   src/visualizer/card_solo.cpp
   src/visualizer/highlight.cpp
   src/visualizer/highlight_brush.cpp

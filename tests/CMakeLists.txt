@@ -315,6 +315,7 @@ pq_add_test(pq_tests_views PERF  # T4.13: the project patch view's wall-clock ch
     views/test_dynamic_turn.cpp  # VS.11: dynamic bands in the 3D view's front edge (the curves, the levels once, now); pictures with the engine's detector (slow)
     views/test_band_history.cpp  # VS.11: the kept gains of dynamic bands (latency, loop, tempo, stand still, second pass, watched only while followed)
     views/test_band_level.cpp  # VS.11: a print's level on a band's detector's scale, and the threshold made of it (against the kernel on every instrument); cost (perf)
+    views/test_visualizer_cut.cpp  # VS.17c: the sound that is pointed at, cut on its own track (real right clicks in Flat, 3D and at the front edge; the highlight card's EQ button)
     views/test_visualizer_eq.cpp  # VS.4b: whose EQ is drawn on (track, group, master), the strip's menu, the highlight card's EQ button, opened from an EQ, Esc, the narrowest window; what is known of an EQ, overridden lanes, a Mix, rows that were cut away, an EQ over all sources; costs (perf)
     views/test_visualizer_eq_target.cpp  # VS.4b: whose EQ is drawn on when what is shown changes under the hand (a solo let go, one while a line is held, a frozen track)
     views/test_mark_lines.cpp  # VS.37: what the EQ tools draw over the spectrogram themselves, as pixels, flat and turned: nothing with the marks off but the one that is pointed at, selected or dragged; a line along each with the Lines switch; the menu

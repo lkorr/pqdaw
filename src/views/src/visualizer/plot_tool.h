@@ -77,6 +77,13 @@ private:
   std::optional<ui::PointerEvent> kept_;
 };
 
+// What is under the pointer, for a menu about it: the loudest track there.
+struct PointedAt {
+  std::optional<uint32_t> source;  // its print's number; none: nothing can be seen there,
+  bool other = false;              // … or only what is of no track that is shown (kOtherName)
+  double hz = 1000.0, tick = 0.0;  // … where its print has it
+};
+
 class PlotTool {
 public:
   virtual ~PlotTool() = default;

@@ -95,6 +95,8 @@ public:
   void documentChanged();
   // The strip's controls were turned (ToolStrip::onSettings, while this tool is in hand).
   void settingsTurned(ToolStrip::Phase p);
+  // The strokes of that EQ play again, where a control of theirs was moved by hand (whoever paints one is to hear it).
+  void letStrokesOn(const doc::PaintTarget& t);
   // As if Ctrl were held.
   void setSelecting(bool on);
   bool selecting() const noexcept { return selecting_ || ctrl_; }
@@ -198,7 +200,6 @@ private:
   uint64_t latePlace() const noexcept override { return waiting_.back().place; }
   void finishLate() override { finish(); }
   void dropLate() override;
-  void letStrokesOn(const doc::PaintTarget& t);
   void end(bool keep);
   void redraw() { if (damage) damage({}); }
   void paintDisc(ui::PaintContext& ctx, const PlotMap& map) const;

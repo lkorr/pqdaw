@@ -1220,7 +1220,7 @@ TEST_CASE("VS.4b window: on the master a line goes before the limiter, and the s
   CHECK(s.w->tools().eq().text().info.find("not in the picture") != std::string::npos);
 }
 
-TEST_CASE("VS.4b window: the EQ button of the highlight's card shows that track alone, to be drawn on; the highlight stays") {
+TEST_CASE("VS.4b window: EQ Line, from the menu of the EQ button of the highlight's card, shows that track alone, to be drawn on; the highlight stays") {
   Mix s;
   const auto place = [&](double beat, double hz) { return Vec2{s.w->print().xOfTick(beat * kBeat), s.at(hz).y}; };
   s.d.drag(place(1.0, 60.0), place(6.0, 2000.0), 6, mod::kShift);
@@ -1233,6 +1233,13 @@ TEST_CASE("VS.4b window: the EQ button of the highlight's card shows that track 
   s.d.move(vtest::centre(r.eqRect(row)));
   CHECK(std::string(r.info().title) == "EQ");
   s.d.click(vtest::centre(r.eqRect(row)));
+  auto* menu = dynamic_cast<Menu*>(s.layer->top());
+  REQUIRE(menu != nullptr);
+  for (int32_t i = 0; i < static_cast<int32_t>(menu->items().size()); ++i)
+    if (menu->items()[static_cast<size_t>(i)].label == "EQ Line on Bass") {
+      s.d.click(vtest::centre(menu->itemRect(i)));
+      break;
+    }
   REQUIRE(s.w->drawn().size() == 1);
   CHECK(s.port.list[s.w->drawn()[0]].name == "Bass");
   CHECK(s.w->tools().mode() == PlotMode::EqLine);

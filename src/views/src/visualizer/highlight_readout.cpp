@@ -379,6 +379,15 @@ void HighlightReadout::onFrame(double now) {
 
 // ---- the texts -------------------------------------------------------------------------------------------------------------
 
+std::optional<HighlightReadout::Place> HighlightReadout::place() const {
+  if (on_ == On::None || !active().has()) return std::nullopt;
+  const HighlightShape::Bounds& b = active().shape().bounds();
+  const HighlightShape& song = songTool_.shape();
+  Place out{static_cast<double>(dsp::sourceRowHz(static_cast<float>(b.row0))), static_cast<double>(dsp::sourceRowHz(static_cast<float>(b.row1))), std::nullopt};
+  if (barsKnown()) out.ticks = std::pair{song.begins(), song.ends()};  // (over the seam of a loop it ends before it begins)
+  return out;
+}
+
 void HighlightReadout::write() {
   if (on_ == On::None || !active().has()) {
     rows_.clear();
@@ -392,7 +401,7 @@ void HighlightReadout::write() {
   notes_ = n0 == n1 ? n0 : n0 + kDash + n1;
   const TimeSigMap& sigs = ctx_.doc()->timeline->sigMap;
   const HighlightShape& song = songTool_.shape();
-  if (on_ == On::Song || (songTool_.has() && !stereo_.playing())) when_ = "Bars " + rulerText(sigs, song.begins()) + kDash + rulerText(sigs, song.ends());
+  if (barsKnown()) when_ = "Bars " + rulerText(sigs, song.begins()) + kDash + rulerText(sigs, song.ends());
   else if (stereo_.playing()) when_ = "The last second";
   else when_ = "At the start marker, " + rulerText(sigs, static_cast<double>(ctx_.startMarker()));
   if (on_ == On::Stereo) {
@@ -678,7 +687,9 @@ bool HighlightReadout::onPointer(const PointerEvent& e) {
       damageCard();
       if (onSolo) onSolo();
     } else if (i >= 0 && e.clickCount < 2) {
-      if (const auto& to = part == Part::Eq ? onEq : onPick; to) to(track);
+      const IRect eq = eqRect(static_cast<size_t>(i));
+      if (part == Part::Eq && onEq) onEq(track, {static_cast<float>(eq.right()), static_cast<float>(eq.y)});
+      if (part != Part::Eq && onPick) onPick(track);
     }
   }
   return true;  // (nothing under the card gets a press)

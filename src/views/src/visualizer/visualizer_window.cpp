@@ -101,15 +101,14 @@ VisualizerWindow::VisualizerWindow(ViewContext& ctx, VisualizerPort& port) : Flo
       legend_->onPick(t, false);
       return;
     }
-    if (auto* arr = tree() != nullptr ? dynamic_cast<ArrangementView*>(tree()->find("main/body/top/track-area/arrangement")) : nullptr) arr->selectTrack(t, mod::kNone, false);
-    else ctx_.setSelectedTrack(t);
+    selectTrack(t);
     if (!showBeside(t)) legend_->onPick(t, false);
   };
-  readout_->onEq = [this](doc::TrackId t) {
-    ++picks_;
+  readout_->onEq = [this](doc::TrackId t, Vec2 at) {
     if (t == kAddedTrack) legend_->onPick(t, false);  // (it has none)
-    else drawOn(t, {});
+    else cardMenu(at, t);
   };
+  print_->onMenu = [this](Vec2 at, const PointedAt& what) { pointedMenu(at, what); };
   readout_->onSolo = [this] { (void)followSolo(); };
   readout_->setFind(tools_->finding());
   readout_->onFind = [this](const FindSettings& f, bool done) {
@@ -491,7 +490,10 @@ void VisualizerWindow::readChain() {
 }
 
 doc::PaintTarget VisualizerWindow::target() const {
-  const doc::TrackId track = on_.what == PaintedOn::What::Master ? (ctx_.doc()->master ? ctx_.doc()->master->id : doc::TrackId{}) : on_.track;
+  return chosenOn(on_.what == PaintedOn::What::Master ? (ctx_.doc()->master ? ctx_.doc()->master->id : doc::TrackId{}) : on_.track);
+}
+
+doc::PaintTarget VisualizerWindow::chosenOn(doc::TrackId track) const {
   for (const doc::PaintTarget& t : chosen_)
     if (t.track == track) return t;
   return {track};
@@ -642,6 +644,155 @@ void VisualizerWindow::openEqMenu(Vec2 at) {
   fresh.info = "It is made with the first line, after everything else on the track; on the master before a limiter that ends it.";
   items.push_back(std::move(fresh));
   (void)openContextMenu(*this, at, std::move(items));
+}
+
+// ---- the sound that is pointed at (cut_here.h) ------------------------------------------------------------------------------
+
+namespace {
+std::string signedDb(double db) {
+  char buf[24];
+  std::snprintf(buf, sizeof buf, "%s%.3g dB", db < -0.05 ? "\xE2\x88\x92" : db > 0.05 ? "+" : "", std::fabs(db) < 0.05 ? 0.0 : std::fabs(db));
+  return buf;
+}
+std::string hzOf(double hz) {
+  char buf[24];
+  stereo::hzText(static_cast<float>(hz), buf, sizeof buf);
+  return buf;
+}
+std::string barOf(const doc::Project& p, double tick) {
+  char buf[kRulerLabelMaxChars];
+  return std::string(buf, formatRulerPosition(rulerPosition(p.timeline->sigMap, static_cast<Ticks>(std::max(0.0, tick))), buf));
+}
+}  // namespace
+
+// Where a cut goes: the EQ that is drawn on, unless it is switched off: it would do nothing.
+doc::PaintTarget VisualizerWindow::cutTarget(doc::TrackId track) const {
+  const doc::PaintTarget t = chosenOn(track);
+  const std::optional<doc::PaintEq> eq = t.eq.valid() ? doc::paintEq(*ctx_.doc(), t) : std::nullopt;
+  return eq && !eq->active ? doc::PaintTarget{track} : t;
+}
+
+void VisualizerWindow::selectTrack(doc::TrackId t) {
+  if (auto* arr = tree() != nullptr ? dynamic_cast<ArrangementView*>(tree()->find("main/body/top/track-area/arrangement")) : nullptr) arr->selectTrack(t, mod::kNone, false);
+  else ctx_.setSelectedTrack(t);
+}
+
+void VisualizerWindow::pointedMenu(Vec2 at, const PointedAt& what) {
+  const auto nothing = [&](const char* why) {
+    MenuItem i = MenuItem::item(why);
+    i.enabled = false;
+    (void)openContextMenu(*this, at, {std::move(i)});
+  };
+  if (!listed()) return;
+  if (!what.source) return nothing(what.other ? "What sounds here is of no track that is shown" : "Nothing sounds here");
+  if (after_ && *what.source == chain_.added) return nothing("This is what the effects add: no track's own sound");
+  for (const VisualizerSource& s : port_.sources()) {
+    if (s.source != *what.source) continue;
+    CutPlace place;
+    place.hz = what.hz;
+    // A sound that lasts longer than the bar: the bar.
+    const TimeSigMap& sigs = ctx_.doc()->timeline->sigMap;
+    const int64_t bar = sigs.ticksToBarBeat(static_cast<Ticks>(std::max(0.0, what.tick))).bar;
+    const auto start = static_cast<double>(sigs.barToTicks(bar)), end = static_cast<double>(sigs.barToTicks(bar + 1)), whole = end - start;
+    const double row = static_cast<double>(dsp::sourceRowOf(static_cast<float>(what.hz)));
+    std::string moment;
+    if (const auto m = momentOf(port_.prints(), s.source, what.tick, row, std::max(0.0, what.tick - whole), what.tick + whole)) {
+      const bool held = m->second - m->first > whole;
+      place.from = held ? start : m->first, place.to = held ? end : m->second;
+      moment = held ? "From " + barOf(*ctx_.doc(), start) + " to " + barOf(*ctx_.doc(), end) + ": the bar you point at, as the sound there lasts longer."
+                    : "From " + barOf(*ctx_.doc(), m->first) + " to " + barOf(*ctx_.doc(), m->second) + ": as long as the sound there lasts.";
+    }
+    return openCutMenu(at, VisualizerSource(s), place, false, s.name + " at " + hzOf(what.hz), moment, "Nothing of it is known there: play the song once.");
+  }
+}
+
+void VisualizerWindow::cardMenu(Vec2 at, doc::TrackId track) {
+  const std::optional<HighlightReadout::Place> h = readout_->place();
+  if (!h || !listed()) return;
+  for (const VisualizerSource& s : port_.sources()) {
+    if (s.track != track) continue;
+    CutPlace place;
+    place.hz = std::sqrt(h->lowHz * h->highHz), place.octaves = std::max(0.1, std::log2(h->highHz / std::max(1.0, h->lowHz)));
+    std::string moment;
+    if (h->ticks && h->ticks->second > h->ticks->first) {
+      const PrintPicture& picture = print_->picture();
+      constexpr auto kColumn = static_cast<double>(dsp::PrintStore::kColumnTicks);
+      const auto inPrint = [&](double tick) { return tick - static_cast<double>(picture.earlier(tick, kColumn)) * kColumn; };
+      place.from = inPrint(h->ticks->first), place.to = inPrint(h->ticks->second);
+      moment = barOf(*ctx_.doc(), h->ticks->first) + " \xE2\x80\x93 " + barOf(*ctx_.doc(), h->ticks->second);
+    }
+    return openCutMenu(at, VisualizerSource(s), place, true, s.name + ", " + hzOf(h->lowHz) + " \xE2\x80\x93 " + hzOf(h->highHz), moment,
+                       h->ticks ? "It goes over the end of the loop: highlight the sound on one side of it to cut it only there."
+                                : "The stereo image has no bars: highlight the sound in the spectrogram to cut it only there.");
+  }
+}
+
+void VisualizerWindow::openCutMenu(Vec2 at, const VisualizerSource& of, CutPlace place, bool card, const std::string& sound, const std::string& moment, const std::string& noMoment) {
+  const doc::Snapshot p = ctx_.doc();
+  const LaneTime time = timeOf(of.track);
+  const bool has = place.to > place.from;
+  if (has) place.from = time.lane(place.from), place.to = time.lane(place.to);
+  const doc::PaintTarget to = cutTarget(of.track);
+  const std::string refusal = doc::paintRefusal(*p, to);
+  const std::optional<doc::PaintEq> eq = refusal.empty() ? doc::paintEq(*p, to) : std::nullopt;
+  const std::optional<Loudness> loud = refusal.empty() ? loudFor(to, eq, place) : std::nullopt;
+  std::vector<MenuItem> items;
+  MenuItem head = MenuItem::item(sound);
+  head.enabled = false;
+  for (size_t i = 0; i < shownTracks_.size(); ++i)
+    if (shownTracks_[i] == of.track) head.swatch = packed(rgbOf(rampAt(shownColours_[i], 0.5f)));
+  items.push_back(std::move(head));
+  items.push_back(MenuItem::sep());
+  const std::string where = " at " + (card ? sound.substr(of.name.size() + 2) : hzOf(place.hz));
+  const auto offer = [&](Cut how, const std::string& label, const std::string& said, std::string info, const std::string& why) {
+    const CutSize size = cutSize(eq, place, how, loud);
+    const bool more = size.more == CutSize::More::Yes;
+    MenuItem i = MenuItem::item(label, [this, track = of.track, place, how, text = of.name + ": " + (how == Cut::Loud ? "up to " : "") + signedDb(size.db) + where + said] { cut(track, place, how, text); },
+                                (how == Cut::Loud ? "up to " : "") + signedDb(size.db));
+    i.enabled = refusal.empty() && why.empty() && more;
+    i.info = !refusal.empty() ? refusal : !why.empty() ? why : size.more == CutSize::More::End ? "It is cut by 24 dB there already: that is all a band of an EQ does."
+             : !more ? "It takes all it can of the loud moments there: the sound is about as loud all the time. To cut it more, cut it over the whole song." : std::move(info);
+    items.push_back(std::move(i));
+  };
+  const std::string on = " on " + of.name + ".";
+  offer(Cut::Song, "Cut here, whole song", ", over the whole song.", "An EQ line" + on + " Once more here: the same line takes more.", {});
+  offer(Cut::Moment, card && has ? "Cut here, only bars " + moment : "Cut here, only this moment", ", only there.", card ? "A stroke of the EQ Brush" + on : "A stroke of the EQ Brush" + on + " " + moment, has ? "" : noMoment);
+  offer(Cut::Loud, "Cut here when it gets loud", " when it gets loud.", "A dynamic EQ line" + on + " It acts only while the sound there is loud; how loud, it has from what was played.",
+        loud || !refusal.empty() ? "" : "Nothing of it was played yet, so nobody knows how loud it gets: play the song once.");
+  items.push_back(MenuItem::sep());
+  if (card) {
+    items.push_back(MenuItem::item("EQ Line on " + of.name, [this, track = of.track] {
+      ++picks_;
+      drawOn(track, {});
+    }));
+    items.back().info = "Shows this track alone, with the tool in hand.";
+  } else {
+    if (pick_.only() != of.track) items.push_back(MenuItem::item("Show only " + of.name, [this, track = of.track] { legend_->onPick(track, false); }));
+    if (of.group && hasMembers(port_.sources(), of.track)) items.push_back(MenuItem::item("Show its tracks", [this, track = of.track] { legend_->onPick(track, true); }));
+    if (!follow_->on()) items.push_back(MenuItem::item("Select the track", [this, track = of.track] { selectTrack(track); }));
+  }
+  (void)openContextMenu(*this, at, std::move(items));
+}
+
+// How loud it is there: to the dynamic line that is there, or to the one that would be.
+std::optional<Loudness> VisualizerWindow::loudFor(const doc::PaintTarget& t, const std::optional<doc::PaintEq>& eq, const CutPlace& place) const {
+  const doc::PaintBand* b = lineThere(eq, place, true);
+  return loudAt(t, {dsp::bandHears(4), b != nullptr ? b->frequency.at(0.0) : place.hz, b != nullptr ? b->q.at(0.0) : qOfWidth(place.octaves), {}}, 0.0, 1e15);
+}
+
+void VisualizerWindow::cut(doc::TrackId track, const CutPlace& place, Cut how, const std::string& said) {
+  doc::PaintTarget t = cutTarget(track);
+  const doc::ops::EditResult r = cutHere(*ctx_.doc(), ctx_.store().ids(), t, place, how, how == Cut::Loud ? loudFor(t, doc::paintEq(*ctx_.doc(), t), place) : std::nullopt);
+  if (!r.ok()) return ctx_.setStatus("Cut Here: " + r.error().message);
+  if (r->empty()) return;
+  {
+    const ViewContext::NoTouch still(ctx_);
+    if (const Status st = ctx_.store().dispatch(r->command); !st.ok()) return ctx_.setStatus("Cut Here: " + st.error().message);
+  }
+  if (!r->devices.empty() && r->devices.front().valid()) choose(t = {track, r->devices.front()});
+  ctx_.setStatus(said);
+  if (how == Cut::Moment) brush_->letStrokesOn(t);
+  applyTool();
 }
 
 // ---- dynamic bands (VS.11) -------------------------------------------------------------------------------------------------
