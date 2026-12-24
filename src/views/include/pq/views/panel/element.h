@@ -280,6 +280,8 @@ public:
   // Whether there is a Visualizer to open (else the button is not offered), and opening it with EQ `eq` in hand.
   virtual bool hasVisualizer() const { return false; }
   virtual void openVisualizer(doc::DeviceId /*eq*/) {}
+  // The position `b` was given by showPosition; nullopt: it has its own.
+  virtual std::optional<double> shownPosition(const doc::Binding& /*b*/) const { return std::nullopt; }
   // The gestures on an arc: DepthGestures (beginDepth … endDepth, togglePolarity, depthHelp).
 
 private:

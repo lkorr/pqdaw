@@ -59,6 +59,7 @@ public:
   const ui::ModulationRing* modulation(const doc::Binding& b) const override { return in_.modulation(b); }
   bool setModulation(const doc::Binding& b, const ui::ModulationRing& ring) override { return in_.setModulation(b, ring); }
   bool showPosition(const doc::Binding& b, std::optional<double> position) override { return in_.showPosition(b, position); }
+  std::optional<double> shownPosition(const doc::Binding& b) const override { return in_.shownPosition(b); }
   std::optional<double> ghostPosition(const doc::Binding& b) const override { return in_.ghostPosition(b); }
   uint64_t modulationSerial() override { return in_.modulationSerial(); }
   bool modulationLive() const override { return in_.modulationLive(); }

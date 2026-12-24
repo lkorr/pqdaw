@@ -194,13 +194,14 @@ inline void paintNode(ui::FacePainter& p, const ui::Theme& th, Vec2 c, Rgba col,
   else p.disc(c, 4.4f, col);
   p.text(c, std::to_string(n), 4.8f, off ? col : th.device.bandText);
 }
-// … of a band an EQ brush made: smaller and without a number, since it is not set there but painted.
-inline void paintPaintedNode(ui::FacePainter& p, const ui::Theme& th, Vec2 c, Rgba col, bool off, bool sel, bool hot) {
+// … of a band an EQ brush made: smaller and without a number, since it is not set there but painted. `does` (0 … 1): faint at 0, where
+// its strokes do nothing.
+inline void paintPaintedNode(ui::FacePainter& p, const ui::Theme& th, Vec2 c, Rgba col, bool off, bool sel, bool hot, float does) {
   if (sel) p.ring(c, 5.2f, 1.2f, th.device.bandSelected);
   else if (hot) p.ring(c, 5.2f, 0.9f, ui::mulAlpha(th.device.bandSelected, 0.55f));
-  p.disc(c, 3.2f, th.device.display);
+  p.disc(c, 3.2f, ui::mulAlpha(th.device.display, sel || hot ? 1.0f : 0.4f + 0.6f * does));
   if (off) p.ring(c, 2.2f, 0.9f, col);
-  else p.disc(c, 2.4f, ui::mulAlpha(col, sel || hot ? 1.0f : 0.65f));
+  else p.disc(c, 2.4f, ui::mulAlpha(col, sel || hot ? 1.0f : 0.25f + 0.4f * does));
 }
 // How far from its middle a node is taken.
 inline float nodeReach(float pxPerUnit) noexcept { return std::max(7.0f, 9.0f / std::max(pxPerUnit, 0.1f)); }

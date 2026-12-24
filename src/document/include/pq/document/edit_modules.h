@@ -24,8 +24,8 @@ EditResult addBand(const Project& p, IdSource& ids, DeviceId eq, uint32_t chain,
 EditResult removeBand(const Project& p, IdSource& ids, DeviceId band);
 // A PAINTED band (an EQ brush made it, and its gain lane holds strokes: edit_eq_brush.h) on the EQ's panel. A knob there would switch
 // the lane off (view_context.h automationOverrides), and with it every stroke of the band in the song. So its Frequency, Q, Gain and
-// Threshold stand for ALL of its strokes instead: each shows what it is where the band does the most, and turned, its whole lane
-// turns with it. The strokes keep their shape and their places in the song.
+// Threshold stand for ALL of its strokes instead: each shows what the strokes do at the playhead, and turned, its whole lane turns with
+// it, measured where the band does the most. The strokes keep their shape and their places in the song.
 // That position of value block `block`; none: a knob like any other (no lane on it, or no strokes in its band).
 std::optional<double> strokesPosition(const Project& p, DeviceId block);
 // `block`'s lane turned until strokesPosition is `position`: Frequency and Q by a factor, Gain by a factor of its dB (through 0 dB a cut

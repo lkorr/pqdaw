@@ -203,6 +203,14 @@ void ProjectPatchView::refreshAutomation() {
       if (x.face == c.face && x.target == c.target) return;
     autoControls_.push_back(std::move(c));
   };
+  const auto inside = [&](doc::DeviceId d, doc::DeviceId group) {  // it, or in it at any depth
+    for (uint32_t depth = 0; d.valid() && depth <= doc::kMaxGroupDepth; ++depth) {
+      if (d == group) return true;
+      const doc::Device* x = ctx_.findDevice(d).device;
+      d = x != nullptr ? x->group : doc::DeviceId{};
+    }
+    return false;
+  };
   // Panels: a track's mixer face, a closed group's panel (its members' and embedded panels' controls, native engine
   // sections), a value block's knob. A macro-mapped param is left to its macro (the panel target shows it).
   for (size_t i = 0; i < canvas_->panelCount(); ++i) {
@@ -217,12 +225,20 @@ void ProjectPatchView::refreshAutomation() {
     auto* g = dynamic_cast<panel::GroupPanelFace*>(&f);
     if (g == nullptr) continue;
     (void)g->sync();
-    g->visitControls([&](const doc::Binding& b, const ui::Rect&) {
-      if (b.kind != doc::BindingKind::Control || !b.meta.empty()) return;
-      for (uint32_t k = 0; k < ts.size(); ++k)
-        if (ts[k].param.kind == doc::ParamKind::DeviceParam && !ts[k].mapped && ts[k].param.owner == b.device.value && ts[k].name == b.name)
-          add({AutoControl::Kind::Panel, &f, node, k, 0, b});
-    });
+    // Whether a control shows it now or not (as the Device view, Impl::showAutomated): a curve may hold it, a condition read it. Not
+    // for an open group's strip: that is two controls, not the group.
+    const uint32_t mn = node < scene_.modelNode.size() ? scene_.modelNode[node] : kNone;
+    if (mn < patch_.nodes.size() && patch_.nodes[mn].kind == NodeKind::Strip) {
+      g->visitControls([&](const doc::Binding& b, const ui::Rect&) {
+        for (uint32_t k = 0; b.kind == doc::BindingKind::Control && b.meta.empty() && k < ts.size(); ++k)
+          if (ts[k].param.kind == doc::ParamKind::DeviceParam && !ts[k].mapped && ts[k].param.owner == b.device.value && ts[k].name == b.name)
+            add({AutoControl::Kind::Panel, &f, node, k, 0, b});
+      });
+      continue;
+    }
+    for (uint32_t k = 0; k < ts.size(); ++k)
+      if (ts[k].param.kind == doc::ParamKind::DeviceParam && !ts[k].mapped && inside(doc::DeviceId{ts[k].param.owner}, g->owner()))
+        autoControls_.push_back({AutoControl::Kind::Panel, &f, node, k, 0, doc::controlBinding(doc::DeviceId{ts[k].param.owner}, ts[k].name)});
   }
   // Meta faces (a chain meta device's own params).
   for (size_t i = 0; i < canvas_->faceCount(); ++i) {
