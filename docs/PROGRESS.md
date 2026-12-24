@@ -3704,3 +3704,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: check, at 91b3c969c on main with the project tabs: _views 2171/2172 (the one was a new case's own set-up; corrected, its file 21/21), _document 728/728, _app 75/75 without test_plugin_editors.cpp, _media 67/67, live input 169/169, playback 171/171, slow cases 14/14 and 9/9. With DC.1 merged in (2e1a40ca8): _views 2174/2174, _app 79/79.
 - Perf / CPU-efficiency check: a mouse move on a highlight 0.25 to 0.44 ms, 0.7 at most (busy PC); marks are blended only into columns whose marks changed.
 - Notes: ten goldens recorded again. Not tried by hand or by ear. The first look at the tabs' merged state (5cfda9dd1): nothing about tabs, freezing or sleep failed.
+
+## 2026-12-23 19:28 · TB.10 · task/TB.10-clips-between-projects
+- Did: clips, notes and grooves are pasted between open projects. One clipboard of each kind for all tabs (clipboards.h); a clip brings its samples (an unsaved project's recordings too) and the tuning it was heard in (found by definition, else added under its name); groove blocks link to the same groove or bring theirs, never the Master with the same id. Ctrl+C in the clip view with nothing selected keeps what was copied.
+- Verified: check, with main 0fa4db1d9 merged in: views 2176/2176, document 729/729, app 79/79 without test_plugin_editors.cpp. New cases go through real key presses with two projects side by side; the TB.1 cases that expected a refusal now expect the paste.
+- Perf / CPU-efficiency check: nothing on the audio thread. A copy looks up the clips' tunings and samples once; the notes stay shared.
+- Notes: a tuning's or groove's own automation does not come along. Not tried by hand in the live app.
