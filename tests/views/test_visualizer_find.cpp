@@ -1011,7 +1011,7 @@ TEST_CASE("visualizer find: turned, the card stands beside what is painted, on o
     CAPTURE(right);
     CAPTURE(first);
     if (first) (void)s.w->readout().clear();  // (else there is one, whose card is on the other side)
-    Vec2 p;
+    Vec2 p{};
     bool found = false;
     for (const float down : {0.55f, 0.65f, 0.45f, 0.75f, 0.35f}) {
       if (found) break;
