@@ -1,6 +1,7 @@
 // MO.1: the Math corpus (math_corpus.h).
 #include "math_corpus.h"
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdio>
@@ -63,14 +64,13 @@ public:
       T::coef(knobs, tgt_);
       if (!have_ || r_ == Regime::Const) {
         for (int i = 0; i < T::N; ++i) cur_[i] = tgt_[i];
-        left_ = 0;
       } else {
-        for (int i = 0; i < T::N; ++i) inc_[i] = (tgt_[i] - cur_[i]) / static_cast<float>(kRampFrames);
-        left_ = kRampFrames;
+        for (int i = 0; i < T::N; ++i) retarget(i, static_cast<float>(frames));
       }
       have_ = true;
     }
-    if (left_ == 0) {
+    going_ = changed && ramps();
+    if (!ramps()) {
       for (uint32_t v = 0; v < nv; ++v) {  // state and coefficients in locals (registers) for the block
         float c[T::N];
         for (int i = 0; i < T::N; ++i) c[i] = cur_[i];
@@ -83,14 +83,26 @@ public:
       return;
     }
     for (uint32_t f = 0; f < frames; ++f) {  // a ramp: the coefficients per frame, once for every voice
-      if (left_ > 0) {
-        --left_;
-        for (int i = 0; i < T::N; ++i) cur_[i] = left_ == 0 ? tgt_[i] : cur_[i] + inc_[i];
+      for (int i = 0; i < T::N; ++i) {
+        left_[i] = std::max(left_[i] - 1.0f, 0.0f);
+        cur_[i] = left_[i] == 0.0f ? tgt_[i] : cur_[i] + inc_[i];
       }
       for (int i = 0; i < T::N; ++i) coefs_[static_cast<size_t>(f) * T::N + i] = cur_[i];
     }
     runRows(x, frames, out);
   }
+  // Coefficient i goes on to tgt_[i] as the engine's param ramps do (kernels_ramp.cpp, VS.47): over 20 ms after a rest; in a
+  // block right after one with a change it is there when the block ends, but no sooner than the ramp under way and at most
+  // twice as steep as it was lately.
+  void retarget(int i, float frames) noexcept {
+    const float way = tgt_[i] - cur_[i], lately = going_ ? steep_[i] : 0.0f;
+    float len = static_cast<float>(kRampFrames);
+    if (lately > 0.0f) len = std::min(len, std::max({left_[i], frames, std::ceil(std::fabs(way) / (2.0f * lately))}));
+    inc_[i] = way / len;
+    left_[i] = way == 0.0f ? 0.0f : len;
+    steep_[i] = std::max(std::fabs(inc_[i]), 0.6f * lately);
+  }
+  bool ramps() const noexcept { return std::any_of(left_, left_ + T::N, [](float f) { return f > 0.0f; }); }
   // Per-frame coefficient rows (coefs_) for every voice.
   void runRows(const float* x, uint32_t frames, float* const* out) noexcept {
     const float* __restrict c = coefs_.data();
@@ -122,8 +134,8 @@ private:
   bool voice_;
   bool have_ = false;
   float last_[26] = {};
-  float cur_[T::N] = {}, tgt_[T::N] = {}, inc_[T::N] = {};
-  uint32_t left_ = 0;
+  float cur_[T::N] = {}, tgt_[T::N] = {}, inc_[T::N] = {}, left_[T::N] = {}, steep_[T::N] = {};
+  bool going_ = false;  // the block before had a change
 };
 
 template <class T>

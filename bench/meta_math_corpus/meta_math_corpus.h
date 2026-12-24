@@ -16,7 +16,7 @@
 //                wired as the stock module's builder wires them, modules.cpp), the same knobs cabled into them
 // Knobs are value blocks on the track (global, param rate). Regimes (the pair's MOVING knob):
 //   Const   at rest
-//   Moving  written every block (the engine's 20 ms param ramps run)
+//   Moving  written every block (the engine's param ramps run)
 //   Audio   replaced by `v + d · sin(2π · 3 Hz · t)`, d = half the distance from v to the nearer end of [lo, hi] (a
 //           sine_hz atom → muladd: the same on both sides)
 

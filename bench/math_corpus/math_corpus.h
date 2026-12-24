@@ -18,7 +18,8 @@
 // usually) is a second audio input. Regimes:
 //   Const   every knob at rest (the engine's ramp-free code; the twin computes its coefficients once)
 //   Moving  the moving letter's knob is written every block (the engine ramps what its Control region computes from it;
-//           the twin recomputes its coefficients per block and ramps them linearly over 20 ms, as the engine does)
+//           the twin recomputes its coefficients per block and ramps them as the engine does: 20 ms after a rest,
+//           then from block to block, VS.47)
 //   Audio   the moving letter is an audio-rate signal (the twin computes its coefficients every sample)
 
 #include <cstdint>
@@ -34,7 +35,7 @@ namespace pq::mo {
 
 inline constexpr double kRate = 48000.0;
 inline constexpr uint32_t kBlock = 64;
-inline constexpr uint32_t kRampFrames = 960;  // the engine's param ramp: 20 ms at 48 kHz (pq/graph/schedule.h)
+inline constexpr uint32_t kRampFrames = 960;  // the engine's param ramp after a rest: 20 ms at 48 kHz (pq/graph/schedule.h)
 
 enum class Regime : uint8_t { Const, Moving, Audio };
 const char* regimeName(Regime r) noexcept;
