@@ -505,7 +505,7 @@ TEST_CASE("VS.46 target: with an imager put behind its EQ a track is drawn on as
   const doc::DeviceId first = s.w->target().eq;
   (void)test_blocks::addModule(s.ctx.store(), s.bass, "stereo_imager");
   const auto info = [&] { return s.w->tools().eq().text().info; };
-  CHECK(s.chip() == "EQ \xC2\xB7 Bass");
+  CHECK(s.chip() == "Bass: EQ");
   CHECK(info().find("before Stereo Imager on Bass") != std::string::npos);
   CHECK_FALSE(s.w->tools().eq().text().estimate);  // (the picture shows an edit of it as it would be at the end)
   s.d.click(s.at(3000.0));
