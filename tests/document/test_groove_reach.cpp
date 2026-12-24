@@ -99,7 +99,9 @@ struct Song : Fixture {
     return pool.view(r[i]).fwd(at);
   }
   GrooveReach reach(TrackId t, TickRange r = {0, 4 * B}, const SampleHits& h = {}) const { return grooveReach(doc(), std::span<const TrackId>(&t, 1), r, h); }
-  int64_t steps(TrackId t, int64_t grid, const SampleHits& h = {}) const { return grooveSteps(doc(), std::span<const TrackId>(&t, 1), {0, 4 * B}, P, grid, h); }
+  int64_t steps(TrackId t, int64_t grid, const SampleHits& h = {}, TickRange r = {0, 4 * B}) const {
+    return grooveSteps(doc(), std::span<const TrackId>(&t, 1), r, P, grid, h);
+  }
 };
 
 }  // namespace
@@ -250,6 +252,26 @@ TEST_CASE("BR25.C grooveReach: a warped clip whose hits are known moves when one
   groove_test::trackGroove(s.store, t, {groove_test::section({0, 4 * B}, swung(2))});
   CHECK(s.reach(t, {0, 4 * B}, hits).clipsMoved == 1);
   CHECK(s.steps(t, 8, hits) == 2);
+}
+
+TEST_CASE("BR25.C grooveSteps: audio with unknown hits gets the steps that move everything off the beat, wherever it began") {
+  // (The window's case: a bounce from the song's start, the groove from the second bar on. It got the grid's 4, a swing of
+  // the 16ths alone: its 8ths stayed, also after Move It Too.)
+  Song s;
+  const TrackId loop = s.audio({0}, 4 * B);
+  const TickRange later{B, 3 * B};
+  for (const TickRange r : {TickRange{0, 4 * B}, later}) {
+    CAPTURE(r.start);
+    CHECK(s.steps(loop, 8, {}, r) == 2);
+  }
+  groove_test::trackGroove(s.store, loop, {groove_test::section(later, swung(s.steps(loop, 8, {}, later)))});
+  s.edit(ops::moveWithGroove(s.doc(), s.clips(loop), AudioWarp::Beats));
+  CHECK(s.steps(loop, 8, {}, later) == 2);  // (warped, not analysed)
+  CHECK(s.plays(loop, B + P / 2) == B + P * 3 / 4);
+  CHECK(s.plays(loop, B + P / 4) == B + P * 3 / 8);
+  CHECK(s.plays(loop, B + P) == B + P);
+  // One-shots on the 16ths say it with their starts.
+  CHECK(s.steps(s.audio({0, P / 4, P / 2, P * 3 / 4}, P / 8), 8) == 4);
 }
 
 TEST_CASE("BR25.C grooveSteps: no finer than what plays, 4 a beat at most; a Drum Sequencer keeps the grid's") {

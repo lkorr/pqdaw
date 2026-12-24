@@ -41,7 +41,9 @@ GrooveReach grooveReach(const Project& p, std::span<const TrackId> tracks, TickR
 
 // How many steps a beat's pattern (`beat` ticks, from range.start) wants for what plays there: at most `grid`, 4 at most,
 // and 2 rather than 4 unless a third of what is off the beat is on the 16ths — a swing moves every second step, so finer
-// steps than the material has leave all of it where it is. `grid` (halved to at most 4) where nothing plays yet.
+// steps than the material has leave all of it where it is. Audio whose hits are not known (Warp Off, not analysed) gets 2
+// too, unless clips START on the 16ths: with 2 everything off the beat moves, the 16ths as well. `grid` (halved to at most
+// 4) where nothing plays yet.
 int64_t grooveSteps(const Project& p, std::span<const TrackId> tracks, TickRange range, Ticks beat, int64_t grid, const SampleHits& hits = {});
 
 }  // namespace pq::doc

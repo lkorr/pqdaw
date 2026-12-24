@@ -1611,7 +1611,7 @@ TEST_CASE("BR25.C groove window: on notes and on a bounce of them one press move
   f.press("act");
   CHECK(f.history() == h0 + 1);
   const doc::RegionWarps swung(*f.ctx.doc());
-  CHECK(swung.noteWarp(bass).fwd(off) == kBar + kQ * 3 / 4);
+  CHECK(swung.noteWarp(bass).fwd(off) == kBar + kQ * 5 / 8);  // (50 %: a quarter of the half beat)
   CHECK(line().starts_with("Moves 16 of 32 notes, up to "));
   CHECK(offered().empty());
   // The slider says 50 % and goes on from there; the line follows it.
@@ -1636,6 +1636,7 @@ TEST_CASE("BR25.C groove window: on notes and on a bounce of them one press move
   f.d.step();
   REQUIRE(f.arr->grooveStripOpen());
   CHECK(offered() == "Add Swing");
+  CHECK(f.arr->grooveStrip().divisions() == 2);  // (what is in it is not known: steps that move all of it)
   f.press("act");
   CHECK(line() == "Nothing moves: Warp is off on 1 audio clip, so only its start can");
   CHECK(offered() == "Move It Too");
@@ -1654,7 +1655,7 @@ TEST_CASE("BR25.C groove window: on notes and on a bounce of them one press move
     REQUIRE(r.size() == 1);
     return pool.view(r[0]).fwd(t);
   };
-  CHECK(playsAt(off) == kBar + kQ * 3 / 4);
+  CHECK(playsAt(off) == kBar + kQ * 5 / 8);
   CHECK(playsAt(2 * kBar) == 2 * kBar);
   REQUIRE(f.ctx.store().undo());
   CHECK(f.ctx.doc() == was);

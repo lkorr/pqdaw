@@ -127,7 +127,7 @@ int64_t grooveSteps(const Project& p, std::span<const TrackId> tracks, TickRange
     for (const ClipSlot& s : playedClips(*t)) {
       if (!s.active() || s.start() >= range.end || s.end() <= range.start) continue;
       if (s.clip) forNotes(*s.clip, range, count);
-      else if (!forHits(p, *s.audio, range, hits, count) && s.start() >= range.start) count(s.start());
+      else if (!forHits(p, *s.audio, range, hits, count)) count(std::max(s.start(), range.start));  // (one that plays already: as on the beat)
     }
   }
   const size_t sixteenths = on[1] + on[3], off = sixteenths + on[2];
