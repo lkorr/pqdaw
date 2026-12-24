@@ -9,6 +9,7 @@
 //   panels     the strip's column of a dynamic band is two wide, a static one's as wide as before; the band's own panel grows
 //              and shrinks back; a type without a gain takes both back
 //   response   GroupResponse gives the band at its full Gain (what the display draws faintly)
+//   mono lanes its detector's two picks give every lane of the cable: lowered as passes, not as silence
 #include <doctest/doctest.h>
 
 #include <algorithm>
@@ -23,6 +24,7 @@
 #include "pq/document/commands.h"
 #include "pq/document/devices.h"
 #include "pq/document/edit_devices.h"
+#include "pq/document/edit_lanes.h"
 #include "pq/document/edit_modules.h"
 #include "pq/document/edit_tracks.h"
 #include "pq/document/group_response.h"
@@ -381,4 +383,37 @@ TEST_CASE("VS.11 document: the response a display asks for is the band at its fu
     const std::complex<double> want = dsp::svfResponse(p, 2.0 * std::numbers::pi * hz[i] / 48000.0);
     CHECK(std::abs(h[i * r.inChannels() * r.outChannels()] - want) < 1e-3);
   }
+}
+
+TEST_CASE("VS.11 document: on mono lanes the two picks of a band's detector pass every lane on") {
+  Doc d;
+  const EqInfo made = d.info();
+  for (const BandInfo& b : made.bands[0]) d.step(ops::removeBand(d.doc(), d.store.ids(), b.group));
+  const DeviceId b = d.add(4, 1000.0, -12.0);
+  d.dynamic(b, true, -30.0);
+  // The track's calls of the patch a switched-off block passes its input on with (lower.h "Free devices").
+  auto passes = [&] {
+    LowerOptions lo;
+    lo.library = &library().library();
+    lo.devices = &library();
+    lo.clipSlotOf = [](TrackId) { return 0u; };
+    const auto low = lower(d.doc(), lo);
+    REQUIRE_MESSAGE(low.ok(), (low.ok() ? std::string() : low.error().message));
+    size_t n = 0;
+    for (const auto& lp : low->patches)
+      for (pq::graph::NodeIndex i = 0; i < lp->patch.nodeCount(); ++i)
+        n += lp->patch.node(i).kind == pq::graph::NodeKind::Subcircuit && lp->patch.subcircuit(i).patch == "pass__x__out" ? 1u : 0u;
+    return n;
+  };
+  CHECK(laneWidths(d.doc()).whole.empty());  // (a stereo cable: left and right)
+  CHECK(passes() == 0);
+  const DeviceId fan = test_blocks::addModule(d.store, d.track, "lanes", 0);
+  d.step(ops::setLaneCount(d.doc(), d.store.ids(), fan, 3));
+  const std::vector<DeviceId> whole = laneWidths(d.doc()).whole;
+  CHECK(whole.size() == 2);
+  for (const DeviceId pick : whole) {
+    CHECK(d.dev(pick).group == b);
+    CHECK(d.dev(pick).active);
+  }
+  CHECK(passes() == 2);
 }
