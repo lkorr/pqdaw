@@ -120,7 +120,8 @@ Arrows point at dependencies. A module may only include headers from modules bel
   popped per unit and the param block adopted if it needs a larger one; the delay lines' history-copy shares), the
   graph, a serial postamble (`afterUnits`: the recorder's internal sources; bus capture; bus values; the device output;
   stats). MT.0 §5's threshold: a block goes to the pool only while its measured work is ≥ `ProjectConfig::parallelMinMicros`
-  (50 µs, tunable; hysteresis ½) and its critical path ≤ 60 % of it, and (PX.3, on the device's pool only:
+  (50 µs, tunable; hysteresis ½) and its critical path ≤ 60 % of it, or the work outside that path ≥ the threshold by itself
+  (`ParallelGate::worth`: one unit of 65 % still leaves a third to win; the trial decides), and (PX.3, on the device's pool only:
   `setWorkers(…, deadline)`) while its serial load nears the deadline: serial wall-time EWMA ≥
   `ProjectConfig::parallelLoadPercent` (40 %) of the block's real-time period to engage, measured task costs ≥
   `parallelReleasePercent` (25 %) to stay (`ParallelGate::loaded`; leaving the pool takes a fresh serial sample), waking the threads it can use (total / critical
@@ -134,7 +135,10 @@ Arrows point at dependencies. A module may only include headers from modules bel
   measure one first, then it runs again); every graph or topology adoption and every 65536 blocks on the pool take
   such a sample and trial again; the **overrun guard**: after a won trial, a pool block whose graph took longer than
   max(2 × the serial EWMA, the block's real-time budget) is late (`parallelLate`), and 4 late blocks within 1024 send
-  the graph serial for the loss stretch (`parallelBackoffs`); a serial block over the threshold and over 2 × the serial
+  the graph serial for the loss stretch (`parallelBackoffs`). **Overload** (`ParallelGate::load`, device pools): with task costs
+  ≥ 70 % of the period a change or the period takes no serial sample (8 blocks played late): the trial runs at once and is judged
+  by the sum of the costs at its end (a sample then, if the load fell below); over 100 % neither a lost trial nor the guard goes
+  serial. A serial block over the threshold and over 2 × the serial
   EWMA while the cost gate is closed re-measures the task costs in the next block (replacing the EWMA) and ranks right
   after, instead of up to 4 + 16 blocks later. Costs: TSC per task every 4th block (EWMA, written by the task into its owner, `Unit::cost`), per FRAME (AF.0, like the gate's wall times and levels: blocks have 64 or 256 frames; the threshold is spread over the usual length; a block under half of it, a device buffer's remainder, is neither measured nor judged; `ProjectStats::graphTicksPerFrame` is the sum);
   rank (critical path first) every 16 blocks.

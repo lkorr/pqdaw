@@ -162,10 +162,11 @@
 // buses its unit produces. Tasks measure their cost every kMeasureEvery-th block (TSC per frame, AF.0, EWMA, written by the task into
 // its owner: Unit::cost); every kRankEvery blocks the graph is ranked (critical path first), and a block runs on the
 // pool only while its measured work is at least ProjectConfig::parallelMinMicros and its critical path at most 60 % of
-// it (PX.3: on a device pool, also while its serial load nears the deadline: ProjectConfig::parallelLoadPercent), waking the threads it can use (total / critical path), and (MT.1b) while a trial on the pool measured the graph's
+// it, or the work outside that path at least parallelMinMicros by itself (PX.3: on a device pool, also while its serial load nears the deadline: ProjectConfig::parallelLoadPercent), waking the threads it can use (total / critical path), and (MT.1b) while a trial on the pool measured the graph's
 // wall time at least 10 % below the serial path's (task costs measured on the pool are cold; a few heavy units woken
 // across parked workers can lose: voices16 paced). MT.5 (pq/engine/parallel_gate.h): every graph / topology change and
-// every ParallelGate::kRetrialEvery blocks re-trial after a fresh serial sample; an overrun guard sends a graph whose
+// every ParallelGate::kRetrialEvery blocks re-trial after a fresh serial sample (on a device pool under a load of 70 % of the
+// period: at once, judged by the measured costs; no block is played serially to measure it); an overrun guard sends a graph whose
 // blocks on the pool keep running late (a preempted worker) back to the serial path; a serial block whose wall time
 // jumps while the gate is closed re-measures and re-ranks at once. Output is
 // bit-identical at every thread count (the determinism oracle: tests/engine/test_parallel.cpp).
@@ -356,7 +357,7 @@ struct ProjectConfig {
     void* user = nullptr;
   } clipAhead;
   // MT.1 (MT.0 §5): a block runs on the worker pool (setWorkers) only while the measured work of its graph is at least
-  // this (µs) and its critical path at most 60 % of it (0: whenever a pool is set and the graph has more than one task
+  // this (µs) and its critical path at most 60 % of it, or the work outside that path at least this (0: whenever a pool is set and the graph has more than one task
   // — tests). Tunable. MT.1b: the estimate is only the gate; a block that passes it runs a trial of kTrialBlocks on the
   // pool, and the graph stays serial (for kLossBlocks, doubling up to kLossBlocksMax) when its measured wall time there
   // is not at least 10 % below the serial path's (pq/engine/parallel_gate.h). MT.5: while the test builds' parallel
