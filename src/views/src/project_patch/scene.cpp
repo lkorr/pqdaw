@@ -124,6 +124,7 @@ WireStyle styleOf(const Edge& e) {
       if (e.status == doc::WireStatus::Inactive || e.status == doc::WireStatus::Refused) w.rate = WireRate::Const;
       break;
   }
+  if (e.frozen) w.rate = WireRate::Const;  // VS.53
   return w;
 }
 

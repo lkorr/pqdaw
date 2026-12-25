@@ -615,7 +615,7 @@ TEST_CASE("VS.53 app: an EQ that was looked at before its track was frozen keeps
   CHECK(gr.lowerings() == 0);
 }
 
-TEST_CASE("VS.53 app: the circuit opened after a fader, a knob or a send was moved draws by the link's lowering; a send that comes into the graph, or a frozen track, and it makes its own") {
+TEST_CASE("VS.53 app: the circuit opened after a fader, a knob or a send was moved draws by the link's lowering; a send that comes into the graph, and it makes its own") {
   EqApp a(true, freezeDir("circuit"));
   doc::DocumentStore& st = a.ctx->store();
   const auto returns = [&](const char* name) {
@@ -635,7 +635,9 @@ TEST_CASE("VS.53 app: the circuit opened after a fader, a knob or a send was mov
     a.d.tree().layoutNow();
     CHECK(v->stats().sharedLowerings == n + (shared ? 1 : 0));
     CHECK((v->stats().lastLowerMs == 0.0) == shared);
-    const auto fresh = doc::lower(*a.ctx->doc(), doc::viewLowerOptions(&a.link->devices()));
+    doc::LowerOptions as = doc::viewLowerOptions(&a.link->devices());
+    as.frozenSlotOf = a.ctx->frozenSlotOf();
+    const auto fresh = doc::lower(*a.ctx->doc(), as);
     REQUIRE(fresh.ok());
     CHECK(views::project_patch::checkAgainstGraph(v->patch(), *a.ctx->doc(), *fresh) == "");
     size_t cables = 0;
@@ -676,10 +678,11 @@ TEST_CASE("VS.53 app: the circuit opened after a fader, a knob or a send was mov
   a.frame();
   change(doc::SetTrackVolume{a.track, 0.0f});
   opened(true);
-  // Frozen: the link's lowering has the track's render in place of its blocks.
+  // Frozen: the link's lowering has the track's render in place of its blocks; they are drawn as such.
   setFrozen(a, true);
   (void)a.ctx->pollFreeze();
   REQUIRE(a.ctx->frozenSlotOf());
   change(doc::SetTrackVolume{a.track, -1.0f});
-  opened(false);
+  opened(true);
+  CHECK(std::any_of(v->patch().nodes.begin(), v->patch().nodes.end(), [&](const views::project_patch::Node& n) { return n.device == a.eq && n.frozen; }));
 }

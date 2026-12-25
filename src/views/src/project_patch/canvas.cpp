@@ -923,8 +923,8 @@ void ProjectCanvas::paintNodeOverlay(ui::PaintContext& ctx) {
       const Band& band = pp.bands[n.band];
       if (!shownNode(n)) {
         continue;  // TL.1: a lane (paintUnderlay), a folded band's block
-      } else if (n.kind == NodeKind::Device && ((!n.lowered && !n.noteStage) || !n.active || !band.active)) {
-        // Bypassed (deactivated, missing, on a deactivated track): veiled; the chain wire passes under it.
+      } else if (n.kind == NodeKind::Device && ((!n.lowered && !n.noteStage) || !n.active || !band.active || n.frozen)) {
+        // Bypassed (deactivated, missing, on a deactivated track, a render in its place): veiled; the chain wire passes under it.
         const Rect r = snapRect(nr);
         if (n.mathOp) {  // MX.18: a round one-operation face — its circle veiled; the dim glyph and the unlit button say it
           // (MX.24: the circle under the label strip — the panel's round shape, not the block's rect)
@@ -936,9 +936,15 @@ void ProjectCanvas::paintNodeOverlay(ui::PaintContext& ctx) {
         }
         dl.addRectFilled(r, ui::mulAlpha(th.circuit.background, 0.55f));
         if (text) {
-          const char* why = n.missing ? "missing" : (!n.active ? "off" : "inactive");
+          const char* why = n.missing ? "missing" : !n.active ? "off" : n.frozen ? "frozen" : "inactive";
           const ui::IRect box{static_cast<int32_t>(r.x0), static_cast<int32_t>(r.y1 - std::round(14.0f * s)), static_cast<int32_t>(r.x1 - r.x0),
                               static_cast<int32_t>(std::round(12.0f * s))};
+          // On a plate, so that it reads over what the block has there.
+          const ui::TextRun run = ctx.res.text->shapeTruncated(ctx.res.uiFonts->small, why, box.w);
+          const auto pad = std::max(1, static_cast<int32_t>(std::lround(4.0f * us)));
+          const auto high = std::max(box.h, static_cast<int32_t>(ctx.res.text->metrics(ctx.res.uiFonts->small).pixelSize) + 2 * static_cast<int32_t>(std::lround(us)));
+          const ui::IRect plate{box.x + (box.w - run.advance) / 2 - pad, box.y + (box.h - high) / 2, run.advance + 2 * pad, high};
+          if (run.advance > 0) dl.addRectFilled(ui::intersect(plate, toIRect(r)).toRect(), ui::mulAlpha(th.circuit.background, 0.85f));
           paint::text(ctx, ctx.res.uiFonts->small, box, why, th.circuit.pinText, ui::TextAlign::Center);
         }
       }

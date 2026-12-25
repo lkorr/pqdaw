@@ -2923,7 +2923,7 @@ std::shared_ptr<const doc::CablePlan> ViewContext::setNext(const doc::Snapshot& 
 }
 
 Result<std::shared_ptr<const doc::LoweredProject>> ViewContext::viewLowering(const doc::LoweredProject* before) {
-  if (viewLowering_ != nullptr && viewLoweringOf_ == doc()) {
+  if (viewLowering_ != nullptr && viewLoweringOf_ == doc() && doc::playsTheseRenders(*viewLowering_, frozenSlotOf())) {
     viewLoweringAt_ = structural_;
     return viewLowering_;
   }

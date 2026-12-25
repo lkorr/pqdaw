@@ -198,6 +198,7 @@ struct Node {
   // cable may join there (doc::notesWireClash), and a cable out of such an output into a main input is drawn as a
   // notes cable whether or not the notes reach the block yet (a half-wired note device: amber on its wired side).
   bool noteStage = false;
+  bool frozen = false;  // VS.53: Device: its track's render plays in its place (LayoutOptions::frozen): veiled, "frozen"
   bool notesOut = false;
   bool declNotesIn = false, declNotesOut = false;
   bool expanded = false;       // Device: drawn opened to its atoms (LayoutOptions::expanded)
@@ -398,6 +399,7 @@ struct Edge {
   uint8_t lanes = 0;
   bool lanesStereo = false;
   bool silent = false;                  // Send: its level is −∞ (lowered, plays nothing)
+  bool frozen = false;                  // VS.53: a render plays in place of what it carries (LayoutOptions::frozen): drawn dim
   bool delayed = false;                 // an automatic 1-sample delay (a delayed send or wire)
   bool pre = false;                     // Send: pre-fader
   bool voice = false;                   // Notes / a voice source: per voice
@@ -660,6 +662,7 @@ struct LayoutOptions {
   // look; the same lowering): the build keeps what the document's structure decides (graph indices, wire states, closed
   // groups' crossings, dead ends) and the per-track paths of the tracks it shares with the last snapshot.
   bool metaOnly = false;
+  const doc::FrozenParts* frozen = nullptr;  // VS.53: what the renders that play replace (null: nothing)
   std::span<const ExpandedSize> expanded;
   std::span<const doc::TrackId> expandedMixers;  // mixer strips shown expanded (one row per send)
   const std::unordered_map<uint32_t, doc::PatchNudge>* nudges = nullptr;  // ViewState::patchNudges

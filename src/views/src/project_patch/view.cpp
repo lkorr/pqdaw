@@ -164,6 +164,10 @@ ProjectPatchView::ProjectPatchView(ViewContext& ctx) : Widget("project-patch"), 
       stale_ = true;
       if (shown()) sync();
     }
+    if ((bits & view_change::kFreeze) && lowered_ && ctx_.doc() && doc::frozenParts(*ctx_.doc(), ctx_.frozenSlotOf()) != frozen_) {
+      stale_ = true;  // VS.53: a frozen track's render plays, or stopped playing (its progress alone changes nothing here)
+      if (shown()) sync();
+    }
     if (bits & view_change::kResponses) {  // EQ.4b: the response displays on its panels draw the new structure
       canvas_->markDirty();
       for (panel::PanelWindow* w : windows_) w->markDirty();
@@ -702,18 +706,21 @@ void ProjectPatchView::rebuild() {
   // made while hidden, the link already compiled them): no second lowering here. After an edit while shown the link's
   // comes a debounce later, so the view lowers itself then (a model of the new document over the old graph would
   // mismatch for that while). VS.27: one for all circuits that are shown (ViewContext::viewLowering).
-  // VS.53: the link's of an older snapshot too, when only values changed since: currentLowering has none after a structure. Not
-  // while a frozen track plays its render: the link's has no blocks of it, and they would be drawn as if they did not run.
+  // VS.53: the link's of an older snapshot too, when only values changed since: currentLowering has none after a structure. Where a
+  // frozen track plays its render the link's has no blocks of it and one made here has them, which draws the same (frozen_); only one
+  // with a render that plays no more is of no use.
+  const std::function<uint32_t(doc::TrackId)> slots = ctx_.frozenSlotOf();
+  frozen_ = doc::frozenParts(*snap, slots);
   doc::Snapshot sharedFrom;
   std::shared_ptr<const doc::LoweredProject> shared =
       ctx_.loweringProvided() ? ctx_.currentLowering(&sharedFrom) : nullptr;
   const bool bare = freeRack_ && nothingFree(*snap, rackTrack_);
-  const bool needLower = !bare && (!lowered_ || loweredFor_ != snap || loweredWith_ != devlib);
+  const bool needLower = !bare && (!lowered_ || loweredFor_ != snap || loweredWith_ != devlib || !doc::playsTheseRenders(*lowered_, slots));
   stats_.lastLowerMs = 0.0;
   if (bare) {  // (it stays behind: made anew when there is something to show)
     lowered_ = nullptr, loweredFor_ = nullptr;
   }
-  if (needLower && shared && (sharedFrom == snap || (!ctx_.frozenSlotOf() && sameGraph(*sharedFrom, *snap)))) {
+  if (needLower && shared && (sharedFrom == snap || sameGraph(*sharedFrom, *snap)) && doc::playsTheseRenders(*shared, slots)) {
     lowered_ = std::move(shared);
     ctx_.setViewLowering(lowered_);
     loweredWith_ = devlib;
@@ -763,6 +770,7 @@ void ProjectPatchView::rebuild() {
   opt.layoutCache = &layoutCache_;
   opt.snapshot = snap;
   opt.lowering = lowered_;
+  opt.frozen = &frozen_;
   opt.metaOnly = !sameDoc && !needLower;  // SW-A-04: a view-only change (the lowering kept: loweredFor_)
   opt.expanded = sizes;
   opt.expandedMixers = expandedMixers_;
@@ -4160,7 +4168,9 @@ void ProjectPatchView::pollReadout() {
       }
       if (e.lanes != 0) readout_.value += ", " + std::to_string(e.lanes) + (e.lanesStereo ? " stereo lanes" : " lanes");  // FD.2, SL.2
       if (e.delayed) readout_.value += ", z\xE2\x81\xBB\xC2\xB9";
-      if (e.notesRefused)  // BR20.A
+      if (e.frozen)  // VS.53
+        readout_.value += ", frozen: the track's render plays";
+      else if (e.notesRefused)  // BR20.A
         readout_.value += ", carries nothing: " + std::string(doc::kNotesRefusal);
       else if (e.status == doc::WireStatus::Inactive)
         readout_.value += ", inactive";

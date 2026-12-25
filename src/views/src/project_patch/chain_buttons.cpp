@@ -135,9 +135,9 @@ void ProjectCanvas::paintChains(ui::PaintContext& ctx) {
   const float s = deviceScale();
   const uint8_t layer = paintLayer();
   auto drawn = [&](uint32_t i) { return !pp.nodes[i].folded && !pp.nodes[i].rootHost && liftLayerOf(i) == layer; };
-  for (const uint32_t i : pp.chains) {  // the silent ones' veils (a bypassed one has its own)
+  for (const uint32_t i : pp.chains) {  // the silent ones' veils (a bypassed one has its own; VS.53: so has one with a render in its place)
     const Node& n = pp.nodes[i];
-    if (!drawn(i) || !n.active) continue;
+    if (!drawn(i) || !n.active || n.frozen) continue;
     const doc::Device* gate = view_.context().findDevice(n.chainGate).device;
     const doc::DeviceValue* v = gate != nullptr ? gate->param(doc::kValueParam) : nullptr;
     if (v == nullptr || v->value >= 0.5) continue;

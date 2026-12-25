@@ -1742,11 +1742,12 @@ private:
   ProjectCanvas* canvas_ = nullptr;
   MeterSource* meters_ = nullptr;
   doc::Snapshot built_;               // the snapshot the model was built from
-  std::shared_ptr<const doc::LoweredProject> lowered_;  // ours, or (PF.2) the playback link's of the same snapshot
+  std::shared_ptr<const doc::LoweredProject> lowered_;  // ours, or (PF.2) the playback link's of the same snapshot (VS.53: but for values)
   const doc::DeviceLibrary* loweredWith_ = nullptr;
   // SW-A-04: the snapshot lowered_ stands for: the one lowered, carried on to each later one a view-only change (Meta: a
   // rename, a colour, a panel's look; a cable's tap) made from it, so those never lower again.
   doc::Snapshot loweredFor_;
+  doc::FrozenParts frozen_;  // VS.53: LayoutOptions::frozen, as shown
   ModelCache layoutCache_;  // PF.2
   std::vector<ModelCache::Placed> pendingPlaces_;  // BR.H: commitPlaces
   // BR22.B: the places a document step moved blocks from (Ctrl+G packs what it groups), for the undo and redo of that

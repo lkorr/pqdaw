@@ -5696,7 +5696,7 @@ namespace {
 struct Frozen {
   std::unordered_map<uint32_t, uint32_t> slot;  // frozen track id -> its render's clip slot
   std::unordered_set<uint32_t> sourceOn;        // of those, the tracks whose own source still feeds another track
-  std::vector<DeviceId> keep;
+  std::vector<DeviceId> keep, gone;
   std::vector<WireId> dropped;
 };
 
@@ -5758,6 +5758,7 @@ std::optional<Project> frozenProject(const Project& p, const LowerOptions& o, Fr
     if (!fz.dropped.empty()) q.wires = rest.empty() ? nullptr : std::make_shared<const WireList>(std::move(rest));
   }
   std::sort(fz.keep.begin(), fz.keep.end());
+  for (const uint32_t d : gone) fz.gone.push_back(DeviceId{d});
   return q;
 }
 
@@ -6561,6 +6562,26 @@ std::vector<WireState> wireStates(const Project& p, const DeviceLibrary& devices
   for (const WireId w : fz.dropped) states.push_back(WireState{w, WireStatus::Inactive});
   std::sort(states.begin(), states.end(), [](const WireState& a, const WireState& b) { return a.id < b.id; });
   return states;
+}
+
+FrozenParts frozenParts(const Project& p, const std::function<uint32_t(TrackId)>& frozenSlotOf) {
+  if (!frozenSlotOf) return {};
+  LowerOptions o;
+  o.frozenSlotOf = frozenSlotOf;
+  Frozen fz;
+  if (!frozenProject(p, o, fz)) return {};
+  std::sort(fz.gone.begin(), fz.gone.end());
+  std::sort(fz.dropped.begin(), fz.dropped.end());
+  return {std::move(fz.gone), std::move(fz.dropped)};
+}
+
+bool playsTheseRenders(const LoweredProject& low, const std::function<uint32_t(TrackId)>& frozenSlotOf) {
+  for (size_t i = 0; i < low.ownTracks && i < low.patches.size() && i < low.trackIds.size(); ++i) {
+    const graph::Patch& patch = low.patches[i]->patch;
+    const std::optional<graph::NodeIndex> at = patch.indexOf(graph::NodeId{kFrozenSlot});
+    if (at && (!frozenSlotOf || frozenSlotOf(low.trackIds[i]) != static_cast<uint32_t>(patch.constant(*at).literal))) return false;
+  }
+  return true;
 }
 
 std::vector<DelayedSend> delayedSends(const Project& p) {

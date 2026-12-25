@@ -8,14 +8,18 @@
 // tracks-frozen and device-frozen.
 #include <doctest/doctest.h>
 
+#include <algorithm>
+#include <cstdlib>
 #include <memory>
 #include <string>
 #include <vector>
 
+#include "../support/blocks.h"
 #include "../ui/golden_check.h"
 #include "pq/document/commands.h"
 #include "pq/document/edit_clips.h"
 #include "pq/document/edit_tracks.h"
+#include "pq/document/instrument_groups.h"
 #include "pq/document/lower.h"
 #include "pq/graph/types.h"
 #include "pq/ui/gpu.h"
@@ -26,6 +30,7 @@
 #include "pq/views/device_chain/device_chain.h"
 #include "pq/views/fake_transport.h"
 #include "pq/views/mixer/mixer.h"
+#include "pq/views/project_patch/project_patch_view.h"
 #include "pq/views/render_edit_port.h"
 #include "pq/views/shell/shell.h"
 #include "pq/views/view_context.h"
@@ -501,6 +506,244 @@ TEST_CASE("freeze UI: the Device view veils a frozen track's blocks; a click exp
   d.tree().layoutNow();
   CHECK(v->find("scroll/chain/frozen-veil") == nullptr);
   d.tree().setRoot(std::make_unique<Widget>());
+}
+
+TEST_CASE("VS.53 circuit: a frozen track's cables and blocks are inactive while its render plays, whoever lowered the project") {
+  FakeTransport port;
+  ViewContext ctx{port};
+  ctx.setDeviceLibrary(&library());
+  TestDriver d{1600, 900};
+  ctx.setShelved(kNothingShelved);  // SV.1: the scene that makes this project shows it in the Device view
+  auto built = buildViewScene("device-frozen", d.tree(), ctx);  // (Keys: instrument -> Saturator, which plays on into Mod -> Utility)
+  REQUIRE_MESSAGE(built.ok(), (built.ok() ? "" : built.error().message));
+  std::unique_ptr<Shell> shell = std::move(*built);
+  doc::TrackId keys;
+  doc::forEachTrack(*ctx.doc(), [&](const doc::Track& t, const doc::Track*) {
+    if (t.name == "Keys") keys = t.id;
+  });
+  REQUIRE(keys.valid());
+  uint64_t gen = 100;
+  uint32_t slot = graph::kNone;  // none: still rendering, the track plays live
+  float progress = 0.1f;
+  ctx.setFreezeSource({[&] { return gen; },
+                       [&](doc::TrackId t) {
+                         FreezeView v;
+                         if (t != keys) return v;
+                         v.state = slot == graph::kNone ? FreezeView::State::Rendering : FreezeView::State::Ready;
+                         v.progress = slot == graph::kNone ? progress : 1.0f;
+                         return v;
+                       },
+                       [&](doc::TrackId t) { return t == keys ? slot : graph::kNone; }});
+  const auto slotOf = [&](doc::TrackId t) { return t == keys ? slot : graph::kNone; };
+  const auto compiled = [&](uint32_t with) {  // the link's lowering, its render in slot `with`
+    doc::LowerOptions lo;
+    lo.library = &library().library();
+    lo.devices = &library();
+    lo.frozenSlotOf = [&, with](doc::TrackId t) { return t == keys ? with : graph::kNone; };
+    auto low = doc::lower(*ctx.doc(), lo);
+    REQUIRE(low.ok());
+    return std::make_shared<const doc::LoweredProject>(std::move(*low));
+  };
+  project_patch::ProjectPatchView* v = findProjectPatch(*shell);
+  REQUIRE(v != nullptr);
+  // What is drawn as replaced: the cables that the playback's lowering has no more and the live one has, and nothing else; and the blocks.
+  struct Dim {
+    size_t cables = 0, blocks = 0;
+    bool operator==(const Dim&) const = default;
+  };
+  const auto drawn = [&](const char* when) {
+    INFO(when);
+    d.tree().layoutNow();
+    Dim n;
+    const auto stateIn = [](const std::vector<doc::WireState>& in, doc::WireId w) {
+      const auto it = std::find_if(in.begin(), in.end(), [&](const doc::WireState& s) { return s.id == w; });
+      REQUIRE(it != in.end());
+      return it->status;
+    };
+    const std::vector<doc::WireState> plays = doc::wireStates(*ctx.doc(), library(), slotOf), live = doc::wireStates(*ctx.doc(), library());
+    const project_patch::ProjectPatch& pp = v->patch();
+    for (const project_patch::Edge& e : pp.edges) {
+      if (!e.wire.valid()) continue;
+      INFO("wire " << e.wire.value);
+      CHECK(e.frozen == (stateIn(plays, e.wire) == doc::WireStatus::Inactive && stateIn(live, e.wire) != doc::WireStatus::Inactive));
+    }
+    const project_patch::ProjectScene& sc = v->scene();
+    for (size_t w = 0; w < sc.modelEdge.size(); ++w) {
+      if (sc.modelEdge[w] == graph::kNone || !pp.edges[sc.modelEdge[w]].frozen) continue;
+      CHECK(sc.scene->wires[w].style.rate == circuit::WireRate::Const);
+      ++n.cables;
+    }
+    for (const project_patch::Node& b : pp.nodes) {
+      if (!b.frozen) continue;
+      CHECK(pp.bands[b.band].track == keys);
+      ++n.blocks;
+    }
+    CHECK(project_patch::checkAgainstGraph(pp, *ctx.doc(), *v->lowered()) == "");
+    return n;
+  };
+  const auto picture = [&](const char* name) {
+    if (const char* dir = std::getenv("PQ_FREEZE_PICTURES"); dir != nullptr && *dir != '\0') {  // to look at
+      auto img = d.render();
+      if (img.ok()) (void)writePng(std::string(dir) + "/circuit_" + name + ".png", *img);
+    }
+  };
+  // How the canvas draws the track: each block veiled or not and with which word (canvas.cpp), each cable's rate in the scene and its marks.
+  const auto look = [&] {
+    d.tree().layoutNow();
+    const project_patch::ProjectPatch& pp = v->patch();
+    const project_patch::ProjectScene& sc = v->scene();
+    const auto ours = [&](uint32_t node) { return pp.nodes[node].band < pp.bands.size() && pp.bands[pp.nodes[node].band].track == keys; };
+    std::vector<std::string> lines;
+    for (uint32_t i = 0; i < pp.nodes.size(); ++i) {
+      const project_patch::Node& b = pp.nodes[i];
+      if (b.kind != project_patch::NodeKind::Device || !ours(i)) continue;
+      const bool veiled = (!b.lowered && !b.noteStage) || !b.active || !pp.bands[b.band].active || b.frozen;
+      std::string line = "block " + std::to_string(b.device.value) + ": ";
+      line += !veiled ? "plays" : b.missing ? "missing" : !b.active ? "off" : b.frozen ? "frozen" : "inactive";
+      for (const project_patch::Port& p : b.inputs) line += p.notesRefused ? " !" : "";
+      lines.push_back(std::move(line));
+    }
+    for (size_t w = 0; w < sc.modelEdge.size(); ++w) {
+      if (sc.modelEdge[w] == graph::kNone) continue;
+      const project_patch::Edge& e = pp.edges[sc.modelEdge[w]];
+      if (!ours(e.from) && !ours(e.to)) continue;
+      lines.push_back("cable " + std::to_string(e.wire.value) + "." + std::to_string(e.hop) + ": rate " +
+                      std::to_string(static_cast<int>(sc.scene->wires[w].style.rate)) + (e.delayed ? " z1" : "") + (e.notesRefused ? " !" : ""));
+    }
+    std::sort(lines.begin(), lines.end());
+    std::string all;
+    for (const std::string& l : lines) all += l + "\n";
+    return all;
+  };
+  v->setShown(true, false);
+  const Dim live = drawn("still rendering: live");
+  const std::string liveLook = look();
+  picture("rendering");
+  // Its progress alone lowers nothing here.
+  const uint64_t shared0 = v->stats().sharedLowerings;
+  const doc::LoweredProject* was = v->lowered();
+  progress = 0.6f, ++gen;
+  REQUIRE(ctx.pollFreeze());
+  CHECK(v->lowered() == was);
+  // The render plays: without an edit, and without a lowering, the circuit shows it.
+  slot = 7, ++gen;
+  REQUIRE(ctx.pollFreeze());
+  const Dim frozen = drawn("its render plays");
+  const std::string frozenLook = look();
+  CHECK(frozenLook != liveLook);
+  picture("playing");
+  CHECK(v->lowered() == was);
+  CHECK(live == Dim{});
+  CHECK(frozen == Dim{2, 1});  // (Saturator -> Utility -> the mixer, and the Utility: the others feed Mod)
+  // Hidden, edited and shown again, with the link's lowering of this very document at hand: with the render in it or from before there was
+  // one, the picture is the same.
+  const auto hiddenEdit = [&](const char* name) {
+    v->setShown(false, false);
+    REQUIRE(ctx.store().dispatch(doc::RenameTrack{keys, name}).ok());
+    const auto t = doc::ops::createTrack(*ctx.doc(), ctx.store().ids(), doc::TrackKind::Midi, {}, name);
+    REQUIRE(t.ok());
+    REQUIRE(ctx.store().dispatch(t->command).ok());
+  };
+  ctx.setLoweringProvided(true);
+  hiddenEdit("Keys 2");
+  ctx.setLowering(ctx.docSerial(), ctx.doc(), compiled(slot));
+  v->setShown(true, false);
+  CHECK(v->stats().sharedLowerings == shared0 + 1);
+  CHECK(drawn("the link's lowering, the render playing") == frozen);
+  CHECK(look() == frozenLook);
+  // The render falls away while that lowering is the one that is shown, the document as it was: it has none of these blocks, so it is of no
+  // use now, neither as the one the circuit has nor as the link's nor as the one all circuits share.
+  slot = graph::kNone, ++gen;
+  REQUIRE(ctx.pollFreeze());
+  CHECK(drawn("the render fell away under the link's lowering") == live);
+  CHECK(look() == liveLook);
+  CHECK(v->stats().sharedLowerings == shared0 + 1);
+  slot = 7, ++gen;
+  REQUIRE(ctx.pollFreeze());
+  CHECK(drawn("the render plays again") == frozen);
+  CHECK(look() == frozenLook);
+  hiddenEdit("Keys 3");
+  ctx.setLowering(ctx.docSerial(), ctx.doc(), compiled(graph::kNone));
+  v->setShown(true, false);
+  CHECK(v->stats().sharedLowerings == shared0 + 2);
+  CHECK(drawn("the link's lowering is from before the render") == frozen);
+  CHECK(look() == frozenLook);
+  // With a render that plays no more it is not taken.
+  hiddenEdit("Keys 4");
+  ctx.setLowering(ctx.docSerial(), ctx.doc(), compiled(slot + 1));
+  v->setShown(true, false);
+  CHECK(v->stats().sharedLowerings == shared0 + 2);
+  CHECK(drawn("the link's lowering has another render") == frozen);
+  CHECK(look() == frozenLook);
+  // Unfrozen: all of it is back, with the source still naming the slot.
+  const doc::TrackId one[1] = {keys};
+  REQUIRE(ctx.setTracksFrozen(one, false));
+  (void)ctx.pollFreeze();
+  slot = graph::kNone;
+  CHECK(drawn("unfrozen") == live);
+  CHECK(look() == liveLook);
+  d.tree().setRoot(std::make_unique<Widget>());
+}
+
+// The marks that only a lowering with the track live has: the z^-1 of a cable that closes a loop, the "!" of one that carries no note signal.
+TEST_CASE("VS.53 circuit: a frozen track's cables have no mark of the live track, whoever lowered the project") {
+  doc::DocumentStore store;
+  const auto run = [&](const doc::ops::EditResult& e) {
+    REQUIRE_MESSAGE(e.ok(), (e.ok() ? std::string() : e.error().message));
+    REQUIRE(store.dispatch(e->command).ok());
+    return *e;
+  };
+  const doc::TrackId pad = run(doc::ops::createTrack(*store.current(), store.ids(), doc::TrackKind::Midi, {}, "Pad")).tracks.at(0);
+  const doc::DeviceId vca = run(doc::ops::addDevice(*store.current(), store.ids(), pad, "module:vca", doc::DeviceKind::AudioEffect)).devices.at(0);
+  doc::DeviceId synth;
+  std::vector<doc::DeviceId> closed;  // (every group but the instrument, which shows its inside)
+  for (const doc::DevicePtr& b : doc::findTrackPtr(*store.current(), pad)->devices) {
+    if (!doc::isGroupDevice(*b)) continue;
+    if (doc::isInstrumentGroup(*store.current(), b->id)) synth = b->id;
+    else closed.push_back(b->id);
+  }
+  REQUIRE(synth.valid());
+  doc::Wire loop, deaf;
+  loop.id = store.ids().wire(), loop.from = vca, loop.to = vca;
+  deaf.id = store.ids().wire(), deaf.from = synth, deaf.port = std::string(doc::kGroupInPort);
+  deaf.to = test_blocks::member(*store.current(), synth, "Envelope");
+  REQUIRE(store.dispatch(doc::AddWire{loop}).ok());
+  REQUIRE(store.dispatch(doc::AddWire{deaf}).ok());
+  REQUIRE(store.dispatch(doc::SetTrackFrozen{pad, true}).ok());
+  const doc::Project& p = *store.current();
+  const auto lowered = [&](const std::function<uint32_t(doc::TrackId)>& slots) {
+    doc::LowerOptions lo;
+    lo.library = &library().library();
+    lo.devices = &library();
+    lo.frozenSlotOf = slots;
+    auto low = doc::lower(p, lo);
+    REQUIRE_MESSAGE(low.ok(), (low.ok() ? std::string() : low.error().message));
+    return std::move(*low);
+  };
+  const std::function<uint32_t(doc::TrackId)> slots = [&](doc::TrackId t) { return t == pad ? 7u : graph::kNone; };
+  const doc::LoweredProject own = lowered({}), links = lowered(slots);
+  const doc::FrozenParts parts = doc::frozenParts(p, slots), nothing{};
+  size_t frozen = 0;  // cables of the last one that are
+  const auto marks = [&](const doc::LoweredProject& low, const doc::FrozenParts& replaced) {
+    project_patch::LayoutOptions o;
+    o.closedGroups = closed;
+    o.frozen = &replaced;
+    const project_patch::ProjectPatch pp = project_patch::buildProjectPatch(p, low, &library(), o);
+    CHECK(project_patch::checkAgainstGraph(pp, p, low) == "");
+    size_t delayed = 0, refused = 0, inputs = 0;
+    frozen = 0;
+    for (const project_patch::Edge& e : pp.edges) delayed += e.delayed ? 1 : 0, refused += e.notesRefused ? 1 : 0, frozen += e.frozen ? 1 : 0;
+    for (const project_patch::Node& n : pp.nodes)
+      for (const project_patch::Port& in : n.inputs) inputs += in.notesRefused ? 1 : 0;
+    return "delayed " + std::to_string(delayed) + ", no notes " + std::to_string(refused) + " at " + std::to_string(inputs) + " inputs";
+  };
+  CHECK(marks(own, nothing) == "delayed 1, no notes 1 at 1 inputs");  // live: both are there
+  CHECK(frozen == 0);
+  CHECK(marks(own, parts) == "delayed 0, no notes 0 at 0 inputs");
+  const size_t mine = frozen;
+  CHECK(mine > 2);
+  CHECK(marks(links, parts) == "delayed 0, no notes 0 at 0 inputs");
+  CHECK(frozen == mine);
 }
 
 TEST_CASE("render: tracks-frozen over tests/views/fixtures/mixer matches the golden image") { checkGolden("tracks-frozen", "mixer"); }

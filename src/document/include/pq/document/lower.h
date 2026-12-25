@@ -996,6 +996,16 @@ std::vector<WireState> wireStates(const Project& project, const DeviceLibrary& d
 // link reports these (ProjectLink::wireStates). Unset or no frozen track with a slot: the plain answer.
 std::vector<WireState> wireStates(const Project& project, const DeviceLibrary& devices,
                                   const std::function<uint32_t(TrackId)>& frozenSlotOf);
+// VS.53: what is replaced by the renders that play now (the frozen tracks with a slot): their blocks that do not run, and the cables
+// that carry nothing then. By id; empty when none plays. For a view, which can so draw them whatever lowering it has.
+struct FrozenParts {
+  std::vector<DeviceId> blocks;
+  std::vector<WireId> cables;
+  bool operator==(const FrozenParts&) const = default;
+};
+FrozenParts frozenParts(const Project& project, const std::function<uint32_t(TrackId)>& frozenSlotOf);
+// VS.53: whether every track of `low` that was lowered from its render (none: all live) still plays that slot. O(tracks).
+bool playsTheseRenders(const LoweredProject& low, const std::function<uint32_t(TrackId)>& frozenSlotOf);
 
 // ---- Control curves (GU.1; docs/plans/GU.md "Curves"; model.h ControlCurve; pq/dsp/curve.h) ------------------------
 // The curve a param's declaration gives: its range ([lo..hi]; none: [min(0, default), max(1, default)]), its @curve

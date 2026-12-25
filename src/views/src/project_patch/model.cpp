@@ -3386,6 +3386,27 @@ void markLatencies(ProjectPatch& pp, const doc::Project& project, DocDerived& de
       if (const auto it = map.find(n.device.value); it != map.end()) n.latencyMs = it->second;
 }
 
+// VS.53: what a render replaces: by the frozen state, so it is the same whichever lowering the model was made with, one with the tracks
+// live or the link's, which has these blocks no more. What only the live one says of such a cable (its one-sample delay, a note signal it
+// does not carry, a loop that cannot run) goes with it: nothing runs there.
+void markFrozen(ProjectPatch& pp, const doc::FrozenParts& frozen) {
+  for (Node& n : pp.nodes) n.frozen = n.kind == NodeKind::Device && std::binary_search(frozen.blocks.begin(), frozen.blocks.end(), n.device);
+  bool refused = false;
+  for (Edge& e : pp.edges) {
+    e.frozen = e.wire.valid() && std::binary_search(frozen.cables.begin(), frozen.cables.end(), e.wire);
+    if (!e.frozen) continue;
+    refused = refused || e.notesRefused;
+    e.delayed = e.notesRefused = false;
+    if (e.status == doc::WireStatus::Refused) e.status = doc::WireStatus::Inactive;
+  }
+  if (!refused) return;
+  // An input's mark is that of the cables that end on it: those that are left give it again.
+  for (Node& n : pp.nodes)
+    for (Port& p : n.inputs) p.notesRefused = false;
+  for (const Edge& e : pp.edges)
+    if (e.notesRefused && e.hop + 1 == e.hops && e.toPort < pp.nodes[e.to].inputs.size()) pp.nodes[e.to].inputs[e.toPort].notesRefused = true;
+}
+
 // SV.2: ProjectPatch::chains and what each says (Node::chainGate …), from the racks the build found. Nothing without a rack.
 void markChains(ProjectPatch& pp, const DocDerived& derived) {
   std::unordered_map<uint32_t, const doc::RackChain*> chains;  // with a chain mixer (parallel groups wired by hand have none)
@@ -3410,6 +3431,7 @@ ProjectPatch buildProjectPatch(const doc::Project& project, const doc::LoweredPr
   b.run();
   markDeadEnds(b.out, project, *b.derived);
   markLatencies(b.out, project, *b.derived);
+  if (options.frozen != nullptr) markFrozen(b.out, *options.frozen);
   markChains(b.out, *b.derived);
   return std::move(b.out);
 }
