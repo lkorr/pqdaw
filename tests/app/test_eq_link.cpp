@@ -7,6 +7,7 @@
 //              group's Mix pulled for the first time): an EQ first looked at after it has its curves, in the Device view and
 //              in the circuit; so it has after the undo, the redo, an Esc
 //   frozen     VS.53: strokes painted on the waterfall, the track frozen, the EQ looked at only then, and before
+//   circuit 2  VS.53: opened after values changed (a fader, a knob, a send) it draws by the link's lowering and makes none itself
 #include <doctest/doctest.h>
 
 #include <algorithm>
@@ -612,4 +613,73 @@ TEST_CASE("VS.53 app: an EQ that was looked at before its track was frozen keeps
   for (const doc::PaintedStroke& x : now) there.push_back((x.from + x.to) / 2);
   both(there);
   CHECK(gr.lowerings() == 0);
+}
+
+TEST_CASE("VS.53 app: the circuit opened after a fader, a knob or a send was moved draws by the link's lowering; a send that comes into the graph, or a frozen track, and it makes its own") {
+  EqApp a(true, freezeDir("circuit"));
+  doc::DocumentStore& st = a.ctx->store();
+  const auto returns = [&](const char* name) {
+    const auto r = doc::ops::createTrack(*st.current(), st.ids(), doc::TrackKind::Return, {}, name);
+    run(st, r);
+    return r->tracks.at(0);
+  };
+  const doc::TrackId r1 = returns("R1"), r2 = returns("R2");
+  const doc::EqInfo e = a.info();
+  a.frame();
+  views::project_patch::ProjectPatchView* v = views::findProjectPatch(*a.shell);
+  REQUIRE(v != nullptr);
+  // Opened: whose lowering it is, and that the model is the one a lowering made for this very document gives.
+  const auto opened = [&](bool shared) {
+    const uint64_t n = v->stats().sharedLowerings;
+    v->setShown(true, false);
+    a.d.tree().layoutNow();
+    CHECK(v->stats().sharedLowerings == n + (shared ? 1 : 0));
+    CHECK((v->stats().lastLowerMs == 0.0) == shared);
+    const auto fresh = doc::lower(*a.ctx->doc(), doc::viewLowerOptions(&a.link->devices()));
+    REQUIRE(fresh.ok());
+    CHECK(views::project_patch::checkAgainstGraph(v->patch(), *a.ctx->doc(), *fresh) == "");
+    size_t cables = 0;
+    for (const views::project_patch::Edge& c : v->patch().edges) {
+      if (!c.wire.valid()) continue;
+      const auto it = std::find_if(fresh->wires.begin(), fresh->wires.end(), [&](const doc::WireState& w) { return w.id == c.wire; });
+      REQUIRE(it != fresh->wires.end());
+      CHECK(c.status == it->status);
+      ++cables;
+    }
+    CHECK(cables > 0);
+    v->setShown(false, false);
+  };
+  const auto change = [&](const auto& command) { REQUIRE(st.dispatch(command).ok()); };
+  opened(true);  // (the link's of this very document)
+  change(doc::SetTrackVolume{a.track, -7.0f});
+  opened(true);
+  setUnits(st, e.bands[0][1].gain, 5.0);
+  opened(true);
+  change(doc::SetSendLevel{a.track, r1, -12.0f});  // (a track's send to a return is always in the graph)
+  opened(true);
+  REQUIRE(st.undo());
+  opened(true);
+  // A return's send to another return is lowered only while it is up. The link compiles it at its next flush.
+  change(doc::SetSendLevel{r1, r2, -6.0f});
+  opened(false);
+  a.frame();
+  const uint64_t taken = v->stats().sharedLowerings;
+  v->setShown(true, false);  // (of the same document again: the one it made for it stays, and none is asked for)
+  a.d.tree().layoutNow();
+  CHECK(v->stats().sharedLowerings == taken);
+  v->setShown(false, false);
+  change(doc::SetTrackVolume{a.track, -3.0f});
+  opened(true);
+  // A structure: until the link has compiled it, it is made here.
+  run(st, doc::ops::addBand(*a.ctx->doc(), st.ids(), a.eq, 0, 4, 5000.0, 9.0));
+  opened(false);
+  a.frame();
+  change(doc::SetTrackVolume{a.track, 0.0f});
+  opened(true);
+  // Frozen: the link's lowering has the track's render in place of its blocks.
+  setFrozen(a, true);
+  (void)a.ctx->pollFreeze();
+  REQUIRE(a.ctx->frozenSlotOf());
+  change(doc::SetTrackVolume{a.track, -1.0f});
+  opened(false);
 }

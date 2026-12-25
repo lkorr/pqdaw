@@ -91,6 +91,10 @@ ProjectPatch emptyRack(const doc::Project& p, doc::TrackId track) {
   return buildProjectPatch(lone, {}, nullptr, o);
 }
 
+// VS.53: the graph of `was` is that of `is`, between which only values changed: a value can still bring a send into it or take one
+// out (a return's, one that closes a loop), and so can an Audio In that is heard or not.
+bool sameGraph(const doc::Project& was, const doc::Project& is) { return doc::conditionalSendsKey(was) == doc::conditionalSendsKey(is); }
+
 float smooth(float t) noexcept {
   t = std::clamp(t, 0.0f, 1.0f);
   return t * t * (3.0f - 2.0f * t);
@@ -698,6 +702,8 @@ void ProjectPatchView::rebuild() {
   // made while hidden, the link already compiled them): no second lowering here. After an edit while shown the link's
   // comes a debounce later, so the view lowers itself then (a model of the new document over the old graph would
   // mismatch for that while). VS.27: one for all circuits that are shown (ViewContext::viewLowering).
+  // VS.53: the link's of an older snapshot too, when only values changed since: currentLowering has none after a structure. Not
+  // while a frozen track plays its render: the link's has no blocks of it, and they would be drawn as if they did not run.
   doc::Snapshot sharedFrom;
   std::shared_ptr<const doc::LoweredProject> shared =
       ctx_.loweringProvided() ? ctx_.currentLowering(&sharedFrom) : nullptr;
@@ -707,7 +713,7 @@ void ProjectPatchView::rebuild() {
   if (bare) {  // (it stays behind: made anew when there is something to show)
     lowered_ = nullptr, loweredFor_ = nullptr;
   }
-  if (needLower && shared && sharedFrom == snap) {
+  if (needLower && shared && (sharedFrom == snap || (!ctx_.frozenSlotOf() && sameGraph(*sharedFrom, *snap)))) {
     lowered_ = std::move(shared);
     ctx_.setViewLowering(lowered_);
     loweredWith_ = devlib;
