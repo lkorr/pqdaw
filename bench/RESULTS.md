@@ -2360,3 +2360,6 @@ replaced tables stay after a drag (`--wavetables`: +174 and +115 MB for two of e
 **The song of 2026-12-24_00-01-36**, loop of bar 9, buffer 512 (pq_bench_patch_cpu --play 9, release at 6d5b1ec07, output RMS 0.377):
 paced 11.7 / 11.3 % of a core, median block 1.2 ms, the dearest 2.5 to 2.8 of 10.7 ms; unpaced 8.4 %. One kernel, the moving
 1-lane `Svf`, has 25 % of the samples.
+
+**pq_bench_scenarios, fx/lfo and fx/noise**: numbers taken from main 8e651fa6a (BR25.E: such a block is added beside the path) up to the commit
+that adds this line measured the block unwired and are not comparable with earlier or later ones (these rows put it on the path).

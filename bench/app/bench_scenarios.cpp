@@ -154,8 +154,10 @@ struct Proj {
     if (!store.dispatch(AddClip{id, std::make_shared<const NoteClip>(std::move(c))}).ok()) std::exit(6);
     return id;
   }
+  // The module at the end of the track's path, whatever it gives: addDevice alone leaves an LFO or a Noise beside it (BR25.E).
   DeviceId fx(TrackId track, const char* module, bool watched = false) {
-    const DeviceId d = run(ops::addDevice(*store.current(), ids, track, module, DeviceKind::AudioEffect)).devices.at(0);
+    const DeviceId d = run(ops::addDevice(*store.current(), ids, track, module, DeviceKind::AudioEffect, ops::kOffPath)).devices.at(0);
+    (void)run(ops::insertOnPath(*store.current(), ids, d, kAppend));
     if (watched) {
       watch.push_back(d);
       for (const Device* m : groupMembersDeep(findTrackPtr(*store.current(), track)->devices, d)) watch.push_back(m->id);
