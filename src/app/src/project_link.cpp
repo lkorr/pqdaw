@@ -1198,6 +1198,20 @@ namespace {
 bool sameLane(const doc::AutomationLane& a, const doc::AutomationLane& b) { return &a == &b || (a.param == b.param && a.points == b.points); }
 constexpr size_t kMostOldSlots = 8192;  // beyond them an edit writes in place
 constexpr double kSwapSeconds = 0.1;    // longer than any crossfade (engine::kMaxFadeMs): what fades out reads its slots until its end
+
+// An edit that asks for a compile and changed nothing but the curves of knobs: the circuit is mostly the same one, and nothing is compiled. With a
+// slot of its own for the value it would be, at every step of a curve that is dragged. The value is told as a turned knob's, and glides.
+bool curvesOnly(const doc::StoreEvent& e) {
+  const doc::ChangeSet& c = e.changes;
+  if (e.before == nullptr || c.devices.empty() || !c.wires.empty() || !c.params.empty() || !c.lanes.empty() || (c.flags & ~doc::kChangeMeta) != doc::kChangeStructural) return false;
+  return std::all_of(c.devices.begin(), c.devices.end(), [&](doc::DeviceId id) {
+    const doc::Device *a = doc::findDevice(*e.before, id).device, *b = doc::findDevice(*e.after, id).device;
+    if (a == nullptr || b == nullptr || a->curves == b->curves) return false;
+    doc::Device with = *a;
+    with.curves = b->curves;
+    return with == *b;
+  });
+}
 }  // namespace
 
 uint32_t ProjectLink::splitSlot(const std::string& key, uint32_t s, const ToldLane* was, const doc::AutomationLane* lane, float value) {
@@ -2284,7 +2298,7 @@ void ProjectLink::onDocumentChange(const doc::StoreEvent& e) {
   }
   const bool compile = structural || newSlots || sendsChanged;
   if (reset) clearOldSlots(), told_.clear(), stageParams_.clear();
-  else if (compile) splitLanes(p);  // VS.49 (until the end: splitting_, editing_)
+  else if (compile && !curvesOnly(e)) splitLanes(p);  // VS.49 (until the end: splitting_, editing_)
   if (reset || structural || c.has(doc::kChangeParam)) applyParams(p, reset);
   // AP.2: the note chains after their params have slots and values; a tuning edit moves a chain's degree table.
   if (reset || structural || (c.has(doc::kChangeParam) && !c.tunings.empty()) || drumStagesTouched(p, c)) publishNoteStages(p, reset);
