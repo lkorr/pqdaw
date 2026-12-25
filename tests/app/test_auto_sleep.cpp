@@ -456,7 +456,8 @@ TEST_CASE("AF.3 auto sleep: a busy song: 15 s, by the CPU meter; the setting off
     REQUIRE(r.files() > 0);
     r.a.link->clearSleepRenders();
     CHECK(r.until(r.f.lead, State::Live, 20.0));
-    for (int k = 0; k < 40 && r.files() > 0; ++k) {
+    // (Clear works on a thread of its own: it counts what is left after the last file has gone.)
+    for (int k = 0; k < 40 && (r.files() > 0 || r.a.link->sleepDiskBytes() != std::optional<uint64_t>(0)); ++k) {
       r.run(0.1);
       r.a.link->collect();
       std::this_thread::sleep_for(std::chrono::milliseconds(50));
