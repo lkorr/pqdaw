@@ -18,7 +18,8 @@ Pictures: `build/drafts/circuit-mockups/20-I1-Song.png` (whole song), `23-I4-Zoo
 | IS.8d | marks seen from afar (Classic too): dead ends, notes refused, refused cables, plugins that are not there, frozen blocks | done |
 | IS.8c | groups opened in any order: nothing on another, the signal left to right (Classic too) | done |
 | NV.1 | a click goes one island in, a double click all the way, Q one out (user, 2026-12-25); NV.2: `Shift+F` = the window as large as the app | done |
-| PL.1 | tracks and groups that sound glow with their level, also with the whole song in view (user, 2026-12-25) | done, Islands only |
+| PL.1 | tracks and groups that sound show it with their level, also with the whole song in view (user, 2026-12-25) | done, Islands only |
+| PL.3 | … by contour lines that move away from them, "like it's something vibrating", rather than a glow of the edge (user, 2026-12-25) | done |
 | IS.9, IS.10 | stacked modules, lanes switched on | |
 | IS.11 – IS.13 | Free, Columns, Cards | dropped (user, 2026-12-25: "99% sure" that only Islands stays) |
 | IS.14 | Islands as the app's default; Classic stays in the switch, nothing is refined there | done |

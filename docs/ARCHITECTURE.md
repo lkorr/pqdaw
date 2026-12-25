@@ -1202,9 +1202,11 @@ its symbol, a value block a knob, an engine its face. Opening a block opens a gr
   clip touches, an area wholly inside an island is one rect per island around it. Nothing runs at rest. `paintVeil` / `paintAudioIn` (`ground.h`): a layout's
   own look of a module that is off, of an audio track's input. Names scale with the picture: up to 64 px from the glyph atlas, larger as shapes
   (`pq/ui/text_outline.h`: the font's contours as triangles, made once per name and scene).
-  *What sounds glows* (PL.1; `island_light.cpp`, Islands only): while the meters are live the canvas reads the levels of all tracks once per readout tick (one `MeterSource::read`) and
-  makes a brightness of 40 steps from the level and from how far it is above its own mean (the pulse); only a change of a step asks for a frame. The ground draws it as lights (above):
-  the line, a band to both sides, a small track's ground. Silent, hidden or stopped: no timer.
+  *What sounds sends out contour lines* (PL.1, PL.3; `island_light.cpp`, Islands only): while the meters are live the canvas reads the levels of all tracks once per readout tick (one
+  `MeterSource::read`) and makes a brightness from the level and from how far it is above its own mean (the beats); it keeps two seconds of it (`lightBefore`). The ground draws it as
+  lights (above): the island's own line a little brighter, a small track's ground, and lines that leave it twice a second, run outwards and fade, each as bright as the island was when
+  it left. `island_ripple.h` (pure): the ground outside the line as triangles that know their distance from it (`RippleField`, made once per zoom step), and that distance's
+  light as one texture row per track (`rippleRow`), which is all a frame computes. A frame per tick while lines are on their way; silent, hidden or stopped: no timer.
 - **The whole song in the circuit** (IS.5; `ProjectPatchView::wholeSong()`: `Islands`, not embedded; `levels.cpp`, `path_bar.h`). Every track is there whatever is
   selected; a track selected or opened from outside moves the camera (`followSelection`, `goToTracks`), a selection made in the circuit does not. *Levels*
   (`Level`: the song, a track, an opened group, a Math area; from the document: `levelsIn`, `pathTo`): `goToLevel` frames one, `zoomOut` the one around,

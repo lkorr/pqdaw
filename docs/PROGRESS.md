@@ -3970,3 +3970,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Live (release, on the null device, nothing heard): the 23-track song from bar 9: the seven tracks that sound, their groups, the return and the Master glow, the silent ones not.
 - Notes: Classic has no glow; it shows only the selected tracks.
 - IS.14: settings without a layout open the circuit as Islands (`loadViewPrefs`); a `ViewPrefs` made in code still has the strips. The user is "99% sure" that only Islands stays: Free / Columns / Cards dropped.
+
+## 2026-12-25 12:35 · PL.3 · task/IS.8d-marks
+- Did: what sounds sends out contour lines in place of the glow of its edge (user's wish): two a second leave the island's line, run outwards over the space of its standing lines and fade, each as bright as the island was when it left, so a beat is seen travelling. `island_ripple.h`: the ground round a line as triangles that know their distance (pure), a frame's light as one texture row per track. The glow band of PL.1 is gone.
+- Verified: `check`, no warnings: all view cases that use the islands 109 + 1 slow, app 124: green. The rest of the views not run again: nothing else is drawn by this. New: three cases in tests/views/test_island_light.cpp.
+- Perf / CPU-efficiency check: 23-track song playing, whole window, release, in turn with PL.1's glow: 87.9 / 99.4 / 106.8 % of a core against 87.1 / 97.1 / 111.5 (others compiling and testing beside it, the last pair under full load): no difference to be seen. Still mostly the cables' pulse (PL.2).
+- Live (release, null device): far out, in a group, on a track; filmed for the user. Not heard.

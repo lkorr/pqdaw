@@ -1658,6 +1658,7 @@ Lanes: w2 = Math (pqdaw-w2), w3 = everything else (pqdaw-w3). Ticket 2026-11-28_
 - [x] NV.2 👁 `Shift+F`: the floating window used last as large as the app, and back; also a double click on its title
 - [ ] NV.1 leftover: in the big imported set the view stands still for about a second on its first way into a group, and its modules are empty plates for up to two more
 - [x] PL.1 👁 Islands: tracks and groups that sound glow with their level, also with the whole song in view (user, 2026-12-25)
+- [x] PL.3 👁 Islands: what sounds sends out faint contour lines that drift away from it, instead of a glow of its edge (user, 2026-12-25)
 - [ ] PL.2 The cables' pulse as lights too (FrameDesc::lights): with the circuit over the whole window and a song playing they repaint about 1.2 million pixels a frame, 5 ms of the UI thread (23-track song, before PL.1 as after)
 - [ ] IS.16 👁 Islands: more than one shape: Master not always at the right, cables out of a group's bottom, left or top as well (user, 2026-12-25: "experiment with variability in the layout"); first pictures of several variants with real songs, then a switch in the app
 - [ ] SS.1 👁 Zoom out past Master into the folder of songs: folders and songs as islands, a click opens a song in its own tab; places by hand, not a grid (user, 2026-12-25); then SS.2 pictures, SS.3 the flight with loading behind it, SS.4 the save card
