@@ -658,6 +658,15 @@ Status Renderer::upload(uint32_t slot, const DrawList& dl) {
   return upload(slot, std::span<const DrawLayer>(&layer, 1));
 }
 
+Status Renderer::upload(uint32_t slot, const FrameDesc& frame) {
+  if (!frame.lit()) return upload(slot, frame.layers);
+  if (frame.layers.size() >= kMaxFrameLayers) return Error{ErrorCode::InvalidArgument, "Renderer::upload: too many layers", {}};
+  std::array<DrawLayer, kMaxFrameLayers> all{};
+  std::copy(frame.layers.begin(), frame.layers.end(), all.begin());
+  all[frame.layers.size()] = {frame.lights, kTransientLayer, 0};
+  return upload(slot, std::span<const DrawLayer>(all.data(), frame.layers.size() + 1));
+}
+
 Status Renderer::upload(uint32_t slot, std::span<const DrawLayer> layers) {
   if (slot >= framesInFlight_) return Error{ErrorCode::InvalidArgument, "Renderer::upload: bad frame slot", {}};
   if (layers.size() > kMaxFrameLayers) return Error{ErrorCode::InvalidArgument, "Renderer::upload: too many layers", {}};
@@ -881,9 +890,21 @@ void Renderer::record(VkCommandBuffer cb, uint32_t slot, const DrawList& dl) con
 
 // RT-safe in the sense of the UI thread's frame path: no allocation, no waits.
 void Renderer::record(VkCommandBuffer cb, uint32_t slot, const FrameDesc& frame) const noexcept {
-  if (slot >= framesInFlight_ || frame.layers.empty() || frame.layers.size() != bindingCount_[slot]) return;
-  const DrawList& first = *frame.layers[0].list;
-  const int32_t tw = static_cast<int32_t>(first.targetWidth()), th = static_cast<int32_t>(first.targetHeight());
+  if (slot < framesInFlight_ && frame.layers.size() + (frame.lit() ? 1 : 0) == bindingCount_[slot]) recordLayers(cb, slot, frame, 0);
+}
+
+void Renderer::recordLights(VkCommandBuffer cb, uint32_t slot, const FrameDesc& frame) const noexcept {
+  if (slot >= framesInFlight_ || !frame.lit() || frame.layers.size() + 1 != bindingCount_[slot]) return;
+  const DrawLayer layer{frame.lights, kTransientLayer, 0};
+  FrameDesc f;
+  f.layers = std::span<const DrawLayer>(&layer, 1);
+  recordLayers(cb, slot, f, frame.layers.size());
+}
+
+void Renderer::recordLayers(VkCommandBuffer cb, uint32_t slot, const FrameDesc& frame, size_t first) const noexcept {
+  if (frame.layers.empty()) return;
+  const DrawList& any = *frame.layers[0].list;
+  const int32_t tw = static_cast<int32_t>(any.targetWidth()), th = static_cast<int32_t>(any.targetHeight());
   if (tw <= 0 || th <= 0) return;
 
   // Partial frame: the damage rects (clamped to the target) are cleared, then every draw is scissored to them.
@@ -920,7 +941,7 @@ void Renderer::record(VkCommandBuffer cb, uint32_t slot, const FrameDesc& frame)
   const VkDeviceSize zero = 0;
   for (size_t k = 0; k < frame.layers.size(); ++k) {
     const DrawList& dl = *frame.layers[k].list;
-    const LayerBinding& b = bindings_[slot][k];
+    const LayerBinding& b = bindings_[slot][first + k];
     if (dl.empty() || !b.vertices || !b.indices) continue;
     if (b.vertices != boundVb) {
       boundVb = b.vertices;

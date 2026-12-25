@@ -365,6 +365,13 @@ public:
   // --- overridables ---
   virtual void paint(PaintContext&) {}
   virtual void paintOver(PaintContext&) {}  // after the children (focus rings, overlays)
+  // PL.1: LIGHT: what a widget draws over the finished picture, e.g. the glow of a track that sounds, moving with its level. It is drawn on
+  // the way to the screen (FrameDesc::lights), so a change (UiTree::lightsChanged) paints no widget again. Called for a widget with
+  // setLights(true) once a frame per part of it that nothing lies over: ctx.clip is that part, ctx.dl is clipped to it.
+  virtual void paintLights(PaintContext&) {}
+  void setLights(bool on);
+  // false: the widget paints nothing itself, what is under it shows beside its children (the layer the popups stand in).
+  virtual bool covers() const noexcept { return true; }
   // Events arrive in device px. Return true when handled: pointer events stop bubbling to ancestors, and a
   // handled Down captures the pointer to this widget until every button is released.
   virtual bool onPointer(const PointerEvent&) { return false; }
@@ -667,6 +674,10 @@ public:
   // and the renderer's FrameDesc::damage take. Returns the count (≤ Damage::kMaxRects); `area` = their total px.
   uint32_t damageRects(IRect (&out)[Damage::kMaxRects], int64_t& area) const noexcept;
   Damage& damage() noexcept { return damage_; }
+  // PL.1: the lights moved: a frame is due, nothing is painted again. And they are drawn into `dl` (reset to width() x height()), after
+  // paint(); false: there are none. Cheap enough for every frame while there are some: the caller keeps no list of them.
+  void lightsChanged() noexcept;
+  bool paintLights(DrawList& dl, const PaintResources& res, double now);
   // Forces a full relayout at the next update() (benchmarks, theme changes).
   void invalidateAll() noexcept;
   void layoutNow();  // runs pending layout immediately (update() does this too)
@@ -842,6 +853,7 @@ private:
   void damageWidget(const Widget& w) noexcept;
   void noteOverflow(const Insets& o) noexcept;
   void paintWidget(Widget& w, PaintContext& ctx);
+  void cutCovered(const Widget& by, std::vector<IRect>& parts) const;  // PL.1: what `by` lies over goes from `parts`
   Widget* hitRec(Widget& w, Vec2 p, const Widget* skip = nullptr) const noexcept;  // skip: that subtree is not there
   void updateHover(Vec2 p);
   bool holdMove(const PointerEvent& e);  // a value drag's move: kept (true), or not its to keep
@@ -852,6 +864,8 @@ private:
   void requestFrame(Widget& w);
 
   std::unique_ptr<Widget> root_;
+  std::vector<Widget*> lights_;    // PL.1: Widget::setLights
+  std::vector<IRect> lightParts_;  // … scratch
   Damage damage_;
   uint32_t width_ = 0, height_ = 0;
   UiScale scale_{};

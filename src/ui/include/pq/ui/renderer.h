@@ -92,6 +92,11 @@ struct FrameDesc {
   bool full = true;
   std::span<const ClipRect> damage;  // disjoint, whole pixels; clamped to the target
   Rgba clear = 0;
+  // PL.1: LIGHT over the finished picture: a list of the target's size that is drawn on what goes to the screen and not on the picture
+  // that is kept. It can change every frame without anything under it being drawn again (then `damage` is empty and the frame costs
+  // the copy to the screen it costs anyway, and these triangles). Not kept: every frame brings its own; null or empty: none.
+  const DrawList* lights = nullptr;
+  bool lit() const noexcept { return lights != nullptr && !lights->empty(); }
 };
 
 struct RendererOptions {
@@ -201,6 +206,10 @@ public:
   // (vkCmdClearAttachments) and scissor every draw to them. Pipeline / descriptor / buffer / scissor binds are
   // issued only when the state actually changes.
   void record(VkCommandBuffer cb, uint32_t slot, const FrameDesc& frame) const noexcept;
+  // PL.1: a frame's layers and its lights (upload), and the lights alone, in full (record draws the layers alone). The caller begins
+  // rendering on a copy of the picture record() drew.
+  Status upload(uint32_t slot, const FrameDesc& frame);
+  void recordLights(VkCommandBuffer cb, uint32_t slot, const FrameDesc& frame) const noexcept;
   // A full frame of one transient layer (after upload(slot, dl)).
   void record(VkCommandBuffer cb, uint32_t slot, const DrawList& dl) const noexcept;
 
@@ -285,6 +294,7 @@ private:
   void retireSlot(uint32_t slot) noexcept;
   // VP.6 (renderer_shared.cpp): binds the shared textures written since the last frame to this one, records their copies.
   void bindShared(uint32_t slot);
+  void recordLayers(VkCommandBuffer cb, uint32_t slot, const FrameDesc& frame, size_t first) const noexcept;  // bound from `first` on
   void recordShared(VkCommandBuffer cb, uint32_t slot) noexcept;
   void recordCopies(VkCommandBuffer cb, uint32_t slot) noexcept;
   Status ensureAtlasPages();  // a GPU image per atlas page (kAtlasTexture shares page 0's descriptor set)

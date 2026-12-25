@@ -6,6 +6,7 @@
 #include <doctest/doctest.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <memory>
@@ -18,6 +19,7 @@
 #include "pq/ui/image.h"
 #include "pq/ui/lines.h"
 #include "pq/ui/offscreen.h"
+#include "pq/ui/overlay.h"
 #include "pq/ui/renderer.h"
 #include "pq/ui/scenes.h"
 #include "pq/ui/test_driver.h"
@@ -454,6 +456,108 @@ TEST_CASE("partial redraw: a 2 px playhead over `lines` shades <= 2 % of the pix
   if (!partialMs.empty())
     MESSAGE("GPU draw time (back to back): partial median " << median(partialMs) << " ms, full median " << median(fullMs) << " ms");
   CHECK(gpu().ctx->validationErrorCount() == 0);
+}
+
+// PL.1: lights go over the picture that is shown and never into the one that is kept.
+TEST_CASE("lights (PL.1): over the finished picture in the frame that brings them, with and without damage; the next frame without is as if they had not been") {
+  constexpr uint32_t W = 96, H = 64;
+  auto lit = makeTarget(W, H, 2), plain = makeTarget(W, H, 2);
+  DrawList ground, patch, light, none;
+  for (DrawList* dl : {&ground, &patch, &light, &none}) dl->reset(W, H);
+  ground.addRectFilled({0, 0, 96, 64}, rgba(40, 60, 80));
+  patch.addRectFilled({10, 10, 30, 30}, rgba(200, 40, 40));
+  light.setBlend(BlendMode::Additive);
+  light.addRectFilled({20, 20, 60, 40}, rgba(100, 100, 100));
+  const DrawLayer g{&ground, kTransientLayer, 0}, p{&patch, kTransientLayer, 0}, n{&none, kTransientLayer, 0};
+  const ClipRect hurt{10, 10, 30, 30};
+  const auto both = [&](FrameDesc f, const DrawList* lights) {
+    REQUIRE(plain->draw(*gpu().renderer, f).ok());
+    f.lights = lights;
+    REQUIRE(lit->draw(*gpu().renderer, f).ok());
+  };
+  const auto at = [](const Image& im, uint32_t x, uint32_t y) { return std::array<int, 3>{im.rgba[4 * (y * im.width + x)], im.rgba[4 * (y * im.width + x) + 1], im.rgba[4 * (y * im.width + x) + 2]}; };
+  using C = std::array<int, 3>;
+  both(fullFrame({&g, 1}), &light);
+  Image a = readBack(*lit);
+  CHECK(at(a, 5, 5) == C{40, 60, 80});
+  CHECK(at(a, 50, 30) == C{140, 160, 180});
+  both(partialFrame({&n, 1}, {}), &light);  // nothing painted: the same light once, not twice
+  requireIdentical(readBack(*lit), a, "lights-again");
+  both(partialFrame({&p, 1}, {&hurt, 1}), &light);
+  CHECK(at(readBack(*lit), 25, 25) == C{255, 140, 140});
+  both(partialFrame({&n, 1}, {}), &none);  // an empty list: none
+  requireIdentical(readBack(*lit), readBack(*plain), "lights-gone");
+  CHECK(at(readBack(*lit), 25, 25) == C{200, 40, 40});
+  CHECK(gpu().ctx->validationErrorCount() == 0);
+}
+
+namespace {
+struct Glow : Widget {
+  using Widget::Widget;
+  int painted = 0;
+  std::vector<IRect> parts;
+  void paint(PaintContext&) override { ++painted; }
+  void paintLights(PaintContext& ctx) override {
+    parts.push_back(ctx.clip);
+    ctx.dl.addRectFilled(rect().toRect(), rgba(80, 80, 80));
+  }
+};
+}  // namespace
+
+TEST_CASE("lights (PL.1): a widget's are drawn without it being painted, only where nothing lies over it, and not when it is hidden or gone") {
+  TestDriver d(400, 300);
+  Widget& root = d.setRoot<Widget>();
+  root.setLayout(LayoutKind::Stack);
+  Glow& glow = root.add<Glow>("glow");
+  OverlayLayer& layer = root.add<OverlayLayer>("overlay");
+  d.tree().layoutNow();
+  d.step();
+  const auto drawn = [&] {
+    glow.parts.clear();
+    DrawList dl;
+    dl.reset(400, 300);
+    return d.tree().paintLights(dl, *d.tree().resources(), 0.0);
+  };
+  const auto area = [&] {
+    int64_t a = 0;
+    for (const IRect& r : glow.parts) a += int64_t{r.w} * r.h;
+    return a;
+  };
+  CHECK_FALSE(drawn());  // not asked for
+  glow.setLights(true);
+  CHECK(d.tree().needsPaint());
+  d.step();
+  const int painted = glow.painted;
+  CHECK(drawn());
+  CHECK(area() == 400 * 300);
+  d.tree().lightsChanged();
+  CHECK(d.tree().needsPaint());               // a frame is due …
+  CHECK(d.tree().damage().rects().empty());   // … and nothing is painted for it
+  CHECK_FALSE(d.tree().damage().full());
+  d.step();
+  CHECK_FALSE(d.tree().needsPaint());
+  CHECK(glow.painted <= painted + 1);  // (the driver's own step paints all)
+  // A window over it: not under that, and the layer it stands in hides nothing.
+  auto w = std::make_unique<FloatingWindow>("w", "w", 60.0f, 40.0f);
+  w->setGeometry({100.0f, 50.0f, 120.0f, 100.0f});
+  FloatingWindow& win = static_cast<FloatingWindow&>(layer.open(std::move(w), FloatingWindow::floatingOptions({100.0f, 50.0f, 120.0f, 100.0f}, 1.0f)));
+  d.step();
+  CHECK(drawn());
+  CHECK(area() == 400 * 300 - int64_t{win.rect().w} * win.rect().h);
+  for (const IRect& r : glow.parts) CHECK(intersect(r, win.rect()).empty());
+  win.setFilled(true);
+  d.step();
+  CHECK_FALSE(drawn());
+  layer.close(win);
+  d.step();
+  CHECK(drawn());
+  glow.setVisible(false);
+  CHECK_FALSE(drawn());
+  glow.setVisible(true);
+  d.tree().layoutNow();
+  CHECK(drawn());
+  const std::unique_ptr<Widget> gone = root.removeChild(glow);
+  CHECK_FALSE(drawn());
 }
 
 TEST_CASE("partial redraw: a partial frame needs a previous frame; an empty damage list changes nothing") {

@@ -233,6 +233,16 @@ void Widget::markDirty() noexcept {
   if (tree_) tree_->damageWidget(*this);
 }
 
+void Widget::setLights(bool on) {  // PL.1
+  if (!tree_) return;
+  std::vector<Widget*>& l = tree_->lights_;
+  const auto it = std::find(l.begin(), l.end(), this);
+  if ((it != l.end()) == on) return;
+  if (on) l.push_back(this);
+  else l.erase(it);
+  tree_->lightsChanged();
+}
+
 void Widget::requestFrame() {
   if (tree_) tree_->requestFrame(*this);
 }

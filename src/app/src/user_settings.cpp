@@ -223,6 +223,7 @@ json exportPrefsJson(const views::ExportPrefs& p) {
 
 views::ViewPrefs loadViewPrefs(const std::string& path) {
   views::ViewPrefs prefs;
+  prefs.circuitLayout = doc::CircuitLayout::Islands;  // IS.14: the app's own default (a view made without settings has the strips)
   std::ifstream in(pathFromUtf8(path), std::ios::binary);
   if (!in) return prefs;
   std::ostringstream ss;

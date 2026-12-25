@@ -5486,6 +5486,8 @@ stripes), and the Display tab golden with the new rows. Not checked live.
 - IS.8d: a block with something wrong has a small "!" at every zoom: red for a plugin that is missing, amber for the rest; the reason is in its tooltip.
 - NV.1: click a group: it fills the view; click a track in it: that one does; a neighbour: straight there. Double click: straight to the track clicked (on a name: rename). `Q`: one layer out, `F`: the whole song. What a click would go to is lit under the pointer. Far out (zoom under 0.5) a click on a module goes to its track; `Shift`+click selects it.
 - NV.2: `Shift+F` makes the window you clicked last as large as the app, again: back to its place. Or double click its title.
+- IS.14: the Circuit window opens as Islands now; "Classic" at its top right brings the strips back, and that choice is kept.
+- PL.1, PL.3: play a song with the circuit open in Islands: from every track and group that sounds faint contour lines drift outwards, brighter where it was louder; silent ones stay still. Too faint, too strong, too fast (a line every half second)? Do the lines of two close tracks disturb each other?
 - Missing until the next steps: clip lanes in the circuit.
 - Questions: are the groups' names in the right place (right, over their own modules) or should they stand at the top left as the tracks' do? Is one layer per Esc right? Ctrl+drag makes a copy in Islands, while in Classic it moves a module without rewiring it: should Classic copy too?
 

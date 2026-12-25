@@ -510,6 +510,8 @@ Status Swapchain::endFrame(Renderer& renderer, const FrameDesc& frame) {
   for (const DrawLayer& l : frame.layers)
     if (!l.list || l.list->targetWidth() != extent_.width || l.list->targetHeight() != extent_.height)
       return Error{ErrorCode::InvalidArgument, "draw list size does not match the swapchain extent", {}};
+  if (frame.lit() && (frame.lights->targetWidth() != extent_.width || frame.lights->targetHeight() != extent_.height))
+    return Error{ErrorCode::InvalidArgument, "the lights' size does not match the swapchain extent", {}};
   const bool partial = !frame.full;
   if (partial && !preserved_) return Error{ErrorCode::InvalidArgument, "partial frame without a preserved image", {}};
   // Render area of a partial frame: the bounding box of its damage inside the target (nothing → no pass).
@@ -525,7 +527,7 @@ Status Swapchain::endFrame(Renderer& renderer, const FrameDesc& frame) {
   }
   const bool render = area.x1 > area.x0 && area.y1 > area.y0;
   const VkDevice dev = gpu_->device();
-  if (Status s = renderer.upload(slot_, frame.layers); !s) return s;
+  if (Status s = renderer.upload(slot_, frame); !s) return s;
 
   VkCommandBuffer cb = cmd_[slot_];
   vkResetCommandBuffer(cb, 0);
@@ -604,9 +606,31 @@ Status Swapchain::endFrame(Renderer& renderer, const FrameDesc& frame) {
                  &region);
   b.srcStageMask = VK_PIPELINE_STAGE_2_COPY_BIT;
   b.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+  b.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+  if (frame.lit()) {  // PL.1: on this image alone: the persistent one stays without them
+    b.dstStageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
+    b.dstAccessMask = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT;
+    b.newLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+    vkCmdPipelineBarrier2(cb, &di);
+    VkRenderingAttachmentInfo att{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
+    att.imageView = views_[imageIndex_];
+    att.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+    att.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+    att.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+    VkRenderingInfo ri{VK_STRUCTURE_TYPE_RENDERING_INFO};
+    ri.renderArea = {{0, 0}, extent_};
+    ri.layerCount = 1;
+    ri.colorAttachmentCount = 1;
+    ri.pColorAttachments = &att;
+    vkCmdBeginRendering(cb, &ri);
+    renderer.recordLights(cb, slot_, frame);
+    vkCmdEndRendering(cb);
+    b.srcStageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
+    b.srcAccessMask = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
+    b.oldLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+  }
   b.dstStageMask = VK_PIPELINE_STAGE_2_NONE;
   b.dstAccessMask = VK_ACCESS_2_NONE;
-  b.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
   b.newLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
   vkCmdPipelineBarrier2(cb, &di);
   if (profiling_) profiler_->end(cb, slot_);

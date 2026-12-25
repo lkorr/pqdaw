@@ -112,6 +112,8 @@ public:
   // The text of the tooltip shown now ("" when none; tests).
   std::string_view tooltipText() const noexcept { return tooltip_ != nullptr ? std::string_view(tooltipText_) : std::string_view(); }
 
+  bool covers() const noexcept override { return false; }  // PL.1
+
   void arrange(LayoutPass& pass) override;
   bool onPointer(const PointerEvent& e) override;
   void onFrame(double now) override;

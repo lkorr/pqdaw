@@ -8,7 +8,9 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
+#include <memory>
 #include <string>
 #include <utility>
 
@@ -16,8 +18,11 @@
 #include "internal.h"
 #include "island_live.h"
 #include "pq/ui/lines.h"
+#include "pq/ui/renderer.h"
 #include "pq/ui/text.h"
+#include "pq/ui/texture_pool.h"
 #include "pq/ui/theme.h"
+#include "pq/views/project_patch/island_ripple.h"
 
 namespace pq::views::project_patch {
 
@@ -44,6 +49,11 @@ constexpr Style styleOf(Island::Look look) {
   }
   return {};
 }
+// PL.3: the lines that run out of what sounds: how many are on their way, how far apart at least and at most (logical px), how thick,
+// the seconds from one to the next, how bright one is as it leaves the loudest.
+constexpr float kRipples = 3.2f, kRippleLeast = 5.5f, kRippleMost = 26.0f, kRippleWidth = 1.3f, kRippleAlpha = 0.6f;
+constexpr double kRippleTime = 0.5;
+static_assert(kRipples * static_cast<float>(kRippleTime) < ProjectCanvas::kLightPast);
 constexpr float kChipText = 10.0f;  // the Audio In chip's letters (world units)
 constexpr float kOuterFill = 0.022f, kOuterWidth = 1.3f;
 // The sizes the names are rasterised at; drawn a little smaller than the next one, so that they grow evenly with the zoom. Larger
@@ -88,6 +98,7 @@ void thin(std::span<const Point2> in, float off, std::vector<Point2>& out, std::
 class IslandsGround final : public Ground {
 public:
   using Ground::Ground;
+  ~IslandsGround() override { freeRows(); }
 
   void paint(ui::PaintContext& ctx) override {
     inside_.clear();
@@ -100,6 +111,14 @@ public:
       if (b != pp.master && c_.bandCarried(b) == (layer == 1)) paintIsland(ctx, b);
   }
   void paintPinned(ui::PaintContext&) override {}
+  void paintLights(ui::PaintContext& ctx) override {
+    const ProjectPatch& pp = view_.patch();
+    refresh();
+    ctx.dl.setBlend(ui::BlendMode::Additive);
+    for (uint32_t b = 0; b < pp.bands.size() && b < pp.islands.size(); ++b)
+      if (c_.lightGoing(b)) paintLight(ctx, b, c_.lightOf(b));
+    ctx.dl.setBlend(ui::BlendMode::Alpha);
+  }
   void paintGroups(ui::PaintContext& ctx) override {
     refresh();
     const ProjectPatch& pp = view_.patch();
@@ -208,6 +227,7 @@ private:
     std::array<float, IslandOutline::kMaxLines> apart{};  // from each line to the one inside it, about (world units)
     std::vector<Point2> points;
     std::array<IslandMesh, IslandOutline::kMaxLines> fill;
+    RippleField ripple;  // PL.3: made when it first sounds
   };
 
   // The island drawn at its own zoom step: made again with another scene or octave.
@@ -246,6 +266,7 @@ private:
     const IslandOutline& o = island(r).outline;
     const float off = 0.25f / std::exp2(static_cast<float>(step_));
     s.points.clear();
+    s.ripple.clear();
     s.lines = o.lines;
     float left = 0.0f;
     for (uint32_t i = 0; i < o.lines; ++i) {
@@ -369,6 +390,82 @@ private:
       if (pale <= 0.02f) continue;
       paintLine(ctx.dl, line, clip, room, hole, ui::mulAlpha(look.line, st.line[i] * apart * fade * pale), std::max(w, thinnest) * (i > 0 ? 1.0f : look.lit ? 2.2f : look.picked ? 1.5f : 1.0f));
     }
+  }
+
+  // PL.1, PL.3: an island that sounds: contour lines run out of it and fade on their way, each as bright as the island was when it left;
+  // its own line a little brighter. The ground of a track (not of what holds tracks: those say it themselves) is lighter as long as it is
+  // small, where there is no room for the lines.
+  void paintLight(ui::PaintContext& ctx, uint32_t r, float l) {
+    const Island& is = island(r);
+    if (is.outline.empty()) return;
+    const ProjectPatch& pp = view_.patch();
+    const float s = deviceScale(), us = ctx.scale.factor;
+    const Rect clip = ctx.clip.toRect(), bounds = boundsOf(is);
+    const float high = std::min(bounds.x1 - bounds.x0, bounds.y1 - bounds.y0) / us;
+    const Shown& sh = shownOf(r);
+    // As far apart as its standing lines, but to be told apart.
+    const float space = std::clamp((sh.lines > 1 ? sh.apart[1] : 18.0f * is.grow) * s, kRippleLeast * us, kRippleMost * us);
+    const float reach = std::min(kRipples * space, 0.6f * high * us), room = reach + lineRoom(us);
+    if (bounds.x1 + room < clip.x0 || bounds.x0 - room > clip.x1 || bounds.y1 + room < clip.y0 || bounds.y0 - room > clip.y1) return;
+    const std::span<const Point2> line = std::span<const Point2>(sh.points).subspan(sh.starts[0], sh.starts[1] - sh.starts[0]);
+    if (line.size() < 4) return;
+    const bool holds = is.look == Island::Look::Group || is.look == Island::Look::Master;
+    const Look look = lookOf(*ctx.res.theme, r);
+    const Rgba col = ui::lerp(look.line, ui::rgba(255, 255, 255), 0.15f);
+    const Rect o = deviceRect(0.0f, 0.0f, 0.0f, 0.0f), hole = holeOf(ctx, is);
+    if (reach > 1.2f * space) paintRipples(ctx, r, line, {o.x0, o.y0}, s, hole, reach, space, col);
+    if (l <= 0.0f) return;
+    pts_.resize(line.size());
+    for (size_t i = 0; i < pts_.size(); ++i) pts_[i] = {o.x0 + line[i].x * s, o.y0 + line[i].y * s};
+    if (const float fill = holds ? 0.0f : 0.16f * l * std::clamp(1.0f - (high - 30.0f) / 120.0f, 0.0f, 1.0f); fill > 0.004f)
+      paintFill(ctx.dl, sh.fill[0], {o.x0, o.y0}, s, clip, ui::mulAlpha(col, fill));
+    if (touches(pts_, clip, room)) paintLine(ctx.dl, pts_, clip, room, hole, ui::mulAlpha(col, (r == pp.master ? 0.25f : 0.45f) * l), std::max(1.0f, 0.6f * us) * (1.0f + 0.5f * l));
+  }
+  void paintRipples(ui::PaintContext& ctx, uint32_t r, std::span<const Point2> line, Vec2 o, float s, const Rect& hole, float reach, float space, Rgba col) {
+    if (c_.tree() == nullptr || !rows(ctx)) return;
+    RippleField& f = shown_[r].ripple;
+    if (const float need = reach / s; f.reach < need || f.reach > 3.0f * need) ripples_.build(line, 1.4f * need, 0.26f * need, f);
+    if (f.indices.empty()) return;
+    const double now = c_.tree()->now();
+    const float spaces = reach / space;
+    if (rowAt_[r] != now) {  // (the canvas may be in several parts, under windows)
+      rowAt_[r] = now;
+      std::array<float, kRippleTexels> light;
+      for (uint32_t i = 0; i < kRippleTexels; ++i)
+        light[i] = c_.lightBefore(r, now, static_cast<float>(kRippleTime) * spaces * (static_cast<float>(i) + 0.5f) / static_cast<float>(kRippleTexels));
+      std::array<uint8_t, size_t{4} * kRippleTexels> row;
+      rippleRow(row, light, spaces, static_cast<float>(now / kRippleTime - std::floor(now / kRippleTime)), kRippleWidth * ctx.scale.factor / space);
+      (void)rowsPool_->update(rows_, {0, r, kRippleTexels, 1}, row);
+    }
+    const Rgba on = ui::mulAlpha(col, kRippleAlpha), off = ui::withAlpha(col, 0);
+    const float by = s / reach, v = (static_cast<float>(r) + 0.5f) / static_cast<float>(rowAt_.size()), edge = 0.2f * reach;
+    const ui::TextureId was = ctx.dl.texture();
+    ctx.dl.setTexture(rows_);
+    const ui::DrawList::PrimSpan p = ctx.dl.primReserveSpan(static_cast<uint32_t>(f.indices.size()), static_cast<uint32_t>(f.at.size()));
+    for (size_t i = 0; i < f.at.size(); ++i) {
+      const Vec2 at{o.x + f.at[i].x * s, o.y + f.at[i].y * s};
+      const bool name = at.x > hole.x0 - edge && at.x < hole.x1 + edge && at.y > hole.y0 - edge && at.y < hole.y1 + edge;
+      p.v[i] = {at, {f.away[i] * by, v}, name ? off : on};
+    }
+    for (size_t i = 0; i < f.indices.size(); ++i) p.i[i] = p.base + f.indices[i];
+    ctx.dl.setTexture(was);
+  }
+  // The texture the lines' light is in: a row for each track and group.
+  bool rows(ui::PaintContext& ctx) {
+    if (ctx.res.images == nullptr) return false;
+    const size_t n = view_.patch().bands.size();
+    if (rowsPool_.get() == ctx.res.images && rows_ != 0 && rowAt_.size() >= n) return true;
+    freeRows();
+    const uint32_t h = std::bit_ceil(std::max(16u, static_cast<uint32_t>(n)));
+    const auto id = ctx.res.images->create(kRippleTexels, h, ui::TextureFilter::Linear);
+    if (!id.ok()) return false;
+    rows_ = *id, rowsPool_ = ctx.res.images->share();
+    rowAt_.assign(h, -1.0);
+    return true;
+  }
+  void freeRows() noexcept {
+    if (rows_ != 0 && rowsPool_ != nullptr) rowsPool_->destroy(rows_);
+    rows_ = 0, rowsPool_.reset(), rowAt_.clear();
   }
 
   static bool near(Vec2 a, Vec2 b, const Rect& c, float room) noexcept {
@@ -570,6 +667,10 @@ private:
   LiveIslands live_;
   bool held_ = false, stale_ = false;  // something is held on its ground; it was moved since live_ was made
   std::vector<Vec2> pts_, piece_;
+  RippleBuilder ripples_;  // PL.3
+  ui::TextureId rows_ = 0;
+  std::shared_ptr<ui::TexturePool> rowsPool_;
+  std::vector<double> rowAt_;  // when each row was written
   std::vector<std::pair<uint32_t, uint32_t>> todo_;
   std::vector<uint8_t> keep_;
 };

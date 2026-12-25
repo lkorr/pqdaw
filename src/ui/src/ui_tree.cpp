@@ -418,6 +418,54 @@ void UiTree::paint(DrawList& dl, const PaintResources& res, double now, std::spa
   ++stats_.framesPainted;
 }
 
+void UiTree::lightsChanged() noexcept {
+  if (!presented_) return;
+  damage_.request();
+  if (host_) host_->treeNeedsUpdate();
+}
+
+void UiTree::cutCovered(const Widget& by, std::vector<IRect>& parts) const {
+  if (parts.empty() || !by.visible() || by.rect_.empty()) return;
+  if (!by.covers()) {
+    for (const auto& c : by.children_) cutCovered(*c, parts);
+    return;
+  }
+  const IRect o = by.rect_;
+  for (size_t i = parts.size(); i-- > 0;) {
+    const IRect p = parts[i], x = intersect(p, o);
+    if (x.empty()) continue;
+    parts[i] = parts.back();
+    parts.pop_back();
+    for (const IRect& q : {IRect{p.x, p.y, p.w, x.y - p.y}, IRect{p.x, x.bottom(), p.w, p.bottom() - x.bottom()}, IRect{p.x, x.y, x.x - p.x, x.h},
+                           IRect{x.right(), x.y, p.right() - x.right(), x.h}})
+      if (!q.empty()) parts.push_back(q);
+  }
+}
+
+bool UiTree::paintLights(DrawList& dl, const PaintResources& res, double now) {
+  if (lights_.empty()) return false;
+  PaintContext ctx{dl, res, now, scale_, {}};
+  ctx.frame = paintSerial_;
+  for (Widget* w : lights_) {
+    lightParts_.assign(1, shownPart(*w, w->rect_));
+    if (lightParts_[0].empty()) continue;
+    for (const Widget* c = w; c->parent_ != nullptr; c = c->parent_) {  // what is painted after it, beside it and beside each widget it is in
+      const auto& s = c->parent_->children_;
+      size_t i = 0;
+      while (i < s.size() && s[i].get() != c) ++i;
+      for (++i; i < s.size(); ++i) cutCovered(*s[i], lightParts_);
+    }
+    for (const IRect& part : lightParts_) {
+      ctx.clip = part;
+      ctx.widget = w->rect_;
+      dl.pushClip(part.toRect());
+      w->paintLights(ctx);
+      dl.popClip();
+    }
+  }
+  return !dl.empty();
+}
+
 uint32_t UiTree::damageRects(IRect (&out)[Damage::kMaxRects], int64_t& area) const noexcept {
   uint32_t n = 0;
   area = 0;
@@ -524,6 +572,7 @@ void UiTree::detachSubtree(Widget& w) noexcept {
   clearInteraction(w);
   auto inside = [&](const Widget* p) { return p && (p == &w || w.isAncestorOf(*p)); };
   frameRequests_.erase(std::remove_if(frameRequests_.begin(), frameRequests_.end(), inside), frameRequests_.end());
+  lights_.erase(std::remove_if(lights_.begin(), lights_.end(), inside), lights_.end());  // PL.1
   // A frame asked for and not run yet keeps its flag: Widget::attach asks again (BR22.A: a widget inside the one moved to
   // another parent kept the flag and no request, so requestFrame did nothing on it from then on).
   for (Widget*& p : frameWork_)
