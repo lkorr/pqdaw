@@ -1202,6 +1202,7 @@ void ProjectLink::requestCompile() {
     pending_ = true;
     pendingSnap_ = current_;
     pendingSerial_ = ctx_ != nullptr ? ctx_->docSerial() : 0;
+    pendingAsk_ = ++asks_;  // VS.54
   }
   cv_.notify_all();
 }

@@ -157,6 +157,7 @@ public:
   bool pending(doc::DeviceId d) const;
   void placeholderShown(doc::DeviceId d);
   size_t pendingCount() const noexcept { return pendingCount_; }
+  std::vector<doc::DeviceId> pendingDevices() const;  // VS.54: which; no shadows (nobody hears them)
   // PB.8, main thread: the app presented a frame (the next deferred create's turn: the header comment).
   void framePresented();
   // Main thread (VP.11): the MTS-ESP output the MtsEsp pitch out reads and each plugin device's table / MIDI channel
@@ -191,6 +192,7 @@ public:
     std::vector<Edit> edits;   // editor edits in order (Begin … Value … End per gesture; Output values)
     std::vector<doc::DeviceId> paramsChanged;  // VP.13a (review M4): their values changed in the plugin
     std::vector<doc::DeviceId> stateMoved;     // AF.0: their own state may have changed (each once): frozen renders re-plan
+    doc::DeviceId made;       // VS.54: the pending device that has its instance now (or the missing one); invalid: none
     bool stateDirty = false;  // AU.2: a plugin's own state changed (VST3 setDirty, CLAP mark_dirty): the project is dirty
   };
   // Main thread (the header comment). `current` (BR.S): the current document, for the pending devices' creation (null:
@@ -249,7 +251,7 @@ private:
   void takeState(Entry& shadow);                                  // the original's state, when it differs
   std::vector<uint8_t> stateNow(doc::DeviceId d);                 // captureStates of one device (empty: none)
   void create(const doc::Device& d, Entry& e);  // BR.S: the slot taken, the instance made, the table set
-  bool createPending(const doc::Project& p);                  // ... of the one due pending device whose turn it is
+  bool createPending(const doc::Project& p, doc::DeviceId& made);  // ... of the one due pending device whose turn it is
   // PB.8: the blob a device is created from (the cache, the prefetch, the project's / fallback folder's file; empty:
   // none). `take`: for the create (moved out of the cache; a missing file is reported), else a copy (captureStates).
   std::vector<uint8_t> stateFor(uint32_t device, const std::string& who, const std::string& state, bool take,

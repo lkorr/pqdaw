@@ -17,6 +17,12 @@
 //                  one only from the frame on at which the edit is known to have landed (ProjectLink::editsLanded, plus
 //                  kSettleSeconds for fades and smoothers): a column of the old sound can be marked outdated once too
 //                  often, never the other way round.
+//   what waits     (VS.54) for a compile only what it is for: the tracks the worker names for the edits since the last one that worked
+//                  (Row::change). While one fails, those stay as they were printed last, outdated; all others go on. A plugin
+//                  that is being made (PluginPool "deferred": one after the other, for half a minute after a song was opened,
+//                  a compile after each) holds back what it is heard in, from the start: without it that is silent or lacks an effect.
+//                  When it is there (or did not load: then the song sounds like that) those are outdated, and printed as soon as what
+//                  plays has it. One that is switched off, or on a track that is, is not waited for.
 //   closed while   the song plays: what is in the windows then is not printed; the older print of that place stays.
 //   solo           while a solo is on, only tracks are printed whose `out` is what it would be without it
 //                  (tracksChangedBySolo). The others' prints stay as they are, and are not outdated: solo is not an edit.
@@ -128,10 +134,11 @@ private:
   void onListen() override { onEdit({doc::StoreEventKind::Dispatch, doc_, doc_, doc::ChangeSet{}}); }
   void onEngine() override;
   void onPlugins(std::span<const doc::DeviceId> devices) override;
+  void onPluginMade(doc::DeviceId device) override;
   void onTurn() override { pump(); }
   void open();
   void close();
-  void sync(bool reset);            // rows_ and list_ from doc_
+  void sync(bool reset, uint64_t change = 0);  // rows_ and list_ from doc_; `change`: Row::change of those that are new (0: the last compile asked for)
   void publishTaps();
   double holds(const Row& r) const;  // how many frames its ring has room for, at least
   void addTap(Row& r);
@@ -160,7 +167,7 @@ private:
   void painted(const doc::Project& before, uint64_t frame);
   void label(size_t row);           // its EQs and its fader in doc_, for what is printed at its revision (every edit compared)
   void rights(size_t row);          // which of its prints are right now (Row::current, still)
-  void ask();                       // the worker compares doc_ (and pluginsMoved_) for revisions
+  void ask(uint64_t since);         // the worker compares doc_ (and moved_) for revisions; `since`: Asked::since
   void land();                      // the rows' states, once every edit is known to play
   void schedule();                  // a pump() on the UI thread, one at a time
   uint64_t now() const noexcept;    // the tap frame
@@ -172,8 +179,30 @@ private:
   std::vector<std::pair<uint32_t, uint32_t>> edges_;  // RevisionTracker::edges() of the document last compared
   bool looking_ = false, stale_ = true, landing_ = false, dirty_ = false;
   std::vector<doc::ParamRef> overridden_;    // ProjectLink::overriddenAutomation() as of the last painted()
-  std::vector<doc::DeviceId> pluginsMoved_;  // their own state, while nobody looked: compared at the next open
   uint64_t asked_ = 0, answered_ = 0;  // documents given to the worker to compare, and back
+  // VS.54: of those it has not answered yet: how many compiles were asked for (ProjectLink::compilesAsked) before what they are asked about.
+  struct Asked {
+    uint64_t serial = 0, since = 0;
+  };
+  std::vector<Asked> open_;
+  uint64_t askedDoc_ = 0;  // … up to which of them is about a document (the rest: about plugins alone)
+  uint64_t waited_ = 0;    // land(): something waits, and nothing more is to be done while so many compiles have landed; 0: nothing does
+  // Plugins that were made, or whose own state moved, until that is heard and what it outdates is known.
+  struct Moved {
+    doc::DeviceId device;
+    uint64_t change = 0;  // the compile that makes it heard (0: it is)
+    uint64_t asked = 0;   // of asked_: when the worker was told (0: not yet, nobody looks)
+  };
+  std::vector<Moved> moved_;
+  void pluginMoves(doc::DeviceId device, uint64_t change);
+  std::vector<uint32_t> tracksOf(std::vector<doc::DeviceId> devices) const;  // (ids) that have one of them, and it is not switched off
+  bool lookBehind(uint64_t landed);  // behind_ as of now; whether its tracks are others
+  struct Behind {
+    std::vector<uint32_t> tracks;  // (ids, sorted) that wait for a plugin
+    doc::Snapshot of;              // … as of
+    uint64_t answered = 0;
+    std::vector<doc::DeviceId> plugins;
+  } behind_;
   uint64_t latencySerial_ = 0;
   std::shared_ptr<engine::SourceClock> clock_;
   std::vector<Row> rows_;                        // the project's order

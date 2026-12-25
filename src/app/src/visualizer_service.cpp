@@ -319,10 +319,12 @@ public:
       printedStill_.store(true, std::memory_order_relaxed);
     });
   }
-  void compare(doc::Snapshot p, std::vector<doc::DeviceId> plugins, uint64_t serial) {
+  // `from`: what the first document of all is compared with (null: nothing, it is new).
+  void compare(doc::Snapshot p, std::vector<doc::DeviceId> plugins, uint64_t serial, doc::Snapshot from = nullptr) {
     {
       std::lock_guard lock(mutex_);
       compare_ = std::move(p);
+      if (from != nullptr) compareFrom_ = std::move(from);
       comparePlugins_.insert(comparePlugins_.end(), plugins.begin(), plugins.end());
       compareSerial_ = serial;
     }
@@ -878,19 +880,20 @@ private:
   }
 
   bool comparison() {
-    doc::Snapshot p;
+    doc::Snapshot p, from;
     std::vector<doc::DeviceId> plugins;
     uint64_t serial = 0;
     {
       std::lock_guard lock(mutex_);
       plugins = std::exchange(comparePlugins_, {});
-      p = std::move(compare_);
-      compare_ = nullptr;
+      p = std::exchange(compare_, nullptr);
+      from = std::exchange(compareFrom_, nullptr);
       serial = compareSerial_;
     }
     if (p == nullptr) return false;
     const double t0 = seconds();
     using Master = RevisionTracker::Master;
+    if (from != nullptr && revisions_.last() == nullptr) (void)revisions_.changed(from);
     const doc::Snapshot before = revisions_.last();
     std::vector<uint32_t> tracks = revisions_.changed(p, plugins), painted = revisions_.takePaintOnly(), fed = revisions_.takeFed();
     std::erase_if(tracks, [&](uint32_t t) { return std::binary_search(painted.begin(), painted.end(), t) || std::binary_search(fed.begin(), fed.end(), t); });
@@ -918,7 +921,7 @@ private:
   std::condition_variable cv_;
   bool quit_ = false;
   std::vector<std::function<void()>> todo_;
-  doc::Snapshot compare_;
+  doc::Snapshot compare_, compareFrom_;
   std::vector<doc::DeviceId> comparePlugins_;
   uint64_t compareSerial_ = 0, compared_ = 0;
   Answer answer_;
@@ -994,6 +997,7 @@ struct VisualizerService::Row : Told {
   bool fed = false;          // only those of tracks it hears are: a new one with the next labelAll()
   bool beyond = true;        // VS.27: cables of other tracks have a say in what its EQs do (doc::paintEqs; not read yet: they may)
   uint32_t body = 0;         // Heard::body
+  uint64_t change = 0;       // VS.54: the compile it is heard with as it is in doc_ (ProjectLink::landedUpTo)
   std::shared_ptr<const Eqs> eqs;  // its EQs as of the last label()
   doc::PaintMixer mixer;           // its fader, likewise
   std::vector<Past> past;    // of a track that hears others: since the last edit that was more; the last one: now
@@ -1048,7 +1052,7 @@ void VisualizerService::schedule() {  // any thread
   });
 }
 
-void VisualizerService::sync(bool reset) {
+void VisualizerService::sync(bool reset, uint64_t change) {
   stale_ = false;
   std::vector<Row> next;
   std::vector<views::VisualizerSource> list;
@@ -1078,6 +1082,7 @@ void VisualizerService::sync(bool reset) {
       row.track = t.id;
       row.slot = slot;
       row.body = ++bodies_;
+      row.change = change != 0 ? change : link_.compilesAsked();
       added.push_back(static_cast<uint32_t>(next.size()));
     }
     row.delayMs = t.mixer.trackDelayMs;
@@ -1478,7 +1483,8 @@ void VisualizerService::open() {
     for (Row& r : rows_) r.painted = true;  // (label() finds out which are the same)
   }
   publishTaps();
-  ask();
+  ask(0);  // (whatever was edited meanwhile)
+  askedDoc_ = asked_;
   landing_ = true;
   worker_->remind(true);
 }
@@ -1492,6 +1498,7 @@ void VisualizerService::close() {
   for (const auto& s : sums_) s->ended(std::numeric_limits<double>::infinity(), link_.engine().config().sampleRate), s->asked = {}, s->posted = {};
   clock_ = nullptr;
   landing_ = false;
+  waited_ = 0;
 }
 
 void VisualizerService::look(bool on) {
@@ -1539,13 +1546,15 @@ void VisualizerService::onEdit(const doc::StoreEvent& e) {
   doc_ = e.after;
   const bool reset = e.kind == doc::StoreEventKind::Reset;
   reheard_ = true;
-  if (reset || e.changes.structural()) sync(reset);
+  const uint64_t compiles = link_.compilesAsked();
+  if (reset || e.changes.structural()) sync(reset, compiles + 1);  // (such an edit asks for one, once this has returned)
   else if (e.changes.has(doc::kChangeMeta) || e.changes.has(doc::kChangeParam) || e.changes.has(doc::kChangeAutomation))
     stale_ = dirty_ = true;  // a name, a colour, a Track Delay, a send (does a return sound?): sync() when somebody asks
   if (!looking_) return;
   solo(frame);
   if (!reset) painted(*e.before, frame);
-  ask();
+  ask(compiles);
+  askedDoc_ = asked_;
   landing_ = true;
   editedAt_ = seconds();
   worker_->remind(true);
@@ -1679,19 +1688,87 @@ void VisualizerService::label(size_t row) {
   dirty_ = true;
 }
 
+void VisualizerService::pluginMoves(doc::DeviceId device, uint64_t change) {
+  for (const Moved& m : moved_)
+    if (m.device == device) change = std::max(change, m.change);  // (made, and turned before it was heard)
+  std::erase_if(moved_, [&](const Moved& m) { return m.device == device; });
+  moved_.push_back({device, change});
+}
+
 void VisualizerService::onPlugins(std::span<const doc::DeviceId> devices) {
-  for (const doc::DeviceId d : devices)
-    if (std::find(pluginsMoved_.begin(), pluginsMoved_.end(), d) == pluginsMoved_.end()) pluginsMoved_.push_back(d);
+  for (const doc::DeviceId d : devices) pluginMoves(d, 0);
   if (!looking_) return;
-  ask();
+  ask(link_.compilesAsked());
   landing_ = true;
   worker_->remind(true);
 }
 
-void VisualizerService::ask() { worker_->compare(doc_, std::exchange(pluginsMoved_, {}), ++asked_); }
+void VisualizerService::onPluginMade(doc::DeviceId device) {
+  if (tracksOf({device}).empty()) return;  // (nobody hears it: nothing is outdated)
+  pluginMoves(device, link_.compilesAsked());
+  if (!looking_) return;
+  ask(link_.compilesAsked());
+  landing_ = true;
+  worker_->remind(true);
+}
+
+void VisualizerService::ask(uint64_t since) {
+  std::vector<doc::DeviceId> plugins;
+  open_.push_back({++asked_, since});
+  for (Moved& m : moved_)
+    if (m.asked == 0) m.asked = asked_, plugins.push_back(m.device);
+  // The first one is compared with what plays: that says whom the edits on their way are for, but for the tracks they add.
+  doc::Snapshot from = answered_ == 0 ? link_.playedDoc() : nullptr;
+  if (answered_ == 0)
+    for (Row& r : rows_) r.change = from != nullptr && doc::findTrackPtr(*from, r.track) != nullptr ? 0 : std::max(r.change, link_.compilesAsked());
+  worker_->compare(doc_, std::move(plugins), asked_, std::move(from));
+}
+
+std::vector<uint32_t> VisualizerService::tracksOf(std::vector<doc::DeviceId> devices) const {
+  const auto by = [](doc::DeviceId a, doc::DeviceId b) { return a.value < b.value; };
+  std::sort(devices.begin(), devices.end(), by);
+  std::vector<uint32_t> out, off;  // off: the tracks that are, or stand in a group that is
+  doc::forEachTrack(*doc_, [&](const doc::Track& t, const doc::Track* parent) {
+    if (!t.active || (parent != nullptr && std::find(off.begin(), off.end(), parent->id.value) != off.end())) {
+      off.push_back(t.id.value);
+      return;
+    }
+    const auto plays = [&](const doc::Device* d) {
+      for (uint32_t depth = 0; d->active && d->group.valid() && depth < doc::kMaxGroupDepth; ++depth) {
+        const auto at = std::find_if(t.devices.begin(), t.devices.end(), [&](const doc::DevicePtr& x) { return x->id == d->group; });
+        if (at == t.devices.end()) break;
+        d = at->get();
+      }
+      return d->active;
+    };
+    if (std::any_of(t.devices.begin(), t.devices.end(), [&](const doc::DevicePtr& d) { return std::binary_search(devices.begin(), devices.end(), d->id, by) && plays(d.get()); }))
+      out.push_back(t.id.value);
+  });
+  return out;
+}
+
+bool VisualizerService::lookBehind(uint64_t landed) {
+  std::erase_if(moved_, [&](const Moved& m) { return m.asked != 0 && m.asked <= answered_ && m.change <= landed; });
+  std::vector<doc::DeviceId> plugins = link_.pendingPlugins();
+  for (const Moved& m : moved_) plugins.push_back(m.device);
+  if (behind_.of == doc_ && behind_.answered == answered_ && behind_.plugins == plugins) return false;  // (else a walk over all devices)
+  std::vector<uint32_t> tracks = plugins.empty() ? std::vector<uint32_t>{} : tracksOf(plugins);
+  for (size_t k = 0; k < tracks.size(); ++k)  // … and all they are heard in
+    for (const auto& [from, to] : edges_)
+      if (from == tracks[k] && std::find(tracks.begin(), tracks.end(), to) == tracks.end()) tracks.push_back(to);
+  std::sort(tracks.begin(), tracks.end());
+  const bool others = tracks != behind_.tracks;
+  behind_ = {std::move(tracks), doc_, answered_, std::move(plugins)};
+  return others;
+}
 
 void VisualizerService::land() {
-  if (!landing_ || answered_ != asked_ || !link_.editsLanded()) return;
+  // (A document that is not compared yet may say of any track that it waits; what a plugin outdates is known to lookBehind().)
+  if ((!landing_ && waited_ == 0) || answered_ < askedDoc_) return;
+  const uint64_t landed = link_.landedUpTo();
+  if (landed == 0) return;
+  if (lookBehind(landed) || landed != waited_) landing_ = true;
+  if (!landing_) return;
   // Asleep, the engine has taken everything and every glide has ended, once the edit's own wake is over; the next block
   // is the first one of what is heard next.
   const bool asleep = link_.engine().asleep();
@@ -1705,6 +1782,9 @@ void VisualizerService::land() {
       taps = true;
     }
   if (taps) publishTaps();
+  const auto compiles = [&](const Row& r) { return std::min(r.change, link_.compilesAsked()) > landed; };  // (min: it asked for none after all)
+  const auto waits = [&](const Row& r) { return compiles(r) || std::binary_search(behind_.tracks.begin(), behind_.tracks.end(), r.track.value); };
+  bool all = true;  // (those that wait go on as the worker was told last)
   const double from = static_cast<double>(now()) + (asleep ? 0.0 : kSettleSeconds * rate);
   labelAll();  // (a row that sync() added)
   outdateSums();
@@ -1712,16 +1792,27 @@ void VisualizerService::land() {
   const bool level = asleep || std::all_of(rows_.begin(), rows_.end(), [&](const Row& r) { return link_.sourceLatency(r.slot) == 0.0; });
   for (const auto& s : sums_) {
     if (!s->on) continue;
-    double late = 0.0;
-    for (const Row& r : rows_)
-      if (!level && std::find(s->view.members.begin(), s->view.members.end(), r.slot) != s->view.members.end()) late = std::max(late, wake(r.track.value) + s->latest);
-    const Worker::State next{from + late, s->revision, s->whole, s->latest, oldestRight(s->still, s->revision)};
+    double after = 0.0;
+    const Row* const own = rowOf(s->view.track);
+    bool whole = own == nullptr || !compiles(*own);  // (who goes into it)
+    for (const Row& r : rows_) {
+      if (std::find(s->view.members.begin(), s->view.members.end(), r.slot) == s->view.members.end()) continue;
+      whole = whole && !waits(r);
+      if (!level) after = std::max(after, wake(r.track.value) + s->latest);
+    }
+    all = all && whole;
+    if (!whole) continue;
+    const Worker::State next{from + after, s->revision, s->whole, s->latest, oldestRight(s->still, s->revision)};
     if (next.sameAs(s->posted)) continue;
     s->ended(std::numeric_limits<double>::infinity(), rate);
     s->posted = next;
     worker_->state(s->view.before, next);
   }
   for (Row& r : rows_) {
+    if (waits(r)) {
+      all = false;
+      continue;
+    }
     const Worker::State next{level ? from : from + std::max(wake(r.track.value) + link_.sourceLatency(r.slot), 0.0), r.revision, r.print, link_.sourceLatency(r.slot), oldestRight(r.still, r.current)};
     if (next.sameAs(r.posted) && !std::exchange(r.again, false)) continue;
     r.ended(std::numeric_limits<double>::infinity(), rate);
@@ -1729,7 +1820,8 @@ void VisualizerService::land() {
     worker_->state(r.slot, next);
   }
   landing_ = false;
-  worker_->remind(false);
+  waited_ = all ? 0 : landed;
+  if (all) worker_->remind(false);
 }
 
 void VisualizerService::clipsMoved(std::vector<ClipStep> clips) {
@@ -1777,6 +1869,11 @@ void VisualizerService::pump() {
     }
     std::vector<ClipStep> clips;
     if (Worker::Answer now; worker_->compared(answered_, now)) {
+      // Whom it names waits for the last compile that was asked for by what it is about; none: that plays at once.
+      const uint64_t since = open_.front().since;
+      std::erase_if(open_, [&](const Asked& a) { return a.serial <= answered_; });
+      const uint64_t change = open_.empty() ? link_.compilesAsked() : open_.front().since;
+      landing_ = true;
       edges_ = std::move(now.edges);
       clips = std::move(now.clips);
       reheard_ = true;
@@ -1785,6 +1882,7 @@ void VisualizerService::pump() {
         const auto in = [&](const std::vector<uint32_t>& v) { return std::find(v.begin(), v.end(), r.track.value) != v.end(); };
         r.painted = r.painted || in(now.painted);
         r.fed = r.fed || in(now.fed);
+        if (change > since && (in(now.painted) || in(now.fed) || in(now.tracks))) r.change = change;
         if (!in(now.tracks)) continue;
         r.edited = ++r.revision;
         r.body = ++bodies_;
@@ -1794,7 +1892,7 @@ void VisualizerService::pump() {
         dirty_ = true;
       }
     }
-    if (answered_ == asked_) labelAll();
+    if (answered_ >= askedDoc_) labelAll();
     outdateSums();
     clipsMoved(std::move(clips));  // (now all revisions are those of the song as it is)
     land();

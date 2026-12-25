@@ -1397,7 +1397,12 @@ drew and repaints only on a change; `PanelTarget::transportPlaying`); the readou
   topology on its way; an image waiting for a sleeping engine wakes it), and its print is cleared. *Where*: a column's song position is its stream frames minus the bus's latency
   (`sourceLatency`, from the compensation plan). *What state*: per source a list of steps (from this tap frame on:
   revision, printed or not, latency). An edit raises the shown revision at once, but the worker prints the new one only
-  from the frame at which it is known to have landed, so old sound is never marked current. *Which edits*:
+  from the frame at which it is known to have landed, so old sound is never marked current. What waits is what the edit is for
+  (VS.54): compiles are counted (`ProjectLink::compilesAsked`), `landedUpTo` says up to which one what was asked for is heard, and each track knows the one it waits for, so neither a compile on its way nor one that fails holds back
+  the others. While one fails, the tracks of that edit stay as they were printed last, drawn as outdated (a new track: empty), and the
+  status line says that the change is not played. A plugin that is not made yet (PB.8: one after the other, for as long as half a minute
+  after a big song was opened, a compile after each; `pendingPlugins`) holds back the tracks it is heard in until what plays has it, or
+  has the missing one: without it they are silent or lack an effect. One that is switched off is not waited for. *Which edits*:
   `visualizer_revisions.h` — the freeze service's decision for what a track gives its mixer (`FreezeSource`,
   `sameRenderDocument`), plus its mixer; sums are outdated with any contributor. *Solo* is not an edit: while one is on,
   only tracks whose `out` is what it would be without it are printed (`tracksChangedBySolo`), the others keep their

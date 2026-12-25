@@ -20,6 +20,9 @@ public:
   virtual void onEngine() = 0;
   // Plugins' own states may have changed (a preset, a knob in an editor): not in the document. Each device once.
   virtual void onPlugins(std::span<const doc::DeviceId> devices) = 0;
+  // VS.54: a plugin device has the instance it was waiting for (ProjectLink::pendingPlugins), or the missing one: it did not load. The
+  // compile that makes it heard is asked for, not done.
+  virtual void onPluginMade(doc::DeviceId device) = 0;
   // The playhead was read: about once per frame while anything plays.
   virtual void onTurn() = 0;
 };

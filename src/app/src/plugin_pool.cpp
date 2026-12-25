@@ -523,6 +523,14 @@ bool PluginPool::pending(doc::DeviceId d) const {
   return it != live_.end() && it->second.pending;
 }
 
+std::vector<doc::DeviceId> PluginPool::pendingDevices() const {
+  std::vector<doc::DeviceId> out;
+  if (pendingCount_ != 0)
+    for (const auto& [id, e] : live_)
+      if (e.pending && !e.shadow()) out.push_back(e.device);
+  return out;
+}
+
 void PluginPool::placeholderShown(doc::DeviceId d) {
   const auto it = live_.find(d.value);
   if (it == live_.end() || !it->second.pending || it->second.painted) return;
@@ -553,7 +561,7 @@ void PluginPool::createEntry(uint32_t id, const doc::Device& d, Entry& e) {
 // as a hot-swapped instance does (the images that name its slot keep it alive), the real one takes a slot of its own.
 // A pump that creates nothing wakes nobody: the next comes with a painted plate (placeholderShown), a finished
 // prefetch, a presented frame (framePresented) or the app's poll (50 ms while the pool has devices).
-bool PluginPool::createPending(const doc::Project& p) {
+bool PluginPool::createPending(const doc::Project& p, doc::DeviceId& made) {
   if (pendingCount_ == 0) return false;
   const double t = nowSeconds();
   const bool turn = framed_ || t - lastCreate_ >= cfg_.turnSeconds;
@@ -578,6 +586,7 @@ bool PluginPool::createPending(const doc::Project& p) {
   }
   if (picked == nullptr || (wait && !picked->painted)) return false;
   createEntry(pick, *device, *picked);
+  if (!picked->shadow()) made = picked->device;
   lastCreate_ = nowSeconds();
   framed_ = false;
   {
@@ -715,7 +724,7 @@ uint32_t PluginPool::latencyOf(doc::DeviceId d) const {
 PluginPool::PumpResult PluginPool::pump(const doc::Project* current) {
   namespace rq = plugins::request;
   PumpResult r;
-  if (current != nullptr && createPending(*current)) r.relower = true;  // BR.S: a deferred device's instance
+  if (current != nullptr && createPending(*current, r.made)) r.relower = true;  // BR.S: a deferred device's instance
   for (auto& [id, e] : live_) {
     plugins::PluginInstance* inst = e.plugin ? e.plugin->instance() : nullptr;
     if (inst == nullptr) continue;

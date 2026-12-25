@@ -530,7 +530,7 @@ Status ProjectLink::init(const doc::Snapshot& initial) {
   plugins_->setProjectDir(pluginDir());
   // VP.4: the instances before the first lowering names their slots (PB.8: or their placeholders: deferPluginCreate).
   (void)plugins_->sync(*current_, true);
-  if (Status s = compileNow(current_); !s.ok()) return s;
+  if (Status s = compileNow(current_, 0, asks_); !s.ok()) return s;
   publishTempo(*current_);
   publishSequences(*current_);
   publishLiveRoutes(*current_, true);  // T6.4
@@ -752,7 +752,7 @@ Status ProjectLink::setEngine(double rate, uint32_t blockFrames) {
   shownClock_ = {};  // VS.26: the new engine counts its frames from 0
   commandsPosted_ = 0;
   applyParams(*current_, true);
-  const Status compiled = compileNow(current_, ctx_ != nullptr && ctx_->doc() == current_ ? ctx_->docSerial() : 0);
+  const Status compiled = compileNow(current_, ctx_ != nullptr && ctx_->doc() == current_ ? ctx_->docSerial() : 0, asks_);
   publishTempo(*current_);
   publishSequences(*current_);
   publishLiveRoutes(*current_, true);  // T6.4: the new engine has no routes yet
@@ -981,6 +981,7 @@ bool ProjectLink::pumpPlugins() {  // UI thread
   }
   if (freeze_ && !r.stateMoved.empty()) freeze_->pluginsChanged(r.stateMoved);  // AF.0: their frozen tracks' keys
   if (sourceWatch_ != nullptr && !r.stateMoved.empty()) sourceWatch_->onPlugins(r.stateMoved);  // VS.1
+  if (sourceWatch_ != nullptr && r.made.valid()) sourceWatch_->onPluginMade(r.made);  // VS.54: (its compile is asked for)
   if (r.stateDirty && ctx_ != nullptr) ctx_->pluginStateChanged();  // AU.2: a save / autosave has something to keep
   doc::DocumentStore* store = ctx_ != nullptr ? &ctx_->store() : recordStore_;
   if (store == nullptr) return changed;
@@ -1991,6 +1992,7 @@ void ProjectLink::onDocumentChange(const doc::StoreEvent& e) {
       pending_ = true;
       pendingSnap_ = current_;
       pendingSerial_ = ctx_ != nullptr ? ctx_->docSerial() : 0;
+      pendingAsk_ = ++asks_;
     }
     cv_.notify_all();
   }
@@ -2172,12 +2174,12 @@ void ProjectLink::workerMain() {
     }
     if (quit_) return;
     doc::Snapshot s = std::move(pendingSnap_);
-    const uint64_t serial = pendingSerial_;
+    const uint64_t serial = pendingSerial_, ask = pendingAsk_;
     pending_ = false;
     flushNow_ = false;
     busy_ = true;
     lock.unlock();
-    (void)compileNow(s, serial);
+    (void)compileNow(s, serial, ask);
     lock.lock();
     busy_ = false;
     lastCompileEnd_ = nowSeconds();
@@ -2255,17 +2257,18 @@ bool ProjectLink::waitSettled(double timeoutSeconds) {
 void ProjectLink::flush() {
   if (!cfg_.compileThread) {
     doc::Snapshot s;
-    uint64_t serial = 0;
+    uint64_t serial = 0, ask = 0;
     {
       std::lock_guard lock(mutex_);
       if (pending_) {
         s = std::move(pendingSnap_);
         serial = pendingSerial_;
+        ask = pendingAsk_;
         pending_ = false;
       }
     }
     if (s) {
-      (void)compileNow(s, serial);
+      (void)compileNow(s, serial, ask);
     } else if (anyDeferred_.load(std::memory_order_acquire)) {
       std::lock_guard compileLock(compileMutex_);
       bool drained = true;
@@ -2375,6 +2378,8 @@ Status ProjectLink::drainDeferred(bool& drained) {
   };
   auto fail = [&](const Error& e) {
     continueNone_ = true;  // BR22.M: the compiler has moved on, the program has not
+    compiled_.store(played_, std::memory_order_release);  // VS.54: (compiles before this one may be among what is dropped)
+    compileBroken_.store(true, std::memory_order_release);
     deferred_.clear();
     anyDeferred_.store(false, std::memory_order_release);
     return compileFailed(e);
@@ -3149,8 +3154,10 @@ doc::LowerOptions ProjectLink::lowerOptions(std::unordered_map<uint32_t, uint32_
   return lo;
 }
 
-Status ProjectLink::compileNow(const doc::Snapshot& s, uint64_t serial) {
+Status ProjectLink::compileNow(const doc::Snapshot& s, uint64_t serial, uint64_t ask) {
   std::lock_guard compileLock(compileMutex_);  // vs the JIT worker's deliveries (compiler_, program publishes)
+  notePlayed();  // VS.54
+  heldMeanwhile_.store(jitHeld_.empty() ? std::numeric_limits<uint64_t>::max() : played_, std::memory_order_release);
   {
     // The table slots this compile names (tuningTable) go to compileHeld_ (its images hold them through keepAlive) and to
     // jobHeld_; when it ends, compileHeld_ keeps only this compile's, so a later bind() of a schedule that still runs
@@ -3166,6 +3173,7 @@ Status ProjectLink::compileNow(const doc::Snapshot& s, uint64_t serial) {
       if (ok) link.compileHeld_ = std::move(link.jobHeld_);
       else link.compileHeld_.merge(link.jobHeld_);
       link.jobHeld_.clear();
+      link.heldMeanwhile_.store(0, std::memory_order_release);
     }
   } endJob{*this};
   // TMM.2: the meta-module resource slots (created / kept / released by syncMetaSlots below).
@@ -3457,6 +3465,9 @@ Status ProjectLink::compileNow(const doc::Snapshot& s, uint64_t serial) {
     std::lock_guard lock(mutex_);
     freeDeadSlotsLocked(s.get());
   }
+  heldMeanwhile_.store(jitHeld_.empty() ? std::numeric_limits<uint64_t>::max() : played_, std::memory_order_release);  // VS.54: (what it holds too)
+  compiled_.store(ask, std::memory_order_release);
+  notePlayed();
   compiledFrom_.store(compileStart, std::memory_order_release);  // FZ.2: retiring renders may go
   compilesPublished_.fetch_add(1, std::memory_order_acq_rel);
   {  // WI.2: keep this compile's cuts unless an edit since it began touched their tracks (that edit's compile re-tries)
@@ -3673,6 +3684,7 @@ void ProjectLink::deliverJit(void* self, const engine::BackgroundJob& job, Resul
     Result<engine::UnitImage> bound = interp.ok() ? link.compiler_->bind(u, std::move(interp.value()))
                                                   : Result<engine::UnitImage>(interp.error());
     if (!bound.ok()) {
+      link.compiled_.store(link.played_, std::memory_order_release);  // VS.54
       (void)link.compileFailed(bound.error());
       return;
     }

@@ -86,29 +86,47 @@ double ProjectLink::sourceDelay(uint32_t slot) const {
   return it != sourceLatency_.end() ? it->second.delay : 0.0;
 }
 
-bool ProjectLink::editsLanded() {  // UI thread
+void ProjectLink::notePlayed() {
+  const uint64_t last = compiled_.load(std::memory_order_relaxed);
+  if (last == played_ || !deferred_.empty() || !jitHeld_.empty()) return;
+  played_ = last;
+  std::lock_guard lock(mutex_);
+  playedDoc_ = loweredFrom_;
+}
+
+doc::Snapshot ProjectLink::playedDoc() const {
+  std::lock_guard lock(mutex_);
+  return playedDoc_;
+}
+
+uint64_t ProjectLink::landedUpTo() {  // UI thread
+  // VS.54: of a compile that waits, runs or failed nothing is heard; the last one that worked plays on, unless something below says that it
+  // is not there yet. That one is asked for first: a compile says what it leaves open before it says that it is done.
+  uint64_t upTo = compiled_.load(std::memory_order_acquire);
   {
     std::lock_guard lock(mutex_);
-    if (pending_ || busy_ || latencyReplan_) return false;
+    if (latencyReplan_) return 0;
+    upTo = pending_ || busy_ ? std::min(upTo, asks_ - 1) : asks_;
   }
-  if (anyDeferred_.load(std::memory_order_acquire) || compileBroken_.load(std::memory_order_acquire)) return false;
+  if (anyDeferred_.load(std::memory_order_acquire)) return 0;
   {
     std::lock_guard lock(loadMutex_);
-    if (loadsPending_ > 0) return false;  // a sample on its way plays silence
+    if (loadsPending_ > 0) return 0;  // a sample on its way plays silence
   }
   {
     std::lock_guard lock(convMutex_);
-    if (!convJobs_.empty() || convBusy_) return false;
+    if (!convJobs_.empty() || convBusy_) return 0;
   }
-  if (tables_ != nullptr && !tables_->idle()) return false;  // (not waitIdle: it would end a drag's deferred build early)
+  if (tables_ != nullptr && !tables_->idle()) return 0;  // (not waitIdle: it would end a drag's deferred build early)
   {
     // An edit held for its JIT image (LinkConfig::interpretBudget): the image before it plays on. (Never waited for: a
-    // compile or a delivery that has the lock is itself something on its way.)
+    // delivery that has the lock is itself something on its way; a compile says what it found held, and what it holds.)
     const std::unique_lock lock(compileMutex_, std::try_to_lock);
-    if (!lock || !jitHeld_.empty()) return false;
+    if (!lock) upTo = std::min(upTo, heldMeanwhile_.load(std::memory_order_acquire));
+    else if (!jitHeld_.empty()) upTo = std::min(upTo, played_);
   }
   const engine::ProjectProgram* program = engine_ != nullptr ? engine_->program() : nullptr;
-  if (program == nullptr || program->topologyPending()) return false;
+  if (program == nullptr || program->topologyPending()) return 0;
   bool waits = false;
   for (uint32_t u = 0; u < program->numUnits() && !waits; ++u) waits = program->queued(u) != 0;
   // A JIT image that was built while the engine slept: its delivery, on another thread, may not wake it. Now it is taken in
@@ -116,7 +134,9 @@ bool ProjectLink::editsLanded() {  // UI thread
   const bool wake = waits && !imageWoken_ && engine_->asleep();
   imageWoken_ = waits && (imageWoken_ || wake);
   if (wake) engine_->wake();
-  return !waits;
+  // At the end: what fails takes compiled_ back and says so here before it lets go of what was asked for above.
+  if (compileBroken_.load(std::memory_order_acquire)) upTo = std::min({upTo, compiled_.load(std::memory_order_acquire), asks_ - 1});
+  return waits ? 0 : upTo;
 }
 
 void ProjectLink::setSourceWatch(SourceWatch* watch) { sourceWatch_ = watch; }

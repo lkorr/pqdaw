@@ -584,8 +584,16 @@ public:
   // UI thread: everything edited so far is what the audio thread plays, crossfades and smoothers aside (about 20 ms): no
   // compile or sample load is on its way, no image or topology waits. False too while the last compile failed (the song
   // plays as it was) and while no audio runs that could take what waits; an image that waits for a sleeping engine wakes it.
-  bool editsLanded();
+  bool editsLanded() { return landedUpTo() == asks_; }
+  // VS.54, UI thread: the compiles that were asked for so far, counted (the first program's is 1), and up to which of them what was asked
+  // for is what plays, in the sense of editsLanded(): one that is still on its way, or that failed, holds back only what it is for (the song
+  // plays as before it). An edit that asks for none plays at once. 0: not known just now.
+  uint64_t compilesAsked() const noexcept { return asks_; }
+  uint64_t landedUpTo();
+  doc::Snapshot playedDoc() const;  // the newest document that is known to have been heard as a whole (null: none yet). Any thread
   void setSourceWatch(SourceWatch* watch);  // UI thread; null: none. Not owned
+  // VS.54, UI thread: the plugin devices that have no instance yet (PluginPool "deferred"; one that did not load has: the missing one).
+  std::vector<doc::DeviceId> pendingPlugins() const { return plugins_ ? plugins_->pendingDevices() : std::vector<doc::DeviceId>{}; }
   // VS.4b, UI thread: the automation that does not play, overridden by hand; sorted. None without a ViewContext.
   std::span<const doc::ParamRef> overriddenAutomation() const noexcept;
   // VS.19, UI thread: who is heard as if soloed (ViewContext::listening). Null: as the project has it; without a ViewContext, too.
@@ -1267,7 +1275,7 @@ private:
   void reportDisk();              // UI thread: a burst of underruns names itself in the status line
   // Compile path (worker or flush()).
   // `serial`: the ViewContext's docSerial() of `s` (0: none): the lowering is handed to the context with it (EQ.4b).
-  Status compileNow(const doc::Snapshot& s, uint64_t serial = 0);
+  Status compileNow(const doc::Snapshot& s, uint64_t serial, uint64_t ask);  // `ask`: which of compilesAsked() it is
   // EQ.4b: a compile's lowering to the attached context (UI thread: directly without a compile thread, else posted).
   void handLowering(const doc::Snapshot& s, uint64_t serial, const std::shared_ptr<const doc::LoweredProject>& lowered);
   // WI.2: the cut set (wire id → why and the tracks of its ends: an edit of either re-tries it). compileNow works on a
@@ -2145,6 +2153,15 @@ private:
   // projects the view context does not have.
   std::shared_ptr<const doc::CablePlan> paramsPlan_;
   doc::CablePlans cablePlans_;
+
+  // ---- VS.54: compilesAsked(), landedUpTo() ----
+  uint64_t asks_ = 1;                       // UI thread
+  uint64_t pendingAsk_ = 0;                 // mutex_: asks_ at pendingSnap_
+  std::atomic<uint64_t> compiled_{0};       // the last compile that worked; written with compileMutex_, as the next two
+  uint64_t played_ = 0;                     // … of which nothing waited any more in deferred_ or jitHeld_
+  doc::Snapshot playedDoc_;                 // its document (mutex_ too)
+  std::atomic<uint64_t> heldMeanwhile_{0};  // while a compile has compileMutex_: played_ where something is in jitHeld_, else max; 0: none has
+  void notePlayed();                        // compileMutex_ held
 };
 
 }  // namespace pq::app
