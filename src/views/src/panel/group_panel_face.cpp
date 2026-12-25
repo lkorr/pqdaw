@@ -981,8 +981,8 @@ ui::Rgba GroupPanelFace::meanColour(Element& e, const ElementEnv& env) {
     q.setTint(col);
     e.paintStatic(q, layer);
   }
-  q.setTint(0xFFFFFFFFu);
-  e.paintLive(q, env);  // (its value now: the mark keeps it while the panel is a tile)
+  ui::FacePainter live(dl, {{0.0f, 0.0f}, 1.0f});  // (IS.4: a painter without a tint; one of white would paint all of it white)
+  e.paintLive(live, env);  // (its value now: the mark keeps it while the panel is a tile)
   const std::span<const ui::Vertex> v = dl.vertices();
   const std::span<const uint32_t> ix = dl.indices();
   double r = 0.0, g = 0.0, b = 0.0, a = 0.0;
