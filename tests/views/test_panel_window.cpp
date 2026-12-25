@@ -944,6 +944,8 @@ TEST_CASE("FX.1 panel editor: Ctrl+C / Ctrl+V in a panel and into another group'
   CHECK(u.history() == h0 + 1);
   CHECK(u.panel()->find(a)->w == u.panel()->find(b)->w);
   CHECK(u.panel()->find(a)->w > 48.0f);
+  // 30 px are 307 units, whatever the largest panel is (VS.49 doubled it, and with it what a pixel of dragging did).
+  CHECK(u.panel()->find(a)->w == doctest::Approx(48.0f + 307.0f).epsilon(0.005));
   // a and the pasted toggle: different kinds — the inspector offers the style fields both have (colour), not the knob's
   // own (pointer).
   u.d.click(u.atId(a));

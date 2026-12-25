@@ -590,6 +590,9 @@ private:
 
 namespace {
 
+// Units a pixel of dragging adds to a place or a size in the inspector: a number of its own, because the fields' range ends at
+// doc::kMaxPanelSize, and they get no coarser when a panel may be larger (VS.49).
+constexpr double kPlacePerPixel = 10.24;
 constexpr std::string_view kTokens[] = {"value", "signal", "track", "handle", "ink", "frame", "tick", "hover",
                                         "glow", "body", "hub", "driven", "selected", "instrument"};
 
@@ -831,7 +834,7 @@ private:
     spec.max = doc::kMaxPanelSize;
     spec.def = value;
     spec.step = 1.0;
-    spec.dragPixels = 800.0;
+    spec.dragPixels = (spec.max - spec.min) / kPlacePerPixel;
     spec.decimals = 0;
     auto& box = r.add<ui::DragBox>(name, spec);
     box.setValue(value);
