@@ -88,6 +88,8 @@ pq_add_test(pq_tests_ui PERF
     ui/test_control_affordances.cpp  # T4.16a: cursors, wheel, double-click default, typed numbers
     ui/test_partial_redraw.cpp
     ui/test_tile_atlas.cpp
+    ui/test_picture_atlas.cpp  # LOD.1: the picture cache's slots, eviction and jobs, no GPU
+    ui/test_pictures.cpp  # LOD.1: the same through the real renderer, against a CPU reference
     ui/test_pipeline_cache.cpp
     ui/test_waveform.cpp  # T5.5: drawWaveform, the waveform-lod golden
     ui/test_drag.cpp  # T5.7: drag sessions (internal, external, ghost, auto-scroll)

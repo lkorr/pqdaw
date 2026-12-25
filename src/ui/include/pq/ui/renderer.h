@@ -24,6 +24,10 @@
 // upload and recorded at the end of recordTransfers(cb, slot) (which is outside rendering, after the levels they read
 // have been copied), so the frame's draws sample them finished. None asked for: nothing recorded.
 //
+// Pictures (LOD.1, pq/ui/picture_atlas.h, renderer_pictures.cpp): small copies of what a DrawList shows, kept with their mips in pages of the
+// table. Asked for through pictures(), bound by upload(slot) and recorded last in recordTransfers(cb, slot), in the same way. No picture ever
+// asked for: no atlas, image, pipeline, sampler or buffer; none asked for since the last frame: nothing recorded.
+//
 // The renderer does not own a render target: callers (OffscreenTarget, Swapchain) begin dynamic rendering
 // on an image of colorFormat() and call record().
 //
@@ -52,6 +56,7 @@
 #include "pq/ui/draw_list.h"
 #include "pq/ui/gpu.h"
 #include "pq/ui/image.h"
+#include "pq/ui/picture_atlas.h"
 #include "pq/ui/texture_pool.h"
 #include "pq/ui/tile_atlas.h"
 
@@ -104,8 +109,8 @@ struct RendererOptions {
 class Renderer {
 public:
   static constexpr uint32_t kMaxFramesInFlight = 3;
-  static constexpr uint32_t kMaxTextures = 256;  // table size, including kAtlasTexture, the atlas and tile pages
-  static constexpr uint32_t kMaxUserTextures = kFirstTileTexture - kFirstUserTexture;
+  static constexpr uint32_t kMaxTextures = 256;  // table size, including kAtlasTexture, the atlas, picture and tile pages
+  static constexpr uint32_t kMaxUserTextures = kFirstPictureTexture - kFirstUserTexture;
   static_assert(kFirstTileTexture + kMaxTilePages == kMaxTextures, "tile pages are the table's last ids");
   static constexpr VkDeviceSize kStagingChunkBytes = VkDeviceSize(1) << 20;  // larger uploads get their own chunk
   static constexpr uint32_t kMaxRetainedLayers = 4;
@@ -132,6 +137,9 @@ public:
   // upload() creates the GPU images of newly opened pages, stages the tiles written since the last frame and calls
   // its beginFrame().
   const std::shared_ptr<TileAtlas>& tiles() const noexcept { return tiles_; }
+  // LOD.1: the picture cache behind picturePageTexture(p), made by the first call (UI thread). Every upload() takes its jobs and calls its
+  // clearJobs() and beginFrame(). It may outlive the renderer, closed. No memory for a page: it is closed too, and frames go on without it.
+  const std::shared_ptr<PictureAtlas>& pictures();
   // TX.spectrogram: the pool widgets create, update and destroy their own textures through while painting
   // (pq/ui/texture_pool.h: the calls below, detached when the renderer goes).
   const std::shared_ptr<TexturePool>& images() const noexcept { return images_; }
@@ -205,16 +213,22 @@ public:
     uint64_t atlasBytesStaged = 0; // ... of which glyph atlas pages
     uint32_t stagingChunks = 0;    // chunks currently allocated (in flight + free)
     VkDeviceSize stagingBytes = 0; // their total size
+    uint64_t pictureFrames = 0;    // LOD.1: frames that recorded picture jobs, the pictures stored and moved in them
+    uint64_t pictureStores = 0, pictureMoves = 0;
+    uint64_t pictureBytesUploaded = 0;  // masters' vertices + indices copied into GPU buffers
   };
   const Stats& stats() const noexcept { return stats_; }
   // GPU memory of the glyph atlas pages (VMA allocation sizes).
   VkDeviceSize atlasGpuBytes() const noexcept;
   // GPU memory of the tile pages created so far (VMA allocation sizes; at most TileAtlas::maxGpuBytes() + alignment).
   VkDeviceSize tilesGpuBytes() const noexcept;
+  // GPU memory of the picture pages, the scratch and the masters' buffers (VMA allocation sizes; 0 until the first picture).
+  VkDeviceSize picturesGpuBytes() const noexcept;
 
 private:
   Renderer() = default;
-  Status createPipelines();
+  // pipelines_[mode] for every blend mode; `masterGlow`: only the additive one, writing no alpha (LOD.1: renderer_pictures.cpp), into it.
+  Status createPipelines(VkPipeline* masterGlow = nullptr);
 
   struct Buffer {
     VkBuffer buffer = VK_NULL_HANDLE;
@@ -315,6 +329,10 @@ private:
   std::unique_ptr<SharedSync> sharedSync_;
   struct TerrainGpu;                     // VS.0 (renderer_terrain.h), made by the first terrain
   std::unique_ptr<TerrainGpu> terrain_;
+  void bindPictures(uint32_t slot);      // LOD.1: upload()'s part
+  std::shared_ptr<PictureAtlas> pictures_;
+  struct PicturesGpu;                    // (renderer_pictures.h), made by the first picture
+  std::unique_ptr<PicturesGpu> picturesGpu_;
   uint64_t sharedCopies_ = 0;
   std::vector<VkImageMemoryBarrier2> barriers_;  // recordTransfers scratch
   std::vector<VkBufferImageCopy> regions_;

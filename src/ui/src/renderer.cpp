@@ -2,6 +2,7 @@
 
 #include <vk_mem_alloc.h>
 
+#include "renderer_pictures.h"
 #include "renderer_shared.h"
 #include "renderer_terrain.h"
 
@@ -157,7 +158,7 @@ Result<std::unique_ptr<Renderer>> Renderer::create(GpuContext& gpu, VkFormat col
 }
 
 
-Status Renderer::createPipelines() {
+Status Renderer::createPipelines(VkPipeline* masterGlow) {
   const VkDevice dev = gpu_->device();
   VkResult e = VK_SUCCESS;
   VkShaderModule vs = makeModule(dev, kVertSpv, sizeof(kVertSpv), e);
@@ -211,6 +212,7 @@ Status Renderer::createPipelines() {
 
   Status status = Ok{};
   for (uint32_t mode = 0; mode < kBlendModeCount; ++mode) {
+    if (masterGlow && static_cast<BlendMode>(mode) != BlendMode::Additive) continue;
     // Straight-alpha blending as in ImGui / PQ Meter. Alpha channel: srcA + dstA·(1−srcA) in both modes, so
     // an opaque target stays opaque (PQ Meter face.cpp blendAdditive uses the same alpha factors).
     VkPipelineColorBlendAttachmentState att{};
@@ -221,6 +223,7 @@ Status Renderer::createPipelines() {
     att.colorBlendOp = VK_BLEND_OP_ADD;
     att.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
     att.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+    if (masterGlow) att.srcAlphaBlendFactor = VK_BLEND_FACTOR_ZERO, att.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
     att.alphaBlendOp = VK_BLEND_OP_ADD;
     att.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
     VkPipelineColorBlendStateCreateInfo cb{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
@@ -240,7 +243,7 @@ Status Renderer::createPipelines() {
     gp.pColorBlendState = &cb;
     gp.pDynamicState = &dy;
     gp.layout = layout_;
-    if (VkResult pe = vkCreateGraphicsPipelines(dev, pipelineCache_, 1, &gp, nullptr, &pipelines_[mode]); pe != VK_SUCCESS) {
+    if (VkResult pe = vkCreateGraphicsPipelines(dev, pipelineCache_, 1, &gp, nullptr, masterGlow ? masterGlow : &pipelines_[mode]); pe != VK_SUCCESS) {
       status = vkError("vkCreateGraphicsPipelines", pe);
       break;
     }
@@ -252,10 +255,12 @@ Status Renderer::createPipelines() {
 
 Renderer::~Renderer() {
   if (images_) images_->renderer_ = nullptr;  // widgets still holding the pool: their calls become no-ops
+  if (pictures_) pictures_->close();
   if (!gpu_) return;
   const VkDevice dev = gpu_->device();
   vkDeviceWaitIdle(dev);
   terrain_.reset();
+  picturesGpu_.reset();
   for (uint32_t i = 1; i < kMaxTextures; ++i) destroyImage(textures_[i]);  // slot 0 aliases page 0's set
   for (Chunk& c : chunks_)
     if (c.buffer) vmaDestroyBuffer(gpu_->allocator(), c.buffer, c.alloc);
@@ -431,7 +436,7 @@ void Renderer::queueCopy(const Copy& in) {
 
 uint32_t Renderer::nextId() const noexcept {
   if (!freeIds_.empty()) return freeIds_.back();
-  return nextTextureId_ < kFirstTileTexture ? nextTextureId_ : 0;
+  return nextTextureId_ < kFirstPictureTexture ? nextTextureId_ : 0;
 }
 
 void Renderer::takeId(uint32_t id) noexcept {
@@ -491,7 +496,7 @@ Result<TextureId> Renderer::createTexture(const Image& img, TextureFilter filter
 }
 
 Status Renderer::updateTexture(TextureId id, const TextureRect& rect, std::span<const uint8_t> rgba, uint32_t rowPitch) {
-  if (id < kFirstUserTexture || id >= kMaxTextures || textures_[id].state != TexState::Live)
+  if (id < kFirstUserTexture || id >= kFirstPictureTexture || textures_[id].state != TexState::Live)
     return Error{ErrorCode::InvalidArgument, "updateTexture: not a live user texture", {}};
   const Texture& t = textures_[id];
   if (t.target) return Error{ErrorCode::InvalidArgument, "updateTexture: a texture the renderer draws", {}};
@@ -517,7 +522,7 @@ Status Renderer::updateTexture(TextureId id, const TextureRect& rect, std::span<
 }
 
 Status Renderer::destroyTexture(TextureId id) {
-  if (id < kFirstUserTexture || id >= kMaxTextures || textures_[id].state != TexState::Live)
+  if (id < kFirstUserTexture || id >= kFirstPictureTexture || textures_[id].state != TexState::Live)
     return Error{ErrorCode::InvalidArgument, "destroyTexture: not a live user texture", {}};
   Texture& t = textures_[id];
   // Queued (not yet bound) uploads die with it; ones bound to a submitted frame complete before the image goes.
@@ -539,6 +544,7 @@ void Renderer::retireSlot(uint32_t slot) noexcept {
   slotShared_[slot].clear();
   slotSerial_[slot] = ++serial_;
   if (terrain_) terrain_->retire(slot);
+  if (picturesGpu_) picturesGpu_->retire(slot);
   // A destroyed texture goes once every slot that had a frame in flight at destroy time has come round again.
   for (size_t i = 0; i < retiring_.size();) {
     Texture& t = textures_[retiring_[i]];
@@ -751,6 +757,7 @@ Status Renderer::upload(uint32_t slot, std::span<const DrawLayer> layers) {
     vmaFlushAllocation(gpu_->allocator(), vertexBuffers_[slot].alloc, 0, vBytes);
     vmaFlushAllocation(gpu_->allocator(), indexBuffers_[slot].alloc, 0, iBytes);
   }
+  bindPictures(slot);  // LOD.1 (last: a frame that failed above leaves the jobs for the next one)
   return Ok{};
 }
 
@@ -761,6 +768,7 @@ void Renderer::recordTransfers(VkCommandBuffer cb, uint32_t slot) noexcept {
   recordShared(cb, slot);  // VP.6: shared textures written since the last frame (GPU copies, mip chains)
   recordCopies(cb, slot);
   if (terrain_) terrain_->record(cb, slot);  // VS.0: textures drawn from what was just copied
+  if (picturesGpu_) picturesGpu_->record(cb, slot);  // LOD.1: pictures, which may show any of these
 }
 
 void Renderer::recordCopies(VkCommandBuffer cb, uint32_t slot) noexcept {
@@ -926,6 +934,7 @@ void Renderer::record(VkCommandBuffer cb, uint32_t slot, const FrameDesc& frame)
     for (size_t ci = 0; ci < cmds.size(); ++ci) {
       const DrawCmd& c = cmds[ci];
       if (c.idxCount == 0) continue;
+      if (isPicturePageTexture(c.texture) && textures_[c.texture].state == TexState::Free) continue;  // LOD.1: no memory for it (not the sprites)
       const ClipRect clip{std::max(c.clip.x0, 0), std::max(c.clip.y0, 0), std::min(c.clip.x1, tw), std::min(c.clip.y1, th)};
       if (clip.x1 <= clip.x0 || clip.y1 <= clip.y0) continue;
       // Full frame: one draw. Partial: one draw per damage rect it reaches (the rects are disjoint, so each

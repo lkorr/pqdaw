@@ -35,9 +35,11 @@ pq_add_module(pq_ui
     src/lines.cpp
     src/offscreen.cpp
     src/overlay.cpp
+    src/picture_atlas.cpp
     src/radial_menu.cpp
     src/raster.cpp
     src/renderer.cpp
+    src/renderer_pictures.cpp  # LOD.1: small copies of what a draw list shows, with mips (the circuit view's far blocks)
     src/renderer_shared.cpp  # VP.6: D3D11 textures shared by NT handle + keyed mutex (plugin editor capture)
     src/renderer_terrain.cpp  # VS.0: height fields drawn into textures (the Waterfall)
     src/scene_textures.cpp
