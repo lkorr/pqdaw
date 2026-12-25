@@ -50,6 +50,10 @@
 #include "pq/document/store.h"
 #include "pq/graph/response_fit.h"
 
+namespace pq::doc {
+struct PaintEq;
+}
+
 namespace pq::views {
 
 class ViewContext;
@@ -136,6 +140,8 @@ public:
 
   // The current document (null: none) and the rate the displays evaluate at.
   const doc::Snapshot& doc() const;
+  std::span<const doc::ParamRef> overrides() const noexcept;  // VS.53: whose automation is off (ViewContext::automationOverrides)
+  const std::vector<doc::PaintEq>& paintEqs(doc::TrackId track) const;  // VS.53: the EQs of a track of doc(), read once for all who ask (ViewContext::paintEqs)
   double sampleRate() const noexcept;
   // Tests: lowerings made here so far (one per structural revision a display asked at; none with the app's).
   uint32_t lowerings() const noexcept { return lowerings_; }

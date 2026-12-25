@@ -82,6 +82,8 @@ GroupResponses::~GroupResponses() = default;
 
 const doc::Snapshot& GroupResponses::doc() const { return ctx_.doc(); }
 double GroupResponses::sampleRate() const noexcept { return ctx_.sampleRate(); }
+std::span<const doc::ParamRef> GroupResponses::overrides() const noexcept { return ctx_.automationOverrides(); }
+const std::vector<doc::PaintEq>& GroupResponses::paintEqs(doc::TrackId track) const { return ctx_.paintEqs(track); }
 
 void GroupResponses::sync() {
   const uint64_t rev = ctx_.structuralRevision();

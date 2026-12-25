@@ -29,6 +29,7 @@
 #include <chrono>
 #include <cmath>
 #include <complex>
+#include <cstdlib>
 #include <filesystem>
 #include <functional>
 #include <map>
@@ -40,6 +41,9 @@
 #include <vector>
 
 #include "../../src/views/src/device_chain/internal.h"
+#include "../../src/views/src/panel/eq_plot.h"
+#include "../../src/views/src/panel/stroke_reach.h"
+#include "../../src/views/src/visualizer/eq_shape.h"
 #include "../support/blocks.h"
 #include "../support/late_edits.h"
 #include "../ui/golden_check.h"
@@ -2292,5 +2296,473 @@ TEST_CASE("VS.53 perf: a frame of an EQ whose bands all move under the playhead,
     for (int k = 0; k < kFrames; ++k) still += frame(rest);
     CHECK(u.ctx.groupResponses().evaluations() == e1);
     MESSAGE(count << " moving bands: " << sum / kFrames << " ms a frame (thread CPU), " << static_cast<double>(e1 - e0) / kFrames << " evaluations; at rest " << still / kFrames << " ms, none");
+  }
+}
+
+namespace {
+// VS.53: painted on the EQ of `u`: a stroke from beat to beat and Hz to Hz.
+void strokeOn(EqUi& u, double beat0, double beat1, double hz0, double hz1, double db, double radius = 1.0) {
+  constexpr double kBeat = static_cast<double>(kPpq);
+  doc::BrushMask m(doc::EqBrush{0.25 * kBeat, radius, 1.0, db});
+  for (int k = 0; k <= 12; ++k) m.moveTo((beat0 + (beat1 - beat0) * k / 12.0) * kBeat, hz0 * std::pow(hz1 / hz0, k / 12.0));
+  run(u.st(), doc::ops::paintStroke(u.doc(), u.st().ids(), doc::PaintTarget{u.track, u.eq}, doc::fitBrush(m)));
+}
+// The frames until the area is worked out; how many.
+int settleReach(EqUi& u) {
+  int n = 0;
+  do {
+    u.d.advance(1.0 / 60.0);
+    u.d.step();
+    REQUIRE(++n < 2000);
+  } while (panel::test::reachBusy(u.element("response")));
+  return n;
+}
+std::optional<panel::test::Reach> reachAt(EqUi& u, uint32_t k) {
+  const panel::Element& e = u.element("response");
+  return panel::test::reach(e, panel::test::responseX(e, k));
+}
+// Where to look, and what the whole EQ has there at each 1/64 beat from 0 to `beats`: the least and the most.
+const std::vector<uint32_t> kReachPlaces = {60, 150, 200, 260, 330, 365, 400, 440, 523, 600, 700};
+std::vector<std::pair<double, double>> wholeOver(const EqUi& u, double beats) {
+  std::vector<double> hz;
+  for (const uint32_t k : kReachPlaces) hz.push_back(panel::test::responseHz(k));
+  const std::optional<doc::PaintEq> eq = doc::paintEq(u.doc(), {u.track, u.eq});
+  REQUIRE(eq.has_value());
+  std::vector<std::pair<double, double>> out(hz.size(), {1e9, -1e9});
+  for (int i = 0; i <= static_cast<int>(beats * 64.0); ++i) {
+    std::vector<std::complex<double>> h(hz.size(), 1.0);
+    for (const doc::PaintBand& b : eq->bands) visualizer::timesBandAt(b, i * static_cast<double>(kPpq) / 64.0, u.ctx.sampleRate(), hz, h.data());
+    for (size_t k = 0; k < hz.size(); ++k) {
+      const double db = 10.0 * std::log10(std::max(std::norm(h[k]), 1e-18));
+      out[k] = {std::min(out[k].first, db), std::max(out[k].second, db)};
+    }
+  }
+  return out;
+}
+}  // namespace
+
+TEST_CASE("VS.53 reach: the area behind an EQ's curve is what the whole EQ goes through over the song") {
+  EqUi u;
+  setUnits(u.st(), u.info().bands[0][0].gain, 5.0);  // (a band that stands)
+  strokeOn(u, 4.0, 8.0, 300.0, 900.0, -10.0);
+  strokeOn(u, 6.0, 12.0, 700.0, 500.0, 6.0);  // (together with the first for a while)
+  strokeOn(u, 20.0, 21.0, 5000.0, 200.0, -12.0);  // (fast over the range)
+  doc::EqPath line;
+  line.type = 0;  // Low Pass
+  constexpr double kBeat = static_cast<double>(kPpq);
+  line.pieces = {{{24.0 * kBeat, 9000.0}, {28.0 * kBeat, 1500.0}, {30.0 * kBeat, 6000.0}}};
+  run(u.st(), doc::ops::paintPath(u.doc(), u.st().ids(), doc::PaintTarget{u.track, u.eq}, line));
+  (void)settleReach(u);
+  const std::vector<std::pair<double, double>> whole = wholeOver(u, 34.0);
+  for (size_t i = 0; i < kReachPlaces.size(); ++i) {
+    CAPTURE(panel::test::responseHz(kReachPlaces[i]));
+    const auto r = reachAt(u, kReachPlaces[i]);
+    REQUIRE(r.has_value());
+    CHECK(static_cast<double>(r->low) == doctest::Approx(whole[i].first).epsilon(0.02).scale(15.0));
+    CHECK(static_cast<double>(r->high) == doctest::Approx(whole[i].second).epsilon(0.02).scale(15.0));
+  }
+  // The curve is in it wherever the song stands.
+  for (const double beat : {0.0, 5.0, 7.0, 10.0, 20.5, 27.0, 29.0, 33.0}) {
+    CAPTURE(beat);
+    locate(u, static_cast<Ticks>(beat * kPpq));
+    const panel::Element& e = u.element("response");
+    for (const uint32_t k : kReachPlaces) {
+      CAPTURE(panel::test::responseHz(k));
+      const float now = *panel::test::drawnDb(e, panel::test::responseX(e, k));
+      const auto r = reachAt(u, k);
+      CHECK(now > r->low - 0.3f);
+      CHECK(now < r->high + 0.3f);
+    }
+  }
+}
+
+TEST_CASE("VS.53 reach: a deep stroke that goes over the range has a smooth edge, not one tip for each moment that was looked at") {
+  EqUi u;
+  strokeOn(u, 6.0, 12.0, 400.0, 1600.0, -22.0);
+  strokeOn(u, 20.0, 26.0, 6000.0, 3000.0, 15.0);
+  (void)settleReach(u);
+  const auto ripple = [&](double from, double to, auto&& of) {  // most that a place is off the line between those three on either side of it
+    double most = 0.0;
+    for (uint32_t k = 0; k < 1000; ++k) {
+      if (panel::test::responseHz(k) < from || panel::test::responseHz(k) > to) continue;
+      REQUIRE(reachAt(u, k).has_value());
+      most = std::max(most, std::fabs(static_cast<double>(of(*reachAt(u, k)) - 0.5f * (of(*reachAt(u, k - 6)) + of(*reachAt(u, k + 6))))));
+    }
+    return most;
+  };
+  CHECK(ripple(500.0, 1300.0, [](const panel::test::Reach& r) { return r.low; }) < 0.3);
+  CHECK(ripple(3400.0, 5300.0, [](const panel::test::Reach& r) { return r.high; }) < 0.3);
+}
+
+TEST_CASE("VS.53 reach: nothing is missed between two moments: against the EQ at 4,000 moments of each stroke, at every place") {
+  struct Stroke { double beat0, beat1, hz0, hz1, db, radius; };
+  struct Case { std::string what; std::vector<Stroke> strokes; };
+  const Case cases[] = {{"two strokes, as in the picture", {{4.0, 8.0, 100.0, 100.0, -20.0, 1.0}, {6.0, 12.0, 500.0, 900.0, -22.0, 1.0}}},
+                        {"a cut, narrow and steep: five octaves in half a beat", {{4.0, 4.5, 200.0, 6400.0, -24.0, 0.15}}},
+                        {"a boost, narrow and slow", {{4.0, 12.0, 300.0, 3000.0, 18.0, 0.15}}},
+                        {"one across the other", {{4.0, 8.0, 300.0, 3000.0, -15.0, 0.5}, {4.5, 7.5, 2500.0, 400.0, 12.0, 0.5}}}};
+  constexpr uint32_t kN = panel::StrokeReach::kPlaces;
+  std::vector<double> hz(kN);
+  for (uint32_t k = 0; k < kN; ++k) hz[k] = panel::hzOfT(static_cast<double>(k) / (kN - 1));
+  for (const Case& c : cases) {
+    CAPTURE(c.what);
+    EqUi u;
+    for (const Stroke& s : c.strokes) strokeOn(u, s.beat0, s.beat1, s.hz0, s.hz1, s.db, s.radius);
+    const doc::PaintEq eq = *doc::paintEq(u.doc(), {u.track, u.eq});
+    const double rate = u.ctx.sampleRate();
+    panel::StrokeReach r;
+    REQUIRE(r.set(std::make_shared<const doc::PaintEq>(eq), rate));
+    while (r.busy()) (void)r.work(1e6);
+    REQUIRE(r.low().size() == kN);
+    std::vector<std::complex<double>> turns, h(kN);
+    visualizer::turnsOf(hz, rate, turns);
+    std::vector<double> least(kN, 1e18), most(kN, 0.0);
+    double q = 0.0;
+    for (const Stroke& s : c.strokes) {
+      constexpr int kMoments = 4000;
+      const double from = (s.beat0 - 0.5) * kPpq, to = (s.beat1 + 0.5) * kPpq;
+      for (int i = 0; i <= kMoments; ++i) {
+        const double tick = from + (to - from) * i / kMoments;
+        std::fill(h.begin(), h.end(), 1.0);
+        for (const doc::PaintBand& b : eq.bands) {
+          visualizer::timesBandAt(b, tick, rate, turns, h.data());
+          if (b.gain.lane && std::fabs(b.gain.at(tick)) > 1.0) q = std::max(q, b.q.at(tick));
+        }
+        for (uint32_t k = 1; k < kN; ++k) least[k] = std::min(least[k], std::norm(h[k])), most[k] = std::max(most[k], std::norm(h[k]));
+      }
+    }
+    double worst = 0.0, at = 0.0;
+    for (uint32_t k = 1; k < kN; ++k) {
+      for (const double off : {r.low()[k] - 10.0 * std::log10(least[k]), r.high()[k] - 10.0 * std::log10(most[k])})
+        if (std::fabs(off) > std::fabs(worst)) worst = off, at = hz[k];
+    }
+    // Whether the EQ itself, played as it is painted, has bumps along the way: a place against the line between those half a sixth of an octave beside it.
+    double bump = 0.0;
+    const Stroke& way = c.strokes.back();
+    for (uint32_t k = 8; k + 8 < kN; ++k)
+      if (hz[k - 4] > std::min(way.hz0, way.hz1) * 1.15 && hz[k + 4] < std::max(way.hz0, way.hz1) / 1.15) {
+        const std::vector<double>& e = way.db < 0.0 ? least : most;
+        bump = std::max(bump, std::fabs(10.0 * std::log10(e[k]) - 5.0 * (std::log10(e[k - 4]) + std::log10(e[k + 4]))));
+      }
+    MESSAGE(c.what << ": " << r.moments() << " moments, Q up to " << q << "; most it is off: " << worst << " dB at " << at << " Hz; bumps of the EQ itself along the last stroke: " << bump << " dB");
+    CHECK(std::fabs(worst) <= 0.3);
+  }
+}
+
+namespace {
+
+// One band whose lanes are set here, over 8 beats; the reach of it against itself at `kMoments` moments, dB; what is under -36 dB counts as that (a
+// filter's far side). Where a Notch comes by nothing is left: no number of moments would show that.
+struct Bent {
+  uint32_t type = 4, stages = 1;
+  double hz[2] = {300.0, 2400.0}, q[2] = {2.0, 2.0}, db[2] = {-20.0, -20.0};
+  float curve[3] = {0.0f, 0.0f, 0.0f};  // of the Frequency, the Q and the Gain
+  bool jump = false;                    // half way, at once
+};
+doc::PaintEq bentEq(const doc::PaintEq& like, const Bent& c) {
+  doc::PaintEq eq = like;
+  eq.bands.resize(1);
+  doc::PaintBand& b = eq.bands[0];
+  b.type = c.type, b.stages = c.stages;
+  const double* ends[3] = {c.hz, c.q, c.db};
+  int k = 0;
+  for (doc::PaintParam* p : {&b.frequency, &b.q, &b.gain}) {
+    const double* v = ends[k];
+    const auto a = static_cast<float>(dsp::curvePosition(p->curve, dsp::curveOutput(p->curve, v[0]))), z = static_cast<float>(dsp::curvePosition(p->curve, dsp::curveOutput(p->curve, v[1])));
+    const float curve = c.curve[k++];
+    p->position = a;
+    if (v[0] == v[1]) continue;
+    auto l = std::make_shared<doc::AutomationLane>();
+    if (c.jump) l->points = {{0, a, 0.0f, {}}, {4 * kPpq, a, 0.0f, {}}, {4 * kPpq, z, 0.0f, {}}, {8 * kPpq, z, 0.0f, {}}};
+    else l->points = {{0, a, curve, {}}, {8 * kPpq, z, 0.0f, {}}};
+    p->lane = std::move(l);
+  }
+  return eq;
+}
+struct Miss {
+  double db = 0.0, hz = 0.0;
+  uint64_t moments = 0;
+};
+Miss missOf(const doc::PaintEq& eq, double rate, uint32_t every = 3) {
+  constexpr uint32_t kN = panel::StrokeReach::kPlaces;
+  constexpr int kMoments = 6000;
+  panel::StrokeReach r;
+  REQUIRE(r.set(std::make_shared<const doc::PaintEq>(eq), rate));
+  while (r.busy()) (void)r.work(1e6);
+  REQUIRE(r.low().size() == kN);
+  std::vector<double> hz;
+  for (uint32_t k = 1; k < kN; k += every) hz.push_back(panel::hzOfT(static_cast<double>(k) / (kN - 1)));
+  std::vector<std::complex<double>> turns, h(hz.size());
+  visualizer::turnsOf(hz, rate, turns);
+  std::vector<double> least(hz.size(), 1e18), most(hz.size(), 0.0);
+  for (int i = 0; i <= kMoments; ++i) {
+    std::fill(h.begin(), h.end(), 1.0);
+    visualizer::timesBandAt(eq.bands[0], 8.0 * kPpq * i / kMoments, rate, turns, h.data());
+    for (size_t k = 0; k < hz.size(); ++k) {
+      const double p = h[k].real() * h[k].real() + h[k].imag() * h[k].imag();
+      least[k] = p < least[k] ? p : least[k], most[k] = p > most[k] ? p : most[k];
+    }
+  }
+  if (eq.bands[0].type == 3)
+    for (size_t k = 0; k < hz.size(); ++k) {
+      const doc::PaintParam& f = eq.bands[0].frequency;
+      if (const auto [a, b] = std::minmax({f.at(0.0), f.at(8.0 * kPpq)}); hz[k] >= a && hz[k] <= b) least[k] = 0.0;
+    }
+  Miss m;
+  m.moments = r.moments();
+  const auto seen = [](double db) { return std::max(db, -36.0); };
+  for (size_t k = 0; k < hz.size(); ++k)
+    for (const double off : {seen(r.low()[1 + k * every]) - seen(10.0 * std::log10(least[k])), seen(r.high()[1 + k * every]) - seen(10.0 * std::log10(most[k]))})
+      if (std::fabs(off) > std::fabs(m.db)) m.db = off, m.hz = hz[k];
+  return m;
+}
+
+}  // namespace
+
+TEST_CASE("VS.53 reach: nothing is missed between two moments where a lane's segment is bent, a knob uneven, a filter sharp; a jump has nothing in between") {
+  EqUi u;
+  const doc::PaintEq like = *doc::paintEq(u.doc(), {u.track, u.eq});
+  const double rate = u.ctx.sampleRate();
+  const std::pair<const char*, Bent> cases[] = {
+      {"the frequency, slow first", {.q = {3.7, 3.7}, .curve = {1.0f, 0.0f, 0.0f}}},
+      {"the frequency, fast first", {.q = {3.7, 3.7}, .curve = {-1.0f, 0.0f, 0.0f}}},
+      {"the frequency, a little", {.q = {3.7, 3.7}, .curve = {0.25f, 0.0f, 0.0f}}},
+      {"all three, each its own way", {.q = {0.7, 5.0}, .db = {-3.0, -22.0}, .curve = {0.6f, -1.0f, 1.0f}}},
+      {"straight, through the lowest octaves", {.hz = {2.0, 500.0}}},
+      {"a Low Pass with a resonance", {.type = 0, .hz = {200.0, 8000.0}, .q = {10.0, 10.0}, .curve = {0.5f, 0.0f, 0.0f}}},
+      {"a shelf whose gain alone moves (its corner goes with it)", {.type = 5, .hz = {175.0, 175.0}, .q = {12.0, 12.0}, .db = {-18.0, 0.0}}},
+      {"a shelf with a resonance, across", {.type = 6, .hz = {200.0, 8000.0}, .q = {10.0, 10.0}, .db = {15.0, 15.0}, .curve = {-0.5f, 0.0f, 0.0f}}},
+      {"a Band Pass of four stages", {.type = 2, .stages = 4, .hz = {8000.0, 200.0}, .q = {10.0, 10.0}}},
+      {"the sharpest Notch, over ten octaves", {.type = 3, .hz = {15.0, 15000.0}, .q = {40.0, 40.0}, .curve = {-1.0f, 0.0f, 0.0f}}},
+      {"a High Pass of four stages, with one", {.type = 1, .stages = 4, .hz = {40.0, 600.0}, .q = {2.0, 2.0}}}};
+  for (const auto& k : cases) {
+    const std::string what = k.first;
+    CAPTURE(what);
+    const Miss m = missOf(bentEq(like, k.second), rate);
+    MESSAGE(what << ": " << m.moments << " moments; most it is off: " << m.db << " dB at " << m.hz << " Hz");
+    CHECK(std::fabs(m.db) <= 0.3);
+  }
+  const Miss m = missOf(bentEq(like, {.hz = {100.0, 6400.0}, .q = {8.0, 8.0}, .jump = true}), rate);
+  CHECK(std::fabs(m.db) <= 0.01);
+  CHECK(m.moments <= 4);
+}
+
+// Within 0.3 dB, but 1 dB for a shelf with a Q over 4: a very sharp section of a shelf is not one that goes along evenly in the EQ itself (its zeros
+// are fitted at 16 frequencies, svf_design.cpp shelfFit: as the corner moves they jump), so that no even step finds all it does.
+TEST_CASE("VS.53 reach: nothing is missed between two moments: every type, sharp and flat, along every bend a segment can have" * doctest::test_suite("slow")) {
+  EqUi u;
+  const doc::PaintEq like = *doc::paintEq(u.doc(), {u.track, u.eq});
+  const double rate = u.ctx.sampleRate();
+  for (uint32_t type = 0; type < 7; ++type) {  // (7, an All Pass, is as loud everywhere: it has no reach)
+    const bool shelf = type == static_cast<uint32_t>(dsp::SvfMode::LowShelf) || type == static_cast<uint32_t>(dsp::SvfMode::HighShelf);
+    std::string most;
+    uint64_t moments = 0, count = 0;
+    for (const uint32_t stages : {1u, 4u}) {
+      if (stages > 1 && !doc::bandTypeHasStages(type)) continue;
+      for (const double q : {0.3, 0.71, 4.0, 12.0}) {
+        double worst = 0.0;
+        for (const float curve : {-1.0f, -0.75f, -0.5f, -0.25f, 0.0f, 0.25f, 0.5f, 0.75f, 1.0f})
+          for (const int which : {0, 1, 2, 3}) {  // the frequency, the Q, the gain bent, all of them
+            Bent c{.type = type, .stages = stages, .hz = {150.0, 5000.0}, .q = {q, q}, .db = {18.0, 18.0}};
+            if (which == 1 || which == 3) c.q[1] = q > 1.0 ? 0.5 * q : 3.0 * q;
+            if (which == 2 || which == 3) c.db[0] = -6.0;
+            if (which == 1 || which == 2) c.hz[0] = 1000.0;
+            if (which == 2 && !doc::bandTypeHasGain(type)) continue;
+            for (int k = 0; k < 3; ++k) c.curve[k] = which == 3 && k == 1 ? -curve : curve;
+            const Miss m = missOf(bentEq(like, c), rate, 7);
+            const std::string what = "type " + std::to_string(type) + ", " + std::to_string(stages) + " stages, Q " + std::to_string(q) + ", bent " + std::to_string(curve) + " (" + std::to_string(which) + "): " +
+                                     std::to_string(m.moments) + " moments, at " + std::to_string(m.hz) + " Hz";
+            CAPTURE(what);
+            CHECK(std::fabs(m.db) <= (shelf && q > 4.0 ? 1.0 : 0.3));
+            worst = std::max(worst, std::fabs(m.db)), moments += m.moments, ++count;
+          }
+        char b[80];
+        std::snprintf(b, sizeof b, "%s%u x Q %g: %.3f", most.empty() ? "" : ", ", stages, q, worst);
+        most += b;
+      }
+    }
+    MESSAGE("type " << type << ": " << count << " bands, " << moments / count << " moments each; most it is off, dB: " << most);
+  }
+}
+
+TEST_CASE("VS.53 reach: only of an EQ that something moves in; worked out when a stroke or a knob changes, not when the playhead does") {
+  EqUi u;
+  const auto moments = [&] { return panel::test::reachMoments(u.element("response")); };
+  (void)settleReach(u);
+  CHECK_FALSE(reachAt(u, 330).has_value());
+  CHECK(moments() == 0);
+  (void)paintTwo(u.st(), u.track, u.eq);
+  (void)settleReach(u);
+  REQUIRE(reachAt(u, 330).has_value());
+  const uint64_t m0 = moments();
+  CHECK(m0 > 0);
+  for (const double beat : {0.0, 9.0, 11.0, 26.0}) locate(u, static_cast<Ticks>(beat * kPpq));
+  (void)settleReach(u);
+  CHECK(moments() == m0);
+  // A knob of a band that stands: all of it moves by what that one does.
+  const panel::test::Reach was = *reachAt(u, 150);
+  setUnits(u.st(), u.info().bands[0][0].gain, 6.0);
+  (void)settleReach(u);
+  CHECK(moments() > m0);
+  CHECK(reachAt(u, 150)->low > was.low + 1.0f);
+  CHECK(reachAt(u, 150)->high > was.high + 1.0f);
+  // What has nothing to do with this EQ changes nothing; a cable alone (no block, no lane) that moves a painted band does: its own
+  // response is not told then, so there is no area.
+  const uint64_t m1 = moments();
+  REQUIRE(u.st().dispatch(doc::SetTrackVolume{u.track, -4.0f}).ok());
+  (void)settleReach(u);
+  CHECK(moments() == m1);
+  CHECK(reachAt(u, 330).has_value());
+  const doc::DeviceId lfo = test_blocks::addModule(u.st(), u.track, "lfo", doc::ops::kOffPath);
+  (void)settleReach(u);
+  REQUIRE(reachAt(u, 330).has_value());
+  run(u.st(), doc::ops::connectWire(u.doc(), u.st().ids(), lfo, "y", u.info().bands[0][0].gain, std::string(doc::kValueParam)));
+  (void)settleReach(u);
+  CHECK_FALSE(reachAt(u, 330).has_value());
+  REQUIRE(u.st().undo());
+  (void)settleReach(u);
+  CHECK(reachAt(u, 330).has_value());
+  REQUIRE(u.st().undo());  // (the LFO)
+  REQUIRE(u.st().undo());  // (the fader)
+  // The automation of its Gain overridden: it stands at its knob.
+  const std::optional<doc::PaintEq> eq = doc::paintEq(u.doc(), {u.track, u.eq});
+  for (const doc::PaintBand& b : eq->bands)
+    if (b.gain.lane)
+      for (const doc::PaintParam* p : {&b.frequency, &b.q, &b.gain}) u.ctx.overrideAutomation(doc::ParamRef::device(p->block, std::string(doc::kValueParam)));
+  (void)settleReach(u);
+  CHECK_FALSE(reachAt(u, 330).has_value());
+  u.ctx.reenableAutomation();
+  (void)settleReach(u);
+  CHECK(reachAt(u, 330).has_value());
+  for (int k = 0; k < 3; ++k) REQUIRE(u.st().undo());  // (the knob, the strokes)
+  (void)settleReach(u);
+  CHECK_FALSE(reachAt(u, 330).has_value());
+}
+
+TEST_CASE("VS.53 reach: what is beyond the display's range is cut at its frame, not scaled down") {
+  EqUi u;
+  locate(u, 40 * kPpq);  // (where no stroke is: the curves are the same with and without them)
+  (void)settleReach(u);
+  const auto picture = [&] {
+    auto r = u.d.render();
+    REQUIRE(r.ok());
+    return std::move(*r);
+  };
+  const Image before = picture();
+  for (int k = 0; k < 3; ++k) strokeOn(u, 4.0, 8.0, 1000.0, 1000.0, -24.0);
+  (void)settleReach(u);
+  const panel::Element& e = u.element("response");
+  const auto r = panel::test::reach(e, static_cast<float>(panel::test::axisT(1000.0)) * e.desc().w);
+  REQUIRE(r.has_value());
+  CHECK(r->low < -40.0f);  // (the display goes to -24)
+  const panel::test::ResponseArea mag = *panel::test::area(e, 0), phase = *panel::test::area(e, 1);
+  CHECK(*panel::test::yOfDb(e, static_cast<double>(r->low)) > mag.y1 + 5.0f);
+  const Image after = picture();
+  const auto differs = [&](float y0, float y1) {
+    const Vec2 a = u.at("response", {1.0f, y0}), b = u.at("response", {e.desc().w - 1.0f, y1});
+    size_t n = 0;
+    for (auto y = static_cast<uint32_t>(std::ceil(a.y)); y < static_cast<uint32_t>(b.y); ++y)
+      for (auto x = static_cast<uint32_t>(std::ceil(a.x)); x < static_cast<uint32_t>(b.x); ++x)
+        n += std::equal(before.pixel(x, y), before.pixel(x, y) + 3, after.pixel(x, y)) ? 0u : 1u;
+    return n;
+  };
+  CHECK(differs(mag.y0 + 1.0f, mag.y1 - 1.0f) > 500);
+  CHECK(differs(mag.y1 + 1.0f, phase.y1) == 0);
+}
+
+TEST_CASE("VS.53 reach: gone while the EQ is split; what it shows after that is of the strokes there are then, not of those before") {
+  const auto others = [](EqUi& u) {
+    for (int k = 0; k < 6; ++k) strokeOn(u, 1.0 + 2.0 * k, 2.5 + 2.0 * k, 60.0 * (1 << k), 66.0 * (1 << k), k % 2 == 0 ? -20.0 : 20.0, 0.8);
+    (void)settleReach(u);
+  };
+  EqUi u, fresh;
+  strokeOn(u, 4.0, 8.0, 1000.0, 1000.0, -6.0);
+  (void)settleReach(u);
+  REQUIRE(reachAt(u, 330).has_value());
+  const float one = reachAt(u, 330)->fill;
+  run(u.st(), doc::ops::setEqMode(u.doc(), u.st().ids(), u.eq, doc::EqMode::LeftRight));
+  (void)settleReach(u);
+  CHECK_FALSE(reachAt(u, 330).has_value());
+  REQUIRE(u.st().undo());  // (the mode)
+  REQUIRE(u.st().undo());  // (the stroke)
+  others(u);
+  others(fresh);
+  REQUIRE(reachAt(u, 330).has_value());
+  REQUIRE(reachAt(fresh, 330).has_value());
+  CHECK(reachAt(fresh, 330)->fill < one - 0.1f);
+  CHECK(reachAt(u, 330)->fill == reachAt(fresh, 330)->fill);  // (worked out with the points that are drawn)
+}
+
+TEST_CASE("VS.53 reach: the more of the display the area covers, the fainter its fill, a little with each stroke; pictures") {
+  EqUi u;
+  float was = 1.0f;
+  for (int k = 0; k < 20; ++k) {
+    CAPTURE(k);
+    const double hz = 40.0 * std::pow(300.0, k / 19.0);
+    strokeOn(u, 1.0 + 2.0 * k, 2.5 + 2.0 * k, hz, hz * 1.1, k % 2 == 0 ? -20.0 : 20.0, 0.8);
+    (void)settleReach(u);
+    const auto r = reachAt(u, 330);
+    REQUIRE(r.has_value());
+    CHECK(r->fill <= was + 0.02f);
+    CHECK(r->fill >= was - 0.15f);
+    CHECK(r->fill > 0.0f);
+    was = r->fill;
+  }
+  MESSAGE("20 strokes all over: the fill has " << was << " of what it has at most");
+  CHECK(was < 0.6f);
+  if (const char* dir = std::getenv("PQ_REACH_PICTURES"); dir != nullptr) {
+    const auto shot = [&](EqUi& x, const std::string& name) {
+      CHECK(panel::test::showSpectrum(x.element("response"), fakeSpectrum()));
+      auto r = x.d.render();
+      REQUIRE(r.ok());
+      CHECK(writePng((std::filesystem::path(dir) / (name + ".png")).string(), *r).ok());
+    };
+    locate(u, static_cast<Ticks>(9.75 * kPpq));
+    shot(u, "reach_all_over");
+    EqUi x;
+    strokeOn(x, 4.0, 8.0, 100.0, 100.0, -20.0);
+    strokeOn(x, 6.0, 12.0, 500.0, 900.0, -22.0);
+    (void)settleReach(x);
+    locate(x, static_cast<Ticks>(7.0 * kPpq));
+    shot(x, "reach_two_strokes_spectrum");
+  }
+}
+
+TEST_CASE("VS.53 reach perf: 1, 20 and 200 strokes: until the area is there, the longest frame of it, a frame while the song plays" * doctest::test_suite("perf")) {
+  for (const int count : {0, 1, 20, 200}) {
+    EqUi u;
+    for (int k = 0; k < count; ++k) {
+      const double hz = 60.0 * std::pow(150.0, (k * 7 % 20) / 19.0);
+      strokeOn(u, 1.0 + 2.0 * k, 2.5 + 2.0 * k, hz, hz * (k % 3 == 0 ? 2.0 : 1.05), k % 2 == 0 ? -9.0 : 6.0, 0.6);
+    }
+    (void)settleReach(u);
+    const auto cpu = [&](auto&& f) {
+      const double t0 = pq::test::threadCpuUs();
+      f();
+      return pq::test::threadCpuUs() - t0;
+    };
+    // Each time a knob of a band that stands is turned: all of it anew.
+    double all = 0.0, longest = 0.0;
+    int frames = 0;
+    const uint64_t m0 = panel::test::reachMoments(u.element("response"));
+    constexpr int kTimes = 10;
+    for (int k = 0; k < kTimes; ++k) {
+      setUnits(u.st(), u.info().bands[0][0].gain, 1.0 + 0.1 * k);
+      do {
+        const double us = cpu([&] { u.d.advance(1.0 / 60.0), u.d.step(); });
+        all += us, longest = std::max(longest, us), ++frames;
+      } while (panel::test::reachBusy(u.element("response")));
+    }
+    const uint64_t m1 = panel::test::reachMoments(u.element("response"));
+    double playing = 0.0;
+    for (int k = 0; k < 200; ++k)
+      playing += cpu([&] {
+        u.port.setPlayheadTick(2 * kPpq + k * (kPpq / 8));
+        u.view().applyAutomation();
+        u.d.step();
+      });
+    MESSAGE(count << " strokes, " << (m1 - m0) / kTimes << " moments: " << frames / kTimes << " frames of " << all / frames << " us (the longest " << longest << " us); a frame while the playhead moves "
+                  << playing / 200 << " us");
+    CHECK(panel::test::reachMoments(u.element("response")) == m1);
   }
 }

@@ -69,4 +69,13 @@ float delayY(const Element& e, double ms);
 // A `number` element's readout as drawn (its style's format: "Q 0.71", "×16"); nullopt: not a bound number.
 std::optional<std::string> numberText(const Element& e, const PanelTarget& t);
 
+// VS.53: how far the strokes of the EQ take its curve over the song, at element-local x: dB; how strong its fill is (0 … 1 of what it is at
+// most); how many moments it was worked out at so far; whether it is still worked on. Null: not a response, or no reach.
+struct Reach {
+  float low = 0.0f, high = 0.0f, fill = 0.0f;
+};
+std::optional<Reach> reach(const Element& e, float x);
+uint64_t reachMoments(const Element& e);
+bool reachBusy(const Element& e);
+
 }  // namespace pq::views::panel::test

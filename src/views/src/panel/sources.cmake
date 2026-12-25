@@ -7,6 +7,7 @@ set(PQ_VIEWS_PANEL_SOURCES
   src/panel/rich_elements.cpp  # GU.5b: dial, arc, orbit
   src/panel/embed_element.cpp  # GU.6: an embedded child panel
   src/panel/engine_elements.cpp  # GU.7: the native engines' faces as elements, the meter
+  src/panel/stroke_reach.cpp  # VS.53: how far a painted EQ goes over the song
   src/panel/response_elements.cpp  # EQ.4: the response and phase displays, the band type chooser
   src/panel/item_strip.cpp  # VS.45: a strip of items (the EQ's bands): its window on a face, its fold and its bar
   src/panel/band_gain.cpp  # VS.11: a dynamic EQ band's switch and the gain it applies now
