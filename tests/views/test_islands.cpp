@@ -452,7 +452,7 @@ TEST_CASE("islands (IS.4): click, cable, drag and menus by window events") {
     CHECK(wrong(u.pp()) == "");
   }
   // (IS.7a: a block goes back to its place where nothing changes; with Ctrl it would be a copy: test_islands_drag.cpp.)
-  SUBCASE("a drag of a block or of a mixer moves neither, in no layout, and is no edit") {
+  SUBCASE("a drag of a block or of a mixer moves it here and in no other layout (IS.7b: it stays where it is put: test_islands_places.cpp)") {
     const auto strips = [&] {
       const circuit::CircuitCanvas::View at = u.view().canvas().view();
       u.view().setCircuitLayout(std::nullopt);
@@ -465,24 +465,23 @@ TEST_CASE("islands (IS.4): click, cable, drag and menus by window events") {
       return all;
     };
     const std::vector<LaneRect> before = strips();
-    const size_t steps = u.ctx.store().history().cursor();
+    size_t steps = u.ctx.store().history().cursor();
     for (const bool mixer : {false, true}) {
       INFO(mixer);
       const auto now = [&] { return mixer ? u.pp().nodes[u.pp().bands[u.pp().bandOf(s.keys)].mixer] : u.node(s.b); };
-      const Node was = now();
-      u.around({was.x + 0.5f * was.w, was.y + 0.5f * was.h}, 0.7);
-      const Vec2 at = u.dev({was.x + 0.5f * was.w, was.y + 3.0f});
       for (const Mods m : {mod::kNone, mod::kCtrl}) {
-        if (!mixer && m == mod::kCtrl) continue;
+        if (!mixer && m == mod::kCtrl) continue;  // (a copy)
+        const Node was = now();
+        u.around({was.x + 0.5f * was.w, was.y + 0.5f * was.h}, 0.7);
+        const Vec2 at = u.dev({was.x + 0.5f * was.w, was.y + 3.0f});
         u.d.drag(at, {at.x + 60.0f, at.y + 90.0f}, 8, m);
         u.d.step();
-        CHECK(now().x == was.x);
-        CHECK(now().y == was.y);
+        CHECK(now().x > was.x);
+        CHECK(now().y > was.y);
+        CHECK(u.ctx.store().history().cursor() == ++steps);
       }
     }
     for (const auto& [id, n] : u.ctx.store().view().patchNudges) CHECK((n.placeIn != 0 || (n.dx == 0.0f && n.dy == 0.0f && !n.mixerPlaced)));
-    CHECK(u.ctx.store().history().cursor() == steps);
-    CHECK(wrong(u.pp()) == "");
     CHECK(same(strips(), before));
   }
   SUBCASE("two blocks grouped and the group closed, opened, dissolved") {

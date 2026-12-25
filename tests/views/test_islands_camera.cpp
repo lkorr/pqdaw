@@ -941,7 +941,7 @@ TEST_CASE("islands camera (IS.5): Open in Circuit View on a device goes to that 
   CHECK(u.where() == "Master > Synths > Keys");
 }
 
-TEST_CASE("islands edits (IS.5): what stands where it is does not lift: a drag of a mixer or of the master's island is a click") {
+TEST_CASE("islands edits (IS.5): what stands where it is does not lift: a drag of a track's sum or of the master's island is a click") {
   Ui u;
   u.header(u.keys);
   u.open();
@@ -962,13 +962,13 @@ TEST_CASE("islands edits (IS.5): what stands where it is does not lift: a drag o
     CHECK(u.canvas().view() == v);
     CHECK(u.history() == h);
   };
-  // (IS.7a: a block and a track can be dragged to where that changes something: test_islands_drag.cpp.)
-  for (const Mods m : {mod::kNone, mod::kCtrl}) {
-    const Node& mx = u.pp().nodes[u.pp().bands[u.pp().bandOf(u.keys)].mixer];
-    held(u.dev({mx.x + 0.5f * mx.w, mx.y + 3.0f}), m);
-  }
+  // (IS.7a, IS.7b: a block, a track and a mixer can be dragged: test_islands_drag.cpp, test_islands_places.cpp.)
   u.d.press("F");
   u.rest();
+  for (const Mods m : {mod::kNone, mod::kCtrl}) {
+    const Node& sum = u.pp().nodes[u.pp().bands[u.pp().bandOf(u.synths)].source];
+    held(u.dev({sum.x + 0.5f * sum.w, sum.y + 0.5f * sum.h}), m);
+  }
   const Island& is = u.pp().islands[u.pp().master];
   held(u.dev({is.nameX + 0.8f * is.nameSize, is.nameY}), mod::kNone);
   u.d.click(u.at(u.b, 0.5f, 0.06f));  // … which selects, as a click does

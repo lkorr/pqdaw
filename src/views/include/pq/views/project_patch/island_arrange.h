@@ -10,7 +10,8 @@
 //
 // Every island has a home, made the first time it is arranged, and what is shown is the homes with the overlaps pushed out:
 // down within a column, right for a whole column, never the other way. Homes are only ever made here, a push is never written
-// into one: what gives an island its room back (a group closed, a track deleted) puts everything back exactly.
+// into one: what gives an island its room back (a group closed, a track deleted) puts everything back exactly. A track's origin is
+// on the line its cable comes in on, so its row stands where it stood however far it reaches over or under it (IS.7b).
 // A function of its input alone; UI thread, when the scene is rebuilt. A warm IslandArrangement allocates nothing.
 
 #include <cstdint>
@@ -46,7 +47,15 @@ struct IslandBox {
   float label = 0.0f;              // room over the members for its name
   float pad = 0.0f;                // round its members; 0: the params'
   float room = 1.0f;               // its gaps and gutters are the params' times this (a large one's)
+  float over = 0.0f;               // IS.7b: a track's: how far something the user has put there reaches out left of its row
   IslandHome home, row;            // `row`: of its Σ and chain; for islands with children
+};
+
+// IS.7b: what the user has put left of a group's (the master's) own row, among the islands in it: it goes to the nearest free
+// height, and the island takes it in.
+struct IslandLoose {
+  uint32_t box = 0;                                  // index in the span
+  float x0 = 0.0f, y0 = 0.0f, x1 = 0.0f, y1 = 0.0f;  // from the row's input
 };
 
 struct IslandArrangeParams {
@@ -87,6 +96,7 @@ struct NewIslandHome {
 struct IslandArrangement {
   std::vector<IslandPlace> places;  // one per box
   std::vector<NewIslandHome> homes;
+  std::vector<float> loose;  // one per IslandLoose: how far down it goes (< 0: up)
 
   // The buffers of the work, kept for the next time.
   struct Item {
@@ -111,6 +121,7 @@ struct IslandArrangement {
   } scratch;
 };
 
-void arrangeIslands(std::span<const IslandBox> boxes, const IslandArrangeParams& params, IslandArrangement& out);
+void arrangeIslands(std::span<const IslandBox> boxes, const IslandArrangeParams& params, IslandArrangement& out,
+                    std::span<const IslandLoose> loose = {});
 
 }  // namespace pq::views::project_patch

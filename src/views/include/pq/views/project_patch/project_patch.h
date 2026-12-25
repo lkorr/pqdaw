@@ -518,6 +518,9 @@ struct Island {
   float nameX = 0.0f, nameY = 0.0f;  // its left end, the middle of its capitals
   float nameSize = 0.0f;             // of its type; 0: no name
   float grow = 1.0f;                 // how much wider its lines and margins are than a small one's
+  float x = 0.0f, y = 0.0f;          // IS.7b: a track's: its origin (doc::PlacePart::Island), world units; what is in it counts from there
+  IslandRect nameRoom;               // … what its line goes round for its name (empty: no more than its blocks)
+  std::vector<graph::Point2> way;    // … the way of its cable to the Σ around it, which the line there goes round too
 };
 // IS.8: about how wide the ground draws a name (ems of the UI's bold face), closer than the room the layout leaves it; half the height
 // a name on an island's line is hit in, in buttons' units (Node::labelK: 0.7 of the name's size is one of 16).
@@ -539,6 +542,7 @@ struct ProjectPatch {
   uint32_t master = kNone;               // band
   // IS.4: what the layout decided, as data (nothing asks which one it was).
   std::vector<Island> islands;           // by region (index); empty: the layout draws bands and frames
+  std::vector<doc::CircuitPlace> homes;  // IS.7b: the homes made in this build, for the view to keep (doc::keepCircuitHomes)
   float mixerScale = 2.0f;               // a mixer's size before the track's own factor (metrics::kMixerScale …)
   bool nudged = true;                    // a track's and a top-level block's place is its PatchNudge's dx, dy (Strips)
   // CI.2: LayoutOptions::mixerColumn — every band's header column right of the lanes (Band::headX0 … headX1, one range).
@@ -765,6 +769,7 @@ struct LayoutOptions {
   // IS.1: where everything stands (layouts.cpp). Built so far: Strips, Islands (IS.4).
   std::optional<doc::CircuitLayout> layout = kStrips;
   float aspect = 1.6f;  // IS.4: of the window (width / height) a layout that fills it arranges for
+  const doc::ViewState* view = nullptr;  // IS.7b: where the homes made so far are (doc::circuitSpot); null: everything is new
 };
 
 // TX.mod-all: which edge of its block an anchored param's wire enters by (the one nearest the control; never the

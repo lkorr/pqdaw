@@ -1,7 +1,8 @@
 // IS.7a: drags in a layout that has the places itself (Islands: ProjectPatch::nudged off). What is dragged goes somewhere: into the
 // signal path (series_drop.cpp, as in Classic), onto another track's island, into an opened group's, out of its group; with
-// Ctrl a copy of it does; a track, by its island's name, into a group, out of one, to another place in the order. The island
-// that takes it is lit (ground_islands.cpp), and what a release would change nothing of goes back to where it stands.
+// Ctrl a copy of it does; tracks, by an island's name or the track's node, into a group, out of one, to another place in the
+// order. The island that takes it is lit (ground_islands.cpp). IS.7b: on its own ground it stays where it is let go
+// (island_places.cpp), the lines around it with it.
 // The edits are Classic's (doc::ops). Nothing here runs by itself: a step of a drag looks at the islands once and tries an edit only
 // for a place not tried before; what was let go takes some 0.3 s to its place, as a lifted picture over a scene laid out once.
 #include <algorithm>
@@ -10,6 +11,8 @@
 #include <string>
 
 #include "internal.h"
+#include "ground.h"
+#include "island_parts.h"
 #include "saved_places.h"
 #include "pq/document/devices.h"
 #include "pq/document/edit_devices.h"
@@ -43,14 +46,13 @@ doc::Snapshot tried(const doc::Snapshot& p, const doc::ops::EditResult& e) {
 
 // ---- what can be dragged ----------------------------------------------------------------------------------------------
 
-// IS.5: a track's own blocks, its mixer and the track itself stand where the layout has them (ProjectPatch::nudged off: no place
-// of theirs is kept).
+// IS.5: a track's node, its Σ and what is docked there stand where the layout has them (ProjectPatch::nudged off).
 bool ProjectCanvas::fixedNode(uint32_t node) const noexcept {
   const ProjectPatch& pp = view_.patch();
   return !pp.nudged && node < pp.nodes.size() && pp.nodes[node].capsule == kNone;
 }
 bool ProjectCanvas::dragsNode(uint32_t node) const noexcept {
-  return !fixedNode(node) || view_.patch().nodes[node].kind == NodeKind::Device;
+  return !fixedNode(node) || view_.patch().nodes[node].kind == NodeKind::Device || view_.patch().nodes[node].kind == NodeKind::Mixer;
 }
 bool ProjectCanvas::dragsBand(uint32_t band) const noexcept {
   const ProjectPatch& pp = view_.patch();
@@ -61,10 +63,30 @@ bool ProjectCanvas::heldPress(Drag d) const noexcept {
   return dragNode_ == kNone ? !dragsBand(dragBand_) : !dragsNode(dragNode_);
 }
 
-bool ProjectCanvas::bandCarried(uint32_t band) const noexcept {
-  if (!liftBuilt_ || band == kNone) return false;
-  const uint32_t root = drag_ == Drag::MoveTrack ? dragBand_ : settle_.on && settle_.track.valid() ? view_.patch().bandOf(settle_.track) : kNone;
-  return root != kNone && (band == root || view_.within(band, root));
+bool ProjectCanvas::onOwnGround(uint32_t band, ui::Vec2 pos) const {
+  if (!rect().contains(pos) || view_.panelWindowAt(pos) != nullptr) return false;
+  const uint32_t at = bandAt(pos);  // (none: off all islands: they stretch out to it)
+  return at == kNone || at == band || view_.within(band, at);
+}
+
+const Island& ProjectCanvas::islandNow(uint32_t region) const { return ground_->islandNow(region); }
+
+void ProjectCanvas::pickDragTracks() {
+  const ProjectPatchView& v = view_;
+  const ProjectPatch& pp = v.patch();
+  dragTracks_.clear();
+  if (dragBand_ >= pp.bands.size()) return;
+  std::vector<uint32_t> with{dragBand_};
+  const auto send = [&](uint32_t b) { return pp.bands[b].kind == doc::TrackKind::Return; };
+  if (v.trackPicked(pp.bands[dragBand_].track))
+    for (const doc::TrackId t : v.selectedTracks())
+      if (const uint32_t b = pp.bandOf(t); b < pp.bands.size() && b != dragBand_ && dragsBand(b) && send(b) == send(dragBand_)) with.push_back(b);
+  std::sort(with.begin(), with.end());  // (in their order)
+  for (const uint32_t b : with) {
+    if (std::any_of(with.begin(), with.end(), [&](uint32_t o) { return v.within(b, o); })) continue;  // (it goes with that)
+    dragTracks_.push_back(pp.bands[b].track);
+    if (v.within(dragBand_, b)) dragBand_ = b;
+  }
 }
 
 // ---- where a release goes ---------------------------------------------------------------------------------------------
@@ -92,7 +114,7 @@ void ProjectCanvas::updateIslandDrop(ui::Vec2 pos) {
         to.track = c.track, to.group = c.group;
       }
       to.region = regionOf(to.track, to.group);
-    } else if (const uint32_t b = v.keeperOf(bandAt(pos), pp.nodes[dragNode_].device); b < pp.bands.size()) {
+    } else if (const uint32_t at = bandAt(pos), b = at != kNone ? v.keeperOf(at, pp.nodes[dragNode_].device) : pp.nodes[dragNode_].band; b < pp.bands.size()) {
       std::vector<uint32_t> ours;
       for (const doc::DeviceId d : dragDevices_) ours.push_back(pp.nodeOf(d));
       const uint32_t into = holderAt(toWorld(pos), b, ours);
@@ -107,6 +129,7 @@ void ProjectCanvas::updateIslandDrop(ui::Vec2 pos) {
         to.refused = !v.fitsOnIsland(dragDevices_, to.track, to.group, copying_);
         if (!to.refused) to.region = regionOf(to.track, to.group);
       }
+      to.spot = !to.refused;
     }
   }
   if (to == target_) return;
@@ -119,21 +142,26 @@ void ProjectCanvas::updateTrackDrop(ui::Vec2 pos) {
   const ProjectPatch& pp = v.patch();
   IslandDrop to;
   if (dragBand_ < pp.bands.size() && rect().contains(pos)) {
-    const Band& own = pp.bands[dragBand_];
-    const bool send = own.kind == doc::TrackKind::Return;  // (they have an order of their own)
+    const bool send = pp.bands[dragBand_].kind == doc::TrackKind::Return;  // (they have an order of their own)
     const graph::Point2 w = toWorld(pos);
-    uint32_t on = kNone;  // the innermost island there that is not its own
+    uint32_t on = kNone;  // the innermost island there that is not theirs
     for (uint32_t b = 0; b < pp.bands.size() && b < pp.islands.size(); ++b)
-      if (b != dragBand_ && !v.within(b, dragBand_) && pp.islands[b].outline.contains(w) &&
+      if (!bandCarried(b) && pp.islands[b].outline.contains(w) &&
           (on == kNone || on == pp.master || (b != pp.master && pp.bands[b].depth >= pp.bands[on].depth)))
         on = b;
-    const bool group = on != kNone && pp.bands[on].kind == doc::TrackKind::Group;
-    const bool track = on != kNone && !group && on != pp.master && (pp.bands[on].kind == doc::TrackKind::Return) == send;
-    if (on != kNone && (!send || track)) {
-      const uint32_t parent = group ? on : track ? pp.regions[on].parent : kNone;  // (kNone: the song)
-      std::vector<uint32_t> there;  // those it would stand among, in their order (the bands')
+    const bool water = on == kNone || on == pp.master;
+    const bool group = !water && pp.bands[on].kind == doc::TrackKind::Group;
+    const bool track = !water && !group && (pp.bands[on].kind == doc::TrackKind::Return) == send;
+    const uint32_t parent = group ? on : track ? pp.regions[on].parent : kNone;  // (kNone: the song)
+    if (water || track || (group && !send)) {
+      // Over a track: beside it. Else where it is let go: in the group it is in, or in another one, in the order as it stands nearest.
+      const bool here = !track && std::all_of(dragTracks_.begin(), dragTracks_.end(), [&](doc::TrackId t) { return pp.regions[pp.bandOf(t)].parent == parent; });
+      std::vector<uint32_t> there, now;  // those it would stand among, in their order (the bands'); as it is, with them
       for (uint32_t b = 0; b < pp.bands.size() && b < pp.islands.size(); ++b)
-        if (b != dragBand_ && b != pp.master && (pp.bands[b].kind == doc::TrackKind::Return) == send && pp.regions[b].parent == parent) there.push_back(b);
+        if (b != pp.master && (pp.bands[b].kind == doc::TrackKind::Return) == send && pp.regions[b].parent == parent) {
+          now.push_back(b);
+          if (!bandCarried(b)) there.push_back(b);
+        }
       // Beside the one it is over, else the nearest: before it over its upper half, after it under that.
       size_t at = there.size();
       double best = 1e300;
@@ -142,18 +170,24 @@ void ProjectCanvas::updateTrackDrop(ui::Vec2 pos) {
         const double d = there[i] == on ? -1.0 : std::hypot(std::max({r.x0 - w.x, 0.0f, w.x - r.x1}), std::max({r.y0 - w.y, 0.0f, w.y - r.y1}));
         if (d < best) best = d, at = i;
       }
-      uint32_t before = kNone;
+      size_t before = there.size();
       if (at < there.size()) {
         const IslandRect& r = pp.islands[there[at]].outline.outerBounds;
-        to.beside = there[at], to.under = w.y > 0.5f * (r.y0 + r.y1);
-        if (!to.under) before = there[at];
-        else if (at + 1 < there.size()) before = there[at + 1];
+        to.under = w.y > 0.5f * (r.y0 + r.y1);
+        if (track) to.beside = there[at];
+        before = to.under ? at + 1 : at;
       }
-      const auto next = std::find_if(there.begin(), there.end(), [&](uint32_t b) { return b > dragBand_; });
-      if (pp.regions[dragBand_].parent != parent || before != (next != there.end() ? *next : kNone)) {
+      std::vector<uint32_t> then = there;
+      for (size_t i = 0; i < dragTracks_.size(); ++i) then.insert(then.begin() + static_cast<std::ptrdiff_t>(before + i), pp.bandOf(dragTracks_[i]));
+      const bool placed = std::any_of(dragTracks_.begin(), dragTracks_.end(), [&](doc::TrackId t) { return v.placedByHand({t.value, doc::PlacePart::Island}); });
+      if (here) {
+        to = {};
+        to.spot = true;
+      } else if (!track || then != now || placed) {
+        to.spot = !track;
         to.region = parent != kNone ? parent : pp.master;
         if (parent != kNone) to.track = pp.bands[parent].track;
-        if (before != kNone) to.before = pp.bands[before].track;
+        if (before < there.size()) to.before = pp.bands[there[before]].track;
       } else {
         to = {};  // (it stands there)
       }
@@ -162,7 +196,7 @@ void ProjectCanvas::updateTrackDrop(ui::Vec2 pos) {
   if (to == target_) return;
   target_ = to;
   const std::string into = to.track.valid() ? " into " + pp.bands[pp.bandOf(to.track)].name : std::string();
-  view_.context().setStatus(to.region == kNone ? std::string() : "Move Track" + into);
+  view_.context().setStatus(to.region == kNone ? std::string() : (dragTracks_.size() > 1 ? "Move Tracks" : "Move Track") + into);
   markDirty();
 }
 
@@ -178,14 +212,21 @@ std::vector<doc::DeviceId> ProjectCanvas::finishIslandMove(ui::Vec2 pos) {
   if (dragNode_ >= pp.nodes.size() || devices.empty()) return {};
   const graph::Point2 w = toWorld(pos), start = toWorld(press_);
   const float dx = w.x - start.x, dy = w.y - start.y;
-  if (!drop.valid() && to.region == kNone && !to.refused) {  // nowhere else: inside its own group a block is where it was put
-    std::vector<uint32_t> ids;
-    for (const doc::DeviceId d : devices) ids.push_back(d.value);
-    if (!copying_ && to.track.valid()) v.nudge(ids, dx, dy);
+  const auto inSight = [&](std::span<const doc::DeviceId> put) {  // IS.7b: what had to make room for others may stand out of it
+    v.sync();
+    if (std::any_of(put.begin(), put.end(), [&](doc::DeviceId d) { return pp.nodeOf(d) != kNone && !rect().contains(toDevice(middleOf(pp.nodes[pp.nodeOf(d)]))); })) v.reveal(put);
+  };
+  if (!drop.valid() && to.region == kNone && !to.refused) {  // nowhere else: on its own ground it is where it was put (IS.7b)
+    if (!copying_ && to.spot) {
+      v.dropping_ = ProjectPatchView::Dropping{pos, devices, {}, true};  // (what else is there holds the picture)
+      v.moveByHand(devices, dx, dy);
+      inSight(devices);
+      v.dropping_.reset();
+    }
     return copying_ ? std::vector<doc::DeviceId>{} : devices;
   }
   // What the picture is held by: the block it goes beside, else what is nearest to the pointer; never what is carried.
-  v.dropping_ = ProjectPatchView::Dropping{pos, copying_ ? std::vector<doc::DeviceId>{} : devices, {}};
+  v.dropping_ = ProjectPatchView::Dropping{pos, copying_ ? std::vector<doc::DeviceId>{} : devices, {}, false};
   const auto stands = [&](uint32_t n) {
     for (uint32_t guard = 0; !copying_ && n < pp.nodes.size() && guard < 32; n = pp.nodes[n].capsule, ++guard)
       if (std::find(devices.begin(), devices.end(), pp.nodes[n].device) != devices.end()) return false;
@@ -216,38 +257,54 @@ std::vector<doc::DeviceId> ProjectCanvas::finishIslandMove(ui::Vec2 pos) {
     else (void)v.moveToIsland(devices, to.track, to.group, at);
   }
   v.turning_ = {};
+  v.sync();
+  v.levelsChanged(v.framedNow());  // (all is where it goes)
+  if (!drop.valid()) inSight(carried);
   v.dropping_.reset();
   return carried;
 }
 
 void ProjectCanvas::finishTrackMove() {
   ProjectPatchView& v = view_;
-  if (dragBand_ >= v.patch().bands.size() || target_.region == kNone) return;
   const IslandDrop to = target_;
-  const doc::TrackId track[1] = {v.patch().bands[dragBand_].track};
+  if (dragBand_ >= v.patch().bands.size() || dragTracks_.empty() || (to.region == kNone && !to.spot)) return;
+  const std::vector<doc::TrackId> tracks = dragTracks_;
+  const graph::Point2 w = toWorld(last_), start = toWorld(press_), by{w.x - start.x, w.y - start.y};
   drag_ = Drag::MoveTrack;  // (bandCarried: what holds nothing)
-  v.dropping_ = ProjectPatchView::Dropping{last_, {}, track[0]};
-  const doc::ops::EditResult e = doc::ops::moveTracks(*v.context().doc(), track, to.track, to.before);
-  (void)v.apply(e, "Move Track");
+  v.dropping_ = ProjectPatchView::Dropping{last_, {}, tracks.front(), to.region == kNone, {}, by};
+  if (to.region == kNone) (void)v.moveIslands(tracks, by.x, by.y);
+  else (void)v.moveTracksTo(tracks, to.track, to.before, to.spot ? std::optional(by) : std::nullopt);
   v.sync();
   v.dropping_.reset();
   drag_ = Drag::None;
-  v.reveal(track[0]);
+  if (to.region != kNone && !to.spot) v.reveal(tracks.front());
 }
 
 // ---- what was let go goes to its place --------------------------------------------------------------------------------
+
+static uint32_t settledNode(const ProjectPatch& pp, doc::DeviceId device, doc::TrackId track, bool mixer) noexcept {  // it, or its track's own
+  if (!track.valid()) return ownNode(pp, device);
+  const uint32_t b = pp.bandOf(track);
+  return b < pp.bands.size() ? mixer ? pp.bands[b].mixer : pp.bands[b].source : kNone;
+}
 
 ProjectCanvas::Settle ProjectCanvas::heldNow() const {
   const ProjectPatch& pp = view_.patch();
   Settle s;
   if (pp.nudged || !liftBuilt_) return s;
-  uint32_t n = dragNode_;
-  if (dragNode_ == kNone && dragBand_ < pp.bands.size()) s.track = pp.bands[dragBand_].track, n = pp.bands[dragBand_].source;
+  if (dragNode_ == kNone && dragBand_ < pp.bands.size()) {
+    s.track = pp.bands[dragBand_].track, s.tracks = dragTracks_;
+  } else if (dragNode_ < pp.nodes.size() && pp.nodes[dragNode_].kind == NodeKind::Mixer) {
+    s.track = pp.bands[pp.nodes[dragNode_].band].track, s.mixer = true;
+  } else if (dragNode_ < pp.nodes.size()) {
+    s.device = pp.nodes[dragNode_].device, s.devices = dragDevices_;
+  }
+  const uint32_t n = settledNode(pp, s.device, s.track, s.mixer);
   if (n >= pp.nodes.size()) return s;
-  if (!s.track.valid()) s.device = pp.nodes[n].device, s.devices = dragDevices_;
   const graph::Point2 m = middleOf(pp.nodes[n]), by = nodeDragOffset();
   const ui::Vec2 at = toDevice({m.x + by.x, m.y + by.y});
   s.from = {at.x, at.y};
+  s.ground = target_.spot && target_.region == kNone && !copying_;
   s.on = true;
   return s;
 }
@@ -255,8 +312,7 @@ ProjectCanvas::Settle ProjectCanvas::heldNow() const {
 void ProjectCanvas::settleFrom(Settle s) {
   const ProjectPatch& pp = view_.patch();
   if (!s.on || pp.nudged || !view_.pushAnimated_ || !view_.shown()) return;
-  const uint32_t band = s.track.valid() ? pp.bandOf(s.track) : kNone;
-  const uint32_t n = s.track.valid() ? (band != kNone ? pp.bands[band].source : kNone) : ownNode(pp, s.device);
+  const uint32_t n = settledNode(pp, s.device, s.track, s.mixer);
   if (n >= pp.nodes.size()) return;
   const graph::Point2 m = middleOf(pp.nodes[n]);
   const ui::Vec2 at = toDevice(m);
@@ -269,13 +325,16 @@ void ProjectCanvas::settleFrom(Settle s) {
 }
 
 bool ProjectCanvas::settleLift() {
-  dragDevices_.swap(settle_.devices);
-  dragBand_ = settle_.track.valid() ? view_.patch().bandOf(settle_.track) : kNone;
+  const ProjectPatch& pp = view_.patch();
+  dragDevices_.swap(settle_.devices), dragTracks_.swap(settle_.tracks);
+  if (settle_.mixer) dragNode_ = settledNode(pp, {}, settle_.track, true);
+  else dragBand_ = settle_.track.valid() ? pp.bandOf(settle_.track) : kNone;
   buildLift();
-  dragBand_ = kNone;
-  dragDevices_.swap(settle_.devices);
+  dragBand_ = dragNode_ = kNone;
+  dragDevices_.swap(settle_.devices), dragTracks_.swap(settle_.tracks);
   if (liftScene_.empty()) return false;
   setNodeDrag(liftScene_, settle_.off);
+  ground_->updateGrow();
   markDirty();
   return true;
 }
@@ -294,6 +353,7 @@ void ProjectCanvas::stepSettle(double now) {
   }
   if (std::hypot(settle_.off.x, settle_.off.y) * deviceScale() < 0.5f) return endSettle();
   setNodeDrag(liftScene_, settle_.off);
+  if (settle_.ground) ground_->updateGrow(), markDirty();  // (the lines around it on their way too)
   requestFrame();
 }
 
@@ -379,6 +439,7 @@ bool ProjectPatchView::moveToIsland(std::span<const doc::DeviceId> devices, doc:
   landPush();
   const char* what = devices.size() > 1 ? "Move Devices" : "Move Device";
   const uint32_t frame = ownNode(patch_, group);
+  const graph::Point2 row = rowStart(patch_, patch_.bandOf(track));
   const graph::Point2 was = frame != kNone ? graph::Point2{patch_.nodes[frame].x, patch_.nodes[frame].y} : graph::Point2{};
   const std::vector<Place> before = places();
   StoreGesture gesture(ctx_.store(), what);
@@ -394,6 +455,7 @@ bool ProjectPatchView::moveToIsland(std::span<const doc::DeviceId> devices, doc:
       const graph::Point2 by{patch_.nodes[now].x - was.x, patch_.nodes[now].y - was.y};
       for (size_t i = 0; i < devices.size() && i < at.size(); ++i) placeAt(devices[i], {at[i].x + by.x, at[i].y + by.y});
     }
+    if (!group.valid()) (void)putAt(devices, at, row);  // IS.7b
     gesture.commit();
   }
   settleHeld_ = false;
@@ -443,6 +505,7 @@ std::vector<doc::DeviceId> ProjectPatchView::copyToIsland(std::span<const doc::D
       nudges.at(top[i].value).scale = k;
     }
   const std::vector<Place> before = places();
+  const graph::Point2 row = rowStart(patch_, patch_.bandOf(track));
   PlaceStep step = placeStep(std::span<const doc::TrackId>(&track, 1));
   ctx_.seedPluginCopies(*e);
   StoreGesture gesture(ctx_.store(), what);
@@ -451,6 +514,7 @@ std::vector<doc::DeviceId> ProjectPatchView::copyToIsland(std::span<const doc::D
   if (done) {
     (void)keepPlaces(before);
     for (size_t i = 0; i < top.size() && i < middles.size(); ++i) placeAt(top[i], middles[i]);
+    if (!path && !group.valid()) (void)putAt(top, middles, row);  // IS.7b
   }
   settleHeld_ = false;
   if (done && path) done = placeInSeries(top, at, 0.0f, 0.0f, &step);

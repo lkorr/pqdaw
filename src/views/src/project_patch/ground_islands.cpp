@@ -4,6 +4,7 @@
 // Cost: what is drawn of an island is made once per octave of the zoom (its lines thinned out to a quarter of a pixel, its fill
 // as triangles), for the islands in sight only, and kept until the scene changes. A paint writes the stretches and triangles
 // inside its clip; an area wholly inside an island (a meter on a mixer) is one rect per island around it. Nothing runs by itself.
+// IS.7b: while something is held on its own ground the islands around it are made anew each frame, as they will be (island_live.h).
 
 #include <algorithm>
 #include <array>
@@ -13,6 +14,7 @@
 
 #include "ground.h"
 #include "internal.h"
+#include "island_live.h"
 #include "pq/ui/lines.h"
 #include "pq/ui/text.h"
 #include "pq/ui/theme.h"
@@ -106,7 +108,7 @@ public:
     for (uint32_t r = static_cast<uint32_t>(pp.bands.size()); r < pp.regions.size() && r < pp.islands.size(); ++r) {
       const uint32_t n = pp.regions[r].node;
       if (liftLayerOf(n) != layer) continue;
-      if (!inSight(ctx, pp.islands[r])) continue;
+      if (!inSight(ctx, island(r))) continue;
       paintIsland(ctx, r);
       if (stacks) paintLaneTabs(ctx, n);
     }
@@ -185,7 +187,17 @@ public:
     return w.x >= r.x0 && w.x <= r.x1 && w.y >= r.y0 && w.y <= r.y1;
   }
 
-  void updateGrow() override { clearGrow(); }  // (the outlines make room when it is let go)
+  // What is held on its own ground takes the lines round it along; the others make room when it is let go.
+  void updateGrow() override {
+    Ground::clearGrow();
+    if (c_.heldOnGround()) held_ = stale_ = true;
+    else dropLive();
+  }
+  void clearGrow() override {
+    Ground::clearGrow();
+    dropLive();
+  }
+  const Island& islandNow(uint32_t region) const override { return island(region); }
   void updateColumn(bool) override {}
 
 private:
@@ -200,9 +212,26 @@ private:
 
   // The island drawn at its own zoom step: made again with another scene or octave.
   void refresh() {
+    refreshShown();
+    if (!std::exchange(stale_, false)) return;
+    for (const uint32_t r : live_.regions()) shown_[r].made = false;
+    live_.make(view_.patch(), liftModel_, liftBand_, c_.nodeDragOffset());
+    for (const uint32_t r : live_.regions()) shown_[r].made = false;
+  }
+  void dropLive() {
+    for (const uint32_t r : live_.regions())
+      if (r < shown_.size()) shown_[r].made = false;
+    live_.clear();
+    held_ = stale_ = false;
+  }
+  const Island& island(uint32_t r) const {
+    const Island* live = live_.of(r);
+    return live != nullptr ? *live : view_.patch().islands[r];
+  }
+  void refreshShown() {
     const int step = static_cast<int>(std::ceil(std::log2(std::max(1e-4f, deviceScale()))));
     if (of_ == scene() && step == step_ && shown_.size() == view_.patch().islands.size()) return;
-    if (of_ != scene()) large_.clear();
+    if (of_ != scene()) large_.clear(), live_.clear(), stale_ = held_;  // (another model: made again from that)
     of_ = scene(), step_ = step;
     shown_.resize(view_.patch().islands.size());
     for (Shown& s : shown_) s.made = false;
@@ -214,7 +243,7 @@ private:
     Shown& s = shown_[r];
     if (s.made) return s;
     s.made = true;
-    const IslandOutline& o = view_.patch().islands[r].outline;
+    const IslandOutline& o = island(r).outline;
     const float off = 0.25f / std::exp2(static_cast<float>(step_));
     s.points.clear();
     s.lines = o.lines;
@@ -285,7 +314,7 @@ private:
     if (ui::alphaOf(inside_[r]) != 0) return inside_[r];
     const Region& g = pp.regions[r];
     Rgba c = groundIn(th, r == pp.master ? kNone : g.parent != kNone ? g.parent : pp.master, us);
-    const Island& is = pp.islands[r];
+    const Island& is = island(r);
     const Shown& sh = shownOf(r);
     const Look look = lookOf(th, r);
     const IslandRect& ob = is.outline.outerBounds;
@@ -308,8 +337,7 @@ private:
     return clip.x1 > clip.x0 && b.x1 + room >= clip.x0 && b.x0 - room <= clip.x1 && b.y1 + room >= clip.y0 && b.y0 - room <= clip.y1;
   }
   void paintIsland(ui::PaintContext& ctx, uint32_t r) {
-    const ProjectPatch& pp = view_.patch();
-    const Island& is = pp.islands[r];
+    const Island& is = island(r);
     if (!inSight(ctx, is)) return;
     const float s = deviceScale(), us = ctx.scale.factor, room = lineRoom(us);
     const Rect clip = ui::intersect(ctx.clip, rect()).toRect(), bounds = boundsOf(is);
@@ -539,6 +567,8 @@ private:
   std::vector<Shown> shown_;  // by region
   std::vector<std::pair<std::string, ui::TextOutline>> large_;
   IslandBuilder build_;
+  LiveIslands live_;
+  bool held_ = false, stale_ = false;  // something is held on its ground; it was moved since live_ was made
   std::vector<Vec2> pts_, piece_;
   std::vector<std::pair<uint32_t, uint32_t>> todo_;
   std::vector<uint8_t> keep_;

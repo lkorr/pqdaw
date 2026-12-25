@@ -3932,3 +3932,10 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Measured by the drafting agent, per layout 597 steps: steps with an overlap Islands 237 -> 0, Classic 143 -> 0. One open / close in the set of 5503 blocks: Islands 114 -> 118 ms, Classic about 3 ms.
 - Live (release, the 23-track song): Envelope, Phase Accumulator, Wavetable opened one after the other in the islands, the view scrolled: nothing on another, the row stays; the same track in Classic.
 - Notes: places by hand in groups of songs saved before have no mark and are given up at the next open or close there. Not played, not heard.
+
+## 2026-12-25 10:15 · IS.7b · task/IS.7b-places
+- Did: places by hand in the islands. A module, a mixer, a track or several selected tracks stay where they are let go on their own ground (`SetCircuitPlaces`, one undo step, nothing compiles); neighbours make room; the outline and cables follow while it is held (`LiveIslands`). Tracks go by their node too, under 6 px by any part. Reset Layout for the song or one track. Undo of a drop shows all of the level again. A double click on a closed group opens it and goes in.
+- Verified: `check`, no warnings: document and views default + slow, app slow green; app default: only the four plugin window cases red with the screen off, 28/28 of that file after waking it. No golden moved. New: tests/views/test_islands_places.cpp; two older cases said that a dragged block or mixer goes back, which is no longer the rule.
+- Measured by the drafting agent: big imported set, release of a drag 225 to 242 ms and one frame of about 330 ms.
+- Live (release): the 23-track song: a mixer dragged, undone, Reset Track Layout, that undone; a small track by its node with the whole song in view, undone; double click on the Envelope. The big set: a track a few pixels high dragged and undone.
+- Notes: left open in TASKS (room by bounding box, drags inside a group not undoable, a cable over the Frequency module). Not played, not heard.

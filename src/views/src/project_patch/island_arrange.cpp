@@ -40,8 +40,8 @@ float heightOf(const Item& i) noexcept { return i.y1 - i.y0; }
 
 class Arranger {
 public:
-  Arranger(std::span<const IslandBox> boxes, const IslandArrangeParams& p, IslandArrangement& out) noexcept
-      : boxes_(boxes), p_(p), out_(out), s_(out.scratch), root_(static_cast<uint32_t>(boxes.size())) {
+  Arranger(std::span<const IslandBox> boxes, const IslandArrangeParams& p, IslandArrangement& out, std::span<const IslandLoose> loose) noexcept
+      : boxes_(boxes), loose_(loose), p_(p), out_(out), s_(out.scratch), root_(static_cast<uint32_t>(boxes.size())) {
     p_.aspect = std::isfinite(p.aspect) && p.aspect > 0.0f ? std::clamp(p.aspect, 0.1f, 10.0f) : 1.6f;
     p_.pad = size(p.pad), p_.gap = size(p.gap), p_.topGap = size(p.topGap), p_.gutter = size(p.gutter);
     all_ = p_;
@@ -51,6 +51,7 @@ public:
     const auto n = static_cast<uint32_t>(boxes_.size());
     out_.places.assign(n, {});
     out_.homes.clear();
+    out_.loose.assign(loose_.size(), 0.0f);
     if (n == 0) return;
     for (uint32_t i = 0; i < n && root_ == n; ++i)
       if (boxes_[i].kind == IslandKind::Master) root_ = i;
@@ -87,8 +88,10 @@ private:
     p_.pad = b.pad > 0.0f ? size(b.pad) : all_.pad, p_.gutter = all_.gutter * room;
     row_ = {.w = size(b.w), .h = size(b.h), .inY = number(b.inY)};
     if (s_.first[self] == kNoIsland) {
-      row_.x = p_.pad, row_.sum = p_.pad + label + row_.inY;
-      at.x1 = row_.w + 2.0f * p_.pad, at.y1 = row_.h + 2.0f * p_.pad + label;
+      const float up = std::round(p_.pad + label + row_.inY), left = std::max(0.0f, number(b.over));  // (whole: what stands beside it does)
+      at.x0 = -left, at.y0 = -up;
+      row_.x = p_.pad - left, row_.sum = p_.pad + label + row_.inY - up;
+      at.x1 = row_.w + 2.0f * p_.pad - left, at.y1 = row_.h + 2.0f * p_.pad + label - up;
       at.busX = row_.x;
     } else {
       gap_ = (self == root_ ? p_.topGap : p_.gap) * room;
@@ -100,6 +103,8 @@ private:
       place();
       Rect all = row_.rect();
       cables(all);
+      for (size_t i = 0; i < loose_.size(); ++i)
+        if (loose_[i].box == self) unite(all, letIn(i));
       for (const Rect& r : s_.all) unite(all, r);
       at.x0 = all.x0 - p_.pad, at.y0 = all.y0 - p_.pad - label, at.x1 = all.x1 + p_.pad, at.y1 = all.y1 + p_.pad;
       at.busX = busX_;
@@ -267,6 +272,27 @@ private:
     const float end = std::max(right, around(s_.returns).x1);
     row_.x = std::max(row_.hx, end + p_.gutter);
     clearRow();
+  }
+
+  // Up or down, whichever is less, until nothing is in its way.
+  Rect letIn(size_t i) {
+    const IslandLoose& l = loose_[i];
+    const float x0 = row_.x + number(l.x0), x1 = row_.x + number(l.x1), y0 = row_.sum + number(l.y0), h = size(l.y1 - l.y0);
+    float to[2] = {y0, y0};
+    for (int down = 0; down < 2; ++down) {
+      bool again = true;
+      for (size_t n = 0; again && n <= s_.all.size(); ++n) {
+        again = false;
+        for (const Rect& r : s_.all) {
+          if (!overlap({x0 - gap_, to[down] - gap_, x1 + gap_, to[down] + h + gap_}, r)) continue;
+          to[down] = down != 0 ? r.y1 + gap_ : r.y0 - gap_ - h, again = true;
+        }
+      }
+    }
+    const float y = y0 - to[0] < to[1] - y0 ? to[0] : to[1];
+    out_.loose[i] = y - y0;
+    s_.all.push_back({x0, y, x1, y + h});  // (what comes after it keeps off it)
+    return s_.all.back();
   }
 
   void clearRow() {
@@ -698,6 +724,7 @@ private:
   }
 
   std::span<const IslandBox> boxes_;
+  std::span<const IslandLoose> loose_;
   IslandArrangeParams p_, all_;  // (pad, gutter: the island's at hand; every island's)
   IslandArrangement& out_;
   IslandArrangement::Scratch& s_;
@@ -710,8 +737,8 @@ private:
 
 }  // namespace
 
-void arrangeIslands(std::span<const IslandBox> boxes, const IslandArrangeParams& params, IslandArrangement& out) {
-  Arranger(boxes, params, out).run();
+void arrangeIslands(std::span<const IslandBox> boxes, const IslandArrangeParams& params, IslandArrangement& out, std::span<const IslandLoose> loose) {
+  Arranger(boxes, params, out, loose).run();
 }
 
 }  // namespace pq::views::project_patch

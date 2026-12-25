@@ -31,7 +31,9 @@ set(PQ_VIEWS_PROJECT_PATCH_SOURCES
   src/project_patch/node_menu_edits.cpp  # TX.node-menu: spawn, insert on a cable, dissolve, push-apart
   src/project_patch/chain_buttons.cpp  # SV.2: a rack's chain: M and S on its block and in its menu, a silent one veiled
   src/project_patch/island_label.cpp  # IS.8: an opened group's name and buttons on its island's line; names typed over it
-  src/project_patch/island_drag.cpp  # IS.7a: drags where the layout has the places: onto another island, a copy, a track; back if nothing changes
+  src/project_patch/island_drag.cpp  # IS.7a: drags where the layout has the places: onto another island, a copy, a track
+  src/project_patch/island_places.cpp  # IS.7b: … and on its own ground: places by hand, Reset Layout, the picture at an undo
+  src/project_patch/island_live.cpp  # IS.7b: the lines around what is held, as they will be
   src/project_patch/series_drop.cpp  # CD.1: blocks dropped on a block or a cable go into the signal path there
   src/project_patch/sample_place.cpp  # SM.8: audio files dropped on the circuit place Samplers
   src/project_patch/editor_face.cpp  # VP.6: a plugin device in Node mode drawn as its captured editor

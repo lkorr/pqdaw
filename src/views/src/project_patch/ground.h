@@ -58,8 +58,9 @@ public:
   // layers (setNodeShift). It may put the dragged blocks elsewhere (setNodeDrag). O(nodes) a step, no allocation once its
   // tables have their size.
   virtual void updateGrow() = 0;
-  void clearGrow();
+  virtual void clearGrow();
   bool growing() const noexcept { return growing_; }
+  virtual const Island& islandNow(uint32_t region) const { return view_.patch().islands[region]; }  // IS.7b: as drawn
   WorldRect bandNow(uint32_t band) const noexcept;
   WorldRect containerNow(uint32_t band) const noexcept;
   WorldRect frameNow(uint32_t node) const noexcept;
@@ -104,6 +105,7 @@ protected:
   const bool& liftBuilt_;
   const std::vector<uint32_t>& liftScene_;
   std::vector<uint8_t>& liftModel_;
+  const std::vector<uint8_t>& liftBand_;
   std::unordered_map<uint32_t, ui::Rect>& presetSlots_;
 
   float columnDx_ = 0.0f;

@@ -163,7 +163,7 @@ SeriesDrop ProjectCanvas::dropPlace(ui::Vec2 pos) {
 
 void ProjectCanvas::updateDrop(ui::Vec2 pos, uint32_t mods) {
   const bool ctrl = (mods & ui::mod::kCtrl) != 0, laid = !view_.patch().nudged;
-  copying_ = laid && ctrl && drag_ == Drag::MoveDevice;  // IS.7a: there Ctrl copies (it has no place to only move to)
+  copying_ = laid && ctrl && drag_ == Drag::MoveDevice;  // IS.7a: there Ctrl copies (a drag alone moves it about)
   setDrop(drag_ == Drag::MoveDevice && (!ctrl || laid) ? dropPlace(pos) : SeriesDrop{});
   if (!laid) return;
   updateIslandDrop(pos);
@@ -278,12 +278,13 @@ bool ProjectPatchView::placeInSeries(std::span<const doc::DeviceId> devices, con
   landPush();  // (a push still gliding: from where it ends)
   const doc::DeviceLibrary* lib = ctx_.deviceLibrary();
   const doc::Snapshot start = ctx_.doc();
-  const doc::ops::EditResult e = doc::ops::placeInSeries(*start, ctx_.store().ids(), lib, devices, at);
+  doc::ops::EditResult e = doc::ops::placeInSeries(*start, ctx_.store().ids(), lib, devices, at);
   if (!e) {
     ctx_.setStatus(e.error().message);
     return false;
   }
   if (e->empty()) return false;
+  *e = withoutPlaces(std::move(*e), e->devices);  // IS.7b: in the row, not where they had been put
   const std::vector<doc::DeviceId> tops = e->devices;
   const doc::ops::SeriesEnds ends = *doc::ops::seriesEnds(*start, lib, tops);
   const std::string label = e->batch().label;
@@ -432,7 +433,7 @@ bool ProjectPatchView::placeInSeries(std::span<const doc::DeviceId> devices, con
     box = unite(box, rectOf(patch_.nodes[n]));
     level = patch_.nodes[n].capsule, band = patch_.nodes[n].band;
   }
-  const bool laid = !patch_.nudged && level == kNone;  // IS.5: the layout has made the room (and keeps no place of theirs)
+  const bool laid = !patch_.nudged && level == kNone;  // IS.5: the layout has made the room
   if (aside || laid || box.x0 > box.x1 || band >= patch_.bands.size()) {
     (void)finish();
     (void)settleOverlaps();

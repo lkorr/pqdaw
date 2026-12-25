@@ -48,8 +48,8 @@ enum class PlacePart : uint8_t {
   Island,  // a track of any kind with all that is in it: its origin. In: the group around it, else the master (whose own: itself)
   Row,     // the row of a group, a return or the master: x of its left edge, y of its sum's input. In: that track, as the next two
   Node,    // the track node of a MIDI or audio track: its top left
-  Mixer,   // a track's mixer: its top left
-  Block,   // a block that is in no device group: as its layout measures it. In: its track
+  Mixer,   // a track's mixer: its top left, as its layout measures it (Islands: from where the track's row begins, on its line)
+  Block,   // a block that is in no device group: the same. In: its track
 };
 inline constexpr size_t kPlaceParts = 5;
 inline constexpr std::array<std::string_view, kPlaceParts> kPlacePartNames{"island", "row", "node", "mixer", "block"};  // in files

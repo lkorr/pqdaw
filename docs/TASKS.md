@@ -1643,9 +1643,11 @@ Lanes: w2 = Math (pqdaw-w2), w3 = everything else (pqdaw-w3). Ticket 2026-11-28_
 - [x] IS.5 👁 Layout switch Classic | Islands (Circuit window, View > Circuit Layout), camera by levels, path bar: the first version for the user; Classic stays the default
 - [ ] IS.4 leftovers: big sets have an empty lower middle and small track names; a modulator far below its rack gives the outline a thin finger; a rebuild of the big imported set costs 108 ms (Strips 59)
 - [x] IS.7a 👁 Islands: drags that change the circuit: blocks onto a cable, before / after a block, onto another track's island, into and out of groups, with Ctrl a copy; tracks by their island's name
-- [ ] IS.7b 👁 Islands: places by hand with undo and Reset Layout. Until then a block dropped on open ground stands where the layout puts it
-- [ ] IS.7a leftover: a track is dragged by its name alone, which is too small to see in the whole song: its track node should be a handle too; undo of a drop leaves the picture as the drop made it (part of the track may be out of view)
-- [ ] IS.7a leftover: several selected tracks move one at a time; a step of a drag onto a new cable costs 0.7 s in the big imported set, the release 1.5 s (`crossTrackWiresInto` in `finishSidechains`)
+- [x] IS.7b 👁 Islands: places by hand for modules, mixers and tracks, with undo and Reset Layout / Reset Track Layout; tracks by their node, several at once; a double click on a closed group goes into it
+- [ ] IS.7b leftover: islands make room by their bounding box, not their outline; a drag inside a group of modules is not undoable and open groups are not in the file; what comes by Tab, paste or duplicate stands where the layout puts it
+- [ ] IS.7b leftover: in the big imported set the release of a drag costs 225 to 242 ms and one frame about 330 ms
+- [ ] A cable to a modulator's right neighbour runs over the module between (Basic Synth, the Frequency module): `graph::autoLayout` should keep the row of the group's input socket free; moves Classic goldens, own patch
+- [ ] IS.7a leftover: a step of a drag onto a new cable costs 0.7 s in the big imported set, the release 1.5 s (`crossTrackWiresInto` in `finishSidechains`)
 - [x] IS.8 👁 Islands: an opened group's Mix / oversampling strip with its preset, its buttons right of its name, names typed on the islands
 - [x] IS.8b 👁 Plain boxes (gain, tanh, frac) keep their name at every zoom, Classic too
 - [x] IS.8c 👁 Groups opened and closed in any order: no block, island, strip or name on another, the signal left to right inside; the row of the track stays where it is on the screen (Classic too)

@@ -299,7 +299,7 @@ bool ProjectPatchView::zoomOut(bool animate) {
 }
 
 void ProjectPatchView::reveal(std::span<const doc::DeviceId> devices) {
-  if (!wholeSong()) return;
+  if (!wholeSong() || (dropping_ && settleHeld_ && !turning_.valid())) return;  // (IS.7b: it is put where it was let go next, in view)
   sync();
   double x0 = 1e300, y0 = 1e300, x1 = -1e300, y1 = -1e300;
   for (const doc::DeviceId d : devices) {
@@ -336,6 +336,7 @@ void ProjectPatchView::reveal(double x0, double y0, double x1, double y1) {
   const double m = kRevealMargin / v.zoom, w = lw / v.zoom, h = lh / v.zoom;
   v.x = std::clamp(v.x, x1 + m - w, std::max(x1 + m - w, x0 - m));
   v.y = std::clamp(v.y, y1 + m - h, std::max(y1 + m - h, y0 - m));
+  if (viewIsOurs()) ownView_ = v;  // IS.7b
   if (v != from) animateViewTo(v);
 }
 
@@ -484,8 +485,21 @@ std::vector<ProjectPatchView::Anchor> ProjectPatchView::anchors() const {
   const double w = lw / v.zoom, h = lh / v.zoom, cx = v.x + 0.5 * w, cy = v.y + 0.5 * h;
   const uint32_t still = turning_.valid() ? patch_.nodeOf(turning_) : dropping_ ? kNone : canvas_->stillNode();
   const graph::Point2 near = dropping_ ? canvas_->toWorld(dropping_->at) : graph::Point2{static_cast<float>(cx), static_cast<float>(cy)};
+  uint32_t row = kNone;  // IS.7b: a block or a mixer put on its own island: only what is in it holds
+  if (dropping_ && dropping_->here) {
+    if (const uint32_t b = patch_.bandOf(dropping_->track); dropping_->track.valid() && b < patch_.bands.size() && patch_.bands[b].source != kNone) {
+      const Node& n = patch_.nodes[patch_.bands[b].source];  // tracks: they stand where they were let go
+      ui::Rect r = boxOf(n);
+      r.x0 += dropping_->by.x, r.x1 += dropping_->by.x, r.y0 += dropping_->by.y, r.y1 += dropping_->by.y;
+      return {Anchor{n.kind, n.device.value, dropping_->track.value, false, r, -1.0}};
+    }
+    const uint32_t n = dropping_->devices.empty() ? kNone : patch_.nodeOf(dropping_->devices.front());
+    row = dropping_->mixer.valid() ? patch_.bandOf(dropping_->mixer) : n != kNone ? patch_.nodes[n].band : kNone;
+  }
   const auto carried = [&](uint32_t i) {  // IS.7a
     if (!dropping_) return false;
+    if (dropping_->here && patch_.nodes[i].band != row) return true;
+    if (dropping_->mixer.valid()) return patch_.nodes[i].kind == NodeKind::Mixer;
     if (dropping_->track.valid()) return canvas_->bandCarried(patch_.nodes[i].band);
     for (uint32_t c = i, guard = 0; c != kNone && guard < 32; c = patch_.nodes[c].capsule, ++guard)
       if (std::find(dropping_->devices.begin(), dropping_->devices.end(), patch_.nodes[c].device) != dropping_->devices.end() && patch_.nodes[c].device.valid()) return true;
@@ -537,11 +551,36 @@ View ProjectPatchView::heldBy(std::span<const Anchor> anchors, const View& v) co
 
 void ProjectPatchView::levelsChanged(bool wasFramed) {
   if (!wholeSong()) return;
+  if (wasFramed && dropping_ && settleHeld_) {  // IS.7b: what was let go is not yet where it goes (ProjectCanvas::finishIslandMove asks again)
+    framedView_ = canvas_->view();
+    return;
+  }
+  // IS.7b: … but what the user has just let go stays in view, also where that is off the level (a block onto another island).
+  const auto keepsDropped = [&](const View& v) {
+    if (!dropping_) return true;
+    double lw = 0.0, lh = 0.0;
+    canvasSize(*this, lw, lh);
+    const auto in = [&](float x, float y) { return x > v.x && x < v.x + lw / v.zoom && y > v.y && y < v.y + lh / v.zoom; };
+    if (ui::Rect r; dropping_->track.valid() && levelRect(levelOf(dropping_->track), r)) return in(0.5f * (r.x0 + r.x1), 0.5f * (r.y0 + r.y1));
+    return std::all_of(dropping_->devices.begin(), dropping_->devices.end(), [&](doc::DeviceId d) {
+      const uint32_t n = patch_.nodeOf(d);
+      return n == kNone || in(patch_.nodes[n].x + 0.5f * patch_.nodes[n].w, patch_.nodes[n].y + 0.5f * patch_.nodes[n].h);
+    });
+  };
+  // IS.7b: put somewhere on its own ground: the picture stands while all of the level is still in it.
+  bool stands = false;
+  if (wasFramed && dropping_ && dropping_->here && framed_.level) {
+    double lw = 0.0, lh = 0.0;
+    canvasSize(*this, lw, lh);
+    const View v = canvas_->view();
+    if (ui::Rect r; levelRect(*framed_.level, r) && r.x0 >= v.x && r.y0 >= v.y && r.x1 <= v.x + lw / v.zoom && r.y1 <= v.y + lh / v.zoom)
+      framedView_ = v, stands = true;
+  }
   // All of something was in view: all of it still is (it may be larger now). Not under a drag: at its end it is where it was let go.
-  if (wasFramed && !viewAnim_.active && canvas_->drag() == ProjectCanvas::Drag::None) {
+  if (wasFramed && !stands && !viewAnim_.active && canvas_->drag() == ProjectCanvas::Drag::None) {
     animTarget_ = framed_;
     View to;
-    const bool there = animTargetView(to);
+    const bool there = animTargetView(to) && keepsDropped(to);
     animTarget_ = {};
     // IS.7a: some blocks or tracks changed places in it: it stands as a whole (not one of them, and then a flight back).
     if (there && dropping_ && std::fabs(to.zoom / canvas_->view().zoom - 1.0) < 0.02) canvas_->setView(to);

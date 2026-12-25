@@ -1,117 +1,17 @@
 // IS.7a: what a drag changes in the circuit as islands, by the window's own events (project_patch/island_drag.cpp, series_drop.cpp).
 //   - a block, a selection or an opened group goes onto a cable, before or after a block, onto another track's island, into an opened
 //     group and out of it: one undo step, the picture held by what stands there; with Ctrl a copy goes there
-//   - what is held follows the pointer and the island that takes it is lit; where a release changes nothing it goes back to its place,
-//     without an edit
+//   - what is held follows the pointer and the island that takes it is lit; where nothing takes it it goes back to its place, without an
+//     edit (IS.7b: on its own ground it stays: test_islands_places.cpp)
 //   - a track goes by its island's name into a group, out of it, to another place in the order
 
-#include "islands_ui.h"
+#include "islands_drags.h"
 #include "pq/document/edit_modules.h"
 #include "pq/document/modules_math.h"
 #include "pq/ui/theme.h"
 #include "pq/views/panel/panel_window.h"
 
 using namespace islands_ui;
-using Drag = ProjectCanvas::Drag;
-using Names = std::vector<std::string>;
-
-namespace {
-
-struct Drags : Ui {
-  explicit Drags(doc::TrackId Ui::*first = &Ui::keys) {
-    header(this->*first);
-    open();
-    view().setPushAnimated(true);
-  }
-  void all() {  // the whole song in front
-    d.press("F");
-    rest();
-  }
-  Vec2 grip(doc::DeviceId id) const { return at(id, 0.5f, 0.06f); }  // off its controls
-  Vec2 name(doc::TrackId t) const {
-    const Island& is = pp().islands[pp().bandOf(t)];
-    return dev({is.nameX + 0.8f * is.nameSize, is.nameY});
-  }
-  // The middle of the cable between two blocks, off both.
-  Vec2 cable(doc::DeviceId source, doc::DeviceId target) const {
-    return cableTo(source, pp().nodeOf(target));
-  }
-  Vec2 cableTo(doc::DeviceId source, uint32_t target) const {
-    const uint32_t from = pp().nodeOf(source);
-    for (uint32_t w = 0; w < view().scene().modelEdge.size(); ++w)
-      if (const uint32_t e = view().scene().modelEdge[w]; e != kNone && pp().edges[e].to == target && (pp().edges[e].from == from || pp().nodes[from].groupOut == pp().edges[e].from)) {
-        const std::span<const graph::Point2> p = canvas().cablePoints(w);
-        for (size_t i = 0; i + 1 < p.size(); ++i)
-          for (int k = 0; k < 16; ++k) {
-            const float f = static_cast<float>(k) / 16.0f;
-            if (const Vec2 at = dev({p[i].x + (p[i + 1].x - p[i].x) * f, p[i].y + (p[i + 1].y - p[i].y) * f}); canvas().nodeAt(at) == kNone && canvas().edgeAt(at) == e) return at;
-          }
-        MESSAGE("a cable of " << p.size() << " points, none of it free");
-      }
-    FAIL("no cable");
-    return {};
-  }
-  void hold(Vec2 from, Vec2 to, Mods m = mod::kNone) {  // pressed and dragged there, not let go
-    d.move(from, m);
-    d.down(from, PointerButton::Left, m);
-    for (int i = 1; i <= 8; ++i) {
-      const float f = static_cast<float>(i) / 8.0f;
-      d.move({from.x + (to.x - from.x) * f, from.y + (to.y - from.y) * f}, m);
-      d.step();
-    }
-  }
-  void drop(Vec2 at, Mods m = mod::kNone) {
-    d.up(at, PointerButton::Left, m);
-    d.step();
-  }
-  void take(Vec2 from, Vec2 to, Mods m = mod::kNone) {
-    hold(from, to, m);
-    drop(to, m);
-    rest();
-  }
-  const doc::Track& of(doc::TrackId t) const { return *doc::findTrackPtr(now(), t); }
-  doc::TrackId on(doc::DeviceId id) const { return doc::findDevice(now(), id).track->id; }
-  doc::DeviceId in(doc::DeviceId id) const { return doc::findDevice(now(), id).device->group; }
-  Names tracks(doc::TrackId parent = {}) const {
-    Names out;
-    for (const doc::TrackPtr& t : parent.valid() ? of(parent).children : now().tracks)
-      if (t->kind != doc::TrackKind::Master) out.push_back(t->name);
-    return out;
-  }
-  std::string lit() const {  // the island that would take it
-    const uint32_t r = canvas().islandDrop().region;
-    return r == kNone ? std::string() : r == pp().master ? "Master" : pp().islands[r].name;
-  }
-  // The lifted blocks are where the pointer has them; nothing else is moved.
-  void lifted(size_t blocks, Vec2 by) const {
-    REQUIRE(canvas().draggedNodes().size() == blocks);
-    const float k = canvas().deviceScale();
-    CHECK(canvas().nodeDragOffset().x * k == doctest::Approx(by.x).epsilon(0.02));
-    CHECK(canvas().nodeDragOffset().y * k == doctest::Approx(by.y).epsilon(0.02));
-  }
-  // At rest: nothing lifted, the model is the document's, no place of a block outside a group is kept.
-  void settled() const {
-    CHECK(canvas().draggedNodes().empty());
-    CHECK_FALSE(canvas().settling());
-    CHECK(checkAgainstGraph(pp(), now(), *view().lowered()) == "");
-    for (const auto& [id, n] : ctx.store().view().patchNudges)
-      if (n.placeIn == 0) CHECK_MESSAGE((n.dx == 0.0f && n.dy == 0.0f), id);
-  }
-  void grouped() {  // a and b in an opened group
-    d.click(grip(a));
-    d.click(grip(b), mod::kShift);
-    REQUIRE(view().selectedDevices().size() == 2);
-    d.press("Ctrl+G");
-    rest();
-    g = in(a);
-    REQUIRE(g.valid());
-    if (!view().groupOpen(g)) view().setGroupOpen(g, true);
-    rest();
-  }
-  doc::DeviceId g;
-};
-
-}  // namespace
 
 TEST_CASE("islands drags (IS.7a): a block onto a cable, before and after a block: one undo step, and what stands there stays on the screen") {
   Drags u;
@@ -187,17 +87,16 @@ TEST_CASE("islands drags (IS.7a): all along a cable, from one block to the next,
   CHECK(u.path(u.keys) == Ids{u.synth, u.c, u.a, u.b});
 }
 
-TEST_CASE("islands drags (IS.7a): where a release changes nothing the block goes back to its place: no edit, the picture stands") {
+TEST_CASE("islands drags (IS.7a): where nothing takes the block it goes back to its place: no edit, the picture stands") {
   Drags u;
   u.all();
   const size_t h = u.history();
   const doc::Snapshot doc = u.ctx.doc();
   const View v = u.canvas().view();
   const Vec2 from = u.grip(u.b);
-  Vec2 to = u.ground(u.keys);
-  SUBCASE("its own track's ground") {}
-  SUBCASE("the water") { to = u.water(true); }
+  Vec2 to{};  // (IS.7b: its own track's ground and the water keep it: test_islands_places.cpp)
   SUBCASE("beside the canvas") { to = {static_cast<float>(u.canvas().rect().x) - 60.0f, from.y}; }
+  SUBCASE("above it") { to = {from.x, static_cast<float>(u.canvas().rect().y) - 30.0f}; }
   u.hold(from, to);
   CHECK(u.lit() == "");
   CHECK_FALSE(u.canvas().seriesDrop().valid());
@@ -240,8 +139,9 @@ TEST_CASE("islands drags (IS.7a): Esc on the way puts it back, also while a copy
     CHECK(u.history() == h);
     u.settled();
   }
-  u.hold(from, u.ground(u.keys));
-  u.drop(u.ground(u.keys));
+  const Vec2 beside{static_cast<float>(u.canvas().rect().x) - 60.0f, from.y};
+  u.hold(from, beside);
+  u.drop(beside);
   REQUIRE(u.canvas().settling());
   u.d.down(from);
   CHECK_FALSE(u.canvas().settling());
@@ -555,7 +455,7 @@ TEST_CASE("islands drags (IS.7a): with Ctrl a copy goes there: the original stan
   }
 }
 
-TEST_CASE("islands drags (IS.7a): a track by its island's name: into a group, out of it, to another place in the order; the master and a mixer stay") {
+TEST_CASE("islands drags (IS.7a): a track by its island's name: into a group, out of it, to another place in the order; the master stays") {
   Drags u;
   u.all();
   REQUIRE(u.tracks() == Names{"Synths", "Bass", "Drums"});
@@ -648,14 +548,12 @@ TEST_CASE("islands drags (IS.7a): a track by its island's name: into a group, ou
     u.settled();
     return;
   }
-  SUBCASE("the master, a mixer: no drag") {
-    const Node& mx = u.pp().nodes[u.pp().bands[u.pp().bandOf(u.keys)].mixer];
-    for (const Vec2 from : {u.name(u.pp().bands[u.pp().master].track), u.dev({mx.x + 0.5f * mx.w, mx.y + 3.0f})}) {
-      CHECK(u.cursor(from) == Cursor::Arrow);
-      u.hold(from, {from.x + 60.0f, from.y + 40.0f});
-      CHECK(u.canvas().draggedNodes().empty());
-      u.drop({from.x + 60.0f, from.y + 40.0f});
-    }
+  SUBCASE("the master: no drag (IS.7b: a mixer has one: test_islands_places.cpp)") {
+    const Vec2 from = u.name(u.pp().bands[u.pp().master].track);
+    CHECK(u.cursor(from) == Cursor::Arrow);
+    u.hold(from, {from.x + 60.0f, from.y + 40.0f});
+    CHECK(u.canvas().draggedNodes().empty());
+    u.drop({from.x + 60.0f, from.y + 40.0f});
     CHECK(u.history() == h);
     return;
   }
@@ -745,14 +643,14 @@ TEST_CASE("islands drags (IS.7a): the inside of a Math module is no island: a bl
     CHECK(std::fabs(u.at(m, 0.0f, 0.0f).x - was.x) < 1.5f);
     CHECK(std::fabs(u.at(m, 0.0f, 0.0f).y - was.y) < 1.5f);
     u.rest();
-    CHECK(u.seen(inner));
+    CHECK(u.canvas().rect().contains(u.at(inner)));  // (IS.7b: where it was let go: at the edge of the view)
     CHECK_FALSE(u.in(inner).valid());
     CHECK(u.on(inner) == u.keys);
     CHECK(u.history() == h + 1);
     CHECK(kids().size() == 3);
     u.settled();
-    // (It stands over the module now, and the view went to show it: both in view again.)
-    for (int i = 0; i < 12 && !(u.canvas().rect().contains(u.at(inner)) && u.canvas().rect().contains(u.at(m, 0.5f, 0.98f))); ++i) {
+    // (All of the module and the block under it in view.)
+    for (int i = 0; i < 12 && !(u.seen(inner) && u.canvas().rect().contains(u.at(m, 0.5f, 0.02f))); ++i) {
       u.d.wheel(u.at(inner), -1.0f, 0.0f, mod::kCtrl);
       u.d.step();
     }

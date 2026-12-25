@@ -8,7 +8,7 @@ namespace pq::views::project_patch {
 Ground::Ground(ProjectCanvas& canvas)
     : c_(canvas), view_(canvas.view_), drag_(canvas.drag_), dragNode_(canvas.dragNode_), dragBand_(canvas.dragBand_),
       dragDevices_(canvas.dragDevices_), press_(canvas.press_), last_(canvas.last_), drop_(canvas.drop_), liftBuilt_(canvas.liftBuilt_),
-      liftScene_(canvas.liftScene_), liftModel_(canvas.liftModel_), presetSlots_(canvas.presetSlots_) {}
+      liftScene_(canvas.liftScene_), liftModel_(canvas.liftModel_), liftBand_(canvas.liftBand_), presetSlots_(canvas.presetSlots_) {}
 
 void Ground::clearGrow() {
   growing_ = false;

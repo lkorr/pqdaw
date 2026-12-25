@@ -480,6 +480,7 @@ pq_add_test(pq_tests_views PERF  # T4.13: the project patch view's wall-clock ch
     views/test_box_names.cpp  # IS.8b: gain, tanh … keep their name at every zoom
     views/test_group_orders.cpp  # IS.8c: groups opened and closed in any order: nothing on another, the signal left to right
     views/test_islands_drag.cpp  # IS.7a: drags in it that change the circuit: onto a cable, a block, another island, a copy, a track
+    views/test_islands_places.cpp  # IS.7b: blocks, mixers and tracks put by hand, Reset Layout, undo and its picture, a double click into a group
     views/test_path_bar.cpp  # IS.5: the bar over it: steps, menus, the switch, room, keys, idle
     views/test_island_arrange.cpp  # IS.4: rows, columns, sums and the cables between them
     views/test_island_outline.cpp  # IS.4: the soft outlines: distances, one closed line each, names, meshes

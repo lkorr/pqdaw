@@ -27,6 +27,7 @@
 #include <unordered_map>
 #include "pq/views/browser/library_load.h"
 #include "pq/views/browser/preset_menu.h"
+#include "pq/document/edit_circuit.h"
 #include "pq/document/edit_devices.h"
 #include "pq/document/instrument_groups.h"
 #include "pq/document/edit_lanes.h"
@@ -802,10 +803,11 @@ void ProjectPatchView::rebuild() {
   // PF.2: a re-layout of the same document (a resize, a nudge, a fold) skips what only a document change can change
   // (the song's end, ids gone, groups seen for the first time).
   const bool sameDoc = built_ == snap;
+  const bool ours = wholeSong() && viewIsOurs();  // IS.7b
   // SW-A-10: a document change during the morph (an undo, a recording landing) ends it: its geometry is the old model's
   // (node and band indices), which the new one replaces now.
   if (!sameDoc && morph_.active) finishMorph();
-  built_ = snap;
+  const doc::Snapshot last = std::exchange(built_, snap);
   if (!sameDoc) {
     songEnd_ = 8 * kTicksPerWhole;
     doc::forEachTrack(*snap, [&](const doc::Track& t, const doc::Track*) {
@@ -839,6 +841,7 @@ void ProjectPatchView::rebuild() {
   opt.expanded = sizes;
   opt.expandedMixers = expandedMixers_;
   opt.nudges = &ctx_.store().view().patchNudges;
+  opt.view = &ctx_.store().view();  // IS.7b
   opt.panelViews = &ctx_.store().view().panelWindows;  // SM.9
   // AP.9: a device whose type supplies its panel is drawn as it (as a closed group is: typePanelOf).
   if (!sameDoc) std::erase_if(typePanels_, [&](const auto& e) { return ctx_.findDevice(doc::DeviceId{e.first}).device == nullptr; });
@@ -930,6 +933,10 @@ void ProjectPatchView::rebuild() {
   const bool whole = wholeSong() && fitted_ && !rootedBuild && opt.layout == patch_.layout;
   const std::vector<Anchor> anchored = whole ? anchors() : std::vector<Anchor>{};
   const bool wasFramed = whole && framedNow();
+  if (wasFramed && !sameDoc && last != nullptr) {  // IS.7b: (frameAgain)
+    if (framedAt_.size() == kFramedAts) framedAt_.erase(framedAt_.begin());
+    framedAt_.push_back({last, framed_, levels_});
+  }
   for (int pass = 0; pass < 2; ++pass) {
     layoutCache_.placed.clear();
     patch_ = bare ? emptyRack(*snap, rackTrack_) : buildProjectPatch(*snap, *lowered_, devlib, opt);
@@ -983,6 +990,7 @@ void ProjectPatchView::rebuild() {
     }
     if (!kept) break;
   }
+  if (!patch_.homes.empty() && opt.layout) doc::keepCircuitHomes(ctx_.store().view(), *snap, *opt.layout, patch_.homes);  // IS.7b (no edit)
   if (!sameDoc && !patch_.rooted) noteSeenBlocks();  // BR.M
   notePlaceSteps();  // BR22.C
   if (rootLost_) fitted_ = false;  // MX.18: the view was in a level that is gone: what is left, fitted
@@ -1050,6 +1058,8 @@ void ProjectPatchView::rebuild() {
   fitted_ = true;
   rootBuilt();  // MX.18
   levelsChanged(wasFramed);  // IS.5
+  if (ours && !sameDoc) frameAgain(snap);  // IS.7b
+  if (ours) ownView_ = viewAnim_.active ? viewAnim_.to : canvas_->view();
   std::vector<uint32_t> nodes, wires;
   for (const doc::DeviceId d : selDevices) {
     const uint32_t n = patch_.nodeOf(d);
@@ -1102,6 +1112,7 @@ void ProjectPatchView::onDocument(const doc::StoreEvent& e) {
     pendingPlaces_.clear();
     layoutCache_.placed.clear();
     placeSteps_.clear();
+    framedAt_.clear();
     restored_.clear();
     rootPath_.clear();
     selectedGroup_ = {};
@@ -3346,7 +3357,7 @@ float ProjectPatchView::heldAtWall(std::span<const uint32_t> entities, float dx)
 }
 
 void ProjectPatchView::nudge(std::span<const uint32_t> entities, float dx, float dy) {
-  if (!patch_.nudged) {  // IS.7a: only what is in a group has a place of its own there
+  if (!patch_.nudged) {  // IS.7a: only what is in a group has a place of its own there (IS.7b: the others' are the document's: moveByHand)
     std::vector<uint32_t> inside;
     for (const uint32_t e : entities)
       if (const uint32_t n = patch_.nodeOf(doc::DeviceId{e}); n != kNone && patch_.nodes[n].device.value == e && patch_.nodes[n].capsule != kNone) inside.push_back(e);
@@ -3559,10 +3570,12 @@ void ProjectPatchView::resetLayout() {
   const bool held = !heldBandH_.empty();
   heldBandH_.clear();  // BR.Z: the bands at the layout's own heights again
   const bool changed = saved().homeAll() || held;
-  if (!changed) return;
-  ctx_.viewStateChanged();
-  stale_ = true;
-  sync();
+  if (changed) {
+    ctx_.viewStateChanged();
+    stale_ = true;
+  }
+  if (wholeSong()) return resetIsland({});  // IS.7b
+  if (changed) sync();
 }
 
 // ---- TX.mixer-look: a placed mixer ----------------------------------------------------------------------------------
@@ -3833,8 +3846,14 @@ ui::Menu* ProjectPatchView::openBandMenu(uint32_t band, Vec2 at) {
       if (arr != nullptr && arr->automation().addLane(track)) subLanesChanged();
     }));
   }
+  if (wholeSong() && b.kind != doc::TrackKind::Master) {  // IS.7b
+    ui::MenuItem one = ui::MenuItem::item("Reset Track Layout", [this, track] { resetIsland(track); });
+    const doc::ops::EditResult e = doc::ops::resetCircuitLayout(*ctx_.doc(), *layout_, track);
+    one.enabled = e.ok() && !e->empty();
+    items.push_back(std::move(one));
+  }
   ui::MenuItem reset = ui::MenuItem::item("Reset Layout", [this] { resetLayout(); });
-  reset.enabled = !saved().empty();
+  reset.enabled = wholeSong() || !saved().empty();
   items.push_back(std::move(reset));
   ui::MenuItem tidy = ui::MenuItem::item(selectedCables().empty() ? "Tidy Cables" : "Tidy Selected Cables", [this] { (void)tidyCables(); });  // CB.1
   tidy.enabled = routedCables() != 0;

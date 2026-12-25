@@ -465,7 +465,8 @@ TEST_CASE("islands: opened and closed: what is under it goes down, the columns r
   expectSound(s);
   CHECK(s.out.homes.empty());
   CHECK((open[1].x == was[1].x && open[1].y == was[1].y));
-  CHECK((open[2].x == was[2].x && open[2].y == was[2].y));
+  // (IS.7b: its origin is on its row, which goes down as it reaches further over it: its box begins where it began)
+  CHECK((open[2].x + open[2].x0 == was[2].x + was[2].x0 && open[2].y + open[2].y0 == was[2].y + was[2].y0));
   CHECK(open[3].y > was[3].y);
   CHECK(open[30].x > was[30].x);
   CHECK(open[30].y == was[30].y);
@@ -532,6 +533,48 @@ TEST_CASE("islands: a place of the user's wins: the others go round it, the isla
   expectSound(s);
   CHECK(s.out.places[s.master].sumX == was[s.master].sumX + 700);
   CHECK(s.out.places[s.master].sumY == was[s.master].sumY - 900);
+}
+
+TEST_CASE("islands (IS.7b): what the user has put left of a track's row has room there; left of a group's own row it goes to the nearest free height") {
+  Song s;
+  const uint32_t master = s.add(K::Master, kNoIsland, 200.0f), g = s.add(K::Group, master, 300.0f);
+  const uint32_t a = s.add(K::Track, g), b = s.add(K::Track, g), c = s.add(K::Track, master);
+  s.arrangeAndKeep();
+  const Box own = s.own(b);
+  const float x = s.out.places[b].x;
+  s.boxes[b].over = 260.0f, s.boxes[b].w += 260.0f;
+  s.arrange();
+  expectSound(s);
+  CHECK(s.out.places[b].x == x);  // its row stands; its island reaches further out
+  CHECK(s.own(b).x0 == own.x0 - 260.0f);
+  CHECK(s.own(b).x1 == own.x1);
+  s.boxes[b].over = 0.0f, s.boxes[b].w -= 260.0f;
+  s.arrange();
+  // Over the tracks of the group, as it is dropped; in the water left of all of them; two on each other.
+  const std::vector<IslandPlace> was = s.out.places;
+  const Box row = s.row(g);
+  const auto rect = [&](float x, float y) {  // 60 × 40, its corner there in the group
+    const float ix = row.x0, iy = row.y0 + s.boxes[g].inY;
+    return IslandLoose{g, x - ix, y - iy, x + 60.0f - ix, y + 40.0f - iy};
+  };
+  const Box on = s.box(a), all = s.own(g);
+  const std::array<IslandLoose, 4> put{rect(on.x0 + 100.0f, on.y0 + 60.0f), rect(on.x0 + 130.0f, on.y0 + 70.0f), rect(all.x0 - 300.0f, on.y0 + 20.0f), rect(on.x0 + 100.0f, s.box(b).y1 - 10.0f)};
+  arrangeIslands(s.boxes, s.params, s.out, put);
+  REQUIRE(s.out.loose.size() == put.size());
+  std::vector<Box> at;
+  for (size_t i = 0; i < put.size(); ++i) {
+    const float ix = s.row(g).x0, iy = s.row(g).y0 + s.boxes[g].inY + s.out.loose[i];
+    at.push_back({ix + put[i].x0, iy + put[i].y0, ix + put[i].x1, iy + put[i].y1});
+    CHECK(inside(at.back(), s.own(g), 0.0f));
+    for (const uint32_t t : {a, b}) CHECK_FALSE(overlap(at.back(), s.box(t)));
+    for (size_t k = 0; k < i; ++k) CHECK_FALSE(overlap(at.back(), at[k]));
+  }
+  CHECK(s.out.loose[2] == 0.0f);  // (nothing in its way)
+  CHECK(s.out.loose[0] < 0.0f);   // (nearer to the upper edge of the track)
+  CHECK(s.out.loose[3] > 0.0f);
+  expectSound(s);
+  CHECK(s.out.places[a].y == was[a].y);  // the tracks stand
+  CHECK(s.out.places[c].x == was[c].x);
 }
 
 TEST_CASE("islands: a track moved in the list follows it alone; one moved into a group gets a home there") {

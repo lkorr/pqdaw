@@ -151,6 +151,7 @@ constexpr Line kLines[] = {
     {"Fold All Circuits", "Folds every track's circuit to its title strip and lane"},
     {"Unfold All Circuits", "Shows every track's circuit again"},
     {"Reset Layout", "Puts the blocks back where the automatic layout places them"},
+    {"Reset Track Layout", "Puts this track, and everything in it, back where the automatic layout places them"},
     {"Show Automation Lanes", "Shows the track's automation lanes under its lane"},
     {"Show CPU Cost", "Shows on each block how much of the audio time it uses"},
     {"Tidy Cables", "Re-routes the cables so they cross and overlap less"},

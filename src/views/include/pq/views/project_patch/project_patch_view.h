@@ -514,7 +514,7 @@ public:
   // drawn live where the pointer has it (CircuitCanvas::setNodeDrag), its cables on its ports; the model nodes lifted now
   // (empty / false: no block drag), and the blocks a drag moves (the pressed one, or the selection it belongs to).
   bool lifted(uint32_t modelNode) const noexcept { return liftLayerOf(modelNode) == 1; }
-  bool bandLifted(uint32_t band) const noexcept { return liftBuilt_ && dragBand_ != kNone && band == dragBand_; }
+  bool bandLifted(uint32_t band) const noexcept { return (liftBuilt_ && dragBand_ != kNone && band == dragBand_) || bandCarried(band); }
   const std::vector<doc::DeviceId>& dragDevices() const noexcept { return dragDevices_; }
   // TX.drag-grow: while a block (a selection, an opened capsule) is dragged, the band and the opened capsules it will be
   // in after the drop grow live to hold it, by the layout's own rule (a capsule: its frame before growing ∪ its members
@@ -542,14 +542,17 @@ public:
   // ---- IS.7a: drags where the layout has the places (ProjectPatch::nudged off; island_drag.cpp) ----
   // A block, a selection, an opened group (by its title strip) is dragged as anywhere: into the path where the drop is lit
   // (seriesDrop), else onto the island under the pointer: another track's, an opened group's, out of its group. With Ctrl held a
-  // copy of it goes there. A track is dragged by its island's name: into the group whose island it is over, onto the master's
-  // ground out of it, beside the track it is over or nearest to. Where a release would change something the island that takes it
-  // is lit; where not, what was dragged goes back to its place, without an edit. One undo step, by the same edits as in Classic.
+  // copy of it goes there. A track is dragged by its island's name or its node (off the buttons), with the other selected ones:
+  // into the group whose island it is over, onto the master's ground out of it, beside the track it is over. The island that takes
+  // it is lit. One undo step, by the same edits as in Classic.
+  // IS.7b: on its own ground (a block: its island and the water around it; a mixer the same; a track: the group it is in) it stays
+  // where it is let go, one undo step too (doc::SetCircuitPlaces); the lines around it follow it there as it is held (heldOnGround).
   struct IslandDrop {
     uint32_t region = kNone;  // the island that takes it (ProjectPatch::regions); kNone: a release here changes nothing
     doc::TrackId track;       // … a block's: the track, and the opened group in it (none: the track itself)
     doc::DeviceId group;      // … a track's: the group track (none: the song), there before `before` (none: at the end)
     doc::TrackId before;
+    bool spot = false;        // IS.7b: it stands where it is let go (region kNone: on its own ground)
     uint32_t beside = kNone;  // a dragged track: the band it goes next to (its mark), under or over it
     bool under = false;
     bool refused = false;     // the edit does not take it (its message at the release)
@@ -557,7 +560,11 @@ public:
   };
   const IslandDrop& islandDrop() const noexcept { return target_; }
   bool copying() const noexcept { return copying_; }  // the drag puts down a copy
-  bool bandCarried(uint32_t band) const noexcept;     // its island moves with the track being dragged (or goes back)
+  bool bandCarried(uint32_t band) const noexcept {    // its island moves with the tracks being dragged (or going back)
+    return liftBuilt_ && band < liftBand_.size() && liftBand_[band] != 0;
+  }
+  bool heldOnGround() const noexcept { return liftBuilt_ && !copying_ && (settle_.on ? settle_.ground : target_.spot && target_.region == kNone); }
+  const Island& islandNow(uint32_t region) const;     // as drawn: around what is held on its ground, as it will be there
   bool settling() const noexcept { return settle_.on; }
   // CI.2 (ProjectPatch::mixerColumn): how far left of its place the header column is drawn and hit now (world units, ≤ 0),
   // so that it stays at the canvas's right edge when its own place is past it (CI.3: only with
@@ -615,6 +622,7 @@ private:
   void liftDrag();
   void buildLift();
   void endLift();
+  void holdBand(uint32_t band, ui::Mods mods);  // pressed where its track is taken hold of: a drag moves it, a click selects it
   void pickDragDevices(uint32_t pressed);  // the pressed block, or the selection it is in
   bool fixedNode(uint32_t node) const noexcept;  // IS.5: the layout has its place
   bool dragsNode(uint32_t node) const noexcept;  // IS.7a: … but a block can be dragged to where it changes something
@@ -625,13 +633,20 @@ private:
   void updateTrackDrop(ui::Vec2 pos);
   std::vector<doc::DeviceId> finishIslandMove(ui::Vec2 pos);  // … what goes to its place now: the blocks, their copies, or nothing
   void finishTrackMove();
+  bool onOwnGround(uint32_t band, ui::Vec2 pos) const;  // IS.7b: what is in it stays there
+  void pickDragTracks();  // IS.7b: the pressed track, with the selection it is in: the outermost of them (dragBand_: its)
+  std::vector<doc::TrackId> dragTracks_;
+  std::vector<uint8_t> liftBand_;  // per band: its island goes with them (while liftBuilt_)
   // What was let go goes from where it was held to where it stands now (nothing is laid out for it: the lifted picture moves).
   // Between heldNow() and settleFrom() the edit is made.
   struct Settle {
     bool on = false;
-    doc::DeviceId device;  // it, or (none) the track
+    doc::DeviceId device;  // it, or (none) the track, or (`mixer`) its mixer
     doc::TrackId track;
+    bool mixer = false;
+    bool ground = false;  // it never left its own: the lines around it go with it
     std::vector<doc::DeviceId> devices;
+    std::vector<doc::TrackId> tracks;
     graph::Point2 from;       // the middle of it, or of the track's node, as it was held: device px …
     graph::Point2 off, v;     // … and from its place now, on its way: world units
     double last = -1.0;
@@ -1309,8 +1324,21 @@ public:
   // BR22.B: a move by dx of top-level blocks stops at their bands' left edge (bandWall): the dx that is left of it.
   float heldAtWall(std::span<const uint32_t> entities, float dx) const noexcept;
   void nudge(std::span<const uint32_t> entities, float dx, float dy);
-  // Reset Layout: every nudge's position (TX.resize: blocks keep their sizes; TX.mixer-look: placed mixers go back).
+  // Reset Layout: every nudge's position (TX.resize: blocks keep their sizes; TX.mixer-look: placed mixers go back). IS.7b: in a
+  // layout that has the places itself those put by hand, one undo step, and all is arranged afresh; resetIsland: a track's or a
+  // group's own and all in it (doc::ops::resetCircuitLayout).
   void resetLayout();
+  void resetIsland(doc::TrackId track);
+  // ---- IS.7b: places by hand in a layout that has the rest (ProjectPatch::nudged off; island_places.cpp): edits of the document, one
+  // undo step each (doc::SetCircuitPlaces). A block and a mixer stand so far from where their track's row begins (rowStart), whatever
+  // is wired to them and whatever happens in the row; a track so far from the origin of the island it is in. dx, dy: world units.
+  void moveByHand(std::span<const doc::DeviceId> devices, float dx, float dy);  // (those in a device group: nudge, view state)
+  bool moveMixer(doc::TrackId track, float dx, float dy);
+  bool moveIslands(std::span<const doc::TrackId> tracks, float dx, float dy);
+  // `tracks` into `group` (none: the song), there before `before` (none: at the end): with `by`, so far from where they are now, else
+  // where the layout puts them.
+  bool moveTracksTo(std::span<const doc::TrackId> tracks, doc::TrackId group, doc::TrackId before, std::optional<graph::Point2> by);
+  bool placedByHand(doc::PlaceKey key) const noexcept;
   // TX.mixer-look: `track`'s mixer placed with its top-left at world point `at` (stored from its band's top-left corner,
   // doc::PatchNudge::mixerPlaced: view state, saved, not undoable; never above the band's title strip); unplaceMixer:
   // back to the band's top right (the layout's). False when nothing changed.
@@ -2218,7 +2246,25 @@ private:
     ui::Vec2 at{0.0f, 0.0f};
     std::vector<doc::DeviceId> devices;
     doc::TrackId track;
+    bool here = false;    // IS.7b: on its own ground: held by the row it is beside, a track by itself; the picture stands while all of the level is in it
+    doc::TrackId mixer;   // … a track's mixer is what was let go
+    graph::Point2 by{0.0f, 0.0f};  // … a track: how far it was taken
   };
+  // IS.7b (island_places.cpp).
+  bool putAt(std::span<const doc::DeviceId> devices, std::span<const graph::Point2> middles, graph::Point2 from);  // `from`: rowStart
+  doc::ops::Edit withoutPlaces(doc::ops::Edit e, std::span<const doc::DeviceId> devices) const;
+  // An edit made while all of a level was in view: its undo shows all of it again, also where the edit took the view elsewhere —
+  // unless the user has moved it since.
+  struct FramedAt {
+    std::weak_ptr<const doc::Project> doc;  // before the edit
+    AnimTarget framed;
+    std::vector<Level> levels;
+  };
+  static constexpr size_t kFramedAts = 64;
+  std::vector<FramedAt> framedAt_;  // the latest last
+  std::optional<circuit::CircuitCanvas::View> ownView_;  // where the app last put the view (or is taking it)
+  bool viewIsOurs() const noexcept;
+  void frameAgain(const doc::Snapshot& now);  // after the rebuild for it
   std::optional<Dropping> dropping_;
   std::vector<Anchor> anchors() const;
   circuit::CircuitCanvas::View heldBy(std::span<const Anchor> anchors, const circuit::CircuitCanvas::View& v) const;

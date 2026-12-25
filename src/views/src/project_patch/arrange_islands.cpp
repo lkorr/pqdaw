@@ -7,6 +7,7 @@
 #include <cmath>
 
 #include "builder.h"
+#include "island_parts.h"
 #include "pq/views/circuit/cables.h"
 #include "pq/views/circuit/ortho.h"
 #include "pq/views/project_patch/island_arrange.h"
@@ -22,40 +23,16 @@ constexpr float kDockGap = 6.0f;                       // the closed tuning and 
 constexpr float kDockRow = 24.0f;                      // … opened: under it
 constexpr float kRowGap = 78.0f, kIslandLess = 20.0f;  // between a row's blocks; between a block and an island (its line) less
 constexpr float kSourceGap = 96.0f, kMixerGap = 90.0f;  // after the track node, before the mixer
-constexpr float kBack = 24.0f;                          // how far a cable that comes back swings out
 constexpr float kStripGap = 18.0f;                     // over an opened group's Mix / oversampling strip
 constexpr float kUnder = 56.0f;                        // between the rows under each other of one track
 constexpr float kPad = 52.0f, kGap = 28.0f, kTopGap = 90.0f, kGutter = 150.0f;  // IslandArrangeParams
 constexpr float kSumRing = 60.0f;                      // a Σ's size
-constexpr float kNameGap = 34.0f, kNameRoom = 26.0f;   // a name in its island: over its row; to the line around it
+constexpr float kNameGap = 34.0f, kNameRoom = kIslandNameRoom;  // a name in its island: over its row; to the line around it
 constexpr float kNameMakes = 320.0f, kNameLess = 0.85f;  // the most a track's row gives way for its name; for how much of its size
 constexpr float kRound = 70.0f;                        // the corners of a bus
-constexpr float kTolerance = 0.12f;                    // of the outlines, in world units (the ground thins them out further)
+constexpr float kPutGap = 16.0f;                       // IS.7b: what the user has put somewhere: at least this far from the others
 
-struct Shape {
-  float distance;
-  std::array<float, 3> outer;
-  float k;     // smoothing 2.2 k, ease 2.33 k
-  float gap;   // more than the rows in it are apart
-  float level;
-};
-constexpr Shape shapeOf(Look look) {
-  switch (look) {
-    case Look::Track: return {44.0f, {62.0f, 82.0f, 0.0f}, 30.0f, 200.0f, 24.0f};
-    case Look::Instrument:
-    case Look::Effects: return {24.0f, {38.0f, 0.0f, 0.0f}, 16.0f, 140.0f, 16.0f};
-    case Look::Nested: return {16.0f, {0.0f, 0.0f, 0.0f}, 11.0f, 140.0f, 16.0f};
-    case Look::Group: return {44.0f, {64.0f, 86.0f, 0.0f}, 42.0f, 400.0f, 44.0f};
-    case Look::Master: return {74.0f, {104.0f, 136.0f, 0.0f}, 64.0f, 900.0f, 44.0f};
-  }
-  return {};
-}
-// `g` times as wide (Island::grow).
-Shape grown(Shape s, float g) noexcept {
-  s.distance *= g, s.k *= g, s.gap *= g, s.level *= g;
-  for (float& o : s.outer) o *= g;
-  return s;
-}
+using Shape = IslandShape;
 // How large an island is (the side of a square as large) when its margins start to grow with it, and how far they do.
 struct Growth {
   float from, most;
@@ -93,12 +70,7 @@ constexpr float nameSizeOf(Look look) {
   }
   return 0.0f;
 }
-// The ground draws the names in the UI's bold face; about this wide without asking it (the place has room to spare).
-float nameWidth(std::string_view s, float size) noexcept {
-  size_t n = 0;
-  for (const char c : s) n += (static_cast<uint8_t>(c) & 0xC0) != 0x80 ? 1u : 0u;
-  return 0.62f * size * static_cast<float>(n);
-}
+float nameWidth(std::string_view s, float size) noexcept { return islandNameWidth(s, size); }
 
 float handleOf(Point2 a, Point2 b) noexcept { return std::max(80.0f, 0.55f * std::fabs(b.x - a.x)); }
 
@@ -141,7 +113,7 @@ void roundedTo(std::vector<Point2>& pts, std::span<const Point2> corners) {
   }
 }
 
-struct IslandsBuilder final : Builder {
+struct IslandsBuilder final : Builder, IslandParts {
   using Builder::Builder;
 
   bool trackNodes() const noexcept override { return true; }
@@ -158,11 +130,7 @@ struct IslandsBuilder final : Builder {
     }
   };
 
-  IslandBuilder outlines;
   std::vector<uint32_t> capsuleOf;           // by node: its index in `capsules`, else kNone
-  std::vector<IslandRect> members;           // of the island being built
-  std::vector<IslandCable> cables;
-  std::vector<const IslandOutline*> inside;
   std::vector<std::vector<uint32_t>> wiresIn;  // the edges with both ends in one island: by region
   std::vector<std::vector<uint32_t>> cablesIn;  // … with those to its own sockets
   std::unordered_map<uint64_t, std::pair<uint32_t, uint32_t>> joins;  // by (from, to): a signal cable's ports
@@ -185,42 +153,16 @@ struct IslandsBuilder final : Builder {
       const Edge& e = out.edges[k];
       const Node &a = out.nodes[e.from], &b = out.nodes[e.to];
       if (const uint32_t h = holder(a); h != kNone && h == holder(b)) cablesIn[h].push_back(k);
-      // (A frame's sockets are on its outline: a cable from one to a block inside does not shape it.)
-      if (a.kind == NodeKind::Terminal || b.kind == NodeKind::Terminal || a.kind == NodeKind::Strip || b.kind == NodeKind::Strip) continue;
-      if (a.kind == NodeKind::Output || b.kind == NodeKind::Output || a.kind == NodeKind::AudioIn || b.kind == NodeKind::AudioIn) continue;
-      if (const uint32_t h = holder(a); h != kNone && h == holder(b)) wiresIn[h].push_back(k);
+      if (const uint32_t h = holder(a); h != kNone && h == holder(b) && holds(a, b)) wiresIn[h].push_back(k);
     }
   }
 
-  void addMember(const Node& n) { members.push_back({n.x, n.y, n.x + n.w, n.y + n.h, 0.0f}); }
   void addWires(uint32_t region) {
     for (const uint32_t k : wiresIn[region]) {
       const Edge& e = out.edges[k];
       const Node &a = out.nodes[e.from], &b = out.nodes[e.to];
-      const Point2 s = outPin(a, e.fromPort), t = inPin(b, e.toPort);
-      if (signalCable(e) && t.x < s.x) {  // one that comes back goes round under its two blocks (ortho.h)
-        const float under = std::max(a.y + a.h, b.y + b.h) + kBack;
-        members.push_back({t.x - kBack, std::min(s.y, t.y), s.x + kBack, under, 0.0f});
-        continue;
-      }
-      cables.push_back({s, t, 0.0f});
+      addCable(outPin(a, e.fromPort), inPin(b, e.toPort), a.y + a.h, b.y + b.h, signalCable(e));
     }
-  }
-  void build(Island& into) {
-    const Shape s = grown(shapeOf(into.look), into.grow);
-    IslandParams to;
-    to.distance = s.distance;
-    to.outer = s.outer;
-    to.smoothing = 2.2f * s.k;
-    to.ease = 2.33f * s.k;
-    to.gap = s.gap;
-    to.tolerance = kTolerance * into.grow;
-    to.level = s.level;
-    to.cable = std::min(44.0f * into.grow, s.distance * 1.5f);
-    outlines.build(members, cables, inside, to, into.outline);
-    members.clear();
-    cables.clear();
-    inside.clear();
   }
 
   // ---- opened groups ---------------------------------------------------------------------------------------------
@@ -641,6 +583,55 @@ struct IslandsBuilder final : Builder {
     }
   }
 
+  // IS.7b: what the user has put somewhere on this island (a block, the mixer) stands so far from where the row begins, whatever is
+  // wired to it or happens in the row; its place in the row stays free. The row keeps its line: what has come to lie in the way of
+  // something put there sends it off, up, down or to a side, whichever is least, each build anew (so it comes back). Of two put on
+  // each other the one further out goes.
+  std::unordered_map<uint64_t, Point2> byHand;  // by keyOf
+  std::vector<std::pair<uint32_t, Point2>> hands;
+  std::vector<IslandRect> stands;
+  static uint64_t keyOf(uint32_t id, doc::PlacePart part) noexcept { return uint64_t{id} << 3 | static_cast<uint64_t>(part); }
+  void findPlaces() {
+    byHand.clear();
+    if (!p.circuitPlaces || !opt.layout) return;
+    for (const doc::CircuitPlace& at : p.circuitPlaces->of(*opt.layout).places)
+      if (at.key.part == doc::PlacePart::Block || at.key.part == doc::PlacePart::Mixer) byHand.emplace(keyOf(at.key.id, at.key.part), Point2{at.x, at.y});
+  }
+  const Point2* handOf(uint32_t n) const {
+    if (byHand.empty()) return nullptr;
+    const Node& nd = out.nodes[n];
+    const auto it = byHand.find(nd.kind == NodeKind::Mixer ? keyOf(out.bands[nd.band].track.value, doc::PlacePart::Mixer) : keyOf(nd.device.value, doc::PlacePart::Block));
+    return it != byHand.end() ? &it->second : nullptr;
+  }
+  void placeHands(uint32_t bi) {
+    if (byHand.empty()) return;
+    const Band& b = out.bands[bi];
+    if (b.source == kNone) return;
+    const auto rect = [&](uint32_t n) { return IslandRect{out.nodes[n].x, out.nodes[n].y, out.nodes[n].x + out.nodes[n].w, out.nodes[n].y + out.nodes[n].h, 0.0f}; };
+    hands.clear(), stands.clear();
+    const auto sort = [&](uint32_t n) {
+      if (const Point2* at = handOf(n)) hands.push_back({n, *at});
+      else stands.push_back(rect(n));
+    };
+    for (const uint32_t n : {b.source, b.tuning, b.groove, b.audioIn})
+      if (n != kNone) stands.push_back(rect(n));
+    for (const uint32_t d : b.devices) sort(d);
+    if (b.mixer != kNone) sort(b.mixer);
+    std::stable_sort(hands.begin(), hands.end(), [](const auto& a, const auto& c) { return a.second.x + std::fabs(a.second.y) < c.second.x + std::fabs(c.second.y); });
+    const Point2 from{out.nodes[b.source].x, outPin(out.nodes[b.source], 0).y};
+    for (const auto& [n, at] : hands) {
+      const float x = out.nodes[n].x, y = out.nodes[n].y;
+      shift(n, from.x + at.x - x, from.y + at.y - y);
+      const IslandRect r = rect(n);
+      const Point2 off = wayOff({&r, 1}, stands, kPutGap, kPutGap, !holdsTracks(b));
+      if (off.x != 0.0f || off.y != 0.0f) shift(n, off.x, off.y);
+      if (n == b.mixer && b.output != kNone) shift(b.output, out.nodes[n].x - x, out.nodes[n].y - y);  // (the master's Out stays level with it)
+      stands.push_back(rect(n));
+    }
+  }
+  // Of a group's (the master's) row: put left of it, among what is in the island (IslandLoose).
+  bool isLoose(const Band& b, uint32_t n) const { return holdsTracks(b) && b.source != kNone && out.nodes[n].x < out.nodes[b.source].x && handOf(n) != nullptr; }
+
   // The tuning and the groove block at the track node: closed ones at its left edge, opened ones under it; an audio track's
   // Audio In under its left corner.
   void dock(const Band& b, const Node& s) {
@@ -675,7 +666,7 @@ struct IslandsBuilder final : Builder {
   Box rowBox(const Band& b) const {
     Box r;
     auto add = [&](uint32_t n) {
-      if (n != kNone) r.add(out.nodes[n].x, out.nodes[n].y, out.nodes[n].x + out.nodes[n].w, out.nodes[n].y + out.nodes[n].h);
+      if (n != kNone && !isLoose(b, n)) r.add(out.nodes[n].x, out.nodes[n].y, out.nodes[n].x + out.nodes[n].w, out.nodes[n].y + out.nodes[n].h);
     };
     for (const uint32_t n : {b.source, b.tuning, b.groove, b.audioIn, b.mixer}) add(n);
     for (const uint32_t d : b.devices) add(d);
@@ -696,7 +687,7 @@ struct IslandsBuilder final : Builder {
     if (pass > 0) g = growth(is.look, at.places[bi].x1 - at.places[bi].x0, at.places[bi].y1 - at.places[bi].y0);
     for (uint32_t c = 0; c < out.bands.size(); ++c)
       if (c != bi && around(c) == bi) g = std::max(g, out.islands[c].grow);
-    const Box row = rowBox(out.bands[bi]);
+    const Box& row = laid[bi];
     const float base = nameSizeOf(is.look), room = std::max({1.5f * (row.empty() ? 0.0f : row.x1 - row.x0), nameWidth(is.name, base), pass > 0 ? 0.16f * (at.places[bi].x1 - at.places[bi].x0) : 0.0f});
     is.nameSize = is.name.empty() ? 0.0f : std::min(g * base, base * room / std::max(1.0f, nameWidth(is.name, base)));
     return std::exchange(is.grow, g) != g;
@@ -737,6 +728,7 @@ struct IslandsBuilder final : Builder {
              : b.kind == doc::TrackKind::Return ? IslandKind::Return : IslandKind::Track;
     x.w = r.x1 - r.x0, x.h = r.y1 - r.y0;
     x.inY = -r.y0;
+    x.over = holdsTracks(b) || byHand.empty() ? 0.0f : laid[bi].x0 - rowBox(b).x0;
     const Point2 from = b.mixer != kNone ? outPin(out.nodes[b.mixer], 0) : Point2{r.x1, 0.0f};
     x.outX = from.x - r.x0, x.outY = from.y - r.y0;
   }
@@ -757,18 +749,22 @@ struct IslandsBuilder final : Builder {
       }
     sortWires();
     findJoins();
+    findPlaces();
     shapeGroups();
     std::vector<IslandBox> boxes(bands);
     std::vector<Point2> corner(bands);  // of its row in the row's own units
+    laid.assign(bands, {});
     for (uint32_t bi = 0; bi < bands; ++bi) {
       placeRow(bi);
+      laid[bi] = rowBox(out.bands[bi]);
+      placeHands(bi);
       nameMembers(out.bands[bi].devices, bi);
       const Band& b = out.bands[bi];
       Island& is = out.islands[bi];
       is.name = b.name;
       is.look = b.kind == doc::TrackKind::Master ? Look::Master : b.kind == doc::TrackKind::Group ? Look::Group : Look::Track;
       if (holdsTracks(b)) continue;
-      const Box r = rowBox(b);
+      const Box& r = laid[bi];  // (how far something is dragged off makes no difference to how large its name is)
       is.grow = growth(is.look, r.x1 - r.x0, r.y1 - r.y0);
       is.nameSize = is.name.empty() ? 0.0f : is.grow * nameSizeOf(is.look);
       addRow(b, bi);
@@ -778,7 +774,7 @@ struct IslandsBuilder final : Builder {
     // The groups' and the master's margins and names go by how large they come out: arranged once to know that.
     IslandArrangement& at = at_;
     const IslandArrangeParams params{.aspect = opt.aspect, .pad = kPad, .gap = kGap, .topGap = kTopGap, .gutter = kGutter};
-    for (int pass = 0; pass < 2; ++pass) {
+    for (int pass = 0; pass < 2; ++pass) {  // (the first as if all of it were new: the same whatever was kept)
       bool other = pass == 0;
       for (uint32_t bi = bands; bi-- > 0;) {  // (what is in a group before it)
         const Band& b = out.bands[bi];
@@ -790,8 +786,10 @@ struct IslandsBuilder final : Builder {
         other |= growAround(out.master, out.islands[out.master], at, pass);
         boxOf(out.master, boxes[out.master], corner[out.master]);
       }
-      if (other) arrangeIslands(boxes, params, at);
+      if (pass > 0) other |= takeHomes(boxes);
+      if (other) arrangeIslands(boxes, params, at, pass > 0 ? std::span<const IslandLoose>(loose) : std::span<const IslandLoose>{});
     }
+    tellHomes(at);
     // From the outermost in: every island's origin, then its row's blocks.
     std::vector<Point2>& origin = origin_;
     origin.assign(bands, {});
@@ -811,14 +809,18 @@ struct IslandsBuilder final : Builder {
     auto translate = [](Island& is, Point2 d) {
       is.outline.translate(d.x, d.y);
       is.nameX += d.x, is.nameY += d.y;
+      is.nameRoom.x0 += d.x, is.nameRoom.x1 += d.x, is.nameRoom.y0 += d.y, is.nameRoom.y1 += d.y;
     };
-    for (uint32_t bi = 0; bi < bands; ++bi) translate(out.islands[bi], move[bi]);
+    for (uint32_t bi = 0; bi < bands; ++bi) translate(out.islands[bi], move[bi]), out.islands[bi].x = origin[bi].x, out.islands[bi].y = origin[bi].y;
     for (uint32_t c = 0; c < capsules.size(); ++c) translate(islandOf(c), move[out.nodes[capsules[c].node].band]);
+    for (size_t i = 0; i < loose.size() && i < at.loose.size(); ++i)
+      if (at.loose[i] != 0.0f) shift(looseNodes[i], 0.0f, at.loose[i]);
     waysOut(at, origin);
     for (uint32_t bi = bands; bi-- > 0;)  // (a group before those in it: the innermost first)
       if (out.bands[bi].kind == doc::TrackKind::Group) shapeAround(bi);
     if (out.master != kNone) shapeAround(out.master);
     for (uint32_t bi = 0; bi < bands; ++bi) {
+      out.islands[bi].way = wayOut[bi];
       Band& b = out.bands[bi];
       const IslandRect& r = out.islands[bi].outline.bounds;
       b.x0 = r.x0, b.x1 = b.baseX1 = r.x1, b.y = r.y0, b.h = b.baseH = r.y1 - r.y0;
@@ -841,6 +843,42 @@ struct IslandsBuilder final : Builder {
         const IslandRect& r = is.outline.outerBounds;
         out.x0 = std::min(out.x0, r.x0), out.y0 = std::min(out.y0, r.y0), out.x1 = std::max(out.x1, r.x1), out.y1 = std::max(out.y1, r.y1);
       }
+  }
+
+  std::vector<Box> laid;  // by band: its row as the layout has it, nothing in it put elsewhere
+  std::vector<IslandLoose> loose;
+  std::vector<uint32_t> looseNodes;  // … which block each is
+  // Where the islands and the groups' rows stand by now (homes, and where the user has put one), and what of a row stands among the
+  // islands. False: nothing of the kind.
+  bool takeHomes(std::vector<IslandBox>& boxes) {
+    loose.clear(), looseNodes.clear();
+    bool any = false;
+    const auto home = [&](IslandHome& h, uint32_t id, doc::PlacePart part, uint32_t parent) {
+      if (opt.view == nullptr || !opt.layout) return;
+      const std::optional<doc::CircuitSpot> at = doc::circuitSpot(p, *opt.view, *opt.layout, {id, part}, parent);
+      if (at) h = {at->x, at->y, parent, at->user ? HomeBy::User : HomeBy::Arranger, at->band}, any = true;
+    };
+    for (uint32_t bi = 0; bi < out.bands.size(); ++bi) {
+      const Band& b = out.bands[bi];
+      if (const uint32_t up = around(bi); up != kNone) home(boxes[bi].home, boxes[bi].id, doc::PlacePart::Island, boxes[up].id);
+      if (!holdsTracks(b)) continue;
+      home(boxes[bi].row, boxes[bi].id, doc::PlacePart::Row, boxes[bi].id);
+      const auto put = [&](uint32_t n) {
+        if (n == kNone || !isLoose(b, n)) return;
+        const Node& nd = out.nodes[n];
+        loose.push_back({bi, nd.x, nd.y, nd.x + nd.w, nd.y + nd.h});
+        looseNodes.push_back(n);
+      };
+      for (const uint32_t d : b.devices) put(d);
+      put(b.mixer);
+    }
+    return any || !loose.empty();
+  }
+  void tellHomes(const IslandArrangement& at) {
+    for (const NewIslandHome& h : at.homes) {
+      const uint32_t id = out.bands[h.box].track.value;
+      out.homes.push_back({{id, h.row ? doc::PlacePart::Row : doc::PlacePart::Island}, h.home.parent, h.home.x, h.home.y, h.home.band, 0});
+    }
   }
 
   // Each band's bus: from its mixer into the Σ of the island around it (IslandPlace's way).
@@ -868,47 +906,13 @@ struct IslandsBuilder final : Builder {
     }
   }
 
-  // A group track's or the master's outline: its own row and one box round all that is in it (the islands, the ways from them to
-  // the Σ, its sends), a little less, so that the largest of them show in the line as gentle bends. A calm shape whatever they
-  // are like; the box is free anyway (island_arrange.h).
+  // A group track's or the master's outline (IslandParts::addAround).
   void shapeAround(uint32_t bi) {
-    const Band& b = out.bands[bi];
-    const Shape s = grown(shapeOf(out.islands[bi].look), out.islands[bi].grow);
-    // Its own row and the name over it: one box too.
-    addName(out.islands[bi], out.islands[bi]);
-    Box row = rowBox(b);
-    for (const IslandRect& n : members) row.add(n.x0, n.y0, n.x1, n.y1);
-    members.clear();
-    if (!row.empty()) members.push_back({row.x0, row.y0, row.x1, row.y1, 0.0f});
-    for (const uint32_t d : b.devices)
+    for (const uint32_t d : out.bands[bi].devices)
       if (isIsland(d)) inside.push_back(&islandOf(capsuleOf[d]).outline);
-    Box all;
-    for (uint32_t c = 0; c < out.bands.size(); ++c) {
-      if (c == bi || around(c) != bi || out.islands[c].outline.empty()) continue;
-      const IslandOutline& o = out.islands[c].outline;
-      const float less = std::min({0.9f * s.distance, 0.25f * (o.bounds.x1 - o.bounds.x0), 0.25f * (o.bounds.y1 - o.bounds.y0)});
-      all.add(o.bounds.x0 + less, o.bounds.y0 + less, o.bounds.x1 - less, o.bounds.y1 - less);
-      inside.push_back(&o);
-      addName(out.islands[c], out.islands[bi]);  // (it stands on its island's line)
-      if (out.islands[c].nameSize > 0.0f) {
-        const IslandRect n = members.back();
-        all.add(n.x0, n.y0, n.x1, n.y1);
-        members.pop_back();
-      }
-      for (const Point2 q : wayOut[c]) all.add(q.x, q.y, q.x, q.y);
-    }
-    if (!all.empty()) {
-      if (b.source != kNone) all.add(out.nodes[b.source].x, out.nodes[b.source].y, out.nodes[b.source].x, out.nodes[b.source].y + out.nodes[b.source].h);
-      members.push_back({all.x0, all.y0, all.x1, all.y1, 0.0f});
-    }
+    addAround(out, bi, [&](uint32_t r) { return &out.islands[r].outline; }, [](uint32_t) { return Point2{}; }, [&](uint32_t b) -> std::span<const Point2> { return wayOut[b]; },
+              [](uint32_t) { return Point2{}; });
     build(out.islands[bi]);
-  }
-  // Island `is`'s name as something to go round, at kNameRoom.
-  void addName(const Island& is, const Island& in) {
-    if (is.nameSize <= 0.0f) return;
-    const float w = 0.5f * nameWidth(is.name, is.nameSize), h = 0.5f * is.nameSize, less = in.grow * (shapeOf(in.look).distance - kNameRoom);
-    const float cx = is.nameX + w, hw = std::max(w - less, 1.0f), hh = std::max(h - less, 1.0f);
-    members.push_back({cx - hw, is.nameY - hh, cx + hw, is.nameY + hh, 0.0f});
   }
 
   void fold() override {
@@ -1022,8 +1026,10 @@ struct IslandsBuilder final : Builder {
     return false;
   }
   void nameOnLine(Island& is) {
-    static constexpr std::array<float, 5> kSizes{1.0f, 0.85f, 0.7f, 0.55f, 0.45f};
-    if (nameFits(is, kSizes)) return;
+    // At the left end while it can be read well, else anywhere on top, also over a cable; only then smaller.
+    static constexpr std::array<float, 3> kSizes{1.0f, 0.85f, 0.7f};
+    static constexpr std::array<float, 2> kSmall{0.55f, 0.45f};
+    if (nameFits(is, kSizes) || nameFits(is, kSizes, nullptr, 1.0f) || nameFits(is, kSmall)) return;
     // Too long for that: on the longest stretch on top, cut to it.
     IslandOutline::Flat on{};
     for (const IslandOutline::Flat& f : is.outline.flats)
@@ -1032,7 +1038,7 @@ struct IslandsBuilder final : Builder {
       const auto top = std::min_element(is.outline.line().begin(), is.outline.line().end(), [](const Point2& a, const Point2& b) { return a.y < b.y; });
       on.x0 = top->x - is.nameSize, on.x1 = top->x + is.nameSize, on.y = top->y;
     }
-    is.nameSize *= kSizes.back();
+    is.nameSize *= kSmall.back();
     is.tag.clear();
     const float lead = 0.4f * is.nameSize, room = on.x1 - on.x0 - 2.0f * lead;
     if (nameWidth(is.name, is.nameSize) > room) {
@@ -1064,14 +1070,17 @@ struct IslandsBuilder final : Builder {
       if (nameFits(is, kSizes, &room, within)) return;
       const float by = std::ceil(std::min(2.0f * (room.needs - room.has), kNameMakes * is.grow - made));
       if (b.source == kNone || by <= 0.0f || step == 3) break;
-      for (const uint32_t d : b.devices) shift(d, by, 0.0f);
-      if (b.mixer != kNone) out.nodes[b.mixer].x += by;
+      for (const uint32_t d : b.devices)
+        if (handOf(d) == nullptr) shift(d, by, 0.0f);
+      if (b.mixer != kNone && handOf(b.mixer) == nullptr) out.nodes[b.mixer].x += by;
+      placeHands(bi);
       made += by;
       wide = std::max(wide, std::min(room.needs, room.has + by));
       // As if the track node were as wide as the name: the line stays level over the gap (which it rounds off at the ends).
       const Node& s = out.nodes[b.source];
       const float ends = shapeOf(is.look).k * is.grow;
-      members.push_back({s.x, s.y, s.x + std::max(s.w, wide + ends), s.y + s.h, 0.0f});
+      is.nameRoom = {s.x, s.y, s.x + std::max(s.w, wide + ends), s.y + s.h, 0.0f};
+      members.push_back(is.nameRoom);
       addRow(b, bi);
       build(is);
     }
