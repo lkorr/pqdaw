@@ -5465,3 +5465,12 @@ stripes), and the Display tab golden with the new rows. Not checked live.
 - A chain copied while another one's solo silences it: the copy plays as long as it is on its own.
 - Ungroup a chain that was switched off: its devices play (its M is gone with the group).
 - Not tried in the live app.
+
+## VS.48, VS.52, VS.53, ZW.8 and repairs · A still 3D view, "Added" by itself, the warped wave
+- **3D and Front** stand still like Flat and show the same stretch of the song; "Follow Playhead" scrolls all three. "Follow" in the header is now "Follow Selection".
+- **S on "Added"** (the strip of a group or the Master, and the card): you hear only what the effects add. Volume and pan are taken out; an EQ is heard as the band it changes, a reverb as its tail. A sign in the title bar shows that it is on.
+- **The sample window** shows the wave as it is played while you drag a warp marker.
+- **Frozen tracks** in the circuit look frozen everywhere.
+- **Shelves** no longer whistle at a high Q or with many stages. Sharp ones (sharpest section over Q 8) above about 12 kHz sound a little different near the top: up to 6 dB louder beside the peak, at Q 40 and single corners a lower peak.
+- **More than 256 automation lanes** in a song play now (up to 4096); beyond that the status line says which are left out. Before, no change of any lane was heard from there on.
+- Not tried in the live app, nothing heard.
