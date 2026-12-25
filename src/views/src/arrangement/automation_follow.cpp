@@ -6,19 +6,12 @@
 #include <span>
 
 #include "pq/core/automation_curve.h"
-#include "pq/document/racks.h"
 #include "pq/ui/widget.h"
 #include "pq/views/view_context.h"
-
-namespace pq::views::device_chain {
-// device_chain.cpp: the macro mapping onto device.param (its rack, the mapping); nullopt: none.
-std::optional<std::pair<doc::RackInfo, doc::RackMapping>> macroMappingOf(const doc::Project& p, doc::DeviceId device, std::string_view param);
-}  // namespace pq::views::device_chain
 
 namespace pq::views {
 
 void AutomationFollow::collect(const ViewContext& ctx, const doc::Track& t, bool trackParams) {
-  const doc::Project& p = *ctx.doc();
   for (const doc::LanePtr& l : t.lanes) {
     if (l->points.empty()) continue;
     const doc::ParamKind k = l->param.kind;
@@ -30,8 +23,9 @@ void AutomationFollow::collect(const ViewContext& ctx, const doc::Track& t, bool
     if (device) x.name = l->paramName;
     x.lane = l;
     x.overridden = ctx.automationOverridden(l->param);
-    // A macro-mapped param plays its macro, not its lane (lower.h).
-    x.mapped = device && device_chain::macroMappingOf(p, doc::DeviceId{l->param.owner}, l->paramName).has_value();
+    // A macro-mapped param plays its macro, not its lane (lower.h). (VS.27: the context's table; a walk over every cable of
+    // the project per lane before.)
+    x.mapped = device && ctx.macroMapping(doc::DeviceId{l->param.owner}, l->paramName) != nullptr;
   }
 }
 

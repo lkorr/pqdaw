@@ -1270,6 +1270,7 @@ std::string paramKey(const AutomationLane& lane);
 // meaning; an automation lane on a device param drives that key (paramKey(project, lane)).
 inline constexpr std::string_view kPositionKeySuffix = "@pos";
 std::string paramKey(const Project& project, const AutomationLane& lane);
+std::string paramKey(const Device* device, const AutomationLane& lane);  // the same: `device` is the lane's (null: gone, or no device's lane)
 
 // The main tuning of a MIDI track's track-level effective tuning (effectiveTuningRef without a clip) when that is a
 // main tuning with a linear form (hasTuningSignal); invalid otherwise.

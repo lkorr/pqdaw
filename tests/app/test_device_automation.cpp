@@ -20,6 +20,7 @@
 #include "pq/core/denormal_guard.h"
 #include "pq/core/rt_scope.h"
 #include "pq/document/edit_devices.h"
+#include "pq/document/edit_modules.h"
 #include "pq/engine/timeline.h"
 #include "pq/views/view_context.h"
 
@@ -372,6 +373,48 @@ TEST_CASE("VS.27 device automation: the link knows the cable plan it wrote from 
   CHECK(plan.use_count() == 1);
   CHECK(link->lastError().empty());
   link->detach();
+}
+
+TEST_CASE("VS.27 device automation: an edit is published without a search through the song for every lane, or for every cable it lays") {
+  const auto searches = [](int blocks) {
+    Song s(8);
+    std::vector<LaneId> lanes;
+    for (int i = 0; i < blocks; ++i)
+      lanes.push_back(s.lane(ParamRef::device(s.control(s.add("utility"), "Gain"), std::string(kValueParam)), std::string(kValueParam), {{0, 0.0f, 0.0f, {}}, {8 * kBar, -24.0f, 0.0f, {}}}));
+    auto link = makeLink(s.store.current());
+    views::ViewContext ctx(*link);
+    ctx.store().reset(s.store.current());
+    ctx.setDeviceLibrary(&link->devices());
+    link->attach(ctx);
+    link->flush();
+    const uint64_t published = link->stats().automationPublishes, from = deviceSearches();
+    REQUIRE(ctx.store().dispatch(AddBreakpoints{s.t, lanes[1], {{4 * kBar, 0.5f, 0.0f, ctx.store().ids().breakpoint()}}}).ok());
+    const uint64_t made = deviceSearches() - from;
+    CHECK(link->stats().automationPublishes > published);
+    CHECK(link->lastError().empty());
+    link->detach();
+    return made;
+  };
+  const uint64_t few = searches(12), many = searches(36);
+  MESSAGE("searches for a device in an edit of one lane: " << few << " with 12 lanes, " << many << " with 36");
+  CHECK(few == many);
+  // A band comes with some fifteen cables; the link hears of them all at once.
+  Song s;
+  const DeviceId eq = s.add("eq");
+  auto link = makeLink(s.store.current());  // (no views)
+  uint64_t heard = 0;
+  size_t cables = 0;
+  [[maybe_unused]] const ListenerId sub = s.store.subscribe([&](const StoreEvent& e) {
+    const uint64_t from = deviceSearches();
+    link->onDocumentChange(e);
+    heard = deviceSearches() - from, cables = e.changes.wires.size();
+  });
+  const auto band = ops::addBand(*s.store.current(), s.store.ids(), eq, 0, 4, 1000.0, 3.0);
+  REQUIRE(band.ok());
+  s.must(band->command);
+  MESSAGE("searches for a device in the link when a band comes with " << cables << " cables: " << heard);
+  CHECK(cables > 8);
+  CHECK(heard * 4 < cables);  // (none now; one for each cable before)
 }
 
 TEST_CASE("VS.27 device automation: a mixer's number and a device's that are taken back in one step are both written again") {

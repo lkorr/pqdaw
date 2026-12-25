@@ -1405,9 +1405,15 @@ bool findIn(const std::vector<DevicePtr>& list, DeviceId id, DeviceLoc& out) {
 }
 }  // namespace
 
+namespace {
+thread_local uint64_t searches = 0;  // deviceSearches()
+}
+uint64_t deviceSearches() noexcept { return searches; }
+
 DeviceLoc findDevice(const Project& p, DeviceId id) noexcept {
   DeviceLoc out;
   if (!id.valid()) return out;
+  ++searches;
   forEachTrack(p, [&](const Track& t, const Track*) {
     if (out.track) return;
     if (findIn(t.devices, id, out)) out.track = &t;

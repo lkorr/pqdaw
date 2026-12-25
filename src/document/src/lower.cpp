@@ -5554,11 +5554,13 @@ std::string paramKey(const AutomationLane& lane) {
   return paramKey(lane.param);
 }
 
-std::string paramKey(const Project& p, const AutomationLane& lane) {  // GU.1
+std::string paramKey(const Device* device, const AutomationLane& lane) {  // GU.1
   std::string k = paramKey(lane);
-  if (lane.param.kind == ParamKind::DeviceParam && !k.empty())
-    if (const Device* d = findDevice(p, DeviceId{lane.param.owner}).device; d != nullptr) k += kPositionKeySuffix;
+  if (lane.param.kind == ParamKind::DeviceParam && !k.empty() && device != nullptr) k += kPositionKeySuffix;
   return k;
+}
+std::string paramKey(const Project& p, const AutomationLane& lane) {
+  return paramKey(lane.param.kind == ParamKind::DeviceParam ? findDevice(p, DeviceId{lane.param.owner}).device : nullptr, lane);
 }
 
 TuningId trackTuningSignal(const Project& p, const TrackPath& path) noexcept {

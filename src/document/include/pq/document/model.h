@@ -1733,6 +1733,8 @@ struct DeviceLoc {
   const std::vector<DevicePtr>& list() const noexcept;
 };
 DeviceLoc findDevice(const Project& p, DeviceId id) noexcept;
+// How often this thread has searched a project for a device (findDevice: O(its blocks); ViewContext::findDevice has an index): tests count it.
+uint64_t deviceSearches() noexcept;
 // Visits every device of a list: f(const Device&). (GU.9: no device holds others; a group's members are in its list.)
 template <class F>
 void forEachDeviceIn(const std::vector<DevicePtr>& list, F&& f) {

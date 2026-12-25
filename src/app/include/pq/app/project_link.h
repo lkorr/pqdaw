@@ -1183,7 +1183,7 @@ private:
   void publishNoteStages(const doc::Project& p, bool reset = false);  // AP.8a: reset (New / Open) adopts nothing
   bool drumStagesTouched(const doc::Project& p, const doc::ChangeSet& c) const;  // DR.3 (project_link.cpp)
   void pruneBusValues(const doc::Project& p, bool reset);             // AP.8a (L8): deleted wires free their index
-  doc::ParamRange laneRange(const doc::Project& p, const doc::AutomationLane& lane) const;  // T4.18
+  doc::DeviceLoc deviceAt(const doc::Project& p, doc::DeviceId id) const;  // doc::findDevice; the context's index when `p` is its document (UI thread)
   void reportDelayedSends(const doc::Project& p);
   void reportMissingDevices(const doc::Project& p);  // UI thread (T4.1): the status line names a bypassed device  // UI thread: the status line names a newly delayed send
   void reportWires(const doc::Project& p);  // UI thread (T4.7): a newly delayed or refused wire, in the status line

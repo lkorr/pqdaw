@@ -1532,13 +1532,8 @@ bool ProjectLink::refreshRegionWarps(const doc::Project& p) {
   return true;
 }
 
-// T4.18: the range of a device-kind lane's param: a device param's from the patch the device plays, else the
-// document's.
-doc::ParamRange ProjectLink::laneRange(const doc::Project& p, const doc::AutomationLane& lane) const {
-  if (lane.param.kind != doc::ParamKind::DeviceParam) return doc::paramRange(lane.param);
-  const doc::Device* d = doc::findDevice(p, doc::DeviceId{lane.param.owner}).device;
-  if (d == nullptr) return doc::paramRange(lane.param);
-  return {0.0, 1.0};  // GU.1: a device param's lane holds knob positions
+doc::DeviceLoc ProjectLink::deviceAt(const doc::Project& p, doc::DeviceId id) const {
+  return ctx_ != nullptr && ctx_->doc().get() == &p ? ctx_->findDevice(id) : doc::findDevice(p, id);
 }
 
 // CP.8: `landed`: every edit has (trimLanes): what the document does not read, nothing reads.
@@ -1558,11 +1553,11 @@ void ProjectLink::publishAutomation(const doc::Project& p, bool landed) {
   doc::forEachTrack(p, [&](const doc::Track& t, const doc::Track*) {
     for (const doc::LanePtr& lane : t.lanes) {
       if (lane->points.empty()) continue;
-      const std::string key = doc::paramKey(p, *lane);  // T4.18: a device param's key carries its name (GU.1: "@pos")
+      const doc::Device* device = lane->param.kind == doc::ParamKind::DeviceParam ? deviceAt(p, doc::DeviceId{lane->param.owner}).device : nullptr;
+      const std::string key = doc::paramKey(device, *lane);  // T4.18: a device param's key carries its name (GU.1: "@pos")
       if (key.empty()) continue;  // not lowered (solo is derived into the gates)
       // Overridden by hand (T3.15's "Re-enable Automation"): the document value plays until re-enabled (M4).
       if (ctx_ != nullptr && ctx_->automationOverridden(lane->param)) continue;
-      const bool deviceKind = doc::isDeviceParamKind(lane->param.kind);
       if (doc::isTuningParamKind(lane->param.kind))
         if (const doc::TuningSlot* ts = doc::findTuning(p, doc::TuningId{lane->param.owner});
             ts != nullptr && !doc::hasTuningSignal(ts->def) && inert.empty())
@@ -1587,8 +1582,8 @@ void ProjectLink::publishAutomation(const doc::Project& p, bool landed) {
       if (const doc::TrackId owner = doc::laneWarpOwner(t, *lane); owner.valid()) d.warpTrack = owner.value;
       // T4.18: device params, macros, chain volumes / pans and wire amounts are read at block rate like the mixer's
       // (their consumers smooth what moves: `gain` stages, the patches' own smoothing). Values are clamped to the
-      // param's range (a device's from its patch: the document does not know it).
-      const doc::ParamRange range = deviceKind ? laneRange(p, *lane) : doc::paramRange(lane->param);
+      // param's range (GU.1: a device param's lane holds knob positions).
+      const doc::ParamRange range = device != nullptr ? doc::ParamRange{0.0, 1.0} : doc::paramRange(lane->param);
       for (const doc::Breakpoint& b : lane->points)
         d.points.push_back({b.tick, static_cast<float>(std::clamp(static_cast<double>(b.value), range.min, range.max)), b.curve});
       lanes.push_back(std::move(d));
@@ -1834,7 +1829,7 @@ void ProjectLink::onDocumentChange(const doc::StoreEvent& e) {
   // SW-B-15: a Meta edit of a plugin device (its pitch out, apply.cpp SetDeviceSetting) syncs the pool too.
   const bool pluginMeta = !structural && c.has(doc::kChangeMeta) &&
                           std::any_of(c.devices.begin(), c.devices.end(), [&](doc::DeviceId id) {
-                            const doc::Device* d = doc::findDevice(p, id).device;
+                            const doc::Device* d = deviceAt(p, id).device;
                             return d != nullptr && doc::isPluginDevice(*d);
                           });
   if (plugins_ && (reset || structural || pluginMeta)) {  // VP.4: instances for new plugin devices before the compile names them
@@ -1859,7 +1854,7 @@ void ProjectLink::onDocumentChange(const doc::StoreEvent& e) {
   if (!structural && (!c.metaData.empty() || std::any_of(c.params.begin(), c.params.end(), [&](const doc::ParamRef& r) {
         if (r.kind == doc::ParamKind::MetaParam) return true;
         if (r.kind != doc::ParamKind::DeviceParam) return false;
-        const doc::Device* d = doc::findDevice(p, doc::DeviceId{r.owner}).device;
+        const doc::Device* d = deviceAt(p, doc::DeviceId{r.owner}).device;
         return d != nullptr && (doc::isMetaDevice(*d) || d->meta != nullptr);
       })))
     refreshMetaTables();
@@ -1935,18 +1930,27 @@ void ProjectLink::onDocumentChange(const doc::StoreEvent& e) {
       // cuts on those tracks are tried again. Before, a cut inside a module outlived the cable that had caused it —
       // delete the refused cable and the module's own input stayed cut; draw it again and it "worked", playing nothing.
       std::vector<doc::TrackId> touched = c.tracks;
-      auto ends = [&](const doc::Project* q, doc::WireId w) {
-        const doc::Wire* x = q != nullptr ? doc::findWire(*q, w) : nullptr;
-        if (x == nullptr) return;
-        auto trackOf = [&](doc::DeviceId d) {
-          const doc::DeviceLoc l = doc::findDevice(*q, d);
-          return l.track != nullptr ? l.track->id : doc::TrackId{};
-        };
-        for (const doc::TrackId t : {x->fromNoteSource() ? x->noteSource : x->fromMixerOut() ? x->mixerOut : trackOf(x->from),
-                                     x->toMixer() ? x->mixer : x->toRecordInput() ? x->recordInput : trackOf(x->to)})
-          if (t.valid() && !in(touched, t.value)) touched.push_back(t);
+      auto touch = [&](doc::TrackId t) {
+        if (t.valid() && !in(touched, t.value)) touched.push_back(t);
       };
-      for (const doc::WireId w : c.wires) ends(e.before.get(), w), ends(&p, w);
+      auto ends = [&](const doc::Project& q) {
+        std::vector<uint32_t> blocks;  // VS.27: looked up in one walk (a band of an EQ comes and goes with some fifteen cables)
+        for (const doc::WireId w : c.wires) {
+          const doc::Wire* x = doc::findWire(q, w);
+          if (x == nullptr) continue;
+          if (x->fromNoteSource() || x->fromMixerOut()) touch(x->fromNoteSource() ? x->noteSource : x->mixerOut);
+          else blocks.push_back(x->from.value);
+          if (x->toMixer() || x->toRecordInput()) touch(x->toMixer() ? x->mixer : x->recordInput);
+          else blocks.push_back(x->to.value);
+        }
+        if (blocks.empty()) return;
+        std::sort(blocks.begin(), blocks.end());
+        doc::forEachDevice(q, [&](const doc::Device& d, const doc::Track& t) {
+          if (std::binary_search(blocks.begin(), blocks.end(), d.id.value)) touch(t.id);
+        });
+      };
+      if (e.before != nullptr) ends(*e.before);
+      ends(p);
       for (auto it = cut_.begin(); it != cut_.end();)
         if (in(c.wires, it->first) || in(touched, it->second.from.value) || in(touched, it->second.to.value) ||
             doc::findWire(p, doc::WireId{it->first}) == nullptr)
