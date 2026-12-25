@@ -99,6 +99,7 @@ private:
     uint64_t seq = 0;
   };
   bool apply(const Command& c) noexcept;  // false: retry next block (the clip player is still fading a swap)
+  void publishImages() noexcept;          // using_[]: what collect() must keep
   void render(float* const* out, uint32_t channels, uint32_t frames) noexcept;
   SampleTime songAt(double fileSeconds) const noexcept;  // UI thread: the current image's song sample of a file time
 
