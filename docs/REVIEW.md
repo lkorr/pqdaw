@@ -5437,3 +5437,11 @@ stripes), and the Display tab golden with the new rows. Not checked live.
 - The Bypass square beside them is something else: a bypassed chain of an effect rack lets its input through, one switched off with M is silent.
 - To judge: are M and S large enough when you look at a whole track? They are left out where they would be smaller than 8 pixels.
 - Not tried in the live app.
+
+## VS.49 (a), VS.51, VS.53, VS.54, BR25.E · Painting without a limit, and four more tickets of 12-24
+- **EQ strokes** add up as far as you paint. When nothing comes of a stroke, the pointer says why. Watch your ears and your limiter: a boost of 60 dB is 60 dB.
+- **The 3D view** fades out softly to the ground; the highs are no longer cut off, whatever the Tilt.
+- **The Visualizer** draws its first pictures while plug-ins are still loading; tracks whose plug-in is missing yet come later.
+- **An LFO, a Spread or another block without a sound** put on a track no longer silences it: it stands beside the path, ready to be cabled.
+- **The panel of an EQ on a frozen track** shows its curve.
+- Not tried in the live app.
