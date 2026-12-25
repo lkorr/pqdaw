@@ -577,10 +577,11 @@ TEST_CASE("visualizer land: it sinks and rises while one paints, and a pointer t
     const float x0 = p.x, y0 = p.y;
     const double met = s.turn().spotAt(p)->tick;
     const doc::Snapshot before = s.ctx.doc();
+    const size_t steps = s.ctx.store().history().cursor();
     s.d.move(p);
     s.d.down(p);
     s.settle(0.1);
-    CHECK(s.ctx.doc() == before);  // (nothing is written before it is let go)
+    CHECK(s.ctx.store().history().cursor() == steps);  // (VS.49: it is heard already, but no step of its own before it is let go)
     const float painted = s.turn().onLand(tick, hz).y;
     if (boost) CHECK(painted < y0 - 4.0f);
     else CHECK(painted > y0 + 4.0f);
@@ -590,6 +591,7 @@ TEST_CASE("visualizer land: it sinks and rises while one paints, and a pointer t
     s.settle(0.1);
     const std::vector<doc::PaintedStroke> k = s.strokesOf("Pad");
     REQUIRE(k.size() == 1);
+    CHECK(s.ctx.store().history().cursor() == steps + 1);
     // As long as the brush is wide: it did not creep.
     const double wide = 2.0 * 40.0 * 8.0 * static_cast<double>(kBar) / s.w->print().plotRect().w;
     CHECK(static_cast<double>(k[0].to - k[0].from) == doctest::Approx(wide).epsilon(0.05));
@@ -597,6 +599,7 @@ TEST_CASE("visualizer land: it sinks and rises while one paints, and a pointer t
     const float there = s.turn().onLand(tick, hz).y;  // the edit is what was shown
     CHECK(there == doctest::Approx(painted).epsilon(0.01));
     REQUIRE(s.ctx.store().undo());
+    CHECK(s.ctx.doc() == before);  // (with the bands it had: one undo takes back all of it)
     s.settle(0.1);
     CHECK(s.turn().onLand(tick, hz).y == doctest::Approx(y0).epsilon(0.002));
   }

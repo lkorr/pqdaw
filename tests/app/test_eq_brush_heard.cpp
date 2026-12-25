@@ -34,6 +34,14 @@
 #include "pq/views/view_context.h"
 #include "pq/views/visualizer.h"
 
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>  // (last: it makes macros of near and far)
+
 using namespace pq;
 using namespace pq::doc;
 using views::visualizer::EqBrushTool;
@@ -43,6 +51,24 @@ namespace {
 constexpr double kSr = 48000.0, kBeatFrames = 24000.0, kTone = 1000.0, kShown = 32.0;  // 120 BPM; beats in the picture
 constexpr uint32_t kBlock = 256;
 constexpr size_t kHop = 48;
+
+// Waits as exact as the app's own. sleep_for() comes back with the system's tick, up to 15.6 ms late: a frame of 1/60 s took 31 ms, and every time to the
+// sound that is measured here had two of those ticks in it.
+class Nap {
+ public:
+  Nap() : timer_(CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS)) { REQUIRE(timer_ != nullptr); }
+  ~Nap() { CloseHandle(timer_); }
+  Nap(const Nap&) = delete;
+  Nap& operator=(const Nap&) = delete;
+  void operator()(double ms) {
+    LARGE_INTEGER due;
+    due.QuadPart = -static_cast<LONGLONG>(ms * 1e4);
+    if (due.QuadPart < 0 && SetWaitableTimer(timer_, &due, 0, nullptr, nullptr, FALSE) != 0) (void)WaitForSingleObject(timer_, INFINITE);
+  }
+
+ private:
+  HANDLE timer_;
+};
 
 struct Rig {
   views::vtest::TestVisualizerPort prints;
@@ -55,6 +81,7 @@ struct Rig {
   std::atomic<size_t> done{0};  // frames of `out`
   std::atomic<bool> stop{false};
   std::thread audio;
+  Nap uiNap, audioNap;
   double longest = 0.0;  // ms, of the UI thread's frames since it was last set to 0
 
   Rig() {
@@ -123,7 +150,7 @@ struct Rig {
     while (!stop) {
       const double due = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() * kSr;
       if (static_cast<double>(time) >= due) {
-        std::this_thread::sleep_for(std::chrono::microseconds(500));
+        audioNap(0.5);
         continue;
       }
       for (uint32_t f = 0; f < kBlock; ++f) in[f] = static_cast<float>(0.25 * std::sin(2.0 * std::numbers::pi * kTone / kSr * static_cast<double>(time + f)));
@@ -144,7 +171,7 @@ struct Rig {
     link->collect();
     const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t).count();
     longest = std::max(longest, ms);
-    if (ms < 1000.0 / 60.0) std::this_thread::sleep_for(std::chrono::duration<double, std::milli>(1000.0 / 60.0 - ms));
+    if (ms < 1000.0 / 60.0) uiNap(1000.0 / 60.0 - ms);
   }
   void frames(double seconds) {
     const auto t = std::chrono::steady_clock::now();
