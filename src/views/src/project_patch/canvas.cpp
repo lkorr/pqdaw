@@ -17,6 +17,7 @@
 #include "pq/ui/theme.h"
 #include "ground.h"
 #include "internal.h"
+#include "saved_places.h"
 #include "pq/ui/lines.h"
 #include "pq/ui/face_painter.h"
 #include "pq/views/browser/preset_menu.h"
@@ -152,6 +153,7 @@ ProjectCanvas::~ProjectCanvas() = default;  // (Ground: ground.h)
 // ---- IS.2: what the ground answers (ground.h) -----------------------------------------------------------------------
 
 uint32_t ProjectCanvas::bandAt(Vec2 d) const { return ground_->bandAt(d); }
+uint32_t ProjectCanvas::bandNear(graph::Point2 w) const { return ground_->bandNear(w); }
 uint32_t ProjectCanvas::columnBandAt(Vec2 d) const { return ground_->columnBandAt(d); }
 bool ProjectCanvas::growing() const noexcept { return ground_->growing(); }
 ProjectCanvas::WorldRect ProjectCanvas::bandNow(uint32_t band) const noexcept { return ground_->bandNow(band); }
@@ -313,6 +315,14 @@ uint32_t ProjectCanvas::areaAt(graph::Point2 w, uint32_t skip) const {
     if (w.x >= n.areaX && w.x <= n.areaX + n.areaW && w.y >= n.areaY && w.y <= n.areaY + n.areaH) at = i;
   }
   return at;
+}
+
+uint32_t ProjectCanvas::holderAt(graph::Point2 w, uint32_t band, std::span<const uint32_t> skip) const {
+  const ProjectPatch& pp = view_.patch();
+  const uint32_t r = regionAt(pp, w, band, skip);
+  uint32_t into = r != kNone ? pp.regions[r].node : kNone;
+  if (const uint32_t a = areaAt(w, dragNode_); a != kNone && (band == kNone || pp.nodes[a].band == band) && (into == kNone || a > into)) into = a;
+  return into;
 }
 
 // CB.1 / MX.18: whether a press at `d`, over model node `node` (kNone: none), is a press on the cables there — empty
@@ -1508,16 +1518,16 @@ void ProjectCanvas::damageReadout() {
 // BR.AJ: the middle drag over a band's lane moves the shared time window sideways (as the arrangement's pan) and the
 // canvas up and down; elsewhere the world, as the circuit canvas.
 bool ProjectCanvas::panBegin(ui::Vec2 pos) {
-  panLane_ = view_.laneAt(pos) != kNone;
+  panLane_ = view_.laneAt(pos);
   return CircuitCanvas::panBegin(pos);
 }
 
 void ProjectCanvas::panBy(ui::Vec2 d) {
-  if (!panLane_) {
+  if (panLane_ == kNone) {
     CircuitCanvas::panBy(d);
     return;
   }
-  if (d.x != 0.0f) view_.scrollLanesPx(-static_cast<double>(d.x));
+  if (d.x != 0.0f) view_.scrollLanesPx(-static_cast<double>(d.x), panLane_);
   if (d.y != 0.0f) CircuitCanvas::panBy(0.0f, d.y);
 }
 
@@ -1644,9 +1654,7 @@ bool ProjectCanvas::onPointer(const ui::PointerEvent& e) {
       stretchW0_ = f->worldSize().x;
       stretchK_ = std::max(n.scale, 1e-3f);
       stretchRight_ = n.x + n.w;
-      const auto& nudges = v.context().store().view().patchNudges;
-      const auto it = nudges.find(n.device.value);
-      stretchNudge0_ = it == nudges.end() ? 0.0f : it->second.dx;
+      stretchNudge0_ = v.saved().placeOf(n.device.value).x;
       (void)v.context().store().beginGesture("Stretch Module");
       press_ = last_ = e.pos;
       markDirty();
@@ -2563,9 +2571,7 @@ void ProjectCanvas::endStretch(bool commit) {
   if (st.inGesture()) (void)(commit ? st.commitGesture() : st.cancelGesture());
   if (!commit) (void)v.keepPlaces(before);  // bug-spawn-resize: back to the press's width, the others where they are
   if (!commit && stretchLeft_) {  // back where it was
-    const auto& nudges = st.view().patchNudges;
-    const auto it = nudges.find(stretchDevice_.value);
-    const float now = it == nudges.end() ? 0.0f : it->second.dx;
+    const float now = v.saved().placeOf(stretchDevice_.value).x;
     v.nudge(stretchDevice_.value, (stretchNudge0_ - now) * v.placeUnit(stretchDevice_.value), 0.0f);  // (BR.H: stored units)
   }
   drag_ = Drag::None;
@@ -2834,17 +2840,10 @@ void ProjectCanvas::finishDeviceMove(Vec2 pos) {
     if (now != nullptr && now->id == pp.bands[b].track) {
       // BR.H: dropped into an opened group of the band (one none of them holds or is) that not all of them are in
       // already: they join it, shrunk to fit; else they move where they were dropped.
-      uint32_t into = kNone;
-      for (uint32_t i = 0; i < pp.nodes.size(); ++i) {
-        const Node& c = pp.nodes[i];
-        if (!c.group || !c.groupOpen || c.band != b || w.x < c.x || w.x > c.x + c.w || w.y < c.y || w.y > c.y + c.h) continue;
-        bool ours = false;
-        for (const doc::DeviceId d : dragDevices_)
-          if (const uint32_t dn = pp.nodeOf(d); dn != kNone && (dn == i || insideNode(pp, i, dn))) ours = true;
-        if (!ours) into = i;
-      }
       // MX.11: blocks moved together inside the circuit area they are in stay in it (a nudge).
-      if (const uint32_t a = areaAt(w, dragNode_); a != kNone && pp.nodes[a].band == b && (into == kNone || a > into)) into = a;
+      std::vector<uint32_t> ours;
+      for (const doc::DeviceId d : dragDevices_) ours.push_back(pp.nodeOf(d));
+      const uint32_t into = holderAt(w, b, ours);
       const bool allIn = into != kNone && std::all_of(dragDevices_.begin(), dragDevices_.end(), [&](doc::DeviceId d) {
                            const uint32_t dn = pp.nodeOf(d);
                            return dn != kNone && pp.nodes[dn].capsule == into;
@@ -2876,16 +2875,7 @@ void ProjectCanvas::finishDeviceMove(Vec2 pos) {
     leaveOutside(pos);
     const Node& moved = pp.nodes[dragNode_];
     const graph::Point2 w = toWorld(pos), start = toWorld(press_);
-    // GU.2: the innermost opened capsule under the drop (nested capsules come after their parent), never the dragged
-    // block itself or a capsule inside it.
-    uint32_t into = kNone;
-    for (uint32_t i = 0; i < pp.nodes.size(); ++i) {
-      const Node& c = pp.nodes[i];
-      if (i != dragNode_ && !insideNode(pp, i, dragNode_) && c.group && c.groupOpen && w.x >= c.x && w.x <= c.x + c.w &&
-          w.y >= c.y && w.y <= c.y + c.h)
-        into = i;
-    }
-    if (const uint32_t a = areaAt(w, dragNode_); a != kNone && (into == kNone || a > into)) into = a;  // MX.11
+    const uint32_t into = holderAt(w, kNone);
     if (into != kNone && into != moved.capsule && pp.nodes[into].circuit) {  // MX.11: into a circuit area
       const graph::Point2 at{moved.x + moved.w * 0.5f + w.x - start.x, moved.y + moved.h * 0.5f + w.y - start.y};
       (void)v.regroupAt(device, pp.nodes[into].device, at);
@@ -2916,16 +2906,7 @@ void ProjectCanvas::finishDeviceMove(Vec2 pos) {
   // TX.groups: inside a capsule a block moves freely (a nudge); dragged out of it, it leaves the group; a block dropped
   // into another opened capsule of its band joins that group (from the main path: it leaves the path, joined there).
   {
-    // GU.2: the innermost opened capsule under the drop, never the dragged block or a capsule inside it; a group joins
-    // a capsule as any block does (groups nest).
-    auto under = [&](const Node& c) { return w.x >= c.x && w.x <= c.x + c.w && w.y >= c.y && w.y <= c.y + c.h; };
-    uint32_t into = kNone;
-    for (uint32_t i = 0; i < pp.nodes.size(); ++i)
-      if (i != dragNode_ && !insideNode(pp, i, dragNode_) && pp.nodes[i].group && pp.nodes[i].groupOpen &&
-          pp.nodes[i].band == b && under(pp.nodes[i]))
-        into = i;
-    // MX.11: a circuit area (editable) under the drop holds it as a capsule does (an area inside a capsule: the area).
-    if (const uint32_t a = areaAt(w, dragNode_); a != kNone && pp.nodes[a].band == b && (into == kNone || a > into)) into = a;
+    const uint32_t into = holderAt(w, b);  // (a group joins a capsule as any block does: groups nest)
     if (moved.capsule != kNone && into == moved.capsule) {
       v.nudge(moved.device.value, w.x - start.x, w.y - start.y);
       return;
@@ -2987,8 +2968,8 @@ bool ProjectCanvas::lanePointer(const ui::PointerEvent& e) {
         // BR.ui: a lane without a clip row (a group's, a return's, the master's) is a time strip too: a plain press there
         // moves where play starts (the canvas goes on with the press: a drag still selects / pans as before).
         if (drag_ == Drag::None && e.button == ui::PointerButton::Left && e.clickCount == 1 &&
-            (e.mods & (ui::mod::kCtrl | ui::mod::kShift | ui::mod::kAlt)) == 0 && v.laneAt(e.pos) != kNone)
-          v.placeStartAt(e.pos.x);
+            (e.mods & (ui::mod::kCtrl | ui::mod::kShift | ui::mod::kAlt)) == 0)
+          if (const uint32_t b = v.laneAt(e.pos); b != kNone) v.placeStartAt(e.pos.x, b);
         return false;
       }
       if (tree()) tree()->setFocus(this);
@@ -4477,7 +4458,7 @@ ProjectCanvas::LaneEdgeHit ProjectCanvas::laneEdgeAt(Vec2 d) const {
     h.kind = LaneEdgeHit::Kind::Top;
     h.band = bi;
     h.port = 0;
-    h.x = std::clamp(toWorld(d).x, pp.laneX0 + 4.0f, std::max(pp.laneX0 + 4.0f, pp.laneX1 - 4.0f));
+    h.x = std::clamp(toWorld(d).x, b.laneX0 + 4.0f, std::max(b.laneX0 + 4.0f, b.laneX1 - 4.0f));
     return h;
   }
   return h;
@@ -4598,9 +4579,10 @@ bool ProjectCanvas::laneEdgePointer(const ui::PointerEvent& e) {
   if (e.type == ui::PointerType::Wheel) {
     // Over a lane (as over the arrangement's): Ctrl+wheel zooms time about the pointer, Shift+wheel or a sideways wheel
     // scrolls it; the plain wheel pans the canvas.
-    if (drag_ != Drag::None || v.laneAt(e.pos) == kNone) return false;
+    const uint32_t lane = v.laneAt(e.pos);
+    if (drag_ != Drag::None || lane == kNone) return false;
     if (e.mods & ui::mod::kCtrl) {
-      v.zoomLanes(static_cast<double>(e.wheel.y), v.laneAnchor(e.pos));
+      v.zoomLanes(static_cast<double>(e.wheel.y), v.laneAnchor(e.pos, lane));
       return true;
     }
     if ((e.mods & ui::mod::kShift) || e.wheel.x != 0.0f) {
@@ -4728,10 +4710,11 @@ bool ProjectCanvas::laneRulerPointer(const ui::PointerEvent& e) {
   if (ruler == nullptr) return false;
   if (drag_ == Drag::LaneRuler) {  // the press's gesture: its moves zoom / scroll, its release (a click) locates
     if (e.type == ui::PointerType::Wheel) return false;
-    (void)project_patch::laneRulerPointer(*ruler, e, laneRulerStrip_);
+    (void)project_patch::laneRulerPointer(*ruler, e, laneRulerStrip_, laneRulerBand_);
     if (e.type == ui::PointerType::Up) {
       drag_ = Drag::None;
       laneRulerStrip_ = {};
+      laneRulerBand_ = kNone;
     }
     return true;
   }
@@ -4742,9 +4725,10 @@ bool ProjectCanvas::laneRulerPointer(const ui::PointerEvent& e) {
   const ProjectPatch& pp = view_.patch();
   const ui::IRect strip = ui::intersect(toIRect(laneRulerDevice(*this, pp, pp.bands[b])), rect());
   laneFocus_ = false;
-  if (!project_patch::laneRulerPointer(*ruler, e, strip)) return false;
+  if (!project_patch::laneRulerPointer(*ruler, e, strip, b)) return false;
   drag_ = Drag::LaneRuler;
   laneRulerStrip_ = strip;
+  laneRulerBand_ = b;
   return true;
 }
 

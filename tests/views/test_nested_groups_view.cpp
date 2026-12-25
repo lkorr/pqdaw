@@ -183,6 +183,59 @@ TEST_CASE("nested groups view: capsules in capsules — the opened one inside it
   CHECK(u.pp().nodes[u.node(u.ids.wt)].x == doctest::Approx(wx + 40.0f));
 }
 
+TEST_CASE("regions (IS.3): one per band, then one per opened group, an inner one after the one around it; at a point the innermost, "
+          "never what is being dragged nor what is inside it") {
+  Ui u;
+  u.view().setGroupOpen(u.ids.level, false);
+  u.d.step();
+  const ProjectPatch& pp = u.pp();
+  REQUIRE(pp.regions.size() >= pp.bands.size());
+  for (uint32_t b = 0; b < pp.bands.size(); ++b) {
+    CHECK(pp.regions[b].band == b);
+    CHECK(pp.regions[b].node == kNone);
+    CHECK(pp.regions[b].parent == (pp.bands[b].parent < 0 ? kNone : static_cast<uint32_t>(pp.bands[b].parent)));
+    CHECK(pp.regions[b].depth == pp.bands[b].depth);
+  }
+  const auto regionOf = [&](uint32_t node) {
+    for (uint32_t i = 0; i < pp.regions.size(); ++i)
+      if (pp.regions[i].node == node) return i;
+    return kNone;
+  };
+  size_t opened = 0;
+  for (uint32_t i = 0; i < pp.nodes.size(); ++i) {
+    const bool open = pp.nodes[i].group && pp.nodes[i].groupOpen;
+    opened += open ? 1 : 0;
+    CHECK((regionOf(i) != kNone) == open);  // (a closed group is a block, a circuit area no region)
+  }
+  CHECK(pp.regions.size() == pp.bands.size() + opened);
+  for (uint32_t i = static_cast<uint32_t>(pp.bands.size()); i < pp.regions.size(); ++i) {
+    const Region& r = pp.regions[i];
+    CAPTURE(pp.nodes[r.node].title);
+    REQUIRE(r.parent < i);
+    CHECK(pp.regions[r.parent].node == pp.nodes[r.node].capsule);  // (kNone: the band's)
+    CHECK(pp.regions[r.parent].band == r.band);
+    CHECK(r.depth == pp.regions[r.parent].depth + 1);
+    if (pp.regions[r.parent].node == kNone) continue;
+    const LaneRect in = regionRect(pp, r), out = regionRect(pp, pp.regions[r.parent]);
+    CHECK((in.x0 >= out.x0 && in.y0 >= out.y0 && in.x1 <= out.x1 + 0.01f && in.y1 <= out.y1 + 0.01f));
+  }
+  const uint32_t g = u.node(u.ids.group), osc = u.node(u.ids.osc), wt = u.node(u.ids.wt), band = pp.nodes[g].band;
+  const graph::Point2 w{pp.nodes[wt].x + 0.5f * pp.nodes[wt].w, pp.nodes[wt].y + 0.5f * pp.nodes[wt].h};
+  CHECK(regionAt(pp, w, band) == regionOf(osc));
+  CHECK(regionAt(pp, w, kNone) == regionOf(osc));
+  const uint32_t inner[] = {wt}, one[] = {osc}, outer[] = {g};
+  CHECK(regionAt(pp, w, band, inner) == regionOf(osc));
+  CHECK(regionAt(pp, w, band, one) == regionOf(g));
+  CHECK(regionAt(pp, w, band, outer) == band);  // the one inside it neither
+  CHECK(regionAt(pp, w, kNone, outer) == kNone);
+  const uint32_t other = pp.bandOf(u.ids.bass);
+  REQUIRE(other != band);
+  CHECK(regionAt(pp, w, other) == other);
+  const Band& b = pp.bands[band];
+  CHECK(regionAt(pp, {b.x0 + 1.0f, b.y + 1.0f}, band) == band);
+  CHECK(regionAt(pp, {b.x0 + 1.0f, b.y + 1.0f}, kNone) == kNone);
+}
+
 // PF.2: an opened group's inner layout is cached across builds (ModelCache). A re-layout elsewhere reuses it; a block
 // inside it resized (view state) or a wire among its contents deleted (the document) lays it out again, exactly as a
 // fresh view of the same project does.

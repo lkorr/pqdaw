@@ -334,6 +334,7 @@ struct Builder {
     if (opt.scope.valid() && within(opt.scope, g)) return false;
     return std::find(opt.closedGroups.begin(), opt.closedGroups.end(), g) != opt.closedGroups.end();
   }
+  // What is remembered of a track or block (IS.3: the one way to it here; the view's: saved_places.h), null: nothing.
   const doc::PatchNudge* nudgeEntry(uint32_t id) const noexcept {
     if (opt.nudges == nullptr) return nullptr;
     const auto it = opt.nudges->find(id);
@@ -472,10 +473,9 @@ struct Builder {
   }
   // A device's stored scale (its nudge's; 1: none), clamped.
   float storedScale(doc::DeviceId d) const {
-    if (opt.nudges == nullptr || opt.nudges->empty()) return 1.0f;
-    const auto it = opt.nudges->find(d.value);
-    if (it == opt.nudges->end() || it->second.scale == 1.0f || !std::isfinite(it->second.scale)) return 1.0f;
-    return std::clamp(it->second.scale, doc::kMinPatchScale, doc::kMaxPatchScale);
+    const doc::PatchNudge* e = nudgeEntry(d.value);
+    if (e == nullptr || e->scale == 1.0f || !std::isfinite(e->scale)) return 1.0f;
+    return std::clamp(e->scale, doc::kMinPatchScale, doc::kMaxPatchScale);
   }
   // Node `n` `k` times its size, composed with its own scale: its rect, its pins' rows (pinOffset follows Node::scale;
   // an atom block's symbol rows and stubs here), its anchors.
@@ -1632,9 +1632,7 @@ struct Builder {
     // laid out at the default, the factor applied in place afterwards (Node::pendingScale), as for a block.
     const float k0 = std::clamp(column() ? m::kColumnMixerScale : m::kMixerScale, doc::kMinPatchScale, doc::kMaxPatchScale);
     float k = k0;
-    if (opt.nudges != nullptr)
-      if (const auto it = opt.nudges->find(t.id.value); it != opt.nudges->end() && std::isfinite(it->second.scale))
-        k *= it->second.scale;
+    if (const doc::PatchNudge* e = nudgeEntry(t.id.value); e != nullptr && std::isfinite(e->scale)) k *= e->scale;
     k = std::clamp(k, doc::kMinPatchScale, doc::kMaxPatchScale);
     n.scale = k0;
     n.w *= k0;
@@ -1669,11 +1667,10 @@ struct Builder {
     // have 'timelines'") nor has a group: its members' buses into its input socket are what feeds it.
     if (lanes()) {
       band.laneH = t.kind == doc::TrackKind::Group ? 0.0f : m::kLaneH;
-      if (opt.nudges != nullptr)
-        if (const auto it = opt.nudges->find(t.id.value); it != opt.nudges->end()) {
-          if (it->second.laneH > 0.0f && band.laneH > 0.0f) band.laneH = roundUp4(std::clamp(it->second.laneH, std::max(doc::kMinPatchLaneH, m::kLaneMinH), doc::kMaxPatchLaneH));
-          band.folded = lanes() && it->second.folded;  // (CI.1: a scoped view shows its group whatever the project view folds)
-        }
+      if (const doc::PatchNudge* e = nudgeEntry(t.id.value)) {
+        if (e->laneH > 0.0f && band.laneH > 0.0f) band.laneH = roundUp4(std::clamp(e->laneH, std::max(doc::kMinPatchLaneH, m::kLaneMinH), doc::kMaxPatchLaneH));
+        band.folded = lanes() && e->folded;  // (CI.1: a scoped view shows its group whatever the project view folds)
+      }
       if (opt.subLanes != nullptr && band.laneH > 0.0f)  // TL.2: its automation sub-lanes under the lane
         if (const auto it = opt.subLanes->find(t.id.value); it != opt.subLanes->end()) band.subH = std::max(0.0f, it->second);
     }
@@ -1738,11 +1735,10 @@ struct Builder {
       // opened to its wheel.
       if (t.kind == doc::TrackKind::Midi) {
         bool open = false, wheel = false;
-        if (opt.nudges != nullptr)
-          if (const auto it = opt.nudges->find(t.id.value); it != opt.nudges->end()) {
-            open = it->second.tuningOpen;
-            wheel = open && it->second.tuningWheel;  // BR.tuning-outside: the full wheel, the chart left of the circle
-          }
+        if (const doc::PatchNudge* e = nudgeEntry(t.id.value)) {
+          open = e->tuningOpen;
+          wheel = open && e->tuningWheel;  // BR.tuning-outside: the full wheel, the chart left of the circle
+        }
         Node s;
         s.kind = NodeKind::Tuning;
         s.band = bi;
@@ -1755,8 +1751,7 @@ struct Builder {
       // GL.2: a MIDI or audio track's groove block (a view of its groove: no device, no sockets), closed or opened.
       if (t.kind == doc::TrackKind::Midi || t.kind == doc::TrackKind::Audio) {
         bool open = false;
-        if (opt.nudges != nullptr)
-          if (const auto it = opt.nudges->find(t.id.value); it != opt.nudges->end()) open = it->second.grooveOpen;
+        if (const doc::PatchNudge* e = nudgeEntry(t.id.value)) open = e->grooveOpen;
         Node s;
         s.kind = NodeKind::Groove;
         s.band = bi;
@@ -2457,13 +2452,12 @@ struct Builder {
       n.orbitIn.on = n.mainIn >= 0 && static_cast<size_t>(n.mainIn) < n.inputs.size() && !n.inputs[static_cast<size_t>(n.mainIn)].anchored &&
                      !n.inputs[static_cast<size_t>(n.mainIn)].jack;  // MX.4: a jack stays on its panel
       n.orbitOut.on = !n.outputs.empty() && !n.outputs[0].jack;
-      if (opt.nudges != nullptr)
-        if (const auto it = opt.nudges->find(n.device.value); it != opt.nudges->end()) {
-          n.orbitIn.pinned = it->second.inPinned;
-          n.orbitIn.angle = it->second.inAngle;
-          n.orbitOut.pinned = it->second.outPinned;
-          n.orbitOut.angle = it->second.outAngle;
-        }
+      if (const doc::PatchNudge* e = nudgeEntry(n.device.value)) {
+        n.orbitIn.pinned = e->inPinned;
+        n.orbitIn.angle = e->inAngle;
+        n.orbitOut.pinned = e->outPinned;
+        n.orbitOut.angle = e->outAngle;
+      }
       if (n.orbitIn.on || n.orbitOut.on) blocks.push_back(i);
     }
     if (blocks.empty()) return;
@@ -2653,7 +2647,7 @@ struct Builder {
     order.erase(std::unique(order.begin(), order.end()), order.end());
     Band band = out.bands[b];
     band.source = band.mixer = band.output = kNone;
-    band.laneY = band.laneH = band.subH = 0.0f;  // TL.1: no lane in a scoped model
+    band.laneX0 = band.laneX1 = band.laneY = band.laneH = band.subH = 0.0f;  // TL.1: no lane in a scoped model
     band.devices.clear();
     band.parent = -1;
     band.lastMember = kNone;
@@ -2712,7 +2706,7 @@ struct Builder {
     const Node& c = out.nodes[rootNode];
     Band band = out.bands[c.band];
     band.source = band.mixer = band.output = band.input = band.tuning = band.audioIn = kNone;
-    band.laneY = band.laneH = band.subH = 0.0f;
+    band.laneX0 = band.laneX1 = band.laneY = band.laneH = band.subH = 0.0f;
     band.devices.clear();
     band.parent = -1;
     band.lastMember = kNone;
@@ -2768,7 +2762,7 @@ struct Builder {
     const Node& c = out.nodes[cap];
     Band band = out.bands[c.band];
     band.source = band.mixer = band.output = kNone;
-    band.laneY = band.laneH = band.subH = 0.0f;  // TL.1: no lane in a scoped model
+    band.laneX0 = band.laneX1 = band.laneY = band.laneH = band.subH = 0.0f;  // TL.1: no lane in a scoped model
     band.devices.clear();
     band.parent = -1;
     band.lastMember = kNone;

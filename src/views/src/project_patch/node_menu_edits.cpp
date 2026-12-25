@@ -11,6 +11,7 @@
 #include <utility>
 
 #include "internal.h"
+#include "saved_places.h"
 #include "pq/document/devices.h"
 #include "pq/document/edit_devices.h"
 #include "pq/document/edit_meta.h"
@@ -281,16 +282,7 @@ bool ProjectPatchView::placeTarget(graph::Point2 at, doc::TrackId& track, doc::D
     if (const doc::Track* t = doc::findDevice(p, scope_).track) track = t->id;
   }
   if (!track.valid()) {
-    float best = 0.0f;
-    for (uint32_t b = 0; b < patch_.bands.size(); ++b) {
-      const Band& bb = patch_.bands[b];
-      if (!bb.track.valid()) continue;
-      const float d = at.y < bb.y ? bb.y - at.y : at.y > bb.y + bb.h ? at.y - (bb.y + bb.h) : 0.0f;
-      if (band == kNone || d < best) {
-        band = b;
-        best = d;
-      }
-    }
+    band = canvas_->bandNear(at);
     if (band == kNone) return false;
     track = patch_.bands[band].track;
   } else {
@@ -413,7 +405,7 @@ doc::DeviceId ProjectPatchView::spawnNode(const NodeChoice& c, graph::Point2 at,
   // (a plugin is already in: nothing more to compose — no group, nothing wired — is fine)
   if ((!plugin || !k.steps.empty()) && !dispatchSteps(label.c_str(), std::move(k.steps))) {
     settleHeld_ = false;
-    ctx_.store().view().patchNudges.erase(id.value);
+    saved().drop(id.value);
     return {};
   }
   if (!note.empty()) ctx_.setStatus(note);
@@ -434,7 +426,7 @@ float ProjectPatchView::spawnScale() const noexcept {
 void ProjectPatchView::setSpawnScale(doc::DeviceId device) {
   const float k = spawnScale();
   if (k == 1.0f || !device.valid()) return;
-  ctx_.store().view().patchNudges[device.value].scale = k;  // (a fresh id: a fresh entry)
+  saved().at(device.value).scale = k;  // (a fresh id: a fresh entry)
 }
 
 void ProjectPatchView::placeSpawn(const std::vector<Place>& before, doc::DeviceId device, graph::Point2 at,
@@ -576,7 +568,7 @@ bool ProjectPatchView::blockGestureRunning() const noexcept {
 // (one of them movable) are closer than kPushDetect, or a movable one is above its wall.
 void ProjectPatchView::collectBodies(std::vector<Push::Body>& out, bool onlyOverlapping) const {
   out.clear();
-  const auto& nudges = ctx_.store().view().patchNudges;
+  const SavedPlaces nudges = saved();
   auto listed = [](const std::vector<uint32_t>& v, uint32_t id) { return std::find(v.begin(), v.end(), id) != v.end(); };
   for (uint32_t i = 0; i < patch_.nodes.size(); ++i) {
     const Node& n = patch_.nodes[i];
@@ -599,7 +591,7 @@ void ProjectPatchView::collectBodies(std::vector<Push::Body>& out, bool onlyOver
       if (listed(moved_, n.device.value)) b.mass *= 0.25f;   // the one just placed gives way most
       // A resized one holds its place: only what it comes to overlap makes room (bug-spawn-resize; ×4 before).
       if (listed(resized_, n.device.value)) b.mass *= kResizedMass;
-      if (const auto it = nudges.find(n.device.value); it != nudges.end()) b.base = it->second;
+      if (const doc::PatchNudge* e = nudges.find(n.device.value)) b.base = *e;
       b.unit = n.frameScale > 0.0f ? n.frameScale : 1.0f;
     } else {
       b.mass = 0.0f;
@@ -776,22 +768,21 @@ bool ProjectPatchView::stepPush(double seconds) {
 }
 
 void ProjectPatchView::applyPush() {
-  auto& nudges = ctx_.store().view().patchNudges;
+  SavedPlaces nudges = saved();
   bool changed = false;
   for (const Push::Body& b : push_.bodies) {
     if (!b.movable) continue;
-    auto it = nudges.find(b.device.value);
-    const doc::PatchNudge now = it != nudges.end() ? it->second : doc::PatchNudge{};
+    const doc::PatchNudge now = nudges.copy(b.device.value).value_or(doc::PatchNudge{});
     // Only its place: the rest of its entry as it is now (bug-spawn-resize: a scale set while the push glides — a
     // resize, the next block's — was put back to the push's start).
     doc::PatchNudge n = now;
     n.dx = b.base.dx;
     n.dy = b.base.dy;
-    addPlace(n, b.dx, b.dy, b.unit);  // BR.H: in its group's units
+    SavedPlaces::add(n, b.dx, b.dy, b.unit);  // BR.H: in its group's units
     if (now == n) continue;
     changed = true;
-    if (n.empty()) nudges.erase(b.device.value);
-    else nudges[b.device.value] = n;
+    nudges.putBack(b.device.value, n);
+    nudges.tidy(b.device.value);
   }
   if (!changed) return;
   if (push_.user) ctx_.viewStateChanged();
@@ -965,7 +956,7 @@ bool ProjectPatchView::insertImpl(uint32_t edge, const NodeChoice& c, bool vca, 
   settleHeld_ = true;
   if (!dispatchSteps(label.c_str(), std::move(k.steps))) {
     settleHeld_ = false;
-    ctx_.store().view().patchNudges.erase(id.value);
+    saved().drop(id.value);
     return false;
   }
   gesture.commit();
@@ -1090,7 +1081,7 @@ bool ProjectPatchView::insertVcaAtPort(uint32_t node, uint32_t port) {
   settleHeld_ = true;
   if (!dispatchSteps(label.c_str(), std::move(k.steps))) {
     settleHeld_ = false;
-    ctx_.store().view().patchNudges.erase(id.value);
+    saved().drop(id.value);
     return false;
   }
   // Beside the port on its input side: the VCA's output a little way out from the port (an orbiting port: along its

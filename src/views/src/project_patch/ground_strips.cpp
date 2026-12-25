@@ -33,6 +33,7 @@ public:
   void paintGroups(ui::PaintContext& ctx) override;
   void paintNames(ui::PaintContext& ctx, std::vector<Rect>& placed) override;
   uint32_t bandAt(Vec2 d) const override;
+  uint32_t bandNear(graph::Point2 w) const override;
   uint32_t columnBandAt(Vec2 d) const override;
   LaneRect labelRect(uint32_t band) const override { return bandTitleRect(view_.patch().bands[band]); }
   bool takesHold(uint32_t band, graph::Point2 w) const override {
@@ -454,6 +455,22 @@ uint32_t StripsGround::bandAt(Vec2 d) const {
   return kNone;
 }
 
+uint32_t StripsGround::bandNear(graph::Point2 at) const {  // (by height: the strips are as long as they like)
+  const ProjectPatch& pp = view_.patch();
+  uint32_t band = kNone;
+  float best = 0.0f;
+  for (uint32_t b = 0; b < pp.bands.size(); ++b) {
+    const Band& bb = pp.bands[b];
+    if (!bb.track.valid()) continue;
+    const float d = at.y < bb.y ? bb.y - at.y : at.y > bb.y + bb.h ? at.y - (bb.y + bb.h) : 0.0f;
+    if (band == kNone || d < best) {
+      band = b;
+      best = d;
+    }
+  }
+  return band;
+}
+
 uint32_t StripsGround::columnBandAt(Vec2 d) const {
   const ProjectPatch& pp = view_.patch();
   if (!pp.mixerColumn) return kNone;
@@ -497,19 +514,6 @@ void StripsGround::updateGrow() {
       if (v.panelWindowAt(last_) != nullptr) break;  // GU.5: its controls go onto the panel; the blocks stay
       if (drop_.node != kNone) break;                // CD.1: beside a block: not where the drag has them
       const graph::Point2 w = toWorld(last_);
-      auto openUnder = [&](uint32_t band) {  // the innermost opened capsule under the pointer (not the block or in it)
-        uint32_t found = kNone;
-        for (uint32_t i = 0; i < nn; ++i) {
-          const Node& c = pp.nodes[i];
-          if (i != dragNode_ && c.group && c.groupOpen && (band == kNone || c.band == band) && w.x >= c.x && w.x <= c.x + c.w &&
-              w.y >= c.y && w.y <= c.y + c.h && !insideNode(pp, i, dragNode_))
-            found = i;
-        }
-        // MX.11: an editable circuit area holds a drop as a capsule does (finishDeviceMove)
-        if (const uint32_t a = areaAt(w, dragNode_); a != kNone && (band == kNone || pp.nodes[a].band == band) && (found == kNone || a > found))
-          found = a;
-        return found;
-      };
       if (v.freeRack()) {
         if (!rect().contains(last_)) break;
         toBand = moved.band;
@@ -517,7 +521,7 @@ void StripsGround::updateGrow() {
           plan = Plan::InPlace;
           break;
         }
-        into = openUnder(kNone);
+        into = holderAt(w, kNone);
         const bool regroup = moved.capsule != kNone ? into != moved.capsule : into != kNone;
         plan = !regroup ? Plan::InPlace : into != kNone ? Plan::Into : Plan::Band;
         break;
@@ -529,7 +533,7 @@ void StripsGround::updateGrow() {
         break;
       }
       if (pp.scoped && !pp.rooted && moved.group) break;
-      into = openUnder(under);
+      into = holderAt(w, under);
       if (moved.capsule != kNone) {
         if (into == moved.capsule) plan = Plan::InPlace;
         else if (under == moved.band) plan = into != kNone ? Plan::Into : Plan::Band;

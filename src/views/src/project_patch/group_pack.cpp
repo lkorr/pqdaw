@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "internal.h"
+#include "saved_places.h"
 #include "pq/document/edit_devices.h"
 #include "pq/views/project_patch/project_patch_view.h"
 
@@ -102,15 +103,11 @@ bool ProjectPatchView::groupDevices(std::span<const doc::DeviceId> devices) {
   }
   const doc::DeviceId g = e->devices.empty() ? doc::DeviceId{} : e->devices.front();
   commitPlaces();  // BR.H: the places shown are the ones to go back to
-  auto& nudges = ctx_.store().view().patchNudges;
+  SavedPlaces nudges = saved();
   PlaceStep step;
   step.before = ctx_.doc();
-  auto stored = [&](uint32_t id) -> std::optional<doc::PatchNudge> {
-    const auto it = nudges.find(id);
-    return it != nudges.end() ? std::optional(it->second) : std::nullopt;
-  };
   if (const doc::Track* t = devices.empty() ? nullptr : ctx_.findDevice(devices.front()).track)
-    for (const doc::DevicePtr& d : t->devices) step.places.emplace_back(d->id.value, stored(d->id.value));
+    for (const doc::DevicePtr& d : t->devices) step.places.emplace_back(d->id.value, nudges.copy(d->id.value));
   step.places.emplace_back(g.value, std::nullopt);
   const std::vector<Place> before = places();
   settleHeld_ = true;
@@ -124,12 +121,8 @@ bool ProjectPatchView::groupDevices(std::span<const doc::DeviceId> devices) {
   if (shownAll && gn != kNone && patch_.nodes[gn].device == g && patch_.nodes[gn].groupOpen) {
     commitPlaces();
     const std::vector<graph::Point2> packed = packBlocks(rects, cables, std::clamp(scale / static_cast<float>(ids.size()), 0.4f, 1.0f));
-    for (size_t i = 0; i < ids.size(); ++i) {
-      doc::PatchNudge& nu = nudges[ids[i]];
-      nu.placeIn = g.value;
-      nu.dx = metrics::kCapsulePad + packed[i].x;
-      nu.dy = metrics::kCapsuleTitle + metrics::kCapsulePad + packed[i].y;
-    }
+    for (size_t i = 0; i < ids.size(); ++i)
+      nudges.putIn(ids[i], g.value, metrics::kCapsulePad + packed[i].x, metrics::kCapsuleTitle + metrics::kCapsulePad + packed[i].y);
     relayout();
     // BR22.C: until its frame has its place it may lie past the band's left edge, and the layout holds the whole band
     // right for it (holdWall): a shift of this layout only — stored, it moved the other blocks for good at every Ctrl+G.
@@ -164,16 +157,14 @@ void ProjectPatchView::restorePlaces(const doc::StoreEvent& e) {
   const bool undo = e.kind == doc::StoreEventKind::Undo;
   for (PlaceStep& s : placeSteps_) {
     if (s.before.lock() != (undo ? e.after : e.before) || s.after.lock() != (undo ? e.before : e.after)) continue;
-    auto& nudges = ctx_.store().view().patchNudges;
+    SavedPlaces nudges = saved();
     const bool known = s.shownIn.lock() == e.before;
     for (auto& [id, place] : s.places) {  // swapped: the other direction finds the places there are now
-      const auto it = nudges.find(id);
-      std::optional<doc::PatchNudge> now = it != nudges.end() ? std::optional(it->second) : std::nullopt;
+      std::optional<doc::PatchNudge> now = nudges.copy(id);
       if (known)
         if (const auto was = std::find_if(s.shown.begin(), s.shown.end(), [i = id](const auto& p) { return p.first == i; }); was != s.shown.end())
           now = was->second;
-      if (place) nudges[id] = *place;
-      else nudges.erase(id);
+      nudges.putBack(id, place);
       place = std::move(now);
       restored_.push_back(id);
     }
@@ -186,13 +177,12 @@ void ProjectPatchView::restorePlaces(const doc::StoreEvent& e) {
 void ProjectPatchView::notePlaceSteps() {
   if (placeSteps_.empty()) return;
   const doc::Snapshot& now = ctx_.doc();
-  const auto& nudges = ctx_.store().view().patchNudges;
+  const SavedPlaces nudges = saved();
   for (PlaceStep& s : placeSteps_) {
     if (s.before.lock() != now && s.after.lock() != now) continue;
     s.shown.clear();
     for (const auto& [id, place] : s.places) {
-      const auto it = nudges.find(id);
-      s.shown.emplace_back(id, it != nudges.end() ? std::optional(it->second) : std::nullopt);
+      s.shown.emplace_back(id, nudges.copy(id));
     }
     s.shownIn = now;
   }

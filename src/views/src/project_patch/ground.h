@@ -39,6 +39,7 @@ public:
 
   // ---- what is under a point
   virtual uint32_t bandAt(ui::Vec2 device) const = 0;        // ProjectCanvas::bandAt: the track whose ground it is
+  virtual uint32_t bandNear(graph::Point2 w) const = 0;      // ProjectCanvas::bandNear: … or the nearest track's
   virtual uint32_t columnBandAt(ui::Vec2 device) const = 0;  // the band whose pinned header it is on (over the blocks)
   // Where band `band`'s name stands (world units): the strip or label it is drawn on.
   virtual LaneRect labelRect(uint32_t band) const = 0;
@@ -79,7 +80,7 @@ protected:
   uint8_t paintLayer() const noexcept { return c_.paintLayer(); }
   uint8_t liftLayerOf(uint32_t node) const noexcept { return c_.liftLayerOf(node); }
   bool bandLifted(uint32_t band) const noexcept { return c_.bandLifted(band); }
-  uint32_t areaAt(graph::Point2 w, uint32_t skip) const { return c_.areaAt(w, skip); }
+  uint32_t holderAt(graph::Point2 w, uint32_t band) const { return c_.holderAt(w, band); }
   void paintLaneTabs(ui::PaintContext& ctx, uint32_t capsule) { c_.paintLaneTabs(ctx, capsule); }
   void setNodeDrag(std::span<const uint32_t> nodes, graph::Point2 offset) { c_.setNodeDrag(nodes, offset); }
   void setNodeShift(std::span<const uint32_t> nodes, std::span<const uint8_t> layers, std::span<const graph::Point2> offsets) {

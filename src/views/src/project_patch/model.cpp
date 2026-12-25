@@ -4,6 +4,7 @@
 #include "pq/views/project_patch/project_patch.h"
 
 #include <algorithm>
+#include <cstddef>
 #include <memory>
 #include <string>
 #include <unordered_map>
@@ -164,12 +165,63 @@ void markChains(ProjectPatch& pp, const DocDerived& derived) {
   }
 }
 
+// ---- IS.3: the regions ------------------------------------------------------------------------------------------------
+
+namespace {
+
+void makeRegions(ProjectPatch& pp) {
+  const size_t bands = pp.bands.size();
+  pp.regions.reserve(bands);
+  for (uint32_t b = 0; b < bands; ++b)
+    pp.regions.push_back({b, kNone, pp.bands[b].parent < 0 ? kNone : static_cast<uint32_t>(pp.bands[b].parent), pp.bands[b].depth});
+  for (uint32_t i = 0; i < pp.nodes.size(); ++i) {
+    const Node& n = pp.nodes[i];
+    if (!n.group || !n.groupOpen || n.band >= bands) continue;
+    uint32_t parent = n.band, guard = 0;
+    for (uint32_t c = n.capsule; c < pp.nodes.size() && guard < 32; c = pp.nodes[c].capsule, ++guard) {
+      const auto it = std::lower_bound(pp.regions.begin() + static_cast<std::ptrdiff_t>(bands), pp.regions.end(), c,
+                                       [](const Region& r, uint32_t node) { return r.node < node; });
+      if (it == pp.regions.end() || it->node != c) continue;  // (a circuit area: no region)
+      parent = static_cast<uint32_t>(it - pp.regions.begin());
+      break;
+    }
+    pp.regions.push_back({n.band, i, parent, static_cast<uint16_t>(pp.regions[parent].depth + 1)});
+  }
+}
+
+}  // namespace
+
+LaneRect regionRect(const ProjectPatch& pp, const Region& r) noexcept {
+  if (r.node < pp.nodes.size()) {
+    const Node& n = pp.nodes[r.node];
+    return {n.x, n.y, n.x + n.w, n.y + n.h};
+  }
+  if (r.band >= pp.bands.size()) return {};
+  const Band& b = pp.bands[r.band];
+  if (b.kind == doc::TrackKind::Group) return {b.cx0, b.cy0, b.cx1, b.cy1};
+  return {b.x0, b.y, b.x1, b.y + b.h};
+}
+
+uint32_t regionAt(const ProjectPatch& pp, graph::Point2 w, uint32_t band, std::span<const uint32_t> skip) noexcept {
+  for (size_t i = pp.regions.size(); i-- > pp.bands.size();) {  // (an inner one comes after an outer one)
+    const Region& r = pp.regions[i];
+    if (band != kNone && r.band != band) continue;
+    const LaneRect f = regionRect(pp, r);
+    if (!(w.x >= f.x0 && w.x <= f.x1 && w.y >= f.y0 && w.y <= f.y1)) continue;
+    if (std::none_of(skip.begin(), skip.end(), [&](uint32_t s) { return s == r.node || insideNode(pp, r.node, s); })) return static_cast<uint32_t>(i);
+  }
+  return band < pp.bands.size() ? band : kNone;
+}
+
+// ---- the model -------------------------------------------------------------------------------------------------------
+
 ProjectPatch buildProjectPatch(const doc::Project& project, const doc::LoweredProject& lowered,
                                const doc::DeviceLibrary* devices, const LayoutOptions& options) {
   const std::unique_ptr<Builder> builder = makeBuilder(project, lowered, devices, options);  // IS.1
   Builder& b = *builder;
   b.out.layout = options.layout;
   b.run();
+  makeRegions(b.out);  // IS.3
   markDeadEnds(b.out, project, *b.derived);
   markLatencies(b.out, project, *b.derived);
   if (options.frozen != nullptr) markFrozen(b.out, *options.frozen);

@@ -7,6 +7,7 @@
 
 #include "ground.h"
 #include "internal.h"
+#include "saved_places.h"
 #include "pq/document/devices.h"
 #include "pq/document/edit_devices.h"
 #include "pq/ui/input.h"
@@ -230,15 +231,14 @@ bool ProjectPatchView::inSeries(std::span<const doc::DeviceId> devices) const {
 
 ProjectPatchView::PlaceStep ProjectPatchView::placeStep(std::span<const doc::TrackId> tracks) {
   commitPlaces();  // BR.H: the places shown are the ones to go back to
-  const auto& nudges = ctx_.store().view().patchNudges;
+  const SavedPlaces nudges = saved();
   PlaceStep step;
   step.before = ctx_.doc();
   for (const doc::TrackId id : tracks)
     if (const doc::Track* t = doc::findTrackPtr(*ctx_.doc(), id))
       for (const doc::DevicePtr& d : t->devices) {
         if (std::any_of(step.places.begin(), step.places.end(), [&](const auto& pl) { return pl.first == d->id.value; })) break;  // (the same track)
-        const auto it = nudges.find(d->id.value);
-        step.places.emplace_back(d->id.value, it != nudges.end() ? std::optional(it->second) : std::nullopt);
+        step.places.emplace_back(d->id.value, nudges.copy(d->id.value));
       }
   return step;
 }
@@ -377,14 +377,14 @@ bool ProjectPatchView::placeInSeries(std::span<const doc::DeviceId> devices, con
   }
 
   // ---- the blocks where they were dropped, at the size they had on screen ----
-  auto& nudges = ctx_.store().view().patchNudges;
+  SavedPlaces nudges = saved();
   bool resized = false;
   for (const Top& t : drops) {
     const uint32_t n = patch_.nodeOf(t.device);
     if (n >= patch_.nodes.size() || !(patch_.nodes[n].frameScale > 0.0f)) continue;
     const float k = std::clamp(t.size / patch_.nodes[n].frameScale, doc::kMinPatchScale, doc::kMaxPatchScale);
     if (std::fabs(k - blockScale(t.device)) <= 1e-3f * k) continue;
-    nudges[t.device.value].scale = std::fabs(k - 1.0f) < 1e-3f ? 1.0f : k;
+    nudges.at(t.device.value).scale = std::fabs(k - 1.0f) < 1e-3f ? 1.0f : k;
     resized = true;
   }
   if (resized) {
@@ -512,7 +512,7 @@ bool ProjectPatchView::placeInSeries(std::span<const doc::DeviceId> devices, con
     b.device = n.device;
     b.x = n.x, b.y = n.y, b.w = n.w, b.h = n.h;
     b.tx = tx, b.ty = ty;
-    if (const auto it = nudges.find(n.device.value); it != nudges.end()) b.base = it->second;
+    if (const doc::PatchNudge* e = nudges.find(n.device.value)) b.base = *e;
     b.unit = n.frameScale > 0.0f ? n.frameScale : 1.0f;
     bodies.push_back(b);
   };

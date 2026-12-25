@@ -26,8 +26,7 @@ struct StripsBuilder final : Builder {
     Node& mx = out.nodes[b.mixer];
     const float x0 = mx.x, y0 = mx.y;
     const doc::PatchNudge* placed = nullptr;
-    if (opt.nudges != nullptr)
-      if (const auto it = opt.nudges->find(b.track.value); it != opt.nudges->end() && it->second.mixerPlaced && !column()) placed = &it->second;
+    if (const doc::PatchNudge* e = nudgeEntry(b.track.value); e != nullptr && e->mixerPlaced && !column()) placed = e;
     b.mixerX0 = x0, b.mixerFollows = placed == nullptr;  // TX.drag-grow
     if (placed != nullptr) {
       mx.x = b.mixerPlacedX = b.x0 + placed->mixerX;
@@ -232,9 +231,9 @@ struct StripsBuilder final : Builder {
     // Nudges (view state): a band moves with its nodes, a device block alone.
     if (opt.nudges != nullptr && !opt.nudges->empty()) {
       for (Band& b : out.bands) {
-        const auto it = opt.nudges->find(b.track.value);
-        if (it == opt.nudges->end()) continue;
-        const float dx = it->second.dx, dy = it->second.dy;
+        const doc::PatchNudge* e = nudgeEntry(b.track.value);
+        if (e == nullptr) continue;
+        const float dx = e->dx, dy = e->dy;
         b.y += dy;
         b.x0 += dx;
         b.x1 += dx;
@@ -256,14 +255,14 @@ struct StripsBuilder final : Builder {
         Node& n = out.nodes[i];
         // BR.H: a block inside an opened group is at its place there (groupNode); a nudge is a top-level block's.
         if (n.kind != NodeKind::Device || n.capsule != kNone) continue;
-        if (const auto it = opt.nudges->find(n.device.value); it != opt.nudges->end()) {
-          if (it->second.placeIn != 0) {  // a place in a group it is no longer in (moved out, an undo): none
-            if (it->second.dx != 0.0f || it->second.dy != 0.0f) reportPlace(n.device, {}, {0.0f, 0.0f});
+        if (const doc::PatchNudge* e = nudgeEntry(n.device.value)) {
+          if (e->placeIn != 0) {  // a place in a group it is no longer in (moved out, an undo): none
+            if (e->dx != 0.0f || e->dy != 0.0f) reportPlace(n.device, {}, {0.0f, 0.0f});
             continue;
           }
-          n.x += it->second.dx;
-          n.y += it->second.dy;
-          moveKids(i, it->second.dx, it->second.dy);  // TX.groups: its contents with it
+          n.x += e->dx;
+          n.y += e->dy;
+          moveKids(i, e->dx, e->dy);  // TX.groups: its contents with it
         }
       }
     }
@@ -357,6 +356,7 @@ struct StripsBuilder final : Builder {
     out.laneX0 = x0;
     out.laneX1 = x1;
     for (Band& b : out.bands) {
+      b.laneX0 = x0, b.laneX1 = x1;
       b.x1 = std::max(b.x1, x1 + m::kLaneInset);
       b.baseX1 = std::max(b.baseX1, x1 + m::kLaneInset);
       b.laneY = b.y + b.h - (b.folded ? 0.0f : m::kLaneGapBelow) - b.subH - b.laneH;  // TL.2: its sub-lanes under it
