@@ -3792,6 +3792,7 @@ ui::Menu* ProjectPatchView::openNodeMenu(uint32_t node, Vec2 at) {
       const doc::DeviceId one[1] = {d};
       (void)toggleDevicesActive(one);
     }, "0"));
+    appendChainItems(items, node);  // SV.2: a rack's chain: Chain On, Solo Chain
     // TX.all-free: off the main path (its neighbours joined; it keeps its other cables).
     if (!n.offPath)
       items.push_back(ui::MenuItem::item("Take Off Path", [this, d] {

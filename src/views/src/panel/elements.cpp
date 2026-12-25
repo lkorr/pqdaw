@@ -2497,6 +2497,7 @@ void registerGeneric() {
     registerMatrixRouteElement(reg);  // LV.2
     registerConvElements(reg);  // CV.2
     registerPanCurveElement(reg);  // SI.2
+    registerMonoEdgeElement(reg);  // SI.7
     registerCrossoverElements(reg);  // MB.2
     registerResetElement(reg);  // MX.19
     registerMathLetterElement(reg);  // BR17.F

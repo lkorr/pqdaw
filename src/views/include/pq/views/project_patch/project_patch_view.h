@@ -637,6 +637,17 @@ private:
   mutable std::vector<WarnMark> warnScratch_;  // (warnMarks' list: reused, no allocation per paint / move)
   void hoverWarnMark(const ui::PointerEvent& e);
   void hideWarnTip();
+  // SV.2 (chain_buttons.cpp): a rack's chain — its M or S under a device point (node kNone: none), whether that is drawn now
+  // (its rect in `out`, world units), a press on it (true: taken), its info, and what is painted of the chains.
+  struct ChainButton {
+    uint32_t node = kNone;
+    bool solo = false;
+  };
+  ChainButton chainButtonAt(ui::Vec2 pos) const;
+  bool chainButtonShown(uint32_t node, bool solo, LaneRect& out) const;
+  bool chainPointer(const ui::PointerEvent& e);
+  ui::InfoText chainButtonInfo() const;
+  void paintChains(ui::PaintContext& ctx);
   // FD.5 / FD.10 / FD.11: a press on a lane tab (select, on / off, its menu).
   bool laneTabPointer(const ui::PointerEvent& e);
   void paintLaneTabs(ui::PaintContext& ctx, uint32_t capsule);  // FD.13: the stacks of the modules in `capsule` (kNone: top level)
@@ -1521,6 +1532,13 @@ public:
   // The button of model node `node` pressed: ops::toggleDevicesActive on it, or on the selection when it is part of it
   // (one undo step). False: nothing changed.
   bool bypassPress(uint32_t node);
+  // SV.2 (chain_buttons.cpp): a rack's chain — the rect of its M (`solo`: S) on its block (world units; false: no chain, or no
+  // Bypass button to stand beside). A press turns it over on that chain, and to the same on every selected chain when it is one
+  // of them (ops::setChainActive / setChainSolo, one undo step; `add`: beside the chains that are soloed). appendChainItems:
+  // the same two in the menu of model node `node`, a chain or a chain's Mixer group.
+  bool chainButton(const Node& n, bool solo, LaneRect& out) const noexcept;
+  bool chainPress(doc::DeviceId chain, bool solo, bool add);
+  void appendChainItems(std::vector<ui::MenuItem>& items, uint32_t node);
   void paintPanelLinks(ui::PaintContext& ctx);  // (the canvas's overlay)
   void paintMidiMap(ui::PaintContext& ctx, ui::FacePainter& p);  // MM.1 (within paintPanelLinks)
   void paintAutomationWire(ui::PaintContext& ctx);  // TL.3 (the canvas's overlay)

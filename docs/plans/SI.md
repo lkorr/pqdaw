@@ -87,3 +87,45 @@
   module; the Convolution Reverb gains the same if it falls out. Displays: follow the lane-page mechanism the other
   analyser elements use (sum, or the selected lane's page). Tests: N = 4 lane cable in → 4 lanes out, lane k equals
   the 1-lane module run on lane k alone; interpreter == JIT; a test_parallel scenario; RtScope.
+
+## SI.6 The Phase Scope as a spectrum (user 2026-12-24; views only; verification: the views tier)
+- User: an option that shows the spectrum of the sound "and the portions that are going to get deleted via the phase
+  interference are marked in a different colour", red past 6 dB; the Phase view shows 100 % everywhere but at the one
+  opposite-phase sine, and that other information is not needed.
+- Option `view` (Spectrum, the default / Phase, the drawing before), in the settings' DISPLAY tab and in the compact strip's
+  right-click menu. Analysis: the same points (dsp::CrossSpectrum), the level with the Spectrum's ballistics (25 / 350 ms).
+- **What is drawn.** S = (|L|² + |R|²) / 2, M = |(L + R) / 2|², loss = 10 log10(M / S) = monoDb − 3.01 dB ≤ 0; S − M is the power of
+  the side. The bright line is M, the spectrum of the sound in mono (user, on the first picture: it "should show the dip going down
+  in the spectrum, basically showing what it'll look like if made mono with the red carved out of it"): blue, filled below, down to
+  the floor where a frequency cancels. M … S is the bite: clear without loss, amber, red where the loss is past `warn` ("Red past a
+  loss of", −6 dB: the old −3 of the monoDb scale), changing over 1 dB about it with the columns cut in at the exact crossing; a
+  thin line at S over it.
+- The hover gives the two levels, "stereo -47 dB" and "mono -82 dB", as the axis reads; the figure at the left is the whole sound's
+  loss, "-0.8 dB in mono".
+- Tilt 4.5 dB/oct about 1 kHz and ceiling 0 dB as the Spectrum's; the level loses the width of its point's band (the points sum
+  bins: noise would rise 3 dB an octave above 870 Hz). The loss is not touched by either.
+- The strip is 70 high, not 50 (panel 300 × 312): 6 dB are 4.4 units of its plot, 2.9 at 50.
+
+## SI.7 Mono Low / Mono High (user 2026-12-24; DSP + document + face; verification: `-Affected -Slow`, the ship link of pq_bench_dsp)
+- User: "a little node that you drag up from the bottom of the stereo image diagram, and that monos the signal below that point; or
+  from the top, the inverse".
+- **Sound**: the native atom `side_band(xL, xR, lo, hi)` (pq/dsp/atoms.h "Stereo", kernels_side_band.cpp): Linkwitz-Riley, 24 dB/oct,
+  no latency: the side through the high-pass at `lo` and the low-pass at `hi`, the mid through the all-pass each pair sums to. LAST
+  before the two displays, so what Wide, the curve and Pan make below the point is mono too. Off at 20 Hz / 20 kHz: the input's bits,
+  nothing computed. Within half an octave of each other the side fades out as well; met or crossed (by modulation) the output is mono
+  exactly.
+- **Why LR4 + all-pass**: a filter on the side alone turns the side against the mid, and a hard-left sound leaned right by up to 15 dB
+  (24 dB/oct) or 3 dB (12 dB/oct) near the cutoff; with the mid turned along the two stay in phase and it never changes sides.
+- **What that costs**: while a filter is on the mid keeps its level at every frequency but not its phase (180° at the cutoff), so not
+  the input's waveform. The module's Mix below 100 % lets the dry side back in and, against the turned phase, colours the sound a
+  little around the cutoff.
+- **On, off**: a filter fades in at its cutoff over 60 ms (s-shaped, mid and side by one factor), a cutoff that is on glides by two
+  one-poles of 10 ms. 5 ms was not enough for the mid: when Mono Low jumped from off to 200 Hz, a 100 Hz tone splattered at -15 dB of
+  itself, and at -1 dB with the cutoff swept up from 20 Hz (now -51 dB; models).
+- **Document**: value blocks Mono Low (20 Hz) and Mono High (20 kHz), roles `MonoLow` / `MonoHigh`, one octave law 20 Hz … 20 kHz;
+  automation, modulation, lanes and Reset by the general mechanisms.
+- **Face**: element kind `monoedge` (views/panel/mono_edge.h), two of them over the pan curve. A flat tab at the middle of the image's
+  bottom / top edge; only the tab takes the mouse. Its line, a tint over the mono part, "MONO 120 Hz" beside it. Shift fine,
+  double-click off, right-click the control's menu, one undo step a drag. By hand they stop at each other.
+- **The curve's picture**: with one of them on the pan curve's bright line shows what comes out (`dsp::sideBandGain` on the side of
+  each frequency's source), so it runs into the centre in the tinted part; the drawn curve goes on there dimmed, with its nodes.

@@ -1,6 +1,8 @@
 // The Stereo Imager's L / R EQ design (SI.1): pq/dsp/imager.h.
 #include "pq/dsp/imager.h"
 
+#include "pq/dsp/atom_state.h"  // SI.7: kSideBandLoOffHz, kSideBandHiOffHz, kSideBandMeetOctaves
+
 #include <algorithm>
 #include <bit>
 #include <cmath>
@@ -145,6 +147,14 @@ double imagerPan(std::span<const ImagerNode> nodes, double hz) noexcept {  // RT
 
 double imagerPanEff(const ImagerCurve& c, double scale, double hz) noexcept {  // RT-safe
   return std::clamp(scale * imagerPan(c.nodes, hz), -1.0, 1.0);
+}
+
+double sideBandGain(double hz, double lo, double hi) noexcept {
+  const bool low = lo > static_cast<double>(kSideBandLoOffHz), high = hi < static_cast<double>(kSideBandHiOffHz);
+  if (!low && !high) return 1.0;
+  auto passed = [](double k) { return 1.0 / (1.0 + 1.0 / std::max(k * k * k * k, 1e-30)); };
+  const double apart = std::log2((high ? std::max(hi, 20.0) : 20000.0) / (low ? std::min(lo, 20000.0) : 20.0));
+  return (low ? passed(hz / lo) : 1.0) * (high ? passed(std::max(hi, 20.0) / hz) : 1.0) * std::clamp(apart / kSideBandMeetOctaves, 0.0, 1.0);
 }
 
 ImagerGains imagerGains(double pEff, bool boost) noexcept {  // RT-safe

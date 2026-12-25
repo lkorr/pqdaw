@@ -87,6 +87,8 @@ TEST_CASE("atoms: every SPEC §7.2 leaf atom and every language operator is regi
       "crossover",
       // VS.11: what a dynamic EQ band hears, and the share of its filter that gives.
       "band_dynamics",
+      // SI.7: the stereo side between two frequencies (Mono Low / Mono High).
+      "side_band",
       // MX.7a: the n-signal analysis tap.
       "trace_tap",
       // VP.4: a hosted plugin (one engine call per block into its plugin slot).

@@ -4,6 +4,8 @@
 //   imager/eq <mode> scale 90%    BR.AA: the same between two entries (the blend: two multiply-adds per partition)
 //   imager/eq linear scale lfo    BR.AA: Scale swept 0 … 200 % and back over 2 s, a new position every block
 //   imager/widen g=<g>            the `widen` atom (g = 0: the bit-transparent copy)
+//   imager/side_band <what>       SI.7, the `side_band` atom (Mono Low / Mono High): off (the copy), the low filter
+//                                 alone, both, the low one swept 60 … 960 Hz (a glide and a design every 32 frames)
 //   imager/module <mode>          the module's two heavy atoms in series, the EQ then widen at g = 1 (its Swap and Pan
 //                                 are three settled smoothed gains: a multiply per sample each)
 //   imager/design <mode>          designImagerFamily + ConvEngine::build: what one re-prep costs the link's thread
@@ -92,6 +94,38 @@ void benchChain(pq::bench::Runner& runner, std::string name, bool eq, pq::dsp::I
   });
 }
 
+// SI.7: the side_band atom at rest (lo, hi Spl) or with lo a ramp block (sweep: a triangle of 4 octaves over 1 s).
+void benchSideBand(pq::bench::Runner& runner, const char* name, float lo, float hi, bool sweep) {
+  runner.add(name, [=](pq::bench::Context& ctx) {
+    using pq::dsp::Atom;
+    Noise x;
+    pq::dsp::StateInit init;
+    pq::AlignedBuffer<float> st(pq::dsp::stateBytes(Atom::SideBand, init) / sizeof(float));
+    pq::dsp::initState(Atom::SideBand, st.data(), init);
+    pq::AlignedBuffer<float> los(kBlock), his(kBlock), yl(kBlock), yr(kBlock);
+    std::fill(los.data(), los.data() + kBlock, lo);
+    std::fill(his.data(), his.data() + kBlock, hi);
+    const uint32_t spl = sweep ? 0b1000u : 0b1100u;
+    const pq::dsp::KernelFn fn = pq::dsp::findKernel(Atom::SideBand, 1, spl);
+    uint32_t pos = 0, t = 0;
+    auto block = [&] {
+      if (sweep)
+        for (uint32_t i = 0; i < kBlock; ++i, t = (t + 1) % 48000)
+          los[i] = lo * (1.0f + 15.0f * static_cast<float>(t < 24000 ? t : 48000 - t) / 24000.0f);
+      const float* in[4] = {x.l.data() + pos, x.r.data() + pos, los.data(), his.data()};
+      float* out[2] = {yl.data(), yr.data()};
+      pos = (pos + kBlock) % kCycle;
+      fn(pq::dsp::KernelArgs{in, out, st.data(), nullptr, kBlock, 4, 2, spl});
+      pq::bench::doNotOptimize(yl[0]);
+    };
+    for (uint32_t i = 0; i < 64; ++i) block();
+    constexpr uint32_t kPeriod = 64;
+    ctx.measure([&] {
+      for (uint32_t i = 0; i < kPeriod; ++i) block();
+    }, kPeriod, "ns/block(128 stereo)", "[mean]");
+  });
+}
+
 void benchDesign(pq::bench::Runner& runner, const char* name, pq::dsp::ImagerMode mode) {
   runner.add(name, [=](pq::bench::Context& ctx) {
     const pq::dsp::ImagerCurve c = benchCurve(false);
@@ -116,6 +150,10 @@ void addImagerBenches(pq::bench::Runner& runner) {
   benchChain(runner, "imager/eq minimum flat", true, ImagerMode::Minimum, true, false, 0.0f);
   benchChain(runner, "imager/widen g=1", false, ImagerMode::Minimum, true, true, 1.0f);
   benchChain(runner, "imager/widen g=0", false, ImagerMode::Minimum, true, true, 0.0f);
+  benchSideBand(runner, "imager/side_band off", 20.0f, 20000.0f, false);
+  benchSideBand(runner, "imager/side_band low", 120.0f, 20000.0f, false);
+  benchSideBand(runner, "imager/side_band low + high", 120.0f, 12000.0f, false);
+  benchSideBand(runner, "imager/side_band low swept", 60.0f, 20000.0f, true);
   benchChain(runner, "imager/module linear", true, ImagerMode::Linear, false, true, 1.0f);
   benchChain(runner, "imager/module minimum", true, ImagerMode::Minimum, false, true, 1.0f);
   benchDesign(runner, "imager/design linear", ImagerMode::Linear);

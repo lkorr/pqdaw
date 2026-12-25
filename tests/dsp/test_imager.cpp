@@ -12,6 +12,10 @@
 //   widen      mono sum = the input's (≤ −120 dB) for g ∈ {−2, −1, 0.5, 1, 2} on stereo noise; g = 0 bit-exact; −g =
 //              the L / R exchange of +g for a mono input; correlation falls monotonically with |g|; D is all-pass;
 //              silence → the state decays and flushes; RtScope
+//   side_band  SI.7: off = the input bit for bit; on, the mono sum's level is the input's at every frequency; the side's
+//              level against Linkwitz-Riley and a hard-left sine never leaning right at 44.1 / 48 / 96 kHz; cutoffs that
+//              meet or cross: exactly mono; jumps and sweeps: no click, no thump in the mono sum, always finite; silence →
+//              decays, flushes; RtScope
 //   family     BR.AA: Scale as a runtime position — the blended pair within 0.6 dB of the exact design between grid
 //              scales; the family engine = the plain one at a grid scale, the mirror below 0, the linear blend between,
 //              a jump with no warm-up
@@ -20,9 +24,11 @@
 #include <algorithm>
 #include <cmath>
 #include <complex>
+#include <limits>
 #include <numbers>
 #include <random>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "pq/core/aligned_buffer.h"
@@ -101,6 +107,101 @@ struct Widen {
     return y;
   }
 };
+
+// SI.7: the side_band kernel on its own state block. lo, hi: one value for the run (Spl inputs, as a settled param) …
+struct SideBand {
+  pq::AlignedBuffer<float> state;
+  explicit SideBand(double rate = 48000.0) {
+    StateInit init;
+    init.sampleRate = rate;
+    state = pq::AlignedBuffer<float>(stateBytes(Atom::SideBand, init) / sizeof(float));
+    initState(Atom::SideBand, state.data(), init);
+  }
+  std::vector<std::vector<float>> run(const std::vector<std::vector<float>>& x, float lo, float hi,
+                                      const std::vector<uint32_t>& blocks = {128, 31, 500, 1}) {
+    const float los[8] = {lo, lo, lo, lo, lo, lo, lo, lo}, his[8] = {hi, hi, hi, hi, hi, hi, hi, hi};
+    return play(x, los, his, 0b1100u, blocks);
+  }
+  // … or one per frame (blocks: a moving param's ramp, a modulator).
+  std::vector<std::vector<float>> run(const std::vector<std::vector<float>>& x, const std::vector<float>& lo, const std::vector<float>& hi,
+                                      const std::vector<uint32_t>& blocks = {128, 31, 500, 1}) {
+    return play(x, lo.data(), hi.data(), 0u, blocks);
+  }
+
+private:
+  std::vector<std::vector<float>> play(const std::vector<std::vector<float>>& x, const float* lo, const float* hi, uint32_t spl,
+                                       const std::vector<uint32_t>& blocks) {
+    const KernelFn fn = findKernel(Atom::SideBand, 1, spl);
+    REQUIRE(fn != nullptr);
+    const size_t n = x[0].size(), step = spl == 0 ? 1 : 0;
+    std::vector<std::vector<float>> y(2, std::vector<float>(n, 0.0f));
+    size_t pos = 0;
+    for (size_t b = 0; pos < n; ++b) {
+      const auto len = static_cast<uint32_t>(std::min<size_t>(blocks[b % blocks.size()], n - pos));
+      const float* ins[4] = {x[0].data() + pos, x[1].data() + pos, lo + pos * step, hi + pos * step};
+      float* outs[2] = {y[0].data() + pos, y[1].data() + pos};
+      fn(KernelArgs{ins, outs, state.data(), nullptr, len, 4, 2, spl});
+      pos += len;
+    }
+    return y;
+  }
+};
+
+// SI.7: a sine of 0.5 into L, into R times `right` (−1: a pure side, 1: mono, 0: hard left).
+std::vector<std::vector<float>> sine(size_t n, double hz, double rate, double right) {
+  std::vector<std::vector<float>> x(2, std::vector<float>(n));
+  for (size_t i = 0; i < n; ++i) {
+    x[0][i] = static_cast<float>(0.5 * std::sin(2.0 * kPi * hz * static_cast<double>(i) / rate));
+    x[1][i] = static_cast<float>(right) * x[0][i];
+  }
+  return x;
+}
+// The level at `hz` of a · L + b · R over the last 0.4 s (Hann), re the 0.5 the sine went in with.
+double levelDb(const std::vector<std::vector<float>>& y, double a, double b, double hz, double rate) {
+  const size_t n = y[0].size(), m = static_cast<size_t>(rate * 0.4);
+  std::complex<double> acc = 0.0;
+  double sum = 0.0;
+  for (size_t i = n - m; i < n; ++i) {
+    const double w = 0.5 - 0.5 * std::cos(2.0 * kPi * (static_cast<double>(i - (n - m)) + 0.5) / static_cast<double>(m));
+    acc += w * (a * y[0][i] + b * y[1][i]) * std::polar(1.0, -2.0 * kPi * hz * static_cast<double>(i) / rate);
+    sum += w;
+  }
+  return db(std::abs(acc) * 2.0 / sum / 0.5);
+}
+// What is in x[from … from + m) beside a tone at `hz` (m: whole periods of it), dB re a 0.5 sine.
+double restDb(const std::vector<float>& x, size_t from, size_t m, double hz, double rate) {
+  std::complex<double> acc = 0.0;
+  double sq = 0.0;
+  for (size_t i = 0; i < m; ++i) {
+    const double v = x[from + i];
+    acc += v * std::polar(1.0, -2.0 * kPi * hz * static_cast<double>(i) / rate);
+    sq += v * v;
+  }
+  return 10.0 * std::log10(std::max(sq / static_cast<double>(m) - 2.0 * std::norm(acc / static_cast<double>(m)), 1e-24) / 0.125);
+}
+// Clicks: what is left of a · L + b · R (the side by default) above 3 kHz (three second-order high-passes), the loudest
+// 5 ms, in dB re a 0.5 sine.
+double clickDb(const std::vector<std::vector<float>>& y, double rate, double a = 0.5, double b = -0.5) {
+  const double w0 = 2.0 * kPi * 3000.0 / rate, c = std::cos(w0), alpha = std::sin(w0) / (2.0 * 0.7071);
+  const double b0 = (1.0 + c) / 2.0 / (1.0 + alpha), b1 = -2.0 * b0, a1 = -2.0 * c / (1.0 + alpha), a2 = (1.0 - alpha) / (1.0 + alpha);
+  double s1[3] = {}, s2[3] = {};
+  const size_t n = y[0].size(), m = static_cast<size_t>(rate * 0.005);
+  std::vector<double> sq(n);
+  double sum = 0.0, worst = 0.0;
+  for (size_t i = 0; i < n; ++i) {
+    double v = a * y[0][i] + b * y[1][i];
+    for (uint32_t k = 0; k < 3; ++k) {
+      const double out = b0 * v + s1[k];
+      s1[k] = b1 * v - a1 * out + s2[k];
+      s2[k] = b0 * v - a2 * out;
+      v = out;
+    }
+    sq[i] = v * v;
+    sum += sq[i] - (i >= m ? sq[i - m] : 0.0);
+    if (i >= static_cast<size_t>(rate * 0.05)) worst = std::max(worst, sum);  // (past the start of the sine itself)
+  }
+  return 10.0 * std::log10(std::max(worst / static_cast<double>(m), 1e-24) / 0.125);
+}
 
 double correlation(const std::vector<float>& a, const std::vector<float>& b, size_t from) {
   double ab = 0.0, aa = 0.0, bb = 0.0;
@@ -680,6 +781,218 @@ TEST_CASE("SI.1 widen: silent input → the lines decay, the state is small, a f
   CHECK_FALSE(decayStateSmall(Atom::Widen, fresh.state.data(), 0.0f));
   (void)fresh.run(zero, 0.0f);
   CHECK(decayStateSmall(Atom::Widen, fresh.state.data(), 0.0f));
+}
+
+TEST_CASE("SI.7 side_band: off is the input bit for bit; on, the mono sum has the input's level at every frequency; off again the input's bits") {
+  const KernelInfo& info = kernelInfo(Atom::SideBand);
+  CHECK(info.oneLane);
+  CHECK(findKernel(Atom::SideBand, 8, 0) == nullptr);
+  CHECK(hasDecayState(Atom::SideBand));
+  const size_t n = 48000;
+  const auto x = noise(n, 41);
+  const float nan = std::numeric_limits<float>::quiet_NaN(), inf = std::numeric_limits<float>::infinity();
+  for (const auto& [lo, hi] : {std::pair{20.0f, 20000.0f}, {0.0f, 24000.0f}, {-5.0f, inf}, {nan, nan}}) {
+    CAPTURE(lo);
+    CAPTURE(hi);
+    SideBand s;
+    const auto y = s.run(x, lo, hi);
+    CHECK(y[0] == x[0]);
+    CHECK(y[1] == x[1]);
+    CHECK(decayStateSmall(Atom::SideBand, s.state.data(), 0.0f));  // (nothing ran)
+  }
+  for (const auto& [lo, hi] : {std::pair{120.0f, 20000.0f}, {20.0f, 6000.0f}, {200.0f, 3000.0f}, {1000.0f, 1000.0f}}) {
+    CAPTURE(lo);
+    CAPTURE(hi);
+    for (const double hz : {40.0, 120.0, 200.0, 700.0, 1000.0, 3000.0, 6000.0, 15000.0, 21000.0}) {
+      CAPTURE(hz);
+      SideBand s;
+      CHECK(std::fabs(levelDb(s.run(sine(n / 2, hz, 48000.0, 0.0), lo, hi), 1.0, 1.0, hz, 48000.0)) < 0.01);  // L + R of a hard-left sine
+    }
+    SideBand s;
+    const auto y = s.run(x, lo, hi);
+    double moved = 0.0;
+    for (size_t i = 0; i < n; ++i) moved = std::max(moved, std::fabs(static_cast<double>(y[0][i]) - x[0][i]));
+    CHECK(moved > 0.01);  // (it does something)
+    // Back to off: after the fade (60 ms) the input again, bit for bit.
+    const auto z = s.run(x, 20.0f, 20000.0f);
+    CHECK(std::equal(z[0].begin() + 4800, z[0].end(), x[0].begin() + 4800));
+    CHECK(std::equal(z[1].begin() + 4800, z[1].end(), x[1].begin() + 4800));
+    CHECK(decayStateSmall(Atom::SideBand, s.state.data(), 0.0f));
+  }
+  // At rest any split of the frames into calls gives the same bits, and a value given per frame those of a settled one.
+  SideBand a, b, c;
+  const auto ya = a.run(x, 150.0f, 7000.0f, {128}), yb = b.run(x, 150.0f, 7000.0f, {1, 7, 64, 1000, 333});
+  const auto yc = c.run(x, std::vector<float>(n, 150.0f), std::vector<float>(n, 7000.0f), {500});
+  CHECK(ya == yb);
+  CHECK(ya == yc);
+}
+
+TEST_CASE("SI.7 side_band: the side falls as Linkwitz-Riley's 4th order: −6 dB at the cutoff, ≥ 24 dB an octave past it, at 44.1 / 48 / 96 kHz") {
+  for (const double rate : {44100.0, 48000.0, 96000.0}) {
+    CAPTURE(rate);
+    auto level = [&](double hz, float lo, float hi) {
+      SideBand s(rate);
+      return levelDb(s.run(sine(static_cast<size_t>(rate * 0.6), hz, rate, -1.0), lo, hi), 0.5, -0.5, hz, rate);
+    };
+    auto w = [&](double hz) { return std::tan(kPi * hz / rate); };  // the bilinear transform's frequencies
+    for (const double hz : {100.0, 150.0, 200.0, 300.0, 400.0, 1000.0})
+      CHECK(level(hz, 200.0f, 20000.0f) == doctest::Approx(-20.0 * std::log10(1.0 + std::pow(w(200.0) / w(hz), 4.0))).scale(1.0).epsilon(0.03));
+    for (const double hz : {1000.0, 4000.0, 6000.0, 8000.0, 12000.0, 16000.0})
+      CHECK(level(hz, 20.0f, 8000.0f) == doctest::Approx(-20.0 * std::log10(1.0 + std::pow(w(hz) / w(8000.0), 4.0))).scale(1.0).epsilon(0.03));
+    CHECK(level(200.0, 200.0f, 20000.0f) == doctest::Approx(-6.02).epsilon(0.01));
+    CHECK(level(8000.0, 20.0f, 8000.0f) == doctest::Approx(-6.02).epsilon(0.01));
+    CHECK(level(100.0, 200.0f, 20000.0f) < -24.0);
+    CHECK(level(16000.0, 20.0f, 8000.0f) < -24.0);
+    CHECK(level(1000.0, 200.0f, 8000.0f) > -0.1);  // between them the side is whole
+  }
+}
+
+TEST_CASE("SI.7 side_band: a hard-left sound never leans right, at any frequency up to Nyquist, at 44.1 / 48 / 96 kHz; its lean grows from mono at the cutoff's outside to the whole inside") {
+  // (The all-pass on the mid is what this is for: with the filters on the side alone L − R is −15 dB at the cutoff.)
+  for (const double rate : {44100.0, 48000.0, 96000.0}) {
+    CAPTURE(rate);
+    auto lean = [&](double hz, float lo, float hi) {  // L − R, dB
+      SideBand s(rate);
+      const auto y = s.run(sine(static_cast<size_t>(rate * 0.6), hz, rate, 0.0), lo, hi);
+      return levelDb(y, 1.0, 0.0, hz, rate) - levelDb(y, 0.0, 1.0, hz, rate);
+    };
+    for (const auto& [lo, hi] : {std::pair{120.0f, 20000.0f}, {20.0f, 12000.0f}, {200.0f, 3000.0f}, {20.0f, 19000.0f}}) {
+      CAPTURE(lo);
+      CAPTURE(hi);
+      for (const double hz : {30.0, 60.0, 120.0, 180.0, 240.0, 1000.0, 3000.0, 6000.0, 12000.0, 15000.0, 18000.0, 21000.0}) {
+        CAPTURE(hz);
+        CHECK(lean(hz, lo, hi) > -0.01);
+      }
+    }
+    const double want[] = {0.07, 1.02, 9.54, 30.37};  // (1 + r) / (1 − r), r = k⁴ / (1 + k⁴), at −2 … +1 octaves
+    for (uint32_t k = 0; k < 4; ++k) {
+      CAPTURE(k);
+      CHECK(std::fabs(lean(50.0 * std::exp2(static_cast<double>(k)), 200.0f, 20000.0f) - want[k]) < 0.1);
+    }
+  }
+}
+
+TEST_CASE("SI.7 side_band: cutoffs that meet or cross make the whole signal mono, exactly") {
+  const auto x = noise(48000, 43);
+  for (const auto& [lo, hi] : {std::pair{1000.0f, 1000.0f}, {5000.0f, 200.0f}, {20000.0f, 20.0f}, {20000.0f, 20000.0f}, {20.0f, 20.0f}}) {
+    CAPTURE(lo);
+    CAPTURE(hi);
+    SideBand s;
+    const auto y = s.run(x, lo, hi);
+    CHECK(y[0] == y[1]);
+    CHECK(*std::max_element(y[0].begin(), y[0].end()) > 0.5f);  // (and not silent)
+  }
+}
+
+TEST_CASE("SI.7 side_band: a handle dragged, a jump, on and off are click-free in the side and in the mono sum, and do not thump there; modulated at any rate it stays finite") {
+  const double rate = 48000.0;
+  const size_t n = 48000;
+  const auto x = sine(n, 200.0, rate, -1.0), mid = sine(n, 200.0, rate, 1.0);
+  const std::vector<float> top(n, 20000.0f);
+  {  // the measure hears a click: the side cut off and let in again at a peak of the sine
+    auto cut = x;
+    for (size_t i = 19200 + 60; i < 33600 + 60; ++i) cut[0][i] = cut[1][i] = 0.0f;
+    CHECK(clickDb(cut, rate) > -35.0);
+  }
+  std::vector<float> lo(n), hi(n);
+  // On with a jump to 2 kHz (nothing of the 200 Hz side is left), off again.
+  for (size_t i = 0; i < n; ++i) lo[i] = i >= 19200 && i < 33600 ? 2000.0f : 20.0f;
+  {
+    SideBand s;
+    const auto y = s.run(x, lo, top, {128});
+    CHECK(clickDb(y, rate) < -60.0);
+    double left = 0.0;
+    for (size_t i = 24000; i < 33600; ++i) left = std::max(left, std::fabs(static_cast<double>(y[0][i])));
+    CHECK(left < 1e-3);
+  }
+  // The mono sum's phase turns as the filter comes on: no click, and a bass tone stays a tone (in the model what is beside
+  // it in the worst 10 ms is −20 dB for 200 Hz and −40 for 2 kHz; swept up from 20 Hz with a fade and a glide of 5 ms it was louder than it).
+  for (const float to : {200.0f, 2000.0f}) {
+    CAPTURE(to);
+    for (size_t i = 0; i < n; ++i) lo[i] = i >= 19200 && i < 33600 ? to : 20.0f;
+    SideBand s, t;
+    CHECK(clickDb(s.run(mid, lo, top, {128}), rate, 0.5, 0.5) < -60.0);
+    const auto y = t.run(sine(n, 100.0, rate, 1.0), lo, top, {128});
+    double worst = -240.0;  // (dB: every reading is below 0)
+    for (size_t from = 9600; from + 480 <= n; from += 120)  // (10 ms: a whole period; what is not the tone in it)
+      worst = std::max(worst, restDb(y[0], from, 480, 100.0, rate));
+    MESSAGE("lo off > " << to << " Hz under a mono 100 Hz tone: the worst 10 ms are " << worst << " dB beside the tone");
+    CHECK(worst < -15.0);
+  }
+  // A drag up and down over 0.4 s; the high handle the same way.
+  for (size_t i = 0; i < n; ++i) {
+    const double t = std::clamp((static_cast<double>(i) - 9600.0) / 19200.0, 0.0, 1.0), tri = 1.0 - std::fabs(2.0 * t - 1.0);
+    lo[i] = static_cast<float>(20.0 * std::pow(50.0, tri));
+    hi[i] = static_cast<float>(20000.0 * std::pow(0.005, tri));
+  }
+  {
+    SideBand low, high;
+    CHECK(clickDb(low.run(x, lo, top, {128}), rate) < -60.0);
+    CHECK(clickDb(high.run(x, std::vector<float>(n, 20.0f), hi, {128}), rate) < -60.0);
+    SideBand lowMid, highMid;
+    CHECK(clickDb(lowMid.run(mid, lo, top, {128}), rate, 0.5, 0.5) < -60.0);
+    CHECK(clickDb(highMid.run(mid, std::vector<float>(n, 20.0f), hi, {128}), rate, 0.5, 0.5) < -60.0);
+  }
+  // Modulated far past what makes sense, NaN and infinity among the values and in the sound: finite, and back to normal.
+  auto loud = noise(n, 47);
+  for (const double hz : {7.0, 200.0, 5000.0}) {
+    CAPTURE(hz);
+    for (size_t i = 0; i < n; ++i) {
+      const double m = std::sin(2.0 * kPi * hz * static_cast<double>(i) / rate);
+      lo[i] = static_cast<float>(600.0 * std::exp2(5.0 * m));
+      hi[i] = static_cast<float>(600.0 * std::exp2(-5.0 * m));
+    }
+    SideBand s;
+    const auto y = s.run(loud, lo, hi, {64, 17, 256});
+    double peak = 0.0;
+    bool finite = true;
+    for (size_t i = 0; i < n; ++i) {
+      finite = finite && std::isfinite(y[0][i]) && std::isfinite(y[1][i]);
+      peak = std::max({peak, std::fabs(static_cast<double>(y[0][i])), std::fabs(static_cast<double>(y[1][i]))});
+    }
+    CHECK(finite);
+    CHECK(peak < 4.0);  // (the noise's is 1)
+  }
+  {
+    SideBand s;
+    auto bad = x;
+    bad[0][1000] = std::numeric_limits<float>::quiet_NaN();
+    bad[1][2000] = std::numeric_limits<float>::infinity();
+    const auto y = s.run(bad, 100.0f, 9000.0f, {64});
+    for (size_t i = 2048; i < n; ++i) REQUIRE((std::isfinite(y[0][i]) && std::isfinite(y[1][i])));
+  }
+}
+
+TEST_CASE("SI.7 side_band: silent input → the filters decay, a flush makes the output exactly 0; nothing allocates (RtScope)") {
+  SideBand s;
+  (void)s.run(noise(4800, 51), 60.0f, 9000.0f);
+  CHECK_FALSE(decayStateSmall(Atom::SideBand, s.state.data(), 1e-6f));
+  const std::vector<std::vector<float>> zero(2, std::vector<float>(512, 0.0f));
+  uint32_t blocks = 0;
+  while (!decayStateSmall(Atom::SideBand, s.state.data(), 1e-6f)) {
+    (void)s.run(zero, 60.0f, 9000.0f, {512});
+    REQUIRE(++blocks < 100);  // about a second
+  }
+  CHECK(decayStateFlush(Atom::SideBand, s.state.data()));
+  CHECK_FALSE(decayStateFlush(Atom::SideBand, s.state.data()));
+  const auto y = s.run(zero, 60.0f, 9000.0f, {512});
+  CHECK(std::all_of(y[0].begin(), y[0].end(), [](float v) { return v == 0.0f; }));
+  CHECK(std::all_of(y[1].begin(), y[1].end(), [](float v) { return v == 0.0f; }));
+
+  REQUIRE(pq::alloc_trap::installed());
+  std::vector<float> xl(2048, 0.1f), xr(2048, -0.2f), lo(2048, 20.0f), hi(2048, 20000.0f), yl(2048), yr(2048);
+  const uint32_t sizes[] = {1, 64, 333, 2048, 17, 2047};
+  const KernelFn fn = findKernel(Atom::SideBand, 1, 0);
+  CHECK(pq::alloc_trap::countRtViolations([&] {
+          for (uint32_t r = 0; r < 60; ++r) {
+            if (r % 10 == 5) std::fill(lo.begin(), lo.end(), r % 20 == 5 ? 300.0f : 20.0f), std::fill(hi.begin(), hi.end(), r % 20 == 5 ? 4000.0f : 20000.0f);
+            const float* ins[4] = {xl.data(), xr.data(), lo.data(), hi.data()};
+            float* outs[2] = {yl.data(), yr.data()};
+            fn(KernelArgs{ins, outs, s.state.data(), nullptr, sizes[r % 6], 4, 2, 0});
+            (void)decayStateSmall(Atom::SideBand, s.state.data(), 1e-6f);
+          }
+          (void)decayStateFlush(Atom::SideBand, s.state.data());
+        }) == 0);
 }
 
 TEST_CASE("SI.1: the widen kernel, an imager engine and its warm-up / fade swap allocate nothing (RtScope); BR.AA: a family engine at a moving position") {

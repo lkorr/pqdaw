@@ -3386,12 +3386,31 @@ void markLatencies(ProjectPatch& pp, const doc::Project& project, DocDerived& de
       if (const auto it = map.find(n.device.value); it != map.end()) n.latencyMs = it->second;
 }
 
+// SV.2: ProjectPatch::chains and what each says (Node::chainGate …), from the racks the build found. Nothing without a rack.
+void markChains(ProjectPatch& pp, const DocDerived& derived) {
+  std::unordered_map<uint32_t, const doc::RackChain*> chains;  // with a chain mixer (parallel groups wired by hand have none)
+  for (const auto& [id, t] : derived.tracks)
+    for (const doc::RackInfo& r : t.racks)
+      for (const doc::RackChain& c : r.chains)
+        if (c.gateBlock.valid()) chains.emplace(c.id.value, &c);
+  if (chains.empty()) return;
+  for (uint32_t i = 0; i < pp.nodes.size(); ++i) {
+    Node& n = pp.nodes[i];
+    if (n.kind != NodeKind::Device || !n.group) continue;
+    const auto it = chains.find(n.device.value);
+    if (it == chains.end()) continue;
+    n.chainGate = it->second->gateBlock, n.chainOn = it->second->active, n.chainSolo = it->second->solo;
+    pp.chains.push_back(i);
+  }
+}
+
 ProjectPatch buildProjectPatch(const doc::Project& project, const doc::LoweredProject& lowered,
                                const doc::DeviceLibrary* devices, const LayoutOptions& options) {
   Builder b{project, lowered, devices, options};
   b.run();
   markDeadEnds(b.out, project, *b.derived);
   markLatencies(b.out, project, *b.derived);
+  markChains(b.out, *b.derived);
   return std::move(b.out);
 }
 

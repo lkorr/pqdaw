@@ -321,6 +321,25 @@ struct alignas(32) WidenState {
   uint32_t pad;
 };
 
+// SI.7: side_band (1 lane; kernels_side_band.cpp): per cutoff three SVFs in double (the side's two, the mid's all-pass) on
+// one set of coefficients, where the two cutoffs are and where they go, the fades. A cutoff at or past its edge (the
+// constants) is off.
+inline constexpr float kSideBandLoOffHz = 20.01f, kSideBandHiOffHz = 19990.0f;  // (a knob at its end, to a curve's rounding)
+inline constexpr double kSideBandMeetOctaves = 0.5;  // closer than this the side fades out, to 0 where they meet
+struct alignas(32) SideBandState {
+  double ic[12];          // the integrators, two per SVF: lo's side 1, side 2, mid, then hi's (0 while its filter is off)
+  double coef[2][3];      // a1, a2, a3 of `lo`, of `hi`
+  double rate, glide;     // the sample rate; how far a one-pole of the glide goes in one chunk
+  double lo, hi;          // the cutoffs now, log2 Hz
+  double poleLo, poleHi;  // … the glide's first pole, which they follow
+  double aimLo, aimHi;    // … where they go
+  double mixLo, mixHi;    // each filter's fade, 0 (off) … 1, before its s-shape
+  double width;           // the side's level: 1, falling to 0 where the cutoffs meet
+  float loHz, hiHz;       // the inputs the aims are for
+  uint32_t fresh;         // no frame yet: the first starts at its values
+  uint32_t pad[3];
+};
+
 // TD.1: transient (1 lane; kernels_transient.cpp, pq/dsp/transient.h): the detector's state per channel [L, R] in
 // double, the coefficients (from the rate at init; the prefilter's per call from Focus), and the bang's arming.
 struct alignas(32) TransientState {
@@ -534,6 +553,7 @@ static_assert(sizeof(WidenState) == 64);
 static_assert(sizeof(TransientState) == 224);
 static_assert(sizeof(CrossoverState) == 672);
 static_assert(sizeof(BandDynamicsState) == 31 * 32);
+static_assert(sizeof(SideBandState) == 256);
 static_assert(std::is_trivially_copyable_v<DelayState> && std::is_trivially_copyable_v<PhasorState>);
 
 }  // namespace pq::dsp

@@ -215,6 +215,9 @@ struct Node {
   bool offPath = false;
   // GU.9 (pq/document/racks.h): part of a rack — one of its chains, a macro, its selector (not in the free rack).
   bool rack = false;
+  // SV.2 (chain_buttons.cpp): a rack's chain, at any depth, by its mixer's Gate block (invalid: none): its settings on, solo.
+  doc::DeviceId chainGate;
+  bool chainOn = true, chainSolo = false;
   // TX.all-free: the input a wire into its main port (doc::kMainPort) ends on (−1: none, an unplugged meta module).
   int32_t mainIn = 0;
   // TMM.4: a chain meta device ("meta:<type>") whose type has a face: drawn as its face (the block's size), unless
@@ -483,6 +486,7 @@ struct ProjectPatch {
   std::vector<Band> bands;
   std::vector<Node> nodes;
   std::vector<Edge> edges;
+  std::vector<uint32_t> chains;          // SV.2: the nodes that are chains of a rack (Node::chainGate)
   float x0 = 0, y0 = 0, x1 = 0, y1 = 0;  // bounds of the bands and nodes
   float laneX0 = 0, laneX1 = 0;          // TL.1: every band's lane spans this x range (one ruler)
   uint32_t master = kNone;               // band

@@ -17,10 +17,12 @@
 //                  dB on a ui::LevelAxis, VZ.2), Colormap (by frequency); the width brightens the hue (Glow by width).
 //                  Afterglow marks, Y smoothing, X zoom, the hover's frequency and note. Reads the feed's cross-spectrum
 //                  (kWantStereo, dsp::CrossSpectrum). 220 × 170.
-//   Phase Scope    what each frequency gains or loses summed to mono, filled to the 0 dB line (exponential below it: each
-//                  6 dB of loss halves the rest), red past the mono-warn threshold, the coherence ribbon, the broadband
-//                  mono figure, the hover's frequency and value; eased per frame. The same analyser, configured long
-//                  (8192 Hann, a quarter hop). 280 × 150.
+//   Phase Scope    two views of what the mono sum does. SPECTRUM (SI.6, the default): the spectrum of the sound summed to
+//                  mono, a line that dips where frequencies cancel, and over it, up to the stereo level, the bite the sum
+//                  takes: in a second colour, red where it is more than the "red past a loss of" option. PHASE: what each frequency gains or loses summed to mono, filled to the 0 dB line
+//                  (exponential below it: each 6 dB of loss halves the rest), red past the same loss. Both: the coherence
+//                  ribbon, the broadband mono figure, the hover's frequency and value; eased per frame. The same
+//                  analyser, configured long (8192 Hann, a quarter hop). 280 × 150.
 
 #include <algorithm>
 #include <array>
@@ -795,8 +797,17 @@ private:
 // ---- the Phase Scope (PQ phase_scope) --------------------------------------------------------------------------------
 
 enum PhaseOpt : uint32_t {
-  qFft, qWin, qAvg, qFloor, qScale, qFMin, qFMax, qRange, qWarn, qSmooth, qLine, qCoh, qGrid, qLabels, qColMono, qColCoh, qColWarn, qCount
+  qFft, qWin, qAvg, qFloor, qScale, qFMin, qFMax, qView, qCeil, qTilt, qRange, qWarn, qSmooth, qLine, qCoh, qGrid, qLabels,
+  qColKeep, qColMono, qColCoh, qColWarn, qCount
 };
+constexpr const char* kPhaseViews[] = {"Spectrum", "Phase"};
+// SI.6: the TWO SCALES of the mono sum. The analyser's monoDb is 10 log10(|L + R|² / (|L|² + |R|²)): +3.01 dB for equal
+// channels, 0 for unrelated or hard-panned ones, −inf for opposite ones. The LOSS is what the mono signal (L + R) / 2
+// has against the stereo level S = (|L|² + |R|²) / 2: 10 log10(|(L + R) / 2|² / S) = monoDb − 10 log10 2, so 0 dB for
+// equal channels and never above; what it takes from S is exactly the power of the side (L − R) / 2. The options and
+// the Spectrum view's figure speak of the loss (its hover of the two levels); the Phase view's axis is monoDb (−6 dB of
+// loss is drawn at −3 on it).
+constexpr float kMonoDbOfNoLoss = 3.0102999566f;
 const Opt kPhaseOpts[qCount] = {
     {"fft", "FFT size", 13, 9, 14, Opt::Pow2},
     {"win", "Window", 0, 0, 1, Opt::Choice, kWinNames},
@@ -805,27 +816,36 @@ const Opt kPhaseOpts[qCount] = {
     {"scale", "Frequency scale", 0, 0, 2, Opt::Choice, dsp::kFreqScaleNames},
     {"fmin", "Low", 20, 10, 500, Opt::LogNumber, nullptr, "%.0f Hz"},
     {"fmax", "High", 20000, 1000, 24000, Opt::LogNumber, nullptr, "%.0f Hz"},
-    {"range", "Mono range", 12, 6, 40, Opt::Number, nullptr, "%.0f dB", 1},
-    {"warn", "Mono warn", -3, -12, 0, Opt::Number, nullptr, "%.0f dB", 0.5},
+    {"view", "View", 0, 0, 1, Opt::Choice, kPhaseViews},                            // SI.6
+    {"ceil", "Ceiling", 0, -40, 12, Opt::Number, nullptr, "%.0f dB", 1},            // Spectrum view (the Spectrum's own)
+    {"tilt", "Tilt", 4.5, -6, 9, Opt::Number, nullptr, "%.1f dB/oct", 0.1},         // Spectrum view (the Spectrum's own)
+    {"range", "Mono range", 12, 6, 40, Opt::Number, nullptr, "%.0f dB", 1},         // Phase view
+    {"warn", "Red past a loss of", -6, -15, -1, Opt::Number, nullptr, "%.1f dB", 0.5},
     {"smooth", "Smoothing", 45, 0, 200, Opt::Number, nullptr, "%.0f ms", 1},
     {"lw", "Line width", 1.5, 0.8, 3, Opt::Number, nullptr, "%.1f", 0.1},
     {"coh", "Coherence ribbon", 0, 0, 1, Opt::Toggle, kOnOff},
     {"grid", "Grid", 1, 0, 1, Opt::Toggle, kOnOff},
     {"labels", "Labels", 1, 0, 1, Opt::Toggle, kOnOff},
-    // VZ.10: PQ phase_scope's colour slots (and the warning's).
-    sheet::colourOpt("cmono", "Mono loss"),
+    // VZ.10: PQ phase_scope's colour slots (and the warning's); SI.6: the mono spectrum.
+    sheet::colourOpt("ckeep", "Mono level"),
+    sheet::colourOpt("cmono", "Lost in mono"),
     sheet::colourOpt("ccoh", "Coherence"),
     sheet::colourOpt("cwarn", "Warning"),
 };
 constexpr Rgba kMonoCol = ui::rgba(210, 165, 255), kCohCol = ui::rgba(150, 235, 190), kWarnCol = ui::rgba(255, 90, 90);
+// SI.6, the Spectrum view: the mono spectrum (the Spectrum's own blue) and what it has lost (amber: it reads against the
+// blue and is the step before the red; the Phase view's violet beside the blue does not). "Lost in mono" sets both views'
+// colour.
+constexpr Rgba kKeepCol = ui::rgba(110, 217, 255), kCutCol = ui::rgba(255, 178, 84);
 
 class PhaseScopeFace final : public SpectralFace {
 public:
   static constexpr float kW = 280.0f, kH = 150.0f;
-  // SI.4: the compact strip (the Stereo Imager's): a third of the height; +3 dB at the top, −inf at the bottom on one
+  // SI.4: the compact strip (the Stereo Imager's): about half the height; in the Phase view +3 dB at the top, −inf at the bottom on one
   // warped scale (the linear gain to the power kCompactGamma: 0 dB at 77 % of the height, −6 dB at 46 %, −12 dB at
   // 27 %); the labels +3 / 0 / -inf only; no chips (the host's right-click menu: MetaFace::commands).
-  static constexpr float kCompactH = 50.0f, kCompactGamma = 0.75f, kCompactTopDb = 3.0f;
+  // SI.6: 70 high, not 50: 6 dB of a spectrum's 80 are 4.4 units there, 2.9 at 50.
+  static constexpr float kCompactH = 70.0f, kCompactGamma = 0.75f, kCompactTopDb = 3.0f;
   explicit PhaseScopeFace(const meta::Type& t) : SpectralFace(t, kW, kH, kPhaseOpts) {}
   const std::vector<float>& shownMono() const noexcept { return mono_; }
   bool setCompact(bool on) override {
@@ -840,6 +860,29 @@ public:
   static float compactDb(float unit) noexcept {
     return unit > 1e-6f ? kCompactTopDb + 20.0f * std::log10(std::pow(std::min(unit, 1.0f), 1.0f / kCompactGamma)) : -120.0f;
   }
+  bool spectrumView() const noexcept { return opts_.choice(qView) == 0; }
+  // What the last paint of the Spectrum view drew (tests): per point the stereo level and the loss (≤ 0), dB, and its x;
+  // the mono line, the stroke over the bites, the y of the ceiling and of the floor (face units).
+  const std::vector<float>& shownLevel() const noexcept { return drawnS_; }
+  const std::vector<float>& shownLoss() const noexcept { return drawnLoss_; }
+  const std::vector<float>& shownX() const noexcept { return x_; }
+  const std::vector<Vec2>& monoLine() const noexcept { return linePts_; }
+  const std::vector<Vec2>& biteLine() const noexcept { return topPts_; }
+  Vec2 levelRange() const noexcept { return {ceilY_, floorY_}; }
+  float broadbandLoss() const noexcept { return broadLoss_; }
+
+  // SI.6: the view in the compact strip's menu (it has no chips to open the settings with).
+  void commands(std::vector<Command>& out) const override {
+    SpectralFace::commands(out);
+    if (!compact_) return;
+    out.push_back({"View: Spectrum", kViewCommand, spectrumView()});
+    out.push_back({"View: Phase", kViewCommand + 1, !spectrumView()});
+  }
+  bool runCommand(int32_t id, const FacePointer& at) override {
+    if (id != kViewCommand && id != kViewCommand + 1) return SpectralFace::runCommand(id, at);
+    if (opts_.choice(qView) != id - kViewCommand) setOption(qView, id - kViewCommand);
+    return true;
+  }
 
 protected:
   dsp::CrossSpectrumConfig crossConfig() const override {
@@ -852,6 +895,7 @@ protected:
     c.fMax = std::max(static_cast<float>(opts_[qFMax]), c.fMin * 2.0f);
     c.points = 512;
     c.attackMs = c.releaseMs = c.coherenceMs = static_cast<float>(opts_[qAvg]);  // one average (PQ: release)
+    if (spectrumView()) c.attackMs = kSpectrumAttackMs, c.releaseMs = kSpectrumReleaseMs;  // SI.6: the level as a spectrum's
     c.holdPos = false;
     c.floorDb = static_cast<float>(opts_[qFloor]);
     c.ceilDb = c.floorDb + 24.0f;
@@ -863,31 +907,70 @@ protected:
     if (tab == sheet::kAnalysis)
       for (uint32_t i = qFft; i <= qFMax; ++i) out.push_back(i);
     else if (tab == sheet::kColours)
-      for (uint32_t i = qColMono; i < qCount; ++i) out.push_back(i);
+      for (uint32_t i = qColKeep; i < qCount; ++i) out.push_back(i);
     else
-      for (uint32_t i = qRange; i < qColMono; ++i) out.push_back(i);
+      for (uint32_t i = qView; i < qColKeep; ++i) {  // (SI.6: the options of the view shown)
+        if (spectrumView() ? i == qRange : i == qCeil || i == qTilt) continue;
+        out.push_back(i);
+      }
   }
   float sheetH() const noexcept override { return kH; }
   int32_t ownHit(Vec2 l) const noexcept override { return inside(well(), l) ? kPlotPart : kNone; }
   bool ownDescribe(int32_t part, std::string& title, std::string& body) const override {
     if (part != kPlotPart) return false;
     title = "Phase Scope";
-    body = "What each frequency gains or loses when the channels are summed to mono: 0 dB no change, +3 dB identical "
-           "channels, down toward -inf where they cancel (red past the warn level). The signal is not changed.";
-    if (compact_) body += " Right-click: Settings, Freeze.";
+    if (spectrumView())
+      body = "The spectrum of the sound summed to mono: the line dips where the channels cancel. Over it what that takes away, "
+             "up to the stereo level: amber, and red where it is more than 6 dB (the settings change that). The signal is "
+             "not changed.";
+    else
+      body = "What each frequency gains or loses when the channels are summed to mono: 0 dB no change, +3 dB identical "
+             "channels, down toward -inf where they cancel (red past the loss set in the settings). The signal is not changed.";
+    if (compact_) body += " Right-click: the view, Settings, Freeze.";
     return true;
+  }
+  bool readFeed(devices::SpectrumFeed& f, bool& settled) override {
+    if (!SpectralFace::readFeed(f, settled)) return false;
+    broadStale_ = true;
+    return true;
+  }
+  // SI.6: the broadband figure, once per new analysis (23 a second), not per paint: two powers a point. Each point counts
+  // for the band that is its own (geometry()'s share_): at the bottom many points read the same bins.
+  void broadband() {
+    if (!broadStale_) return;
+    broadStale_ = false;
+    double tot = 0.0, sum = 0.0;
+    for (size_t i = 0; i < snap_.points.size() && i < share_.size(); ++i) {
+      const dsp::StereoPoint& pt = snap_.points[i];
+      const double lin = share_[i] * std::pow(10.0, 0.1 * pt.db);
+      tot += lin;
+      sum += lin * std::pow(10.0, 0.1 * pt.monoDb);
+    }
+    broadDb_ = tot > 1e-20 ? static_cast<float>(10.0 * std::log10(tot)) : -200.0f;
+    broadLoss_ = tot > 1e-20 ? std::min(static_cast<float>(10.0 * std::log10(std::max(sum, 1e-12 * tot) / tot)) - kMonoDbOfNoLoss, 0.0f) : 0.0f;
   }
   // The display easing (PQ smoothMs): the curve moves with the frames, not in hop-sized steps.
   bool animate(float dt, bool fresh) override {
     const auto& pts = snap_.points;
-    if (fresh || mono_.size() != pts.size()) {
+    const bool spectrum = spectrumView();
+    if (fresh || mono_.size() != pts.size() || (spectrum && level_.size() != pts.size())) {
       mono_.resize(pts.size());
       for (size_t i = 0; i < pts.size(); ++i) mono_[i] = pts[i].monoDb;
+      level_.clear();
+      if (spectrum)
+        for (const dsp::StereoPoint& pt : pts) level_.push_back(pt.db);
       return false;
     }
+    if (!spectrum) level_.clear();  // (the Phase view draws no level: it is taken anew when the Spectrum view comes back)
     const double sm = opts_[qSmooth];
     bool moving = false;
     const float a = sm > 0.1 ? 1.0f - std::exp(-dt / static_cast<float>(sm * 0.001)) : 1.0f;
+    if (spectrum)
+      for (size_t i = 0; i < pts.size(); ++i) {
+        level_[i] += (pts[i].db - level_[i]) * a;
+        if (std::fabs(pts[i].db - level_[i]) < 0.01f) level_[i] = pts[i].db;
+        else moving = true;
+      }
     for (size_t i = 0; i < pts.size(); ++i) {
       const float target = std::max(pts[i].monoDb, -120.0f);
       mono_[i] += (target - mono_[i]) * a;
@@ -898,6 +981,193 @@ protected:
   }
 
   void paintBody(ui::FacePainter& p, const ui::Theme&, bool labels) override {
+    if (spectrumView()) paintSpectrum(p, labels);
+    else paintPhase(p, labels);
+  }
+
+  // ---- SI.6: the SPECTRUM view ----
+  // Per point the stereo level S and, `loss` below it, the mono level M = |(L + R) / 2|². The picture is the MONO spectrum:
+  // floor … M filled and M stroked, always in one colour, down into every dip; over it M … S, the bite the sum takes,
+  // clear where nothing is lost, under a thin line at S. One mesh (the points' columns, one draw), the bites' lines, the
+  // mono line. Against the Phase view's drawing: no logarithm or power per point (the axis is worked out once:
+  // geometry()), four vertices a point where the fill has two, one outline as before and a second one along the bites.
+  void paintSpectrum(ui::FacePainter& p, bool labels) {
+    using namespace ui::signal_theme;
+    const Rgba keepCol = opts_.colour(qColKeep, kKeepCol), cutCol = opts_.colour(qColMono, kCutCol);
+    const Rgba warnCol = opts_.colour(qColWarn, kWarnCol), cohCol = opts_.colour(qColCoh, kCohCol);
+    const dsp::CrossSpectrumConfig& cc = snap_.config;
+    const dsp::FreqAxis axis(cc.scale, cc.fMin, cc.fMax);
+    const bool showLabels = labels && opts_.on(qLabels), grid = opts_.on(qGrid), compact = compact_;
+    const float plotL = showLabels ? (compact ? 22.0f : 24.0f) : (compact ? 5.0f : 8.0f), plotR = kW - (compact ? 5.0f : 8.0f);
+    const float top = compact ? 4.0f : 24.0f, bot = compact ? h_ - 4.0f : kH - (showLabels ? 16.0f : 8.0f);
+    const float lt = top + 2.0f, lb = bot - 2.0f;
+    const float floorDb = static_cast<float>(opts_[qFloor]), ceilDb = std::max(static_cast<float>(opts_[qCeil]), floorDb + 12.0f);
+    const float unitPerDb = (lb - lt) / (ceilDb - floorDb);
+    auto yOf = [&](float db) { return std::clamp(lt + (ceilDb - db) * unitPerDb, lt, lb); };
+    auto xOf = [&](float hz) { return plotL + std::clamp(axis.unit(std::max(1e-3f, hz)), 0.0f, 1.0f) * (plotR - plotL); };
+    const bool hovering = showLabels && hover_.x >= plotL && hover_.x <= plotR && hover_.y >= top && hover_.y <= bot;
+    constexpr float kFigureW = 56.0f;  // the broadband figure's place, at the plot's top left
+    if (grid || showLabels) {
+      dsp::FreqGridLine rules[16];
+      const int nr = dsp::freqGridLines(cc.scale, cc.fMin, cc.fMax, rules, 16);
+      float lastR = compact ? plotL + kFigureW : -1e9f;
+      for (int i = 0; i < nr; ++i) {
+        const float x = xOf(rules[i].hz);
+        if (grid) p.line({x, top}, {x, bot}, 0.5f, kGrid);
+        if (!showLabels) continue;
+        const float tw = 3.0f * static_cast<float>(std::strlen(rules[i].label));
+        if (compact) {  // beside the rule, over the picture (under it there is no room); the hover's text goes there too
+          if (hovering || x + 1.5f < lastR + 3.0f || x + 1.5f + tw > plotR) continue;
+          p.textAligned({x + 1.5f, top + 4.0f}, rules[i].label, 5.0f, kGridLabel, 0.0f);
+          lastR = x + 1.5f + tw;
+        } else if (x - 0.5f * tw >= lastR + 3.0f && x + 0.5f * tw <= plotR) {
+          p.textAligned({x, bot + 6.0f}, rules[i].label, 5.0f, kGridLabel, 0.5f);
+          lastR = x + 0.5f * tw;
+        }
+      }
+      // A line every 20 dB (10 on a short range), a label where there is a text's height.
+      const float step = ceilDb - floorDb > 50.0f ? 20.0f : 10.0f;
+      float lastLab = -1e9f;
+      for (float d = std::floor(ceilDb / step) * step; d >= floorDb - 0.01f; d -= step) {
+        const float y = yOf(d);
+        if (grid) p.line({plotL, y}, {plotR, y}, 0.5f, kGrid);
+        if (!showLabels || y - lastLab < 7.0f) continue;
+        lastLab = y;
+        char lab[8];
+        std::snprintf(lab, sizeof lab, "%.0f", d);
+        p.textAligned({plotL - 3.0f, y}, lab, 5.0f, kGridLabel, 1.0f);
+      }
+    }
+
+    geometry(axis, cc, plotL, plotR);
+    levels();
+    const size_t n = drawnS_.size();
+    const float thr = static_cast<float>(opts_[qWarn]);
+    // The change to red runs over 1 dB about the threshold, so a partial that hovers there does not blink; the columns
+    // where it starts and ends are put in at the exact crossing (cut), not at the next point.
+    const float redFrom = thr + 0.5f * kRedFade, redTo = thr - 0.5f * kRedFade;
+    const Rgba keepFill = ui::mulAlpha(keepCol, 0.42f);
+    meshPts_.clear(), meshCols_.clear(), meshIdx_.clear(), linePts_.clear(), runEnd_.clear();
+    topPts_.clear(), lineCols_.clear(), topEnd_.clear();
+    ceilY_ = lt, floorY_ = lb;
+    const float lw = static_cast<float>(opts_[qLine]) * 0.6f;
+    p.drawList().pushClip(deviceRect(p, {plotL, lt - 0.5f * lw, plotR, lb + 0.5f * lw}));
+    bool run = false, bite = false;  // the column before is the run's; and the stroke's over a bite
+    Vec2 before{};                   // the column before: its top, where that stroke would start
+    Rgba beforeCol{};
+    float beforeThere = 0.0f;
+    auto endBite = [&] {
+      if (bite) topEnd_.push_back(topPts_.size());
+      bite = false;
+    };
+    auto column = [&](float x, float s, float loss) {
+      const float yS = yOf(s), yM = yOf(s + loss), red = std::clamp((redFrom - loss) / kRedFade, 0.0f, 1.0f);
+      const Rgba lost = ui::lerp(cutCol, warnCol, red);
+      // The bite comes in over the first dB of loss: a place without loss stays clean.
+      const Rgba cut = ui::mulAlpha(lost, (0.30f + 0.25f * red) * std::min(-loss, 1.0f));
+      const auto b = static_cast<uint32_t>(meshPts_.size());
+      const Vec2 at[4] = {{x, lb}, {x, yM}, {x, yM}, {x, yS}};
+      const Rgba col[4] = {keepFill, keepFill, cut, cut};
+      meshPts_.insert(meshPts_.end(), at, at + 4);
+      meshCols_.insert(meshCols_.end(), col, col + 4);
+      if (run)
+        for (const uint32_t q : {b - 4, b - 2}) {  // the mono band, the bite: a quad each to the column before
+          const uint32_t quad[6] = {q, q + 1, q + 4, q + 1, q + 5, q + 4};
+          meshIdx_.insert(meshIdx_.end(), quad, quad + 6);
+        }
+      linePts_.push_back({x, yM});
+      // The stroke over a bite, from 0.6 dB of loss, whole at 1.6; it starts and ends at a column where it is clear.
+      const float there = std::clamp(-loss - 0.6f, 0.0f, 1.0f);
+      const Rgba topCol = ui::mulAlpha(lost, 0.75f * there);
+      if (run && (there > 0.0f || beforeThere > 0.0f)) {
+        if (!bite) topPts_.push_back(before), lineCols_.push_back(beforeCol);
+        topPts_.push_back({x, yS}), lineCols_.push_back(topCol);
+        bite = true;
+      } else {
+        endBite();
+      }
+      before = {x, yS}, beforeCol = topCol, beforeThere = there;
+      run = true;
+    };
+    auto endRun = [&] {
+      if (run) runEnd_.push_back(linePts_.size());
+      endBite();
+      run = false;
+    };
+    for (size_t i = 0; i < n; ++i) {
+      // Nothing where there is no signal: a point under the floor is only the foot of a neighbour above it.
+      const bool seen = drawnS_[i] > floorDb || (i > 0 && drawnS_[i - 1] > floorDb) || (i + 1 < n && drawnS_[i + 1] > floorDb);
+      if (!seen) {
+        endRun();
+        continue;
+      }
+      if (run) {
+        const float l0 = drawnLoss_[i - 1], l1 = drawnLoss_[i], first = l1 < l0 ? redFrom : redTo, second = l1 < l0 ? redTo : redFrom;
+        for (const float cut : {first, second})
+          if ((l0 < cut) != (l1 < cut)) {
+            const float u = (cut - l0) / (l1 - l0);
+            column(x_[i - 1] + (x_[i] - x_[i - 1]) * u, drawnS_[i - 1] + (drawnS_[i] - drawnS_[i - 1]) * u, cut);
+          }
+      }
+      column(x_[i], drawnS_[i], drawnLoss_[i]);
+    }
+    endRun();
+    if (!meshIdx_.empty()) p.mesh(meshPts_, meshCols_, meshIdx_);
+    size_t from = 0;  // the lines over it: the bites' tops, then the mono spectrum, one per run
+    for (const size_t end : topEnd_) {
+      p.polylineCols(std::span(topPts_).subspan(from, end - from), std::span(lineCols_).subspan(from, end - from), 0.55f * lw);
+      from = end;
+    }
+    from = 0;
+    for (const size_t end : runEnd_) {
+      if (end - from >= 2) p.series(std::span(linePts_).subspan(from, end - from), lw, keepCol);
+      from = end;
+    }
+    p.drawList().popClip();
+    if (opts_.on(qCoh)) coherenceRibbon(p, axis, cc, cohCol, plotL, plotR, top, bot);
+    if (!showLabels) return;
+    broadband();
+    if (broadDb_ > floorDb && !(compact && hovering && hover_.x < plotL + kFigureW)) {  // the whole sound's loss, in power
+      char buf[32];
+      if (broadLoss_ < kCancelled) std::snprintf(buf, sizeof buf, "-inf dB in mono");
+      else std::snprintf(buf, sizeof buf, "%.1f dB in mono", broadLoss_ > -0.05f ? 0.0f : broadLoss_);
+      p.textAligned({plotL + 3.0f, compact ? top + 4.0f : 15.0f}, buf, 6.0f, ui::rgba(255, 255, 255, 170), 0.0f);
+    }
+    if (!hovering) return;
+    p.line({hover_.x, top}, {hover_.x, bot}, 0.5f, ui::rgba(255, 255, 255, 60));
+    const float u = (hover_.x - plotL) / (plotR - plotL);
+    const bool left = hover_.x + 50.0f > plotR;
+    const float tx = left ? hover_.x - 4.0f : hover_.x + 4.0f, align = left ? 1.0f : 0.0f;
+    char buf[32];
+    hzText(axis.hz(u), buf, sizeof buf);
+    p.textAligned({tx, top + 4.0f}, buf, 6.0f, ui::rgba(255, 255, 255, 210), align);
+    if (n < 2) return;
+    const size_t i = std::min(static_cast<size_t>(u * static_cast<float>(n - 1) + 0.5f), n - 1);
+    if (drawnS_[i] <= floorDb) return;  // (nothing there to read)
+    // The two LEVELS, both as the axis reads (the tilt in them), not the loss. (+ 0: no "-0")
+    std::snprintf(buf, sizeof buf, "stereo %.0f dB", std::round(drawnS_[i]) + 0.0f);
+    p.textAligned({tx, top + 12.0f}, buf, 6.0f, ui::rgba(255, 255, 255, 190), align);
+    const float loss = drawnLoss_[i];
+    if (loss < kCancelled) std::snprintf(buf, sizeof buf, "mono -inf");
+    else std::snprintf(buf, sizeof buf, "mono %.0f dB", std::round(drawnS_[i] + loss) + 0.0f);
+    p.textAligned({tx, top + 20.0f}, buf, 6.0f, loss < thr ? warnCol : ui::rgba(255, 255, 255, 190), align);
+  }
+
+  // How much of the picture to believe.
+  void coherenceRibbon(ui::FacePainter& p, const dsp::FreqAxis& axis, const dsp::CrossSpectrumConfig& cc, Rgba cohCol, float plotL, float plotR,
+                       float top, float bot) {
+    const float rb = bot - 1.0f, ribH = std::min(14.0f, (bot - top) * 0.12f);
+    pts_.clear();
+    for (const auto& pt : snap_.points)
+      if (pt.hz >= cc.fMin && pt.hz <= cc.fMax)
+        pts_.push_back({plotL + std::clamp(axis.unit(std::max(1e-3f, pt.hz)), 0.0f, 1.0f) * (plotR - plotL), rb - std::clamp(pt.coherence, 0.0f, 1.0f) * ribH});
+    if (pts_.size() < 2) return;
+    p.fillUnder(pts_, rb, ui::mulAlpha(cohCol, 0.10f), ui::mulAlpha(cohCol, 0.10f));
+    p.polyline(pts_, 0.6f, ui::mulAlpha(cohCol, 0.45f));
+  }
+
+  // ---- the PHASE view ----
+  void paintPhase(ui::FacePainter& p, bool labels) {
     const Rgba monoCol = opts_.colour(qColMono, kMonoCol), cohCol = opts_.colour(qColCoh, kCohCol), warnCol = opts_.colour(qColWarn, kWarnCol);
     using namespace ui::signal_theme;
     const auto& pts = snap_.points;
@@ -907,7 +1177,7 @@ protected:
     const bool compact = compact_;
     const float plotL = showLabels ? (compact ? 22.0f : 24.0f) : (compact ? 5.0f : 8.0f), plotR = kW - (compact ? 5.0f : 8.0f);
     const float top = compact ? 4.0f : 24.0f, bot = compact ? h_ - 4.0f : kH - (showLabels ? 16.0f : 8.0f);
-    const float range = static_cast<float>(opts_[qRange]), warn = static_cast<float>(opts_[qWarn]);
+    const float range = static_cast<float>(opts_[qRange]), warn = static_cast<float>(opts_[qWarn]) + kMonoDbOfNoLoss;
     const float floorDb = static_cast<float>(opts_[qFloor]), lw = static_cast<float>(opts_[qLine]) * 0.6f;
     auto xOf = [&](float hz) { return plotL + std::clamp(axis.unit(std::max(1e-3f, hz)), 0.0f, 1.0f) * (plotR - plotL); };
     if (grid || showLabels) {
@@ -1004,16 +1274,7 @@ protected:
     flush();
     flushLine();
     p.drawList().popClip();
-    if (opts_.on(qCoh)) {  // how much of the picture to believe
-      const float rb = bot - 1.0f, ribH = std::min(14.0f, (bot - top) * 0.12f);
-      pts_.clear();
-      for (const auto& pt : pts)
-        if (pt.hz >= cc.fMin && pt.hz <= cc.fMax) pts_.push_back({xOf(pt.hz), rb - std::clamp(pt.coherence, 0.0f, 1.0f) * ribH});
-      if (pts_.size() >= 2) {
-        p.fillUnder(pts_, rb, ui::mulAlpha(cohCol, 0.10f), ui::mulAlpha(cohCol, 0.10f));
-        p.polyline(pts_, 0.6f, ui::mulAlpha(cohCol, 0.45f));
-      }
-    }
+    if (opts_.on(qCoh)) coherenceRibbon(p, axis, cc, cohCol, plotL, plotR, top, bot);
     if (!showLabels) return;
     if (!compact) {  // the broadband figure, summed in power (a quiet band cannot drag it down as hard as the bass)
       double tot = 0.0, sum = 0.0;
@@ -1050,10 +1311,89 @@ protected:
   }
 
 private:
+  static constexpr int32_t kViewCommand = kOwnBase + 1;                               // SI.6: the menu's; + 1: Phase
+  static constexpr float kSpectrumAttackMs = 25.0f, kSpectrumReleaseMs = 350.0f;  // the Spectrum face's defaults
+  static constexpr float kRedFade = 1.0f;                                             // dB
+  static constexpr float kCancelled = -60.0f;                                         // a loss past this reads "-inf"
+
+  // Per point, worked out when the axis, the analysis or the plot changes: its x, what is added to its level, and over
+  // how many points each side it is read. The level gets the tilt (dB / octave about 1 kHz, as the Spectrum's) and loses
+  // the width of its band: a point sums the FFT bins it stands for, two at the bottom and ever more from about 870 Hz up,
+  // which would lift noise by 3 dB an octave there. Without it this picture leans as the Spectrum's of the same sound (a
+  // single tone up there reads that much lower: at 8 kHz 9.6 dB). S and M move together: the loss is untouched. Where
+  // points are closer than bins (20 Hz: 21 to a bin) the mean over a bin's width of points draws the straight line
+  // between the bins; the points themselves are a staircase.
+  void geometry(const dsp::FreqAxis& axis, const dsp::CrossSpectrumConfig& cc, float plotL, float plotR) {
+    const auto& pts = snap_.points;
+    const float tilt = static_cast<float>(opts_[qTilt]);
+    if (geo_.n == pts.size() && geo_.axis == axis && geo_.fft == cc.fftSize && geo_.rate == cc.sampleRate && geo_.l == plotL &&
+        geo_.r == plotR && geo_.tilt == tilt)
+      return;
+    geo_ = {axis, pts.size(), cc.fftSize, cc.sampleRate, plotL, plotR, tilt};
+    const size_t n = pts.size();
+    x_.resize(n), lift_.resize(n), share_.resize(n), span_.resize(n);
+    const float binHz = static_cast<float>(cc.sampleRate / std::max(1u, cc.fftSize));
+    for (size_t i = 0; i < n; ++i) {
+      const float hz = pts[i].hz, lo = pts[i > 0 ? i - 1 : 0].hz, hi = pts[std::min(i + 1, n - 1)].hz;
+      const float step = std::max((hi - lo) / (i > 0 && i + 1 < n ? 2.0f : 1.0f), 1e-3f);  // to the next point, Hz
+      x_[i] = plotL + std::clamp(axis.unit(std::max(1e-3f, hz)), 0.0f, 1.0f) * (plotR - plotL);
+      lift_[i] = tilt * std::log2(std::max(hz, 1.0f) / 1000.0f) - 10.0f * std::log10(std::max(1.0f, 0.5f * step / binHz)) - kMonoDbOfNoLoss;
+      share_[i] = std::min(1.0f, 0.5f * step / binHz);
+      span_[i] = static_cast<uint32_t>(std::min<size_t>({static_cast<size_t>(0.5f * binHz / step), i, n - 1 - i}));
+    }
+    drawnS_.reserve(n), drawnLoss_.reserve(n);  // (a paint allocates nothing: at most two cuts between two points)
+    meshPts_.reserve(12 * n), meshCols_.reserve(12 * n), meshIdx_.reserve(36 * n), linePts_.reserve(3 * n);
+    topPts_.reserve(4 * n), lineCols_.reserve(4 * n), runEnd_.reserve(n), topEnd_.reserve(3 * n);
+    sumS_.resize(n + 1), sumLoss_.resize(n + 1);
+  }
+  // The eased levels and losses as drawn (geometry()'s lift and spans), by running sums.
+  void levels() {
+    const auto& pts = snap_.points;
+    if (level_.size() != pts.size() || mono_.size() != pts.size()) {  // (this view chosen while the picture is frozen)
+      level_.clear(), mono_.clear();
+      for (const dsp::StereoPoint& pt : pts) level_.push_back(pt.db), mono_.push_back(pt.monoDb);
+    }
+    const size_t n = x_.size();
+    drawnS_.resize(n), drawnLoss_.resize(n);
+    if (n == 0) return;
+    sumS_[0] = sumLoss_[0] = 0.0;
+    for (size_t i = 0; i < n; ++i) {
+      sumS_[i + 1] = sumS_[i] + level_[i] + lift_[i];
+      sumLoss_[i + 1] = sumLoss_[i] + std::clamp(mono_[i] - kMonoDbOfNoLoss, -120.0f, 0.0f);
+    }
+    for (size_t i = 0; i < n; ++i) {
+      const size_t k = span_[i];
+      const double w = 1.0 / static_cast<double>(2 * k + 1);
+      drawnS_[i] = static_cast<float>((sumS_[i + k + 1] - sumS_[i - k]) * w);
+      drawnLoss_[i] = std::min(static_cast<float>((sumLoss_[i + k + 1] - sumLoss_[i - k]) * w), 0.0f);
+    }
+  }
+  struct Geometry {
+    dsp::FreqAxis axis;
+    size_t n = 0;
+    uint32_t fft = 0;
+    double rate = 0.0;
+    float l = 0.0f, r = 0.0f, tilt = 0.0f;
+  };
+
   std::vector<float> mono_;
   std::vector<Vec2> pts_;
   std::vector<Vec2> linePts_;   // WF.2: the curve's current run and its colours
   std::vector<Rgba> lineCols_;
+  // SI.6: the Spectrum view.
+  std::vector<float> level_;    // the eased level per point (the analyser's dB)
+  Geometry geo_;
+  std::vector<float> x_, lift_, share_, drawnS_, drawnLoss_;
+  std::vector<uint32_t> span_;
+  std::vector<double> sumS_, sumLoss_;
+  std::vector<Vec2> meshPts_;
+  std::vector<Rgba> meshCols_;
+  std::vector<uint32_t> meshIdx_;
+  std::vector<Vec2> topPts_;             // the bites' tops (linePts_: the mono line; lineCols_: these ones' colours)
+  std::vector<size_t> runEnd_, topEnd_;  // the runs of linePts_, of topPts_
+  float ceilY_ = 0.0f, floorY_ = 0.0f;   // the last paint's
+  bool broadStale_ = true;
+  float broadDb_ = -200.0f, broadLoss_ = 0.0f;  // the whole sound's level (|L|² + |R|²) and loss
 };
 
 }  // namespace
@@ -1073,7 +1413,14 @@ bool stereoShown(const MetaFace& f, StereoShown& out) {
     out.points = s->snapshot().points;
     for (const auto& p : s->snapshot().particles) out.particles += p.alive ? 1 : 0;
     out.heat = !s->snapshot().heat.empty();
-    if (const auto* ph = dynamic_cast<const PhaseScopeFace*>(&f)) out.mono = ph->shownMono();
+    if (const auto* ph = dynamic_cast<const PhaseScopeFace*>(&f)) {
+      out.mono = ph->shownMono();
+      out.spectrumView = ph->spectrumView();  // SI.6
+      if (out.spectrumView) {
+        out.level = ph->shownLevel(), out.loss = ph->shownLoss(), out.broadbandLoss = ph->broadbandLoss();
+        out.levelX = ph->shownX(), out.monoLine = ph->monoLine(), out.biteLine = ph->biteLine(), out.levelRange = ph->levelRange();
+      }
+    }
     return true;
   }
   if (const auto* g = dynamic_cast<const StereoFieldFace*>(&f)) {

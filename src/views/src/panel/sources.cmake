@@ -24,6 +24,7 @@ set(PQ_VIEWS_PANEL_SOURCES
   src/panel/conv_ir.cpp  # CV.2: the Convolution Reverb's IR display and IR menu
   src/panel/crossover_element.cpp  # MB.2: the Multiband Split's filter display and band rows
   src/panel/pan_curve.cpp  # SI.2: the pan curve drawn on a Stereo Image display (the Stereo Imager's face)
+  src/panel/mono_edge.cpp  # SI.7: the handles of Mono Low / Mono High on it
   src/panel/spread_element.cpp  # FD.3: the Spread module's line (ticks between Min / Max handles) and shape cells
   src/panel/drum_elements.cpp  # DR.1: the Drum Sampler face's pad grid and role menu
   src/panel/drum_seq_elements.cpp  # DR.4: the Drum Sequencer panel's pattern view

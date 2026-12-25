@@ -280,5 +280,10 @@ KernelFn findBandDynamicsKernel(Atom a, uint32_t lanes) noexcept;
 void bandDynamicsStateInit(void* state, double sampleRate) noexcept;
 bool bandDynamicsStateSmall(const void* state, float eps) noexcept;
 bool bandDynamicsStateFlush(void* state) noexcept;
+// SI.7 (kernels_side_band.cpp): side_band (1 lane); its filters decay under silence (every integrator word ≤ eps).
+KernelFn findSideBandKernel(Atom a, uint32_t lanes) noexcept;
+void sideBandStateInit(void* state, double sampleRate) noexcept;
+bool sideBandStateSmall(const void* state, float eps) noexcept;
+bool sideBandStateFlush(void* state) noexcept;
 
 }  // namespace pq::dsp::detail

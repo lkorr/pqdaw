@@ -1116,6 +1116,8 @@ Two lanes, ≤ 2 workers; phase order in the plan's Schedule. Two note-input mod
 - [x] **MX.8 Math constants and more functions** *(merged; Q?-MX.8-a: `e` is the constant, E not an input)* (user 2026-12-07): pi, tau, e, phi; sinh cosh asin acos atan ln log2 log10 exp2 trunc cbrt; radial Trig, Exp & Log
 - [x] **SI.4 Stereo Imager: compact Phase Scope (⅓ height, +3 … −inf), slider markers at ±100 % / 0** 👁 (plan SI.4 A, B; user 2026-12-07) *(merged 9a61f500; `compact` phasescope style, slider `marks`, engine elements forward face popups)*
 - [x] ~~SI.5 Stereo Imager (and Convolution Reverb) on lane cables~~ *(superseded by SL.3: the user chose stereo lanes, 2026-12-07)*
+- [x] **SI.6 👁 Phase Scope: the Spectrum view (the mono spectrum, what the sum takes marked over it), the default; the Imager's strip 70 high** (plan SI.6; user 2026-12-24) 
+- [x] **SI.7 👁 Stereo Imager: Mono Low / Mono High, two tabs on the Stereo Image's bottom and top edge; native atom `side_band`** (plan SI.7; user 2026-12-24) 
 
 ## PX · whole-app performance pass, "4× on everything" + CPU meter (user 2026-12-07; plan docs/plans/PX.md)
 - [x] **PX.0 Scorecard baseline (startup, project open, playing CPU per thread, UI + GPU frame time, engine scenarios, edit → audible) + ranked findings** (plan PX.0; measure only, harness additions allowed)
@@ -1609,8 +1611,10 @@ Lanes: w2 = Math (pqdaw-w2), w3 = everything else (pqdaw-w3). Ticket 2026-11-28_
 ## SV · Shelved views (user, 2026-12-24)
 - [x] SV.1 👁 The Device view and the mixer view switched off, their code kept (`pq/views/shelved.h`): no key, menu entry or button opens them; the mixer's controller belongs to the shell (`ViewContext::mixer`), so the track headers, the Visualizer's volumes and the meters work without the view; circuit mode In device reads as Floating; tests of the two views in the suite `shelved`, which no tier runs
 - [x] SV.1b 👁 What only the Device view had, in the circuit: a block's menu has Rename (Ctrl+R, in place), Save Preset, Save as Default Preset, Hot-Swap Presets and, on a plugin, Parameters… (any parameter by name into its strip); Delete removes the control picked in MIDI Map mode from its mapping. One code for both views (`browser/library_load.h`, `rename_field.h`, `plugin_param_picker.h`)
-- [ ] SV.2 Open, not planned: what the Device view's rack frame has and the circuit has not. A rack from an imported Live set is there whole (`racks.h`: ordinary blocks and cables), so what is missing is the comfortable way to it:
-  - The chain list. Volume, pan and gate are value blocks in each chain's Mixer group. A chain that was imported switched off or soloed (settings `chainOn`, `chainSolo`) has no button for it: only its Gate value by hand, which the next edit of the rack's chains sets again. No Add Chain
+- [x] SV.2 👁 A rack's chain in the circuit switched on / off and soloed: M and S on its block, at any depth, the same two in its menu and its Mixer group's; a silent chain dimmed (`project_patch/chain_buttons.cpp`)
+- [ ] SV.3 Open, not planned: what else the Device view's rack frame has and the circuit has not. A rack from an imported Live set is there whole (`racks.h`: ordinary blocks and cables), so what is missing is the comfortable way to it:
+  - The chain list. Volume and pan are value blocks in each chain's Mixer group. No Add Chain
+  - Delete, or a cable cut, in the circuit does not set the Gates again (`ops::dissolveDevices`, `deleteWires`: only the rack's own operations call `regate`): with the soloed chain gone the others stay silent (they are dimmed; S on one of them, twice, sets them right)
   - Zones. A chain's Key / Velocity / Chain Zone is a group with its four values as knobs; missing: the picture of them, a zone on a chain that has none, key zones in degrees instead of Hz
   - Macro Map mode. A mapping is a Depth cable from the macro's value block: seen, changed, removed and drawn in the circuit; missing: click-to-map, and Store / Recall Variation and Rand (a project can hold variations; the import makes none)
   - Arrow keys from device to device: nothing in a project depends on them
