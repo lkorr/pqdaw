@@ -28,6 +28,7 @@ bool showBandShare(Element& e, float share);  // … a "bandgain" element's (ban
 std::optional<float> nowDb(const Element& e, float x);
 // The frequency grid every display evaluates at, and grid point k's x on `e`.
 uint32_t responsePoints() noexcept;
+uint32_t responsePoints(const Element& e) noexcept;  // PL.2: … as it was last drawn: fewer where it is small (0: no such display)
 double responseHz(uint32_t k) noexcept;
 float responseX(const Element& e, uint32_t k);
 // Where band group `band`'s node is drawn (the active chain's), nullopt: none.
@@ -78,6 +79,7 @@ std::optional<Reach> reach(const Element& e, float x);
 uint64_t reachMoments(const Element& e);
 // VS.53: every point of the curves is drawn, however close they lie: what the thinned ones have to look like.
 void drawAllPoints(Element& e, bool all);
+void evaluateAllPoints(Element& e, bool all);  // PL.2: at all grid points however small it is drawn (and thinned as ever)
 bool reachBusy(const Element& e);
 
 }  // namespace pq::views::panel::test

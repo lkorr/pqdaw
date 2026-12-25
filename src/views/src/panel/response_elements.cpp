@@ -90,17 +90,37 @@ using ui::Vec2;
 namespace {
 
 // ---- the axis ------------------------------------------------------------------------------------------------------
-// The frequencies every display evaluates at: kPoints uniform in x (one shared evaluation per group: GroupResponses).
+// The frequencies a display evaluates at: kPoints uniform in x (one shared evaluation per group: GroupResponses).
 constexpr uint32_t kPoints = 768;
-constexpr uint64_t kGridKey = kPoints;
-const std::vector<double>& grid() {
-  static const std::vector<double> g = [] {
-    std::vector<double> v(kPoints);
-    for (uint32_t k = 0; k < kPoints; ++k) v[k] = hzOfT(static_cast<double>(k) / (kPoints - 1));
-    v[0] = hzOfT(0.25 / (kPoints - 1));  // (not DC itself: a cut's response there is 0, a loop's may be singular)
-    return v;
-  }();
-  return g;
+// PL.2: a display drawn small (a circuit seen from far) has fewer: kPxPoints for a pixel it is wide, and kPeakPoints within the width of
+// its sharpest band, whose peak else lay between two of them (and with 5, near Q 10, a phase that turns too fast to be drawn was not
+// found to: BR.G). A curve says by its size which grid it is on.
+constexpr uint32_t kFewPoints[] = {192, 384};
+constexpr double kPxPoints = 3.0, kPeakPoints = 6.0;
+struct Grid {
+  uint64_t key = 0, shiftedKey = 0;  // (GroupResponses')
+  std::vector<double> hz;
+  std::vector<double> shifted;  // … each by 10⁻³ of the step to the next (the delay area's second evaluation)
+  explicit Grid(uint32_t n) : key(n), shiftedKey(n + 1), hz(n), shifted(n) {
+    for (uint32_t k = 0; k < n; ++k) hz[k] = hzOfT(static_cast<double>(k) / (n - 1));
+    hz[0] = hzOfT(0.25 / (n - 1));  // (not DC itself: a cut's response there is 0, a loop's may be singular)
+    for (uint32_t k = 0; k < n; ++k) shifted[k] = hz[k] + 1e-3 * (k + 1 < n ? hz[k + 1] - hz[k] : hz[k] - hz[k - 1]);
+  }
+};
+const Grid& gridOf(size_t points) {
+  static const Grid all(kPoints), few[] = {Grid(kFewPoints[0]), Grid(kFewPoints[1])};
+  static_assert(std::size(kFewPoints) == 2);
+  for (const Grid& g : few)
+    if (g.hz.size() == points) return g;
+  return all;
+}
+// `px`: how wide it is drawn; `sharpest`: the highest Q in it (infinite: not known).
+const Grid& gridFor(double px, double sharpest) {
+  const double octaves = kAxisSpan / std::numbers::ln2;  // (the axis' length where it is logarithmic)
+  const double need = std::max(kPxPoints * px, kPeakPoints * octaves * sharpest / 1.44);  // (a peak of Q is 1.44 / Q octaves wide)
+  for (const uint32_t n : kFewPoints)
+    if (need <= n) return gridOf(n);
+  return gridOf(kPoints);
 }
 
 // ---- what a display shows, from the document ------------------------------------------------------------------------
@@ -338,21 +358,9 @@ void deriveDb(const GroupResponses::Curve* c, Derived& d, uint16_t ch) {
   d.version = c->version;
   d.ch = ch;
   d.kind = c->kind;
-  d.v.resize(kPoints);
+  d.v.resize(c->points());
   const size_t i = std::min<uint16_t>(ch, static_cast<uint16_t>(c->in - 1)), j = std::min<uint16_t>(ch, static_cast<uint16_t>(c->out - 1));
-  curveDb(c->h.data() + i * c->out + j, size_t{c->in} * c->out, kPoints, d.v.data());
-}
-
-// The grid shifted by ε_k = 10⁻³ of the step to the next point (the delay area's second evaluation).
-constexpr uint64_t kShiftedKey = kPoints + 1;
-const std::vector<double>& shiftedGrid() {
-  static const std::vector<double> g = [] {
-    const std::vector<double>& f = grid();
-    std::vector<double> v(kPoints);
-    for (uint32_t k = 0; k < kPoints; ++k) v[k] = f[k] + 1e-3 * (k + 1 < kPoints ? f[k + 1] - f[k] : f[k] - f[k - 1]);
-    return v;
-  }();
-  return g;
+  curveDb(c->h.data() + i * c->out + j, size_t{c->in} * c->out, static_cast<uint32_t>(d.v.size()), d.v.data());
 }
 
 // Group delay in ms at each grid point: −arg(H(f + ε) / H(f)) / (2π·ε) (the principal arg: exact while 2π·ε·τ < π).
@@ -366,11 +374,11 @@ void deriveDelay(const GroupResponses::Curve* c, const GroupResponses::Curve* s,
   d.kind = c->kind == graph::ResponseKind::Unavailable || s->kind == graph::ResponseKind::Unavailable ? graph::ResponseKind::Unavailable
            : c->kind == graph::ResponseKind::Approximate || s->kind == graph::ResponseKind::Approximate ? graph::ResponseKind::Approximate
                                                                                                          : graph::ResponseKind::Exact;
-  d.v.resize(kPoints);
-  const std::vector<double>& f = grid();
-  const std::vector<double>& g = shiftedGrid();
+  d.v.resize(c->points());
+  const std::vector<double>& f = gridOf(d.v.size()).hz;
+  const std::vector<double>& g = gridOf(d.v.size()).shifted;
   float last = 0.0f;
-  for (uint32_t k = 0; k < kPoints; ++k) {
+  for (uint32_t k = 0; k < d.v.size(); ++k) {
     const std::complex<double> a = laneAt(*c, k, ch), b = laneAt(*s, k, ch);
     const std::complex<double> r = b * std::conj(a);
     const double ms = -std::arg(r) / (2.0 * std::numbers::pi * (g[k] - f[k])) * 1000.0;
@@ -389,16 +397,17 @@ void derivePhase(const GroupResponses::Curve* c, bool unwrap, const Derived* tau
   d.version2 = key2;
   d.ch = ch;
   d.kind = c->kind;
-  d.v.resize(kPoints);
+  d.v.resize(c->points());
+  const auto n = static_cast<uint32_t>(d.v.size());
   constexpr double kPi = std::numbers::pi;
   if (!unwrap) {
-    for (uint32_t k = 0; k < kPoints; ++k) d.v[k] = static_cast<float>(std::arg(laneAt(*c, k, ch)) * 180.0 / kPi);
+    for (uint32_t k = 0; k < n; ++k) d.v[k] = static_cast<float>(std::arg(laneAt(*c, k, ch)) * 180.0 / kPi);
     return;
   }
-  const std::vector<double>& f = grid();
+  const std::vector<double>& f = gridOf(n).hz;
   double prev = std::arg(laneAt(*c, 0, ch)), acc = prev;
   d.v[0] = static_cast<float>(acc * 180.0 / kPi);
-  for (uint32_t k = 1; k < kPoints; ++k) {
+  for (uint32_t k = 1; k < n; ++k) {
     const double a = std::arg(laneAt(*c, k, ch));
     const double principal = std::remainder(a - prev, 2.0 * kPi);
     const double predicted = -2.0 * kPi * (f[k] - f[k - 1]) * 0.5 * (tau->v[k - 1] + tau->v[k]) * 1e-3;
@@ -454,15 +463,15 @@ public:
     paintGhostStrips(p, *env.theme, *r, lane);  // BR.A: the phase and delay areas follow the modulation too
     if (!area_[kMag].open) return;
     const ui::Theme& th = *env.theme;
-    const std::vector<double>& hz = grid();
+    const Grid& gr = *grid_;
     const uint32_t act = shown_.active;
-    deriveDb(shown_.total(*r, act, hz, kGridKey), ghostTotal_, lane);
+    deriveDb(shown_.total(*r, act, gr.hz, gr.key), ghostTotal_, lane);
     const Span& A = area_[kMag];
     ui::DrawList& dl = p.drawList();
     dl.pushClip(devRect(p, A));
     const Rgba m = th.device.response;
     if (ghostTotal_.valid()) {
-      curvePoints(ghostTotal_.v, 0, kPoints, pts_);
+      curvePoints(ghostTotal_.v, 0, sizeOf(ghostTotal_), pts_);
       p.fillUnder(pts_, yOf(0.0), ui::mulAlpha(m, 0.30f), ui::mulAlpha(m, 0.04f));
       p.polyline(pts_, 3.0f, ui::mulAlpha(m, 0.25f));
       p.polyline(pts_, 1.3f, m);
@@ -480,11 +489,8 @@ public:
       if (b.hasGain()) {
         y = yOf(dsp::evalCurveUnits(t.info(b.gain).curve, std::clamp(t.position(b.gain), 0.0, 1.0)));
       } else {  // on its own modulated curve, as the solid node on its own
-        deriveDb(r->curve(b.group, hz, kGridKey), ghostBand_[i], lane);
-        if (ghostBand_[i].valid()) {
-          const float k = std::clamp(x / desc_.w, 0.0f, 1.0f) * (kPoints - 1);
-          y = std::clamp(yOf(ghostBand_[i].v[static_cast<size_t>(std::lround(k))]), A.y0 + 4.0f, A.y1 - 4.0f);
-        }
+        deriveDb(r->curve(b.group, gr.hz, gr.key), ghostBand_[i], lane);
+        if (ghostBand_[i].valid()) y = std::clamp(yOf(nearest(ghostBand_[i], x)), A.y0 + 4.0f, A.y1 - 4.0f);
       }
       const Rgba col = bandColour(b.index);
       p.disc({x, y}, 5.4f, th.device.display);
@@ -504,9 +510,10 @@ public:
     const bool phase = area_[kPhase].open, delay = area_[kDelay].open;
     if (!phase && !delay) return;
     const uint32_t act = shown_.active;
-    const GroupResponses::Curve* tot = shown_.total(r, act, grid(), kGridKey);
+    const Grid& gr = *grid_;
+    const GroupResponses::Curve* tot = shown_.total(r, act, gr.hz, gr.key);
     if (phase && !unwrap_) derivePhase(tot, false, nullptr, ghostPhase_, lane);
-    if (delay || (phase && (unwrap_ || turnsFast(ghostPhase_)))) deriveDelay(tot, tot != nullptr ? shown_.total(r, act, shiftedGrid(), kShiftedKey) : nullptr, ghostDelay_, lane);
+    if (delay || (phase && (unwrap_ || turnsFast(ghostPhase_)))) deriveDelay(tot, tot != nullptr ? shown_.total(r, act, gr.shifted, gr.shiftedKey) : nullptr, ghostDelay_, lane);
     else ghostDelay_.clear();
     if (phase && unwrap_) derivePhase(tot, true, &ghostDelay_, ghostPhase_, lane);
     const Rgba m = th.device.response;
@@ -520,7 +527,7 @@ public:
         stripPoints(d.v, x0, x1, A, a == kDelay, pts_);
         p.polyline(pts_, 3.0f, ui::mulAlpha(m, 0.25f));
         p.polyline(pts_, 1.3f, m);
-      }, [](float) {}, [&](uint32_t k0, uint32_t k1) { paintDense(p, A, k0, k1, ui::mulAlpha(m, 0.5f), nullptr); });
+      }, [](float) {}, [&](uint32_t k0, uint32_t k1) { paintDense(p, A, pointX(k0, d.v.size()), pointX(k1, d.v.size()), ui::mulAlpha(m, 0.5f), nullptr); });
       dl.popClip();
     };
     if (phase) draw(kPhase, ghostPhase_);
@@ -533,6 +540,7 @@ public:
     if (!env.hovered && !drag_.on) hover_ = -1, hoverChip_ = -1;
     layout(t);
     zoom_ = t.viewValue(id(), "zoom", 24.0);
+    wide_ = desc_.w * p.transform().scale;
     refresh(t);
     syncReach(t);
     probe_.seen(MetaFace::clockNow());  // VS.11: as the spectra: the paint takes the taps, a poll does not
@@ -758,15 +766,15 @@ public:
   }
   float nowDb(float x) const {
     if (!nowTotal_.valid()) return std::numeric_limits<float>::quiet_NaN();
-    return nowTotal_.v[static_cast<size_t>(std::lround(std::clamp(x / desc_.w, 0.0f, 1.0f) * (kPoints - 1)))];
+    return nearest(nowTotal_, x);
   }
   void drawAllPoints(bool all) noexcept { allPoints_ = all; }
+  void evaluateAllPoints(bool all) noexcept { allEvaluated_ = all; }  // PL.2
   void showSpectrum(devices::SpectrumSnapshot s) { out_.setShownForTest(std::move(s), 256.0f); }
   float drawnDb(float x) const {
     const Derived& d = total_[shown_.active];
     if (!d.valid()) return std::numeric_limits<float>::quiet_NaN();
-    const float k = std::clamp(x / desc_.w, 0.0f, 1.0f) * (kPoints - 1);
-    return d.v[static_cast<size_t>(std::lround(k))];
+    return nearest(d, x);
   }
   std::optional<test::Reach> reach(float x) const {  // VS.53
     if (reach_ == nullptr || reach_->low().empty()) return std::nullopt;
@@ -776,14 +784,14 @@ public:
   const StrokeReach* reachWork() const noexcept { return reach_.get(); }
   float ghostPhase(float x) const {  // BR.A
     if (!ghostPhase_.valid()) return std::numeric_limits<float>::quiet_NaN();
-    return ghostPhase_.v[static_cast<size_t>(std::lround(std::clamp(x / desc_.w, 0.0f, 1.0f) * (kPoints - 1)))];
+    return nearest(ghostPhase_, x);
   }
   float ghostDb(float x) const {
     if (!ghostTotal_.valid()) return std::numeric_limits<float>::quiet_NaN();
-    const float k = std::clamp(x / desc_.w, 0.0f, 1.0f) * (kPoints - 1);
-    return ghostTotal_.v[static_cast<size_t>(std::lround(k))];
+    return nearest(ghostTotal_, x);
   }
-  float pointX(uint32_t k) const noexcept { return desc_.w * static_cast<float>(k) / (kPoints - 1); }
+  float pointX(size_t k, size_t of = kPoints) const noexcept { return desc_.w * static_cast<float>(k) / static_cast<float>(of - 1); }
+  size_t points() const noexcept { return grid_->hz.size(); }  // PL.2
   std::optional<Vec2> nodeOf(doc::DeviceId g) const {
     for (const auto& b : shown_.bands[shown_.active])
       if (b->group == g) return nodePos(*b);
@@ -797,7 +805,7 @@ public:
   float stripAt(int32_t a, float x) const {
     const Derived& d = a == kPhase ? phaseTotal_ : delayTotal_;
     if (!d.valid()) return std::numeric_limits<float>::quiet_NaN();
-    return d.v[static_cast<size_t>(std::lround(std::clamp(x / desc_.w, 0.0f, 1.0f) * (kPoints - 1)))];
+    return nearest(d, x);
   }
   std::pair<double, double> stripScale(int32_t a) const noexcept {
     return a == kPhase ? std::pair<double, double>{phaseLo_, phaseHi_} : std::pair<double, double>{delayLo_, delayHi_};
@@ -983,7 +991,12 @@ private:
   void curvePoints(const std::vector<float>& db, uint32_t a, uint32_t b, std::vector<Vec2>& out) const {
     out.resize(b - a);
     const float lo = area_[kMag].y0 - 4.0f, hi = area_[kMag].y1 + 4.0f;
-    for (uint32_t k = a; k < b; ++k) out[k - a] = {pointX(k), std::clamp(yOf(db[k]), lo, hi)};
+    for (uint32_t k = a; k < b; ++k) out[k - a] = {pointX(k, db.size()), std::clamp(yOf(db[k]), lo, hi)};
+  }
+  static uint32_t sizeOf(const Derived& d) noexcept { return static_cast<uint32_t>(d.v.size()); }
+  // A valid curve's value at its point nearest to x.
+  float nearest(const Derived& d, float x) const noexcept {
+    return d.v[static_cast<size_t>(std::lround(std::clamp(x / desc_.w, 0.0f, 1.0f) * static_cast<float>(d.v.size() - 1)))];
   }
   // VS.53: where the points lie less than 1.5 px apart a line gets only those it needs, straight in between. Zoomed in, where they lie
   // further apart, it gets all of them: ui::strokeSeries lays a spline through them (from the same 1.5 px on).
@@ -996,7 +1009,7 @@ private:
   }
   // The points [a, b) of a curve as its line and its fill need them, into pts_, and their dB into dbs_. Whether they are thinned.
   bool linePoints(const ui::FacePainter& p, const std::vector<float>& db, uint32_t a, uint32_t b) {
-    if (!thins(p, kPoints)) {
+    if (!thins(p, static_cast<uint32_t>(db.size()))) {
       curvePoints(db, a, b, pts_);
       dbs_.assign(db.begin() + a, db.begin() + b);
       return false;
@@ -1022,9 +1035,9 @@ private:
     if (chain == ~0u || chain == shown_.active)
       if (b.index < band_.size() && band_[b.index].valid()) {
         // WF.2: between the two points either side (it took the nearest: the node stepped along a steep flank).
-        const float k = std::clamp(x / desc_.w, 0.0f, 1.0f) * (kPoints - 1);
-        const auto k0 = std::min(static_cast<size_t>(k), static_cast<size_t>(kPoints - 2));
         const auto& v = band_[b.index].v;
+        const float k = std::clamp(x / desc_.w, 0.0f, 1.0f) * static_cast<float>(v.size() - 1);
+        const auto k0 = std::min(static_cast<size_t>(k), v.size() - 2);
         const float db = v[k0] + (v[k0 + 1] - v[k0]) * (k - static_cast<float>(k0));
         return {x, std::clamp(yOf(db), area_[kMag].y0 + 4.0f, area_[kMag].y1 - 4.0f)};
       }
@@ -1055,6 +1068,24 @@ private:
   }
 
   // ---- the model and the curves ----
+  // PL.2: the highest Q its curves have now: at the knobs, at the playhead or where modulation has it, a cascade's as much sharper.
+  // Infinite where the curves are not those of its bands only.
+  double sharpest(const PanelTarget& t) const {
+    constexpr double kUnknown = std::numeric_limits<double>::infinity();
+    double q = 0.0;
+    for (const uint32_t c : {shown_.active, 1 - shown_.active}) {
+      if (c != shown_.active && !shown_.split()) continue;
+      if (shown_.eq ? !shown_.series[c] : shown_.bands[c].empty()) return kUnknown;
+      for (const auto& b : shown_.bands[c]) {
+        if (b->off) continue;
+        if (!b->q.bound() || !t.info(b->q).valid) return kUnknown;
+        double at = std::max(t.position(b->q), t.shownPosition(b->q).value_or(0.0));
+        if (const std::optional<double> g = t.ghostPosition(b->q)) at = std::max(at, *g);
+        q = std::max(q, dsp::evalCurveUnits(t.info(b->q).curve, std::clamp(at, 0.0, 1.0)) * std::sqrt(static_cast<double>(b->stagesV)));
+      }
+    }
+    return q;
+  }
   void refresh(PanelTarget& t) {
     GroupResponses* r = t.responses();
     const doc::Binding* b = binding();
@@ -1089,18 +1120,21 @@ private:
     }
     waiting_ = r->waiting();  // VS.53
     const uint16_t lane = laneOf(t);
-    const std::vector<double>& hz = grid();
+    const bool small = !allPoints_ && !allEvaluated_ && kPxPoints * wide_ <= std::end(kFewPoints)[-1];
+    grid_ = &gridFor(wide_, small ? sharpest(t) : std::numeric_limits<double>::infinity());
+    const std::vector<double>& hz = grid_->hz;
+    const uint64_t key = grid_->key;
     const uint32_t act = shown_.active;
     // Only what an open area draws is derived (a closed area costs nothing).
     if (area_[kMag].open) {
-      deriveDb(shown_.total(*r, act, hz, kGridKey), total_[act], lane);
-      if (shown_.split()) deriveDb(shown_.total(*r, 1 - act, hz, kGridKey), total_[1 - act], lane);
+      deriveDb(shown_.total(*r, act, hz, key), total_[act], lane);
+      if (shown_.split()) deriveDb(shown_.total(*r, 1 - act, hz, key), total_[1 - act], lane);
       else total_[1 - act].clear();
       const auto& bands = shown_.bands[act];
       band_.resize(bands.size());
       now_.resize(bands.size());
       for (size_t i = 0; i < bands.size(); ++i) {
-        const GroupResponses::Curve* c = bands[i]->off ? nullptr : r->curve(bands[i]->group, hz, kGridKey);
+        const GroupResponses::Curve* c = bands[i]->off ? nullptr : r->curve(bands[i]->group, hz, key);
         deriveDb(c, band_[i], lane);
         deriveNow(c, *bands[i], now_[i], lane);
       }
@@ -1114,8 +1148,8 @@ private:
     const BandRef* sel = shown_.find(t.selectedGroup(), &chain);
     if (sel != nullptr && (chain != act || sel->off)) sel = nullptr;
     if (sel != nullptr) selColour_ = bandColour(sel->index);
-    const GroupResponses::Curve* tot = shown_.total(*r, act, hz, kGridKey);
-    const GroupResponses::Curve* one = sel != nullptr ? r->curve(sel->group, hz, kGridKey) : nullptr;
+    const GroupResponses::Curve* tot = shown_.total(*r, act, hz, key);
+    const GroupResponses::Curve* one = sel != nullptr ? r->curve(sel->group, hz, key) : nullptr;
     // The delay (the delay area; the unwrapped phase's turn counts; BR.G: where the wrapped phase turns too fast to draw):
     // the second evaluation, on the shifted grid. It costs as much as the first, and an automated band is evaluated at every frame: not
     // for a wrapped phase that turns too fast nowhere.
@@ -1127,9 +1161,9 @@ private:
       delayTotal_.clear();
       delaySel_.clear();
     } else {
-      const std::vector<double>& sh = shiftedGrid();
-      deriveDelay(tot, tot != nullptr ? shown_.total(*r, act, sh, kShiftedKey) : nullptr, delayTotal_, lane);
-      deriveDelay(one, one != nullptr ? r->curve(sel->group, sh, kShiftedKey) : nullptr, delaySel_, lane);
+      const std::vector<double>& sh = grid_->shifted;
+      deriveDelay(tot, tot != nullptr ? shown_.total(*r, act, sh, grid_->shiftedKey) : nullptr, delayTotal_, lane);
+      deriveDelay(one, one != nullptr ? r->curve(sel->group, sh, grid_->shiftedKey) : nullptr, delaySel_, lane);
     }
     if (unwrap) {
       derivePhase(tot, true, &delayTotal_, phaseTotal_, lane);
@@ -1148,9 +1182,9 @@ private:
     d.version2 = key;
     d.ch = ch;
     d.kind = c->kind;
-    d.v.resize(kPoints);
+    d.v.resize(c->points());
     float last = 0.0f;
-    for (uint32_t k = 0; k < kPoints; ++k) {
+    for (uint32_t k = 0; k < d.v.size(); ++k) {
       const double a = std::norm(1.0 + s * (laneAt(*c, k, ch) - 1.0));
       d.v[k] = last = std::isfinite(a) ? static_cast<float>(10.0 * std::log10(std::max(a, 1e-18))) : last;
     }
@@ -1167,7 +1201,7 @@ private:
     nowTotal_.v = full.v;
     for (size_t i = 0; i < bands.size(); ++i)
       if (now_[i].valid() && band_[i].valid())
-        for (uint32_t k = 0; k < kPoints; ++k) nowTotal_.v[k] += now_[i].v[k] - band_[i].v[k];
+        for (size_t k = 0; k < nowTotal_.v.size(); ++k) nowTotal_.v[k] += now_[i].v[k] - band_[i].v[k];
   }
 
   // VS.53: how far its strokes take the EQ over the song. A paint says when the document or what is overridden is another one (syncReach);
@@ -1330,7 +1364,7 @@ private:
     if (shown_.split()) {
       const Derived& o = total_[1 - shown_.active];
       if (o.valid()) {
-        const bool thinned = linePoints(p, o.v, 0, kPoints);
+        const bool thinned = linePoints(p, o.v, 0, sizeOf(o));
         curveLine(p, pts_, thinned, 1.2f, ui::mulAlpha(th.device.response, 0.35f));
       }
     }
@@ -1340,7 +1374,7 @@ private:
       for (size_t i = 0; i < bands.size() && i < band_.size(); ++i) {
         if (!band_[i].valid() || bands[i]->off) continue;
         if (now_[i].valid()) {  // VS.11: the most it does, faint; below as it is now
-          const bool thinned = linePoints(p, band_[i].v, 0, kPoints);
+          const bool thinned = linePoints(p, band_[i].v, 0, sizeOf(band_[i]));
           curveLine(p, pts_, thinned, 0.9f, ui::mulAlpha(bandColour(bands[i]->index), 0.3f));
         }
         const Derived& d = now_[i].valid() ? now_[i] : band_[i];
@@ -1354,12 +1388,12 @@ private:
       }
     // The total.
     if (nowTotal_.valid()) {  // VS.11: with every dynamic band at its Gain, faint; below as it is now
-      const bool thinned = linePoints(p, total_[shown_.active].v, 0, kPoints);
+      const bool thinned = linePoints(p, total_[shown_.active].v, 0, sizeOf(total_[shown_.active]));
       curveLine(p, pts_, thinned, 1.0f, ui::mulAlpha(th.device.response, 0.4f));
     }
     const Derived& tot = nowTotal_.valid() ? nowTotal_ : total_[shown_.active];
     if (tot.valid()) {
-      const bool thinned = linePoints(p, tot.v, 0, kPoints);
+      const bool thinned = linePoints(p, tot.v, 0, sizeOf(tot));
       const Rgba m = th.device.response;
       p.fillUnder(pts_, y0, ui::mulAlpha(m, kTotalFill), ui::mulAlpha(m, kTotalFill0));
       if (tot.kind == graph::ResponseKind::Approximate) {
@@ -1429,7 +1463,7 @@ private:
     for (uint32_t k = a; k < b; ++k) {
       const double x = std::isfinite(v[k]) ? v[k] : 0.0;
       const float y = delay ? yOfDelay(x) : stripY(s, x, phaseLo_, phaseHi_);
-      out[k - a] = {desc_.w * static_cast<float>(k) / (kPoints - 1), std::clamp(y, s.y0 - 4.0f, s.y1 + 4.0f)};
+      out[k - a] = {pointX(k, v.size()), std::clamp(y, s.y0 - 4.0f, s.y1 + 4.0f)};
     }
   }
   // The selected band's curve (faint) and the total's on a strip.
@@ -1504,11 +1538,11 @@ private:
     denseSpans_.clear();
     paintStripCurves(p, th, A, phaseTotal_, phaseSel_, false, [&](const std::vector<float>& v, auto&& draw, Rgba markerCol, bool total) {
       forRuns(v, wrapped, wrapped ? denseSteps(total ? delayTotal_ : delaySel_, dense_) : nullptr, draw, [&](float k) {
-        const float x = w * k / static_cast<float>(kPoints - 1);
+        const float x = w * k / static_cast<float>(v.size() - 1);
         if (total) wraps_.push_back(x);
         const Vec2 seg[2] = {{x, yTop}, {x, yBot}};
         p.dashed(seg, 0.7f, 1.0f, 2.0f, markerCol);
-      }, [&](uint32_t k0, uint32_t k1) { paintDense(p, A, k0, k1, markerCol, total ? &denseSpans_ : nullptr); });
+      }, [&](uint32_t k0, uint32_t k1) { paintDense(p, A, pointX(k0, v.size()), pointX(k1, v.size()), markerCol, total ? &denseSpans_ : nullptr); });
     });
     chip(p, th, chipRect(4), "PHASE", true, hoverChip_ == 4);
     chip(p, th, chipRect(5), wrapped ? "WRAP" : "UNWRAP", !wrapped, hoverChip_ == 5);
@@ -1587,21 +1621,22 @@ private:
   }
   template <class F, class W, class D>
   static void forRuns(const std::vector<float>& v, bool wrapped, const std::vector<uint8_t>* dense, F&& draw, W&& wrap, D&& span) {
+    const auto n = static_cast<uint32_t>(v.size());
     uint32_t a = 0;
-    for (uint32_t k = 1; k <= kPoints; ++k) {
-      if (k < kPoints && dense != nullptr && (*dense)[k] != 0) {
+    for (uint32_t k = 1; k <= n; ++k) {
+      if (k < n && dense != nullptr && (*dense)[k] != 0) {
         if (k - a >= 2) draw(a, k);
         uint32_t e = k;
-        while (e < kPoints && (*dense)[e] != 0) ++e;
+        while (e < n && (*dense)[e] != 0) ++e;
         span(k - 1, e - 1);
         a = e - 1;
         k = e - 1;  // (the loop's ++k: the first step after the span)
         continue;
       }
-      if (k == kPoints || (wrapped && std::fabs(v[k] - v[k - 1]) > 180.0f)) {
+      if (k == n || (wrapped && std::fabs(v[k] - v[k - 1]) > 180.0f)) {
         if (k - a >= 2) draw(a, k);
         a = k;
-        if (k == kPoints) continue;
+        if (k == n) continue;
         const float d = v[k] - v[k - 1] + (v[k] < v[k - 1] ? 360.0f : -360.0f);  // the unwrapped step
         const float edge = d > 0.0f ? 180.0f : -180.0f;
         wrap(static_cast<float>(k - 1) + (d != 0.0f ? std::clamp((edge - v[k - 1]) / d, 0.0f, 1.0f) : 0.5f));
@@ -1619,22 +1654,23 @@ private:
   // whole turn away from a short one is not found: tau, sampled at the same points, does not get there without passing the long ones.
   bool turnsFast(const Derived& wrapped) const noexcept {
     if (!wrapped.valid()) return false;
-    const float limit = 0.5f * 360.0f * desc_.w / (kPoints - 1) / kTurnUnits;  // (half of denseSteps' limit)
-    for (uint32_t k = 1; k < kPoints; ++k) {
+    const float limit = 0.5f * 360.0f * pointX(1, wrapped.v.size()) / kTurnUnits;  // (half of denseSteps' limit)
+    for (size_t k = 1; k < wrapped.v.size(); ++k) {
       const float d = std::fabs(wrapped.v[k] - wrapped.v[k - 1]);
       if (!(std::min(d, 360.0f - d) <= limit)) return true;
     }
     return false;
   }
   const std::vector<uint8_t>* denseSteps(const Derived& tau, std::vector<uint8_t>& mask) const {
-    if (!tau.valid() || tau.v.size() != kPoints) return nullptr;
-    const std::vector<double>& f = grid();
-    const double dx = static_cast<double>(desc_.w) / (kPoints - 1);
+    if (!tau.valid()) return nullptr;
+    const auto n = static_cast<uint32_t>(tau.v.size());
+    const std::vector<double>& f = gridOf(n).hz;
+    const double dx = static_cast<double>(desc_.w) / (n - 1);
     const double limit = 2.0 * std::numbers::pi * dx / kTurnUnits;  // radians per step
     const uint32_t gap = static_cast<uint32_t>(std::max(1.0, std::round(0.5 * kTurnUnits / std::max(dx, 1e-6))));
-    mask.assign(kPoints, 0);
+    mask.assign(n, 0);
     uint32_t last = 0;  // the last dense step (0: none yet)
-    for (uint32_t k = 1; k < kPoints; ++k) {
+    for (uint32_t k = 1; k < n; ++k) {
       const double step = 2.0 * std::numbers::pi * (f[k] - f[k - 1]) * 0.5 * (static_cast<double>(tau.v[k - 1]) + tau.v[k]) * 1e-3;
       if (!(std::fabs(step) > limit)) continue;
       if (last != 0 && k - last - 1 <= gap) std::fill(mask.begin() + last + 1, mask.begin() + k, uint8_t{1});
@@ -1644,8 +1680,7 @@ private:
     return last != 0 ? &mask : nullptr;
   }
   // A dense span: the band the phase sweeps there (all of +-180 degrees), in the curve's colour, edged at its ends.
-  void paintDense(ui::FacePainter& p, const Span& A, uint32_t k0, uint32_t k1, Rgba col, std::vector<std::pair<float, float>>* out) const {
-    const float x0 = desc_.w * static_cast<float>(k0) / (kPoints - 1), x1 = desc_.w * static_cast<float>(k1) / (kPoints - 1);
+  void paintDense(ui::FacePainter& p, const Span& A, float x0, float x1, Rgba col, std::vector<std::pair<float, float>>* out) const {
     const float yTop = stripY(A, 180.0, -180.0, 180.0), yBot = stripY(A, -180.0, -180.0, 180.0);
     p.roundedRect({x0, yTop, x1, yBot}, 0.0f, ui::mulAlpha(col, 0.45f));
     const Vec2 l[2] = {{x0, yTop}, {x0, yBot}}, r[2] = {{x1, yTop}, {x1, yBot}};
@@ -1869,6 +1904,9 @@ private:
   std::vector<Vec2> pts_, dev_, full_;
   std::vector<float> dbs_;   // … of linePoints()
   bool allPoints_ = false;  // (tests: nothing is thinned)
+  bool allEvaluated_ = false;  // (tests: evaluated as if drawn large, and thinned)
+  const Grid* grid_ = &gridOf(kPoints);  // PL.2: what its curves are evaluated at, for the px it was last drawn wide
+  double wide_ = static_cast<double>(kPoints);
   std::vector<Rgba> cols_;
   double zoom_ = 24.0;
   int32_t hover_ = -1, hoverChip_ = -1;
@@ -2006,8 +2044,15 @@ std::optional<float> nowDb(const Element& e, float x) {
 void drawAllPoints(Element& e, bool all) {
   if (auto* r = dynamic_cast<ResponseDisplay*>(&e); r != nullptr) r->drawAllPoints(all);
 }
+void evaluateAllPoints(Element& e, bool all) {
+  if (auto* r = dynamic_cast<ResponseDisplay*>(&e); r != nullptr) r->evaluateAllPoints(all);
+}
 uint32_t responsePoints() noexcept { return kPoints; }
-double responseHz(uint32_t k) noexcept { return grid()[std::min(k, kPoints - 1)]; }
+double responseHz(uint32_t k) noexcept { return gridOf(kPoints).hz[std::min(k, kPoints - 1)]; }
+uint32_t responsePoints(const Element& e) noexcept {
+  const auto* r = dynamic_cast<const ResponseDisplay*>(&e);
+  return r != nullptr ? static_cast<uint32_t>(r->points()) : 0;
+}
 float responseX(const Element& e, uint32_t k) {
   const auto* r = dynamic_cast<const ResponseDisplay*>(&e);
   return r != nullptr ? r->pointX(k) : 0.0f;

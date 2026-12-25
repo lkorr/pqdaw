@@ -2918,6 +2918,76 @@ TEST_CASE("VS.53 curve points: zoomed in, where the points lie 1.5 px and more a
   }
 }
 
+TEST_CASE("PL.2 curve points: drawn small, a display has fewer of them, more where a band is sharp; the picture is that of all of them") {
+  // Between the pictures: the largest step of a colour (of 255), the mean one, and how many pixels are more than a tenth off.
+  const auto differ = [](const Image& x, const Image& y) {
+    REQUIRE(x.width == y.width);
+    REQUIRE(x.height == y.height);
+    struct {
+      int most = 0;
+      double mean = 0.0;
+      int seen = 0;
+    } r;
+    for (uint32_t j = 0; j < x.height; ++j)
+      for (uint32_t i = 0; i < x.width; ++i) {
+        int here = 0;
+        for (int c = 0; c < 3; ++c) {
+          const int d = std::abs(int{x.pixel(i, j)[c]} - int{y.pixel(i, j)[c]});
+          here = std::max(here, d);
+          r.mean += d / (3.0 * x.width * x.height);
+        }
+        r.most = std::max(r.most, here);
+        r.seen += here > 25 ? 1 : 0;
+      }
+    return r;
+  };
+  const uint32_t all = panel::test::responsePoints();
+  struct Case {
+    float px;  // how wide the display is drawn
+    double q, stages;
+    uint32_t points;
+  };
+  for (const Case c : {Case{40.0f, 0.71, 1.0, all / 4}, Case{60.0f, 4.0, 1.0, all / 4}, Case{100.0f, 0.71, 1.0, all / 2}, Case{60.0f, 8.0, 1.0, all / 2}, Case{16.0f, 8.0, 1.0, all / 2},
+                       Case{60.0f, 2.0, 16.0, all / 2}, Case{60.0f, 9.0, 1.0, all}, Case{140.0f, 0.71, 1.0, all}}) {
+    int most = 0, seen = 0;
+    double mean = 0.0;
+    for (const double hz : {97.0, 211.0, 700.0, 733.0, 1490.0, 5210.0}) {
+      CAPTURE(c.px);
+      CAPTURE(c.q);
+      CAPTURE(hz);
+      Alone a;
+      const doc::EqInfo e = a.info();
+      setUnits(a.st(), e.bands[0][1].frequency, hz);
+      setUnits(a.st(), e.bands[0][1].gain, 18.0);
+      setUnits(a.st(), e.bands[0][1].q, c.q);
+      setUnits(a.st(), e.bands[0][2].gain, -15.0);
+      if (c.stages > 1.0) setUnits(a.st(), e.bands[0][2].stages, c.stages), setUnits(a.st(), e.bands[0][2].q, c.q);
+      a.show(1.0f);
+      const float scale = c.px / a.element("response").desc().w;
+      a.d.reset();
+      a.show(scale);
+      const Image drawn = a.render();
+      CHECK(panel::test::responsePoints(a.element("response")) == c.points);
+      panel::test::evaluateAllPoints(a.element("response"), true);
+      const Image full = a.render();
+      CHECK(panel::test::responsePoints(a.element("response")) == all);
+      const auto d = differ(drawn, full);
+      most = std::max(most, d.most), mean = std::max(mean, d.mean), seen = std::max(seen, d.seen);
+      if (const char* dir = std::getenv("PQ_REACH_PICTURES"); dir != nullptr) {
+        const std::string name = "few_" + std::to_string(static_cast<int>(c.px)) + "_" + std::to_string(static_cast<int>(c.q)) + "_" + std::to_string(static_cast<int>(hz));
+        CHECK(writePng((std::filesystem::path(dir) / (name + "_a.png")).string(), drawn).ok());
+        CHECK(writePng((std::filesystem::path(dir) / (name + "_b.png")).string(), full).ok());
+      }
+    }
+    MESSAGE(c.px << " px wide, Q " << c.q << " x " << c.stages << ": " << c.points << " points; at most " << most << " of 255 off in a pixel, " << mean << " on average, " << seen << " pixels more than a tenth");
+    // A pixel or two at a band's tip, a quarter as bright at most. (Thinning, which both have, moves one by up to 35.)
+    CHECK(seen <= 2);
+    CHECK(most <= 64);
+    CHECK(mean <= 0.2);
+    if (c.points == all) CHECK(most == 0);
+  }
+}
+
 TEST_CASE("VS.53 recordings: what is drawn anew each frame anyway keeps none, and is the same picture drawn whole, in one part and in two; what rests is right clipped and moved") {
   EqUi u;
   (void)paintTwo(u.st(), u.track, u.eq);

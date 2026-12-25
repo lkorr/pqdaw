@@ -100,6 +100,7 @@ public:
     // SW.P4: square (in == out) with every off-diagonal entry exactly 0 at every point (independent channels: the
     // usual stereo band); a series of such members multiplies only the diagonals.
     bool diagonal = false;
+    size_t points() const noexcept { return h.size() / (size_t{in} * out); }
     // H at point k from In channel i to Out channel j.
     std::complex<double> at(size_t k, uint16_t i = 0, uint16_t j = 0) const noexcept { return h[(k * in + i) * out + j]; }
   };
@@ -185,8 +186,9 @@ private:
     double rate = 0.0, first = 0.0, last = 0.0;
     std::vector<graph::FitPoint> points;
   };
-  // Grids per group: the displays' grid and the delay area's shifted one, each at the knob and at the ghost positions.
-  static constexpr size_t kKeys = 4;
+  // Grids per group: a display's grid and the delay area's shifted one, each at the knob and at the ghost positions — of two displays
+  // drawn at sizes that need different ones (PL.2).
+  static constexpr size_t kKeys = 8;
   struct Entry {
     doc::DeviceId group;
     std::unique_ptr<doc::GroupResponse> response;
@@ -268,7 +270,7 @@ private:
   uint32_t portion_ = 0;   // prepared since setPace, and the time it took
   double portionMs_ = 0.0, portionMax_ = kPortionMs;
   uint64_t putOffs_ = 0, preparations_ = 0;
-  std::array<FitGrid, 4> fitGrids_;  // VS.45 (the displays' two grids, and room for others: the oldest goes)
+  std::array<FitGrid, 8> fitGrids_;  // VS.45 (the displays' grids, two at each of three sizes (PL.2), and room for others: the oldest goes)
   size_t nextFitGrid_ = 0;
   uint64_t solved_ = 0;
   std::vector<uint8_t> scratchRested_;   // per member of a series

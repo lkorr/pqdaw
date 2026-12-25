@@ -3993,3 +3993,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Perf / CPU-efficiency check: IS.9, headless, median before / after in ms: first way into a group 268 / 49 (longest frame), picture after a knob step 498 / 39, first drag onto a cable 2,055 / 649. Live, with real plugin editors, one run each: longest standstill on the first way into a group 936 / 324. The folder is read on a worker and only once Q goes past the song.
 - Live (release, null device): 190 songs in 8 folders, all of the above by mouse and keys; the big set in and out of a group.
 - Notes: not tried: a Live Set opened from the map, playing on during the flight.
+
+## 2026-12-25 15:29 · PL.2 · task/IS.8d-marks
+- Did: a response display (EQ, filter) evaluates as many points as it is drawn wide needs: 192 or 384 instead of 768 where it is small, 3 a pixel at least and 6 within the width of its sharpest band; where the bands are not known, or sharper than about Q 8, all 768 as before. The one pass over all changed places that PL.2 asked for is not built: counted, it could save 0.6 of 5.2 ms (docs/TASKS.md has the numbers).
+- Verified: `check`, no warnings: views 2905 + 41 slow, in parts: green, no golden moved. New: "PL.2 curve points" (each size and sharpness against the picture of all points: at most two pixels more than a tenth off).
+- Perf / CPU-efficiency check: 23-track song playing, whole window, release, in turn, three runs each: the picture of a frame 5.06 to 5.72 ms before, 4.54 to 5.19 after (about 7 %). The process as a whole: no difference to be seen (58 to 65 % of a core before, 55 to 74 after; others were compiling).
+- Notes: a frame's numbers were first divided by 2.8 too many frames (nested panels count their own); corrected before anything was built on them.
