@@ -9,7 +9,13 @@
 //   - Scale (BR.AA: the Scale value block, a runtime value): dragged, it is written while held (one step on release);
 //     negative, the brighter p_eff line is the drawn curve mirrored about the centre line; double-click = 100 %
 //   - the display's own chips still take their presses; the polylines are built only when something changed
-//   - GOLDEN: stereo-imager-face (Bass Centre at Scale 150 %), 2×.
+//   - SI.7: Mono Low's and Mono High's tabs (the image's bottom and top edge): the value follows a drag, one undo step,
+//     Shift fine, back at the edge or a double-click = off; they meet and do not cross, and come apart again also where
+//     they lie on each other; the tinted part of the plot stays the pan curve's, FREEZE stays the display's; a
+//     right-click on a tab is the control's menu; the bright line runs into the centre in the tinted parts, the drawn
+//     curve goes on dimmed with its nodes, and both are rebuilt only when a frequency changes
+//   - GOLDENS: stereo-imager-face (Bass Centre at Scale 150 %), stereo-imager-mono (the same with Mono Low at 120 Hz and
+//     Mono High at 12 kHz), 2×.
 // No playback: the filters are the link's (tests/app/test_stereo_imager.cpp).
 #include <doctest/doctest.h>
 
@@ -36,6 +42,7 @@
 #include "pq/views/fake_transport.h"
 #include "pq/views/panel/element.h"
 #include "pq/views/panel/group_panel_face.h"
+#include "pq/views/panel/mono_edge.h"
 #include "pq/views/panel/pan_curve.h"
 #include "pq/views/project_patch/project_patch_view.h"
 #include "pq/views/shell/shell.h"
@@ -188,6 +195,34 @@ struct Ui {
     const Vec2 l = panel::panCurvePoint(e, hz, pan);
     return at(g, {e.rect().x0 + l.x, e.rect().y0 + l.y});
   }
+  // SI.7: the handle `id` (kImagerMonoLowElement / kImagerMonoHighElement) as shown; the device points of its tab's centre,
+  // and of that centre once its line lies at `hz`; a value block's frequency, and set.
+  panel::MonoEdgeShown edge(doc::DeviceId g, uint32_t id) const {
+    panel::GroupPanelFace& f = face(g);
+    const int32_t i = f.indexOf(id);
+    REQUIRE(i >= 0);
+    panel::MonoEdgeShown s;
+    REQUIRE(panel::monoEdgeShown(f.element(static_cast<size_t>(i)), s));
+    return s;
+  }
+  Vec2 tab(doc::DeviceId g, uint32_t id) const {
+    const Rect r = curveElement(g).rect(), q = edge(g, id).tab;  // (the image's, the curve's and the handles' rect is one)
+    return at(g, {r.x0 + 0.5f * (q.x0 + q.x1), r.y0 + 0.5f * (q.y0 + q.y1)});
+  }
+  Vec2 tabAt(doc::DeviceId g, uint32_t id, double hz) const {
+    const Vec2 p = tab(g, id);
+    return {p.x, p.y + pt(g, hz, 0.0).y - pt(g, edge(g, id).hz, 0.0).y};
+  }
+  double hzOf(doc::DeviceId block) const {
+    const doc::Device* b = doc::findDevice(*ctx.doc(), block).device;
+    REQUIRE(b != nullptr);
+    return dsp::evalCurve(*b->curve(doc::kValueParam), b->param(doc::kValueParam)->value);
+  }
+  void setHz(doc::DeviceId block, double hz) {
+    const dsp::Curve c = *doc::findDevice(*ctx.doc(), block).device->curve(doc::kValueParam);
+    REQUIRE(ctx.store().dispatch(doc::SetDeviceParam{block, std::string(doc::kValueParam), dsp::curvePosition(c, hz)}).ok());
+    settle();
+  }
   Vec2 elementCentre(doc::DeviceId g, uint32_t id) const {
     panel::GroupPanelFace& f = face(g);
     const int32_t i = f.indexOf(id);
@@ -244,8 +279,8 @@ bool ascending(const std::vector<dsp::ImagerNode>& n) {
   return true;
 }
 
-// The Stereo Imager's face alone in a plain tree (as Standalone does a panel), 2×.
-Image faceImage() {
+// The Stereo Imager's face alone in a plain tree (as Standalone does a panel), 2×; SI.7: Mono Low and Mono High.
+Image faceImage(double monoLow = doc::kImagerMonoLowOffHz, double monoHigh = doc::kImagerMonoHighOffHz) {
   FakeTransport port;
   ViewContext ctx{port};
   ctx.setDeviceLibrary(&devLib());
@@ -256,6 +291,7 @@ Image faceImage() {
   doc::IdSource local;
   doc::StereoImagerOptions o;
   o.preset = doc::ImagerPreset::BassCentre;
+  o.monoLow = monoLow, o.monoHigh = monoHigh;
   doc::StereoImagerRoles roles;
   auto e = doc::ops::pasteBlocks(*st.current(), st.ids(), t->tracks.at(0), doc::stereoImagerBlocks(local, o, &roles));
   REQUIRE(e.ok());
@@ -728,4 +764,266 @@ TEST_CASE("SI.4 stereo imager face: the Phase Scope is its compact strip (no chi
   CHECK_FALSE(scope->popupRect().has_value());
 }
 
+TEST_CASE("SI.7 stereo imager face: Mono Low's tab dragged up from the image's bottom edge and Mono High's down from its top — the value follows, one undo step, Shift fine; back at the edge or a double-click: off — real dispatch") {
+  Ui u;
+  const doc::DeviceId g = u.place();
+  const doc::DeviceId lowBlock = u.info(g).roles.monoLow, highBlock = u.info(g).roles.monoHigh;
+  REQUIRE(lowBlock.valid());
+  REQUIRE(highBlock.valid());
+  const uint32_t low = doc::kImagerMonoLowElement, high = doc::kImagerMonoHighElement;
+  {  // At rest: off, the tabs inside the plot at the middle of its edges.
+    const panel::MonoEdgeShown lo = u.edge(g, low), hi = u.edge(g, high);
+    CHECK_FALSE(lo.on);
+    CHECK_FALSE(hi.on);
+    CHECK(hi.high);
+    CHECK(lo.hz == doctest::Approx(20.0));
+    CHECK(hi.hz == doctest::Approx(20000.0));
+    CHECK(lo.tab.y1 == doctest::Approx(lo.plot.y1));
+    CHECK(hi.tab.y0 == doctest::Approx(hi.plot.y0));
+    CHECK(0.5f * (lo.tab.x0 + lo.tab.x1) == doctest::Approx(0.5f * (lo.plot.x0 + lo.plot.x1)));
+  }
+  size_t h = u.history();
+  {
+    const Vec2 to = u.tabAt(g, low, 120.0);
+    u.stroke({u.tab(g, low), to});
+    u.settle();
+    CHECK(u.hzOf(lowBlock) == doctest::Approx(120.0).epsilon(0.02));  // held: heard while it is dragged
+    CHECK(u.history() == h);
+    u.d.up(to);
+    u.settle();
+  }
+  CHECK(u.history() == ++h);
+  CHECK(u.hzOf(lowBlock) == doctest::Approx(120.0).epsilon(0.02));
+  CHECK(u.hzOf(highBlock) == doctest::Approx(20000.0));
+  CHECK(u.nodes(g).empty());  // (nothing drawn)
+  {
+    const panel::MonoEdgeShown lo = u.edge(g, low);
+    CHECK(lo.on);
+    CHECK(lo.y == doctest::Approx(panel::panCurvePoint(u.curveElement(g), 120.0, 0.0).y).epsilon(0.01));  // on the image's axis
+    CHECK(lo.tab.y0 == doctest::Approx(lo.y));  // under its line
+  }
+  {  // The high one, its mirror image.
+    const Vec2 to = u.tabAt(g, high, 8000.0);
+    u.stroke({u.tab(g, high), to});
+    u.d.up(to);
+    u.settle();
+    CHECK(u.history() == ++h);
+    CHECK(u.hzOf(highBlock) == doctest::Approx(8000.0).epsilon(0.02));
+    const panel::MonoEdgeShown hi = u.edge(g, high);
+    CHECK(hi.on);
+    CHECK(hi.tab.y1 == doctest::Approx(hi.y));  // on its line
+  }
+  {  // Shift: a tenth of the pointer's way.
+    const Vec2 a = u.tab(g, low), to{a.x, a.y - 60.0f};
+    u.stroke({a, to}, 6, mod::kShift);
+    u.d.up(to, PointerButton::Left, mod::kShift);
+    u.settle();
+    CHECK(u.history() == ++h);
+    CHECK(u.tab(g, low).y - a.y == doctest::Approx(-6.0f).epsilon(0.05));
+  }
+  {  // Down past the edge: exactly off.
+    const Vec2 a = u.tab(g, low), to{a.x, u.pt(g, 20.0, 0.0).y + 12.0f};
+    u.stroke({a, to});
+    u.d.up(to);
+    u.settle();
+    CHECK(u.history() == ++h);
+    CHECK_FALSE(u.edge(g, low).on);
+    CHECK(doc::findDevice(*u.ctx.doc(), lowBlock).device->param(doc::kValueParam)->value == 0.0);
+  }
+  REQUIRE(u.ctx.undo());
+  u.settle();
+  --h;
+  CHECK(u.edge(g, low).on);
+  u.doubleClick(u.tab(g, low));  // off, one step
+  CHECK(u.history() == ++h);
+  CHECK_FALSE(u.edge(g, low).on);
+  u.doubleClick(u.tab(g, high));
+  CHECK(u.history() == ++h);
+  CHECK_FALSE(u.edge(g, high).on);
+}
+
+TEST_CASE("SI.7 stereo imager face: beside and under the mono handles the image is still the pan curve's and the display's; a right-click on a tab is the control's menu — real dispatch") {
+  Ui u;
+  const doc::DeviceId g = u.place();
+  const doc::DeviceId lowBlock = u.info(g).roles.monoLow, highBlock = u.info(g).roles.monoHigh;
+  u.setHz(lowBlock, 300.0);
+  u.setHz(highBlock, 8000.0);
+  CHECK(u.edge(g, doc::kImagerMonoLowElement).on);
+  auto handlesStay = [&] {
+    CHECK(u.hzOf(lowBlock) == doctest::Approx(300.0));
+    CHECK(u.hzOf(highBlock) == doctest::Approx(8000.0));
+  };
+  size_t h = u.history();
+  // A stroke in the tinted part below Mono Low: nodes.
+  u.stroke({u.pt(g, 60.0, -0.6), u.pt(g, 200.0, -0.6)});
+  u.d.up(u.pt(g, 200.0, -0.6));
+  u.settle();
+  CHECK(u.history() == ++h);
+  REQUIRE(u.nodes(g).size() >= 2);
+  CHECK(u.pan(g, 100.0) == doctest::Approx(-0.6).epsilon(0.05));
+  handlesStay();
+  // A node there, dragged.
+  {
+    const dsp::ImagerNode n = u.nodes(g).front();
+    u.stroke({u.pt(g, n.freq, n.pan), u.pt(g, n.freq, 0.5)});
+    u.d.up(u.pt(g, n.freq, 0.5));
+    u.settle();
+    CHECK(u.history() == ++h);
+    CHECK(u.nodes(g).front().pan == doctest::Approx(0.5).epsilon(0.05));
+    handlesStay();
+  }
+  // A stroke that comes from the plot and passes over the tab goes on drawing.
+  {
+    const Vec2 tab = u.tab(g, doc::kImagerMonoLowElement);
+    const Vec2 end = u.pt(g, 100.0, 0.4);
+    u.stroke({u.pt(g, 1500.0, -0.5), tab, end}, 8);
+    u.d.up(end);
+    u.settle();
+    CHECK(u.history() == ++h);
+    CHECK(std::fabs(u.pan(g, 270.0)) < 0.2);  // (through the middle at the tab)
+    handlesStay();
+  }
+  // Right-click: in the tinted part the curve's menu, on the tab the control's.
+  auto labels = [&] {
+    std::vector<std::string> out;
+    REQUIRE(u.menu() != nullptr);
+    for (const MenuItem& m : u.menu()->items()) out.push_back(m.label);
+    return out;
+  };
+  auto has = [](const std::vector<std::string>& v, const char* s) { return std::find(v.begin(), v.end(), s) != v.end(); };
+  u.d.click(u.pt(g, 40.0, 0.7), mod::kNone, PointerButton::Right);
+  u.settle();
+  CHECK(has(labels(), "Reset curve"));
+  u.shell->overlay().closeAll();
+  u.settle();
+  u.d.click(u.tab(g, doc::kImagerMonoLowElement), mod::kNone, PointerButton::Right);
+  u.settle();
+  CHECK_FALSE(has(labels(), "Reset curve"));
+  CHECK(has(labels(), "MIDI Learn"));
+  u.shell->overlay().closeAll();
+  u.settle();
+  CHECK(u.history() == h);
+  // FREEZE, under the tint of Mono High: still the display's.
+  {
+    panel::GroupPanelFace& f = u.face(g);
+    const Rect r = u.curveElement(g).rect();
+    const std::shared_ptr<MetaFace> image = f.target().engineFace(doc::dataBinding(u.info(g).roles.image), "stereo_image", nullptr);
+    REQUIRE(image != nullptr);
+    CHECK(u.edge(g, doc::kImagerMonoHighElement).y > 21.0f);  // (its line lies below the chips)
+    u.d.click(u.at(g, {r.x1 - 30.0f, r.y0 + 15.0f}));
+    u.settle();
+    StereoShown st;
+    REQUIRE(stereoShown(*image, st));
+    CHECK(st.frozen);
+    CHECK(u.history() == h);
+    handlesStay();
+  }
+}
+
+TEST_CASE("SI.7 stereo imager face: in the mono parts the bright line runs into the centre, as the sound does; the drawn curve goes on there, dimmed, its nodes still dragged; rebuilt only when a frequency changes — real dispatch") {
+  Ui u;
+  const doc::DeviceId g = u.place();
+  const doc::DeviceId lowBlock = u.info(g).roles.monoLow, highBlock = u.info(g).roles.monoHigh;
+  // No curve: what is heard is on the centre line already, one line is enough.
+  u.setHz(lowBlock, 300.0);
+  CHECK(u.shown(g).eff.empty());
+  u.setHz(lowBlock, 20.0);
+  // Everything to the left.
+  u.stroke({u.pt(g, 25.0, -0.8), u.pt(g, 18000.0, -0.8)}, 12);
+  u.d.up(u.pt(g, 18000.0, -0.8));
+  u.settle();
+  REQUIRE(u.nodes(g).size() >= 2);
+  CHECK(u.shown(g).eff.empty());  // Scale 100 %, both off: one line
+  // How far from the centre a line is at hz, of the drawn curve's way there.
+  auto part = [&](double hz) {
+    const panel::PanCurveShown s = u.shown(g);
+    REQUIRE(s.eff.size() == s.line.size());
+    const float y = panel::panCurvePoint(u.curveElement(g), hz, 0.0).y;
+    size_t at = 0;
+    for (size_t i = 1; i < s.line.size(); ++i)
+      if (std::fabs(s.line[i].y - y) < std::fabs(s.line[at].y - y)) at = i;
+    CHECK(s.eff[at].y == s.line[at].y);
+    REQUIRE(s.line[at].x < s.centreX - 5.0f);  // (the drawn one is where it was)
+    return (s.eff[at].x - s.centreX) / (s.line[at].x - s.centreX);
+  };
+  const uint64_t builds = u.shown(g).builds;
+  u.setHz(lowBlock, 300.0);
+  CHECK(u.shown(g).builds == builds + 1);
+  CHECK(std::fabs(part(40.0)) < 0.01f);
+  CHECK(std::fabs(part(150.0)) < 0.2f);
+  CHECK(part(300.0) > 0.5f);  // (half the side is left there: still most of the way to the left)
+  CHECK(part(300.0) < 0.95f);
+  CHECK(part(1500.0) == doctest::Approx(1.0f).epsilon(0.01));
+  CHECK(part(15000.0) == doctest::Approx(1.0f).epsilon(0.01));
+  u.setHz(highBlock, 5000.0);
+  CHECK(u.shown(g).builds == builds + 2);
+  CHECK(std::fabs(part(40.0)) < 0.01f);
+  CHECK(std::fabs(part(16000.0)) < 0.05f);
+  CHECK(part(1200.0) > 0.95f);
+  for (int k = 0; k < 3; ++k) u.settle();
+  CHECK(u.shown(g).builds == builds + 2);  // (a repaint builds nothing)
+  // Met: the whole line is the centre's.
+  u.setHz(highBlock, 300.0);
+  for (const Vec2& q : u.shown(g).eff) CHECK(q.x == doctest::Approx(u.shown(g).centreX));
+  u.setHz(highBlock, 5000.0);
+  // The node in the mono part is where it was drawn, and is dragged there.
+  const size_t h = u.history();
+  const dsp::ImagerNode n = u.nodes(g).front();
+  CHECK(n.freq < 100.0);
+  CHECK(u.shown(g).handles.front().x == doctest::Approx(panel::panCurvePoint(u.curveElement(g), n.freq, n.pan).x));
+  u.stroke({u.pt(g, n.freq, n.pan), u.pt(g, n.freq, 0.5)});
+  u.d.up(u.pt(g, n.freq, 0.5));
+  u.settle();
+  CHECK(u.history() == h + 1);
+  CHECK(u.nodes(g).front().pan == doctest::Approx(0.5).epsilon(0.05));
+  u.setHz(lowBlock, 20.0);
+  u.setHz(highBlock, 20000.0);
+  CHECK(u.shown(g).eff.empty());
+}
+
+TEST_CASE("SI.7 stereo imager face: the mono handles meet and do not cross; where they lie on each other the one that can move is taken — real dispatch") {
+  Ui u;
+  const doc::DeviceId g = u.place();
+  const doc::DeviceId lowBlock = u.info(g).roles.monoLow, highBlock = u.info(g).roles.monoHigh;
+  const uint32_t low = doc::kImagerMonoLowElement, high = doc::kImagerMonoHighElement;
+  auto drag = [&](uint32_t id, double hz) {
+    const Vec2 to = u.tabAt(g, id, hz);
+    u.stroke({u.tab(g, id), to});
+    u.d.up(to);
+    u.settle();
+  };
+  u.setHz(highBlock, 1000.0);
+  drag(low, 5000.0);  // stops at the other
+  CHECK(u.hzOf(lowBlock) == doctest::Approx(1000.0).epsilon(1e-6));
+  CHECK(u.hzOf(highBlock) == doctest::Approx(1000.0).epsilon(1e-6));
+  {
+    const panel::MonoEdgeShown lo = u.edge(g, low), hi = u.edge(g, high);
+    CHECK(lo.y == doctest::Approx(hi.y));
+    CHECK(hi.tab.y1 <= lo.tab.y0 + 0.01f);  // one above the line, one below: both can be taken
+  }
+  drag(low, 100.0);
+  CHECK(u.hzOf(lowBlock) == doctest::Approx(100.0).epsilon(0.02));
+  drag(low, 1000.0);
+  drag(high, 3000.0);
+  CHECK(u.hzOf(highBlock) == doctest::Approx(3000.0).epsilon(0.02));
+  CHECK(u.hzOf(lowBlock) == doctest::Approx(1000.0).epsilon(0.02));
+  // Met at the bottom: the tabs are one place; Mono Low is at its end, so the press is Mono High's.
+  u.setHz(lowBlock, 20.0);
+  u.setHz(highBlock, 20.0);
+  CHECK(u.edge(g, low).tab.y0 == doctest::Approx(u.edge(g, high).tab.y0));
+  drag(high, 500.0);
+  CHECK(u.hzOf(highBlock) == doctest::Approx(500.0).epsilon(0.02));
+  CHECK(u.hzOf(lowBlock) == doctest::Approx(20.0));
+  // Met at the top: Mono Low's.
+  u.setHz(highBlock, 20000.0);
+  u.setHz(lowBlock, 20000.0);
+  drag(low, 500.0);
+  CHECK(u.hzOf(lowBlock) == doctest::Approx(500.0).epsilon(0.02));
+  CHECK(u.hzOf(highBlock) == doctest::Approx(20000.0));
+}
+
 TEST_CASE("render: the Stereo Imager's face matches its golden") { checkImage("stereo-imager-face", faceImage()); }
+
+TEST_CASE("render: the Stereo Imager's face with Mono Low at 120 Hz and Mono High at 12 kHz matches its golden (SI.7)") {
+  checkImage("stereo-imager-mono", faceImage(120.0, 12000.0));
+}

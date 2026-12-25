@@ -40,6 +40,7 @@ constexpr Entry kLinear[] = {
     {"gain_add", "acc x"},
     {"svf", "x"},
     {"crossover", "x xr"},
+    {"side_band", "x xr"},  // SI.7
     {"widen", "x xr"},  // (its delay, through all-passes, is one of 8 ms)
     {"z1", "x"},
     {"lead", "x"},     // (it reports what something before it holds back; alone it is wrong: paint_eq.cpp)

@@ -105,3 +105,27 @@
 - Tilt 4.5 dB/oct about 1 kHz and ceiling 0 dB as the Spectrum's; the level loses the width of its point's band (the points sum
   bins: noise would rise 3 dB an octave above 870 Hz). The loss is not touched by either.
 - The strip is 70 high, not 50 (panel 300 × 312): 6 dB are 4.4 units of its plot, 2.9 at 50.
+
+## SI.7 Mono Low / Mono High (user 2026-12-24; DSP + document + face; verification: `-Affected -Slow`, the ship link of pq_bench_dsp)
+- User: "a little node that you drag up from the bottom of the stereo image diagram, and that monos the signal below that point; or
+  from the top, the inverse".
+- **Sound**: the native atom `side_band(xL, xR, lo, hi)` (pq/dsp/atoms.h "Stereo", kernels_side_band.cpp): Linkwitz-Riley, 24 dB/oct,
+  no latency: the side through the high-pass at `lo` and the low-pass at `hi`, the mid through the all-pass each pair sums to. LAST
+  before the two displays, so what Wide, the curve and Pan make below the point is mono too. Off at 20 Hz / 20 kHz: the input's bits,
+  nothing computed. Within half an octave of each other the side fades out as well; met or crossed (by modulation) the output is mono
+  exactly.
+- **Why LR4 + all-pass**: a filter on the side alone turns the side against the mid, and a hard-left sound leaned right by up to 15 dB
+  (24 dB/oct) or 3 dB (12 dB/oct) near the cutoff; with the mid turned along the two stay in phase and it never changes sides.
+- **What that costs**: while a filter is on the mid keeps its level at every frequency but not its phase (180° at the cutoff), so not
+  the input's waveform. The module's Mix below 100 % lets the dry side back in and, against the turned phase, colours the sound a
+  little around the cutoff.
+- **On, off**: a filter fades in at its cutoff over 60 ms (s-shaped, mid and side by one factor), a cutoff that is on glides by two
+  one-poles of 10 ms. 5 ms was not enough for the mid: when Mono Low jumped from off to 200 Hz, a 100 Hz tone splattered at -15 dB of
+  itself, and at -1 dB with the cutoff swept up from 20 Hz (now -51 dB; models).
+- **Document**: value blocks Mono Low (20 Hz) and Mono High (20 kHz), roles `MonoLow` / `MonoHigh`, one octave law 20 Hz … 20 kHz;
+  automation, modulation, lanes and Reset by the general mechanisms.
+- **Face**: element kind `monoedge` (views/panel/mono_edge.h), two of them over the pan curve. A flat tab at the middle of the image's
+  bottom / top edge; only the tab takes the mouse. Its line, a tint over the mono part, "MONO 120 Hz" beside it. Shift fine,
+  double-click off, right-click the control's menu, one undo step a drag. By hand they stop at each other.
+- **The curve's picture**: with one of them on the pan curve's bright line shows what comes out (`dsp::sideBandGain` on the side of
+  each frequency's source), so it runs into the centre in the tinted part; the drawn curve goes on there dimmed, with its nodes.

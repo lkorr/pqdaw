@@ -10,6 +10,9 @@
 //   swap       Swap exchanges L and R exactly; clicked while noise plays it crossfades (no step beyond the signal's own)
 //   wide       the mono sum is the input's at every Wide (≤ −120 dB), a mono source decorrelates
 //   pan        the Balance law
+//   mono       SI.7: the side below Mono Low and above Mono High falls 24 dB an octave, the mono sum has the input's level at
+//              every frequency, a sound on the left never leans right; where the two meet L is R whatever is before them; moved while noise plays: no compile, no step, off again the
+//              same bits as never on; interpreter = JIT
 //   backends   the JIT plays the interpreter's samples (to rounding)
 //   re-prep    a curve change while noise plays (ops::setImagerPreset): clickless, then the new curve alone; a burst of
 //              changes inside one fade coalesces to the last
@@ -462,6 +465,88 @@ TEST_CASE("SI.1 stereo imager: Wide keeps the mono sum at every setting and deco
   }
 }
 
+TEST_CASE("SI.7 stereo imager: the side falls 24 dB an octave below Mono Low and above Mono High; the mono sum keeps its level, the left stays left; met, the output is mono whatever is before it") {
+  // An impulse, balanced to the left: L 1, R 0 — mid and side one half each. The side's spectrum is the filter's own.
+  StereoImagerOptions o = minimum();
+  o.pan = -1.0;
+  Song plain(Source::Impulse, o);
+  o.monoLow = 500.0;
+  o.monoHigh = 5000.0;
+  Song mono(Source::Impulse, o);
+  const size_t n = 8192;
+  const Rendered a = render(plain, static_cast<double>(n) / kRate), b = render(mono, static_cast<double>(n) / kRate);
+  // |x L + y R| at hz.
+  auto level = [&](const Rendered& r, double x, double y, double hz) {
+    std::vector<float> s(r.L.size());
+    for (size_t i = 0; i < s.size(); ++i) s[i] = static_cast<float>(x * r.L[i] + y * r.R[i]);
+    return magnitude(s, kStart, n, hz);
+  };
+  auto loss = [&](double hz) { return db(level(b, 1.0, -1.0, hz) / level(a, 1.0, -1.0, hz)); };
+  CHECK(loss(500.0) == doctest::Approx(-6.02).epsilon(0.01));
+  CHECK(loss(250.0) < -24.0);
+  CHECK(loss(125.0) < -48.0);
+  CHECK(std::fabs(loss(1500.0)) < 0.25);
+  CHECK(loss(5000.0) == doctest::Approx(-6.02).epsilon(0.01));
+  CHECK(loss(10000.0) < -24.0);
+  for (const double hz : {60.0, 125.0, 250.0, 500.0, 1500.0, 5000.0, 10000.0, 18000.0}) {
+    CAPTURE(hz);
+    CHECK(std::fabs(db(level(b, 1.0, 1.0, hz) / level(a, 1.0, 1.0, hz))) < 0.01);
+    CHECK(db(level(b, 1.0, 0.0, hz) / level(b, 0.0, 1.0, hz)) > -0.01);
+  }
+
+  // Met, behind a drawn curve, Wide and Pan: L is R in every bit, and their sum as loud as it was at every frequency.
+  StereoImagerOptions w = minimum(ImagerPreset::Alternating);
+  w.wide = 1.5;
+  w.pan = 0.3;
+  StereoImagerOptions m = w;
+  m.monoLow = m.monoHigh = 1000.0;
+  Song wide(Source::Noise, w), met(Source::Noise, m);
+  const Rendered c = render(wide, 0.4), d = render(met, 0.4);
+  CHECK(worstDiff(c, Rendered{c.R, c.L}, kStart) > 0.05);  // (wide before it)
+  CHECK(d.L == d.R);
+  CHECK(peak(d.L) > 0.1);
+  Song wideClick(Source::Impulse, w), metClick(Source::Impulse, m);
+  const Rendered e = render(wideClick, static_cast<double>(n) / kRate), f = render(metClick, static_cast<double>(n) / kRate);
+  for (const double hz : {200.0, 500.0, 1000.0, 3000.0, 12000.0}) {
+    CAPTURE(hz);
+    CHECK(std::fabs(db(level(f, 1.0, 1.0, hz) / level(e, 1.0, 1.0, hz))) < 0.05);
+  }
+}
+
+TEST_CASE("SI.7 stereo imager: Mono Low and Mono High moved while noise plays are no compile and no step; off again, the bits of a module that never had them; the JIT plays the same") {
+  Song s(Source::Noise, minimum());
+  const Rendered still = render(s, 1.0);
+  const int64_t from = static_cast<int64_t>(kStart) + static_cast<int64_t>(0.3 * kRate) / 64 * 64;
+  const int64_t to = from + static_cast<int64_t>(0.3 * kRate) / 64 * 64;
+  // Two drags at once: up to 640 Hz / down to 2 kHz and back to the edges.
+  const Rendered r = renderWith(s, 1.0, false, 64, [&](int64_t t) {
+    if (t < from || t > to) return;
+    const double u = std::sin(std::numbers::pi * static_cast<double>(t - from) / static_cast<double>(to - from));
+    s.set(s.roles.monoLow, t == to ? kImagerMonoLowOffHz : 20.0 * std::pow(32.0, u));
+    s.set(s.roles.monoHigh, t == to ? kImagerMonoHighOffHz : 20000.0 * std::pow(0.1, u));
+  });
+  CHECK(r.compiles == still.compiles);
+  CHECK(r.irPreps == still.irPreps);
+  const auto f = static_cast<size_t>(from), e = static_cast<size_t>(to);
+  CHECK(worstDiff(r, still, 0, f) == 0.0);
+  CHECK(worstDiff(r, still, f, e) > 0.05);
+  CHECK(worstDiff(r, still, e + static_cast<size_t>(0.2 * kRate)) == 0.0);  // (off: a copy again)
+  const double before = maxStep(r, f - static_cast<size_t>(0.25 * kRate), f), across = maxStep(r, f, e + 4096);
+  MESSAGE("largest step: " << before << " in the 0.25 s before, " << across << " while they move");
+  CHECK(across <= 1.25 * before);
+
+  StereoImagerOptions o = minimum(ImagerPreset::Tilt);
+  o.wide = 0.8;
+  o.monoLow = 200.0;
+  o.monoHigh = 6000.0;
+  Song j(Source::Noise, o);
+  const Rendered a = render(j, 0.5), b = render(j, 0.5, true, 256);
+  const double p = peak(a.L), worst = worstDiff(a, b);
+  REQUIRE(p > 1e-2);
+  MESSAGE("interpreter (64-frame blocks) − JIT (256), worst " << worst / p << " of the peak");
+  CHECK(worst < 1e-4 * p);
+}
+
 TEST_CASE("SI.1 stereo imager: the JIT plays the interpreter's samples") {
   for (const dsp::ImagerMode mode : {dsp::ImagerMode::Linear, dsp::ImagerMode::Minimum}) {
     StereoImagerOptions o;
@@ -554,6 +639,7 @@ TEST_CASE("SI.1 stereo imager: behind an instrument the tails end in exact silen
   dyn::NoteRig r("stereo_imager", {{0, kPpq / 4}, {8 * kPpq, kPpq / 4}});
   r.set("Wide", 1.5);
   r.set("Pan", -0.3);
+  r.set("Mono Low", 150.0);  // SI.7: its filters' states too
   auto e = ops::setImagerPreset(*r.store.current(), r.mod, ImagerPreset::BassCentre);
   REQUIRE(e.ok());
   REQUIRE(r.store.dispatch(e->command).ok());

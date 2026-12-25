@@ -300,6 +300,57 @@ TEST_CASE("RD.1 reset: a meta engine (Stereo Imager) — its curve data and knob
   CHECK(outside(d.doc(), si) == out0);
 }
 
+TEST_CASE("SI.7 Stereo Imager: Mono Low and Mono High are value blocks on one octave law, off at its ends by default; the panel's two handles; reset writes params only") {
+  Doc d;
+  const DeviceId si = d.add("stereo_imager");
+  const Canon want = d.fresh("stereo_imager");
+  const std::optional<StereoImagerInfo> i = stereoImagerInfo(d.doc(), si);
+  REQUIRE(i.has_value());
+  CHECK(i->complete);
+  const DeviceId low = i->roles.monoLow, high = i->roles.monoHigh;
+  REQUIRE(low.valid());
+  REQUIRE(high.valid());
+  CHECK(imagerRole(*findDevice(d.doc(), low).device) == ImagerRole::MonoLow);
+  CHECK(imagerRole(*findDevice(d.doc(), high).device) == ImagerRole::MonoHigh);
+  CHECK(d.knob(low) == 0.0);
+  CHECK(d.knob(high) == 1.0);
+  for (const DeviceId b : {low, high}) {
+    const pq::dsp::Curve* c = findDevice(d.doc(), b).device->curve(kValueParam);
+    REQUIRE(c != nullptr);
+    CHECK(pq::dsp::evalCurve(*c, 0.0) == doctest::Approx(kImagerMonoLowOffHz));
+    CHECK(pq::dsp::evalCurve(*c, 0.5) == doctest::Approx(632.456).epsilon(1e-4));  // (the middle of the octaves)
+    CHECK(pq::dsp::evalCurve(*c, 1.0) == doctest::Approx(kImagerMonoHighOffHz));
+  }
+  const Panel* panel = findDevice(d.doc(), si).device->panel.get();
+  REQUIRE(panel != nullptr);
+  uint32_t handles = 0;
+  for (const PanelElement& x : panel->elements)
+    if (x.kind == "monoedge") {
+      const bool isLow = x.text("edge", "") == "low";
+      ++handles;
+      CHECK(x.id == (isLow ? kImagerMonoLowElement : kImagerMonoHighElement));
+      REQUIRE(x.binding(0) != nullptr);
+      REQUIRE(x.binding(3) != nullptr);
+      CHECK(x.binding(0)->device == (isLow ? low : high));
+      CHECK(x.binding(1) == nullptr);
+      CHECK(x.binding(3)->device == (isLow ? high : low));
+    }
+  CHECK(handles == 2);
+  for (const PanelElement& x : panel->elements)
+    if (x.id == kImagerCurveElement) {  // (the pan curve draws what they leave of the side)
+      REQUIRE(x.binding(3) != nullptr);
+      REQUIRE(x.binding(4) != nullptr);
+      CHECK(x.binding(3)->device == low);
+      CHECK(x.binding(4)->device == high);
+    }
+  d.param(low, 0.3);
+  d.param(high, 0.8);
+  bool structural = true;
+  d.reset(si, structural);
+  CHECK_FALSE(structural);
+  CHECK(canon(d.doc(), si) == want);
+}
+
 TEST_CASE("RD.1 reset: a Math module — back to its default equation, its cables kept") {
   Doc d;
   const DeviceId m = d.add("math");

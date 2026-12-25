@@ -1842,7 +1842,8 @@ TEST_CASE("SL.1 oracle: stereo lanes (4 lanes on 8 channels: the Mix per ear, pe
 
 // SL.3: what the lowering makes of a module bound to a left / right pair on a cable of STEREO LANES, on the pool — per
 // unit a stereo pair fanned out to 4 stereo lanes at 4 levels, and per lane one INSTANCE on the lane's pair: a linked
-// follower and its gain (a compressor's shape), widen (its own lines), and convolve on a sample slot of its own — every
+// follower and its gain (a compressor's shape), widen (its own lines), side_band (SI.7: its cutoffs moved by g, 0 = off,
+// so its filters come and go), and convolve on a sample slot of its own — every
 // engine of the three units built on ONE kernel (dsp::ConvKernel: the IR's spectra are read by several workers at
 // once, each engine's history is its own) — then the lanes packed and folded down. Two source tracks, a third doing the
 // same to their sum, the master.
@@ -1855,7 +1856,8 @@ Result laneModulesScenario(eng::AudioWorkers* w) {
       t += "  e" + i + " = follow(max(abs(a" + i + "), abs(b" + i + ")), 2ms, 60ms)\n";
       t += "  c" + i + " = 1 / (1 + 6 * e" + i + ")\n";
       t += "  w" + i + " = widen(a" + i + " * c" + i + ", b" + i + " * c" + i + ", g)\n";
-      t += "  v" + i + " = convolve(" + std::to_string(firstSlot + k) + ", w" + i + ", w" + i + ".right)\n";
+      t += "  s" + i + " = side_band(w" + i + ", w" + i + ".right, 20 + 300 * abs(g), 20000 - 9000 * abs(g))\n";
+      t += "  v" + i + " = convolve(" + std::to_string(firstSlot + k) + ", s" + i + ", s" + i + ".right)\n";
     }
     t += "  y = (v0, v0.right, v1, v1.right, v2, v2.right, v3, v3.right)\n";
     t += "  out = ((y[0] + y[2] + y[4] + y[6]) * 0.5, (y[1] + y[3] + y[5] + y[7]) * 0.5)\n}\n";
@@ -1953,7 +1955,7 @@ Result laneModulesScenario(eng::AudioWorkers* w) {
   return out;
 }
 
-TEST_CASE("SL.3 oracle: a module per stereo lane (follower gain, widen, convolve: 12 engines on one kernel) on the pool") {
+TEST_CASE("SL.3 oracle: a module per stereo lane (follower gain, widen, side_band, convolve: 12 engines on one kernel) on the pool") {
   oracle(laneModulesScenario);
 }
 

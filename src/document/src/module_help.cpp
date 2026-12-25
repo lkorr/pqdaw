@@ -240,6 +240,8 @@ constexpr Help kHelp[] = {
     {"stereo_imager", "Scale", "Scales the drawn pan curve: 100 % as drawn, 0 flat, negative mirrors it"},
     {"stereo_imager", "Wide", "Spreads the mid with a decorrelated copy that cancels in mono (negative narrows)"},
     {"stereo_imager", "Pan", "Balances the result between left and right"},
+    {"stereo_imager", "Mono Low", "Everything below this frequency is mono (at 20 Hz: nothing is); a Mix below 100 % lets the dry side back in and colours the sound a little around it"},
+    {"stereo_imager", "Mono High", "Everything above this frequency is mono (at 20 kHz: nothing is); a Mix below 100 % lets the dry side back in and colours the sound a little around it"},
     {"multiband_split", "Slope", "How steeply the bands cross over, in dB per octave"},
     {"multiband_split", "Gain", "Raises or lowers this band's level"},
     {"multiband_split", "Mute", "Silences the band"},

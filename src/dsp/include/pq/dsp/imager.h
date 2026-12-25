@@ -95,6 +95,11 @@ struct ImagerGains {
 // The channel gains at pan position pEff ∈ [−1, 1] (see "The curve"). RT-safe.
 ImagerGains imagerGains(double pEff, bool boost) noexcept;
 
+// SI.7: what Mono Low and Mono High (Hz; the `side_band` atom, pq/dsp/atoms.h) leave of the side at `hz`, 0 … 1: the LR4
+// high-pass at `lo` times the LR4 low-pass at `hi` (k⁴ / (1 + k⁴) each; the analogue ones: the atom's fall faster close to
+// Nyquist) times the fade where the two meet; 1 with both off. In phase with the mid, so a real gain. For the faces.
+double sideBandGain(double hz, double lo, double hi) noexcept;
+
 // True when p is 0 at every frequency (every node's pan 0, or none): flat at any scale.
 bool imagerFlat(const ImagerCurve& c) noexcept;
 

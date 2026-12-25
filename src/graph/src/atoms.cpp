@@ -232,6 +232,8 @@ constexpr PortSpec pConvolve[] = {{"sample", kRConst}, {"x", kGlobalRA}, {"right
 constexpr PortSpec pConvolveOut[] = {{"out", kGlobalRA}, {"right", kGlobalRA}};
 // SI.1: widen (pq/dsp/atoms.h "Stereo"): a stereo effect, global audio only.
 constexpr PortSpec pWiden[] = {{"x", kGlobalRA}, {"xr", kGlobalRA}, {"g", kGlobalRA}};
+// SI.7: side_band (pq/dsp/atoms.h "Stereo"): a stereo effect, global audio only; the frequencies any rate, unwired off.
+constexpr PortSpec pSideBand[] = {{"x", kGlobalRA}, {"xr", kGlobalRA}, {"lo", kR, true, 20.0f}, {"hi", kR, true, 20000.0f}};
 // TD.1: transient (pq/dsp/atoms.h "Stereo"): a stereo detector, global audio in; the amount (audio) and the bang (a
 // one-sample Bool); threshold, retrigger (seconds), focus (Hz) read once per block.
 constexpr PortSpec pTransient[] = {{"x", kGlobalRA},
@@ -559,6 +561,8 @@ const AtomSignature kAtoms[] = {
     // VS.11: a gain that follows the sound (nonlinear), no response rule: a band's display holds its share (group_response.cpp).
     {"band_dynamics", C::Memory, pBandDynamics, pOutRAudio, sizeof(dsp::BandDynamicsState), kStateful, 0, {},
      "how much of an EQ band's filter is applied (0 … 1), by the level in the band over threshold: ratio, attack, release"},
+    {"side_band", C::Memory, pSideBand, pConvolveOut, sizeof(dsp::SideBandState), kStateful, 0, {},
+     "the stereo side only between lo and hi (Hz): below lo and above hi the output is mono (the mono sum keeps its level, its phase turns)"},
     {"track.in", C::Io, kNoPorts, pGlobalAudioN, 0, 0, 0, {}, "the track's input (trackInput(0))"},
     {"trackInput", C::Io, pTrackInput, pGlobalAudioN, 0, 0, 0, {},
      "the device input channels bound to input slot `slot` (RT.2: one slot per audio track, its clip slot)"},

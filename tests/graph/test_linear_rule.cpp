@@ -35,7 +35,7 @@ TEST_CASE("VS.46 linear atoms: every one with a response rule is in the table, o
     const bool known = linearRule(static_cast<AtomId>(i)) != nullptr;
     if (s.response != nullptr) CHECK(known == (std::find(std::begin(kNot), std::end(kNot), s.name) == std::end(kNot)));
     // … and these are linear without one.
-    if (s.response == nullptr && known) CHECK((s.name == "widen" || s.name == "crossover" || s.name == "convolve" || s.name == "voice_sum"));
+    if (s.response == nullptr && known) CHECK((s.name == "widen" || s.name == "side_band" || s.name == "crossover" || s.name == "convolve" || s.name == "voice_sum"));
   }
   CHECK(linearRule(static_cast<AtomId>(all.size())) == nullptr);
 }

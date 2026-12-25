@@ -5418,3 +5418,12 @@ stripes), and the Display tab golden with the new rows. Not checked live.
 - Point at a frequency: its stereo level and its mono level. "-0.8 dB in mono" at the left is what the whole sound loses.
 - The strip is 20 units higher than before (70): at 50 the bite of a wide sound would be two pixels thin. Say if it is too much.
 - Not tried in the live app.
+
+## SI.7 👁 Stereo Imager: Mono Low and Mono High (2026-12-24)
+- Drag the small tab at the bottom of the Stereo Image up: everything below its line is mono. The tab at the top, down: everything above.
+- Double-click a tab: off. Shift: fine. Right-click: the control's menu. The pan curve can still be drawn in the tinted part.
+- The bright line of the pan curve shows what comes out: in the tinted part it runs into the centre. Your own curve stays there, faint.
+- Listen: a bass panned a little, Mono Low at 120 Hz. It should sit in the middle, and the highs should stay where they were.
+- What is in the middle keeps its spectrum, but its phase turns around the line. Listen to a kick with Mono Low on and off.
+- With Mix below 100 % the dry sides come back, and the sound around the line is coloured a little.
+- Not tried in the live app.

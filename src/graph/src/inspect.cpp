@@ -75,6 +75,7 @@ float opCostWeight(const Schedule& s, uint32_t op) noexcept {
     case Atom::TruePeak: return 4.0f;         // DY.5: 38 vector ops per 8 samples (bench_atoms)
     case Atom::Transient: return 24.0f;       // TD.1: the stereo detector's recursion (bench transient_detector/stereo)
     case Atom::BandDynamics: return 14.0f;    // VS.11: ≈ 3.5 ns per stereo frame (build/drafts/vs11 speed)
+    case Atom::SideBand: return 24.0f;        // SI.7: engaged; an estimate (4 SVF ticks in series, 2 beside them), off a copy (bench imager/side_band)
     case Atom::Crossover: return 60.0f;       // MB.1: 3 bands 24 dB ≈ 15 ns/frame, 5 bands ≈ 2.5× (bench multiband/*)
     case Atom::DelayLinear: case Atom::DelayCubic: case Atom::DelayAllpass: case Atom::DelayReadLinear:
     case Atom::DelayWhole: case Atom::DelayReadWhole:

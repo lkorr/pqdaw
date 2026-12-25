@@ -7014,7 +7014,7 @@ std::optional<ConvolutionInfo> convolutionInfo(const Project& p, DeviceId group)
 
 ImagerRole imagerRole(const Device& d) noexcept {
   const DeviceValue* v = d.setting(kImagerRoleSetting);
-  if (v == nullptr || v->value < 1.0 || v->value > 4.0 || v->value != std::floor(v->value)) return ImagerRole::None;
+  if (v == nullptr || v->value < 1.0 || v->value > static_cast<double>(ImagerRole::MonoHigh) || v->value != std::floor(v->value)) return ImagerRole::None;
   return static_cast<ImagerRole>(static_cast<uint8_t>(v->value));
 }
 
@@ -7023,6 +7023,8 @@ dsp::Curve imagerCurve(ImagerRole role) {
     case ImagerRole::Wide: return detent(linear(-2.0, 2.0, dsp::CurveUnit::Percent), 0.0);
     case ImagerRole::Pan: return detent(linear(-1.0, 1.0, dsp::CurveUnit::Percent), 0.0);
     case ImagerRole::Scale: return detent(linear(dsp::kImagerMinScale, dsp::kImagerMaxScale, dsp::CurveUnit::Percent), 1.0);
+    case ImagerRole::MonoLow:
+    case ImagerRole::MonoHigh: return octave(kImagerMonoLowOffHz, kImagerMonoHighOffHz, dsp::CurveUnit::Hz);  // SI.7
     case ImagerRole::Swap:
     case ImagerRole::None: break;
   }
@@ -7094,7 +7096,22 @@ Panel stereoImagerPanel(const StereoImagerRoles& r) {
     PanelElement curve = element(kImagerCurveElement, "pancurve", 40, 28, 220, 170, dataBinding(r.eq));
     curve.bindings.push_back(dataBinding(r.image));
     curve.bindings.push_back(controlBinding(r.scale, std::string(kValueParam)));  // BR.AA: the Scale it draws p_eff at
+    curve.bindings.push_back(controlBinding(r.monoLow, std::string(kValueParam)));  // SI.7: ... and where it runs into the middle
+    curve.bindings.push_back(controlBinding(r.monoHigh, std::string(kValueParam)));
     p.elements.push_back(std::move(curve));
+  }
+  {  // SI.7: the handles of Mono Low and Mono High, over the curve (the views' `monoedge`: its slots in mono_edge.h)
+    const Binding low = controlBinding(r.monoLow, std::string(kValueParam)), high = controlBinding(r.monoHigh, std::string(kValueParam));
+    auto edge = [&](uint32_t id, const Binding& own, const Binding& other, const char* side) {
+      PanelElement h = element(id, "monoedge", 40, 28, 220, 170, own);
+      h.bindings.push_back(Binding{});
+      h.bindings.push_back(dataBinding(r.image));
+      h.bindings.push_back(other);
+      h.setField(styleText("edge", side));
+      p.elements.push_back(std::move(h));
+    };
+    edge(kImagerMonoLowElement, low, high, "low");
+    edge(kImagerMonoHighElement, high, low, "high");
   }
   p.elements.push_back(bipolar(control(kImagerWideElement, "slider", 266, 28, 26, 170, Sig{r.wide, y}), kPercentMarks));
   p.elements.push_back(bipolar(control(kImagerPanElement, "slider", 40, 202, 220, 22, Sig{r.pan, y}), "0.5"));
@@ -7124,6 +7141,10 @@ BlockSet stereoImagerBlocks(IdSource& ids, const StereoImagerOptions& o, StereoI
   const Sig pan = knob("Pan", ImagerRole::Pan, std::clamp(o.pan, -1.0, 1.0));
   const Sig scale = knob("Scale", ImagerRole::Scale, std::clamp(o.scale, dsp::kImagerMinScale, dsp::kImagerMaxScale));
   r.swap = swap.dev, r.wide = wide.dev, r.pan = pan.dev, r.scale = scale.dev;
+  auto hz = [](double v) { return std::clamp(v, kImagerMonoLowOffHz, kImagerMonoHighOffHz); };
+  const Sig monoLow = knob("Mono Low", ImagerRole::MonoLow, hz(o.monoLow));  // SI.7
+  const Sig monoHigh = knob("Mono High", ImagerRole::MonoHigh, hz(o.monoHigh));
+  r.monoLow = monoLow.dev, r.monoHigh = monoHigh.dev;
   auto channels = [&](const Sig& x, const char* what) {
     const DeviceId l = k.block("channel", std::string(what) + " L", {{"x", x}});
     k.setting(l, "index", 0.0);
@@ -7167,12 +7188,16 @@ BlockSet stereoImagerBlocks(IdSource& ids, const StereoImagerOptions& o, StereoI
   k.setting(panL, "start", 1.0);
   const DeviceId panR = k.block("gain", "R x pan", {{"x", Sig{widen, "right"}}, {"g", gr}});
   k.setting(panR, "start", 1.0);
-  const DeviceId panned = k.block("pack", "(L, R)", {{"in0", Sig{panL, "out"}}, {"in1", Sig{panR, "out"}}});
+
+  // SI.7: Mono Low / Mono High, last: the side only between them.
+  const DeviceId mono = k.block("side_band", "Mono Low / High",
+                                {{"x", Sig{panL, "out"}}, {"xr", Sig{panR, "out"}}, {"lo", monoLow}, {"hi", monoHigh}});
+  const DeviceId placed = k.block("pack", "(L, R)", {{"in0", Sig{mono, "out"}}, {"in1", Sig{mono, "right"}}});
 
   // The analysers on the output (pass-through engines: their taps are what the face's displays read).
   r.image = k.b.add(std::string(kMetaDevicePrefix) + "stereo_image", "Stereo Image");
   r.scope = k.b.add(std::string(kMetaDevicePrefix) + "phase_scope", "Phase Scope");
-  k.b.wire(panned, "out", r.image, "in");
+  k.b.wire(placed, "out", r.image, "in");
   k.b.wire(r.image, "out", r.scope, "in");
   k.out(Sig{r.scope, "out"});
 
@@ -7205,6 +7230,8 @@ std::optional<StereoImagerInfo> stereoImagerInfo(const Project& p, DeviceId grou
       case ImagerRole::Wide: slot = &r.wide; break;
       case ImagerRole::Pan: slot = &r.pan; break;
       case ImagerRole::Scale: slot = &r.scale; break;
+      case ImagerRole::MonoLow: slot = &r.monoLow; break;
+      case ImagerRole::MonoHigh: slot = &r.monoHigh; break;
       case ImagerRole::None: break;
     }
     if (slot != nullptr && !slot->valid()) *slot = d->id;
@@ -7215,7 +7242,8 @@ std::optional<StereoImagerInfo> stereoImagerInfo(const Project& p, DeviceId grou
     if (const DeviceValue* mode = e->setting(meta::kImagerModeSetting); mode != nullptr && mode->value < 0.5)
       info.mode = dsp::ImagerMode::Linear;  // (BR17.G: absent = Minimum, the type's default)
   }
-  info.complete = r.swap.valid() && r.wide.valid() && r.pan.valid() && r.scale.valid() && r.image.valid() && r.scope.valid();
+  info.complete = r.swap.valid() && r.wide.valid() && r.pan.valid() && r.scale.valid() && r.monoLow.valid() && r.monoHigh.valid() &&
+                  r.image.valid() && r.scope.valid();
   return info;
 }
 

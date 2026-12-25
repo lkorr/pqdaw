@@ -287,6 +287,31 @@
 //                                     (an effect, like convolve). State: the four lines (sized by the rate:
 //                                     stateBytes). Silence: a Memory atom whose state decays (hasDecayState): silent
 //                                     input and every line word ≤ eps → flushed, output exactly 0.
+//   side_band (xL, xR, lo, hi) → (outL, outR)
+//                                     SI.7 (kernels_side_band.cpp): the side only between two frequencies: M = (xL + xR) / 2,
+//                                     S = (xL − xR) / 2, outL = M' + S', outR = M' − S', so below `lo` and above `hi` (Hz)
+//                                     the output is mono. Linkwitz-Riley, 24 dB/oct, no latency: S' = S through the LR4
+//                                     high-pass at lo and the LR4 low-pass at hi; M' = M through the all-pass each pair sums
+//                                     to, LP4 + HP4 = (s² − √2 s + 1) / (s² + √2 s + 1). The mid is therefore NOT the input's
+//                                     while a filter is on: its level is, at every frequency; its phase turns by 180° at the
+//                                     cutoff and 360° in all (peaks can grow by a dB or two). That is what keeps the image:
+//                                     a filter on the side alone turns the side against the mid, and a sound panned hard left
+//                                     leaned right by 15 dB at the cutoff (24 dB/oct Butterworth) or 3 dB (12 dB/oct).
+//                                     Here S' / S over M' / M is k⁴ / (1 + k⁴), k = f / lo (hi / f), real and positive: side
+//                                     −6.0 dB at the cutoff, −24.6 dB an octave outside, −0.5 dB an octave inside; hard left,
+//                                     L − R = 0.1 / 1.0 / 9.5 / 30 / 54 dB at −2 / −1 / 0 / +1 / +2 octaves, never below 0, and
+//                                     so up to Nyquist (one g for a cutoff's sections). Past an hi of 8 kHz: −42 / −38 / −27 dB
+//                                     an octave up at 44.1 / 48 / 96 kHz (the bilinear transform squeezes the top).
+//                                     lo ≤ 20 Hz and hi ≥ 20 kHz (or NaN): that filter is off; both off: the input bit
+//                                     for bit and nothing computed. Read once per 32 frames. A cutoff that is on glides
+//                                     (two one-poles of 10 ms, in octaves); a filter comes on at its cutoff, from silence,
+//                                     and fades in and out over 60 ms, mid and side by one factor. In a model a
+//                                     jump from off to 200 Hz or 2 kHz leaves ≤ −100 dB of a 200 Hz tone above 3 kHz, and
+//                                     less beside a bass tone than a mute over 5 ms does (off to 21 Hz, 100 Hz: −28 dB of
+//                                     it); a tone right at the cutoff dips for about 20 ms. Within half an octave of each other
+//                                     the side fades out as well: met or crossed, the output is mono exactly (outL == outR).
+//                                     Every input a block or a Spl value. One lane only (an effect, like widen). State: SideBandState. Silence: a Memory atom whose state decays
+//                                     (hasDecayState).
 //   transient (xL, xR, threshold, retrigger, focus) → (out, bang)
 //                                     TD.1 (kernels_transient.cpp; pq/dsp/transient.h, docs/plans/TD.md): LHI Audio
 //                                     ST4b's transient detector on each channel (its arithmetic in double, the pair in
@@ -504,6 +529,8 @@ enum class Atom : uint16_t {
   Crossover,
   // VS.11: what makes an EQ band dynamic (see "Dynamics" above; appended)
   BandDynamics,
+  // SI.7: the side of a stereo pair between two frequencies (see "Stereo" above; appended)
+  SideBand,
   Count_
 };
 inline constexpr uint32_t kAtomCount = static_cast<uint32_t>(Atom::Count_);

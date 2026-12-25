@@ -19,6 +19,7 @@
 #include "pq/document/modules_imager.h"
 #include "pq/document/lanes.h"
 #include "pq/document/model.h"
+#include "pq/dsp/atom_state.h"  // kSideBandLoOffHz, kSideBandHiOffHz
 #include "pq/meta/imager.h"
 #include "pq/ui/overlay.h"
 
@@ -30,7 +31,7 @@ using ui::Vec2;
 
 namespace {
 
-constexpr std::string_view kSlots[] = {"engine", "image"};
+constexpr std::string_view kSlots[] = {"engine", "image", "scale", "mono low", "mono high"};
 constexpr float kFaceW = 220.0f, kFaceH = 170.0f;  // the Stereo Image face (engine_elements.cpp kSections)
 constexpr float kRowsPerUnit = 4.0f;               // the stroke's rows per element unit of y
 constexpr float kStrokePx = 3.0f;                  // device px a press travels before it is a stroke / a node drag
@@ -41,10 +42,11 @@ constexpr float kTextPx = 6.0f;
 constexpr double kNodeGap = 1.001;                 // a dragged node stays this ratio off its neighbours' frequencies
 
 // Where a mono source lands on the image at pan p (the display's position: the channel powers' difference over their
-// sum, with the gains the imager applies), and the pan drawn at image position x.
-double imagePos(double pan) noexcept {
+// sum, with the gains the imager applies; SI.7: and `side` of its side left), and the pan drawn at image position x.
+double imagePos(double pan, double side = 1.0) noexcept {
   const dsp::ImagerGains g = dsp::imagerGains(std::clamp(pan, -1.0, 1.0), true);
-  const double l = g.l * g.l, r = g.r * g.r;
+  const double mid = 0.5 * (g.l + g.r), s = 0.5 * side * (g.l - g.r);
+  const double l = (mid + s) * (mid + s), r = (mid - s) * (mid - s);
   return (r - l) / (r + l);
 }
 double panOfPos(double pos) noexcept { return std::asin(std::clamp(pos, -1.0, 1.0)) * 2.0 / std::numbers::pi; }
@@ -102,7 +104,7 @@ public:
     const Map m = map();
     if (m.plot.covered) return;  // (the display's settings sheet is over the plot)
     const dsp::ImagerCurve& c = curve(*env.target);
-    rebuild(m, c, scale(*env.target));
+    rebuild(m, c, {scale(*env.target), hzOf(*env.target, 3, 20.0), hzOf(*env.target, 4, 20000.0)});
     const Rect plot = shown_.plot;
     const Vec2 a = p.transform().map({plot.x0, plot.y0}), b = p.transform().map({plot.x1, plot.y1});
     p.drawList().pushClip({a.x, a.y, b.x, b.y});
@@ -110,7 +112,7 @@ public:
     p.dashed(centre, 0.8f, 3.0f, 3.0f, ui::rgba(255, 255, 255, 110));
     const Rgba shade = ui::rgba(6, 8, 12, 150);  // under a line: it reads over any picture
     if (shown_.ghost.size() >= 2) p.polyline(shown_.ghost, 1.0f, ui::mulAlpha(th.face.handle, 0.3f));  // SL.5: All's, behind
-    if (shown_.eff.size() >= 2) {  // Scale is not 100 %: the drawn curve dimmed, what is heard bright
+    if (shown_.eff.size() >= 2) {  // Scale is not 100 %, or a part is mono (SI.7): the drawn curve dimmed, what is heard bright
       p.polyline(shown_.line, 1.0f, ui::mulAlpha(th.face.handle, 0.5f));
       p.polyline(shown_.eff, 2.6f, shade);
       p.polyline(shown_.eff, 1.4f, th.face.value);
@@ -127,7 +129,7 @@ public:
     p.drawList().popClip();
     if (kTextPx * p.transform().scale < 6.0f * env.uiScale) return;  // (illegible: the picture alone)
     if (c.nodes.empty() && drag_ == Drag::None)
-      p.text({0.5f * (plot.x0 + plot.x1), plot.y1 - 8.0f}, "Drag to draw the pan curve", kTextPx, ui::rgba(255, 255, 255, 120));
+      p.text({0.5f * (plot.x0 + plot.x1), plot.y1 - 14.0f}, "Drag to draw the pan curve", kTextPx, ui::rgba(255, 255, 255, 120));  // (over Mono Low's tab at rest)
     if ((env.hovered || drag_ != Drag::None) && hover_.x >= 0.0f) {  // the pointer's frequency and pan (a node's own)
       double hz = m.hzAt(hover_.y), pan = m.panAt(hover_.x);
       if (hot >= 0 && static_cast<size_t>(hot) < c.nodes.size()) hz = c.nodes[static_cast<size_t>(hot)].freq, pan = c.nodes[static_cast<size_t>(hot)].pan;
@@ -272,7 +274,8 @@ public:
     body = "Where each frequency is panned, drawn on the stereo image (up: frequency; across: left \xE2\x80\xA6 right). Drag on "
            "the picture to draw: the stroke replaces the curve over the frequencies it covers. Drag a node to move it "
            "(Shift: fine; Ctrl: keep its frequency); double-click a node to delete it, the empty picture to add one. "
-           "Right-click: Reset curve and the presets. With Scale off 100 % the brighter line is what is heard. On a lane's "
+           "Right-click: Reset curve and the presets. With Scale off 100 %, and with Mono Low or Mono High on, "
+           "the brighter line is what is heard. On a lane's "
            "page (its tab) the lane's own curve is drawn and edited, All's faintly behind it; Reset lane curve gives the lane "
            "back to All.";
   }
@@ -296,7 +299,7 @@ private:
     doc::EmbedFit fit;
     Vec2 toFace(Vec2 l) const noexcept { return {(l.x - fit.x) / fit.k, (l.y - fit.y) / fit.k}; }
     Vec2 toLocal(Vec2 f) const noexcept { return {fit.x + f.x * fit.k, fit.y + f.y * fit.k}; }
-    float xOfPan(double pan) const noexcept { return fit.x + plot.xOf(static_cast<float>(imagePos(pan))) * fit.k; }
+    float xOfPan(double pan, double side = 1.0) const noexcept { return fit.x + plot.xOf(static_cast<float>(imagePos(pan, side))) * fit.k; }
     float yOfHz(double hz) const noexcept { return fit.y + plot.yOf(static_cast<float>(hz)) * fit.k; }
     double panAt(float x) const noexcept { return panOfPos(plot.posAt((x - fit.x) / fit.k)); }
     double hzAt(float y) const noexcept {
@@ -352,7 +355,12 @@ private:
     return curve_;
   }
 
-  // The polylines and handles, when the curve, the mapping or the size changed.
+  // SI.7: a frequency by a value block's control (slots 3, 4: Mono Low, Mono High), `off` unbound.
+  double hzOf(const PanelTarget& t, uint32_t slot, double off) const {
+    const doc::Binding* b = binding(slot);
+    if (b == nullptr || !b->bound()) return off;
+    return dsp::evalCurveUnits(t.info(*b).curve, std::clamp(t.position(*b), 0.0, 1.0));
+  }
   // BR.AA: the Scale now (slot 2: the Scale value block's control; a ghost pass: where modulation has it), 1 unbound.
   double scale(const PanelTarget& t) const {
     const doc::Binding* b = binding(2);
@@ -360,10 +368,17 @@ private:
     return dsp::evalCurve(t.info(*b).curve, t.position(*b));
   }
 
-  void rebuild(const Map& m, const dsp::ImagerCurve& c, double scale) {
-    if (built_ && builtRev_ == rev_ && builtMap_.same(m) && builtScale_ == scale) return;
+  // What the module does to the curve on its way out: the Scale; SI.7: Mono Low and Mono High (Hz).
+  struct Heard {
+    double scale = 1.0, low = 20.0, high = 20000.0;
+    bool operator==(const Heard&) const = default;
+  };
+  // The polylines and handles, when the curve, the mapping, the size or what is heard of the curve changed.
+  void rebuild(const Map& m, const dsp::ImagerCurve& c, const Heard& heard) {
+    if (built_ && builtRev_ == rev_ && builtMap_.same(m) && builtHeard_ == heard) return;
+    const double scale = heard.scale;
     built_ = true;
-    builtScale_ = scale;
+    builtHeard_ = heard;
     builtRev_ = rev_;
     builtMap_ = m;
     ++shown_.builds;
@@ -383,13 +398,15 @@ private:
     shown_.line.clear();
     shown_.eff.clear();
     shown_.ghost.clear();
-    const bool scaled = scale != 1.0;
+    // SI.7: where the side is taken away what is heard runs into the middle (no curve: it is there already).
+    const bool mono = !c.nodes.empty() && (heard.low > static_cast<double>(dsp::kSideBandLoOffHz) || heard.high < static_cast<double>(dsp::kSideBandHiOffHz));
+    const bool changed = scale != 1.0 || mono;
     for (const float u : units_) {
       const double hz = m.plot.axis.hz(u);
       const float y = m.fit.y + m.plot.yOfUnit(u) * m.fit.k;
       const double pan = dsp::imagerPan(c.nodes, hz);
       shown_.line.push_back({m.xOfPan(pan), y});
-      if (scaled) shown_.eff.push_back({m.xOfPan(std::clamp(scale * pan, -1.0, 1.0)), y});
+      if (changed) shown_.eff.push_back({m.xOfPan(std::clamp(scale * pan, -1.0, 1.0), mono ? dsp::sideBandGain(hz, heard.low, heard.high) : 1.0), y});
       if (ghost_) shown_.ghost.push_back({m.xOfPan(dsp::imagerPan(ghost_->nodes, hz)), y});  // SL.5: All's, as drawn
     }
     shown_.handles.clear();
@@ -522,7 +539,7 @@ private:
   mutable bool decoded_ = false;
   mutable uint64_t rev_ = 0;
   bool built_ = false;
-  double builtScale_ = 1.0;
+  Heard builtHeard_;
   uint64_t builtRev_ = 0;
   Map builtMap_;
   std::vector<float> units_;

@@ -11,12 +11,15 @@
 //             axes whatever the display's options are. Unbound: the Stereo Image's default mapping.
 //             slot 2 "scale" (BR.AA): a Control binding on the Scale (the imager's value block: its curve's value at the
 //             position shown — in a ghost pass where modulation has it). Unbound: 100 %.
+//             slots 3 "mono low" and 4 "mono high" (SI.7): Control bindings on the two frequencies. Unbound: off.
 //   x         where a mono source LANDS on the image at pan p: the display shows (R² − L²) / (R² + L²) of the channel
 //             powers, so with the imager's gains (dsp::imagerGains) a pan p is drawn at sin(p·π/2), and a point drawn at
 //             image position x is the pan (2/π)·asin(x). (QUESTIONS Q?-SI.2-a.)
 //   drawn     a dashed centre line; the curve p(f) through the nodes (dsp::imagerPan) with a handle per node; when Scale
-//             is not 100 %, p(f) dimmed and a brighter line at p_eff(f) (dsp::imagerPanEff: what is heard); the
-//             pointer's frequency and pan (a node's own under the pointer).
+//             is not 100 %, p(f) dimmed and a brighter line at p_eff(f) (dsp::imagerPanEff: what is heard); SI.7: the
+//             same with Mono Low or Mono High on: the brighter line is where the source lands with what they leave of
+//             its side (dsp::sideBandGain), so it runs into the centre line there, and the dimmed curve goes on with its
+//             nodes; the pointer's frequency and pan (a node's own under the pointer).
 //   gestures  drag on the empty plot  freehand: the stroke REPLACES the curve over the frequency span it covered. The
 //                                     stroke is kept as a function of frequency (a row per quarter unit of y, the
 //                                     latest x per row: going back over a frequency overwrites it), simplified by
@@ -32,7 +35,8 @@
 //   presses   the element takes only presses on the image's PLOT (not on its SET / FREEZE chips, not while its settings
 //             sheet covers it): those reach the display under it. A node's handle lying on a chip is the curve's.
 //
-// CPU: the polylines (≤ 2 × ~160 points) and the handles are rebuilt only when the data, the mapping or the size changes
+// CPU: the polylines (≤ 2 × ~160 points) and the handles are rebuilt only when the data, the mapping, the size, the Scale or
+// a mono frequency changes
 // (PanCurveShown::builds); a paint draws them, one dashed line and one text run. UI thread only.
 
 #include <cstdint>
@@ -51,7 +55,7 @@ struct PanCurveShown {
   std::vector<dsp::ImagerNode> nodes;  // the data's
   double scale = 1.0;
   std::vector<ui::Vec2> line;     // p(f), element-local, low frequency first
-  std::vector<ui::Vec2> eff;      // p_eff(f); empty while Scale is 100 %
+  std::vector<ui::Vec2> eff;      // what is heard: p_eff(f), SI.7: with what is left of the side; empty while that is p(f)
   std::vector<ui::Vec2> handles;  // one per node
   // SL.5: on a lane page (PanelTarget::laneShown) the lane's record is shown and edited (doc::metaLaneData); `lane`
   // its index, `ownLane` whether it has its own record, `ghost` All's curve p(f) drawn faintly behind it (empty: on
