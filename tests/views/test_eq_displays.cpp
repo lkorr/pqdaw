@@ -43,6 +43,7 @@
 #include "../../src/views/src/device_chain/internal.h"
 #include "../../src/views/src/panel/eq_plot.h"
 #include "../../src/views/src/panel/stroke_reach.h"
+#include "../../src/views/src/panel/curve_db.h"
 #include "../../src/views/src/visualizer/eq_shape.h"
 #include "../support/blocks.h"
 #include "../support/late_edits.h"
@@ -2764,5 +2765,71 @@ TEST_CASE("VS.53 reach perf: 1, 20 and 200 strokes: until the area is there, the
     MESSAGE(count << " strokes, " << (m1 - m0) / kTimes << " moments: " << frames / kTimes << " frames of " << all / frames << " us (the longest " << longest << " us); a frame while the playhead moves "
                   << playing / 200 << " us");
     CHECK(panel::test::reachMoments(u.element("response")) == m1);
+  }
+}
+
+TEST_CASE("VS.53 curve dB: eight at a time, within 0.0005 dB of the logarithm (0.05 would do on a screen); a singular point keeps the value before it") {
+  std::mt19937 rng(53);
+  std::uniform_real_distribution<double> db(-170.0, 170.0), turn(0.0, 6.283185307179586);
+  for (const size_t stride : {size_t{1}, size_t{4}}) {
+    constexpr uint32_t n = 4099;  // (not a multiple of eight)
+    std::vector<Cx> h(n * stride, Cx(3.0, 4.0));
+    std::vector<double> want(n);
+    for (uint32_t k = 0; k < n; ++k) {
+      want[k] = k < 1024 ? -48.0 + 96.0 * k / 1023.0 : db(rng);  // (what a display can show, closely; then all of it)
+      h[k * stride] = std::polar(std::pow(10.0, want[k] / 20.0), turn(rng));
+    }
+    std::vector<float> got(n);
+    panel::curveDb(h.data(), stride, n, got.data());
+    double worst = 0.0;
+    for (uint32_t k = 0; k < n; ++k) worst = std::max(worst, std::fabs(static_cast<double>(got[k]) - want[k]));
+    MESSAGE("stride " << stride << ": at most " << worst << " dB off");
+    CHECK(worst < 0.0005);
+    const double inf = std::numeric_limits<double>::infinity(), nan = std::numeric_limits<double>::quiet_NaN();
+    h[0] = {nan, 0.0}, h[17 * stride] = {inf, 0.0}, h[18 * stride] = {0.0, nan}, h[4098 * stride] = {inf, inf}, h[40 * stride] = {0.0, 0.0};
+    const float before = got[16], last = got[4097];
+    panel::curveDb(h.data(), stride, n, got.data());
+    CHECK(got[0] == 0.0f);
+    CHECK(got[17] == before);
+    CHECK(got[18] == before);
+    CHECK(got[4098] == last);
+    CHECK(got[40] == doctest::Approx(panel::kCurveFloorDb).epsilon(0.001));
+  }
+}
+
+TEST_CASE("VS.53 curve points: zoomed in, where the points lie 1.5 px and more apart, a sharp tip stays round: the picture of all of them, to the pixel") {
+  const auto differ = [](const Image& x, const Image& y) {
+    REQUIRE(x.width == y.width);
+    REQUIRE(x.height == y.height);
+    size_t n = 0;
+    for (uint32_t j = 0; j < x.height; ++j)
+      for (uint32_t i = 0; i < x.width; ++i) n += std::equal(x.pixel(i, j), x.pixel(i, j) + 4, y.pixel(i, j)) ? 0u : 1u;
+    return n;
+  };
+  // At 2 px a unit the curve's 768 points lie 1.2 px apart and are thinned, the area's 384 2.4 px and are not; at 1, both are.
+  for (const float scale : {1.0f, 2.0f, 2.6f, 4.0f}) {
+    CAPTURE(scale);
+    Alone a;
+    const doc::EqInfo e = a.info();
+    setUnits(a.st(), e.bands[0][1].frequency, 700.0);
+    setUnits(a.st(), e.bands[0][1].gain, 18.0);
+    setUnits(a.st(), e.bands[0][1].q, 30.0);
+    setUnits(a.st(), e.bands[0][2].gain, -15.0);
+    setUnits(a.st(), e.bands[0][2].q, 12.0);
+    (void)paintTwo(a.st(), a.track, a.group);
+    a.show(scale);
+    do {
+      a.d->advance(1.0 / 60.0);
+      a.d->step();
+    } while (panel::test::reachBusy(a.element("response")));
+    REQUIRE(panel::test::reach(a.element("response"), panel::test::responseX(a.element("response"), 365)).has_value());
+    const Image drawn = a.render();
+    panel::test::drawAllPoints(a.element("response"), true);
+    const Image all = a.render();
+    const float apart = panel::test::responseX(a.element("response"), 1) * scale;
+    const size_t px = differ(drawn, all);
+    MESSAGE(scale << " px a unit, points " << apart << " px apart: " << px << " px differ from the picture of all points");
+    CHECK((px == 0) == (apart >= 1.5f));
+    if (const char* dir = std::getenv("PQ_REACH_PICTURES"); dir != nullptr) CHECK(writePng((std::filesystem::path(dir) / ("curve_points_" + std::to_string(static_cast<int>(10.0f * scale)) + ".png")).string(), drawn).ok());
   }
 }

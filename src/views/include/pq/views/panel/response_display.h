@@ -76,6 +76,8 @@ struct Reach {
 };
 std::optional<Reach> reach(const Element& e, float x);
 uint64_t reachMoments(const Element& e);
+// VS.53: every point of the curves is drawn, however close they lie: what the thinned ones have to look like.
+void drawAllPoints(Element& e, bool all);
 bool reachBusy(const Element& e);
 
 }  // namespace pq::views::panel::test
