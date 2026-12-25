@@ -1644,6 +1644,7 @@ Lanes: w2 = Math (pqdaw-w2), w3 = everything else (pqdaw-w3). Ticket 2026-11-28_
 - [ ] IS.4 leftovers: big sets have an empty lower middle and small track names; a modulator far below its rack gives the outline a thin finger; a rebuild of the big imported set costs 108 ms (Strips 59)
 - [ ] IS.7 👁 Islands: drags that change the circuit (7a), places by hand with undo and Reset Layout (7b). Until then nothing lifts outside an opened group
 - [ ] IS.8 👁 Islands: an opened group's Mix / oversampling strip and preset name
+- [ ] Found beside IS.5: the Tab menu with a library of 120,000 samples opens in 22 to 39 ms, its perf case (AQ.13, test_node_menu_samples.cpp) allows 16; the same on 72bb823dd, so not from the islands. In no tier, seen by hand
 - [ ] IS.5 leftover: an edit in the big imported set costs about 1 s (Classic 0.7 + 0.6 s paint): find out of what, then propose
 - [ ] IS.9 – IS.13 Stacked modules, lanes, Free, Columns, Cards
 - [ ] IS.14, IS.15 Islands as the default, the strips deleted: only after the user's yes

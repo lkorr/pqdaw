@@ -281,7 +281,7 @@ T4.4-fix1 (SPEC §15 2026-10-26): the editor works on the project's devices — 
 | Keys / gesture | Where | Effect |
 |---|---|---|
 | `F`, `Esc` (nothing selected), double-click outside the bands | canvas | zoom to the whole project (animated) |
-| `Esc` (nothing selected), `Backspace` (nothing to delete) | canvas, Islands layout | IS.5: Zoom out, one layer (from a group to its track, to its group, in the end the whole song), as the button in the path bar; `F` is the whole song at once |
+| `Esc` (nothing selected), `Backspace` (nothing to delete) | canvas, Islands layout | IS.5: Zoom out, one layer (from a group to its track, to its group, in the end the whole song), as the button in the path bar (`Esc` also while the keys are the arrangement's, with the pointer over the circuit); `F` is the whole song at once |
 | double-click inside an opened group | canvas, Islands layout | IS.5: zoom onto the group |
 | `Left` / `Right` / `Up` / `Down` | canvas (no control holding the keys) | SW.U4: select the nearest block in that direction (nothing selected: the one nearest the view's middle), panned into view when it is not |
 | `Enter` | canvas, one block selected | SW.U4: its panel's first control takes the keys (ringed; `Tab` / `Shift+Tab` walk the panel, wrapping; `Esc` gives the keys back, the block stays selected). `Menu` / `Shift+F10`: the block's menu |

@@ -382,6 +382,26 @@ TEST_CASE("islands camera (IS.5): Zoom out goes one layer out until the whole so
     }
     CHECK(u.view().shown());
   }
+  SUBCASE("Esc with the pointer on the circuit, the keys still the arrangement's (a track was selected there)") {
+    u.header(u.bass);
+    u.rest();
+    u.header(u.keys);
+    u.rest();
+    REQUIRE(u.frames(track(u.keys)));
+    REQUIRE_FALSE(u.canvas().focused());
+    u.d.press("Escape");  // the pointer on the header: the arrangement's
+    u.rest();
+    CHECK(u.frames(track(u.keys)));
+    const IRect cv = u.canvas().rect();
+    u.d.move({static_cast<float>(cv.x) + 20.0f, static_cast<float>(cv.bottom()) - 20.0f});
+    u.d.press("Escape");
+    u.rest();
+    CHECK(u.frames(track(u.synths)));
+    CHECK_FALSE(u.canvas().focused());
+    u.d.press("Escape");
+    u.rest();
+    CHECK(u.frames(song()));
+  }
   SUBCASE("Backspace, with nothing to delete") {
     u.d.tree().setFocus(&u.canvas());
     const size_t h = u.history();

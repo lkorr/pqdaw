@@ -265,7 +265,7 @@ public:
   bool onPointer(const ui::PointerEvent& e) override;
   bool holdsMoves() const noexcept override;  // a face's value drag; a gain or fade handle's in a band's lane
   bool onKey(const ui::KeyEvent& e) override;
-  bool onKeyAtPointer(const ui::KeyEvent& e) override;  // BR22.A: Tab
+  bool onKeyAtPointer(const ui::KeyEvent& e) override;  // BR22.A: Tab; IS.5: Esc
   void onCaptureLost() override;
   void onInteractionCancelled() override;
   // TX.lane-drop: files and browser items dropped onto a band's lane go the arrangement's one drop path

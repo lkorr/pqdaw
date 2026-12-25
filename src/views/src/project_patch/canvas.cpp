@@ -3037,7 +3037,11 @@ bool ProjectCanvas::lanePointer(const ui::PointerEvent& e) {
 }
 
 bool ProjectCanvas::onKeyAtPointer(const ui::KeyEvent& e) {
-  if (e.key != ui::key::kTab || (e.mods & ui::mod::kChordMask) != ui::mod::kNone) return false;
+  if ((e.mods & ui::mod::kChordMask) != ui::mod::kNone) return false;
+  // IS.5: a track selected in the arrangement has flown the view to it, and the keys are still the arrangement's: Esc over the
+  // circuit goes out again. (The focus stays: the next Delete is not the circuit's.)
+  if (e.key == ui::key::kEscape) return e.down && view_.wholeSong() && view_.canZoomOut() && onKey(e);
+  if (e.key != ui::key::kTab) return false;
   tree()->setFocus(this);
   pointer_ = tree()->pointerPos();
   return onKey(e);
