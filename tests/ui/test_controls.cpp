@@ -1484,6 +1484,66 @@ TEST_CASE("floating windows (PR.1): closing one keeps the others open; its later
   CHECK(closedB == 1);
 }
 
+// NV.2: as large as the layer and back; which window the key means.
+TEST_CASE("floating windows (NV.2): filled = as large as the layer, back = where it was; no place of its own; current() is the one used last") {
+  Fixture f(600, 400);
+  CHECK(FloatingWindow::current(*f.content) == nullptr);
+  const auto openWindow = [&](const char* name, FloatingWindow::Geometry g) {
+    auto w = std::make_unique<FloatingWindow>(name, name, 120.0f, 80.0f);
+    w->add<Button>("in", "In");
+    w->setGeometry(g);
+    return static_cast<FloatingWindow*>(&f.overlay->open(std::move(w), FloatingWindow::floatingOptions(g, 1.0f)));
+  };
+  FloatingWindow* a = openWindow("a", {20.0f, 30.0f, 200.0f, 120.0f});
+  FloatingWindow* b = openWindow("b", {300.0f, 30.0f, 200.0f, 120.0f});
+  f.d.step();
+  int told = 0;
+  a->onGeometry = [&](FloatingWindow&) { ++told; };
+  // The one with the focus, else the topmost; a menu over it is no window.
+  f.d.tree().setFocus(a);
+  CHECK(FloatingWindow::current(*f.content) == a);
+  f.d.tree().setFocus(nullptr);
+  CHECK(FloatingWindow::current(*f.content) == b);
+
+  const IRect was = a->rect(), all = f.overlay->rect();
+  const FloatingWindow::Geometry g = a->geometry();
+  a->setFilled(true);
+  f.d.step();
+  CHECK(a->filled());
+  CHECK(a->rect() == all);
+  CHECK(a->geometry() == g);
+  CHECK(b->rect() != all);
+  CHECK(f.overlay->top() == a);  // over b, which had been above it
+  // Nothing drags it or makes it smaller: not its title, not its corner.
+  f.d.drag({80.0f, 8.0f}, {140.0f, 60.0f}, 4);
+  f.d.step();
+  f.d.drag({597.0f, 397.0f}, {400.0f, 300.0f}, 4);
+  f.d.step();
+  CHECK(a->rect() == all);
+  CHECK(a->geometry() == g);
+  a->setFilled(false);
+  f.d.step();
+  CHECK(a->rect() == was);
+  CHECK(told == 0);
+  // A double click on the title, there and back; the title still drags it after that.
+  const Vec2 title{static_cast<float>(was.x) + 60.0f, static_cast<float>(was.y) + 9.0f};
+  f.d.doubleClick(title);
+  f.d.step();
+  CHECK(a->rect() == all);
+  f.d.doubleClick(title);  // (inside it, but below its title now)
+  f.d.step();
+  CHECK(a->rect() == all);
+  f.d.doubleClick({60.0f, 9.0f});
+  f.d.step();
+  CHECK(a->rect() == was);
+  f.d.drag(title, {title.x + 30.0f, title.y + 20.0f}, 4);
+  f.d.step();
+  CHECK(a->rect().x == was.x + 30);
+  CHECK(a->rect().y == was.y + 20);
+  CHECK(a->rect().w == was.w);
+  CHECK(told > 0);
+}
+
 // Its title bar has another colour while it has the keys: a menu opened over it took them, and when that closed only the part of the
 // title that had been under the menu was painted again.
 TEST_CASE("floating windows: the title bar is painted again when the focus comes in or goes, also by a menu; the rest of the window is not") {

@@ -1654,6 +1654,10 @@ Lanes: w2 = Math (pqdaw-w2), w3 = everything else (pqdaw-w3). Ticket 2026-11-28_
 - [ ] IS.8c leftover: in an Operator with much opened long cables from its input cross names (43 of 196 steps); cables of other tracks are not avoided; Classic does not keep the signal's order after moves by hand
 - [x] IS.8d 👁 Marks that can be seen from afar, Islands and Classic: dead ends, refused notes, refused cables, plugins that are missing (red) or play the wrong tuning (amber), frozen blocks
 - [ ] IS.8d leftover: a missing plugin inside a closed group shows only when the group is opened; the mark for notes off the table appears at the next change of the model, not at once
+- [x] NV.1 👁 Islands: a click on a group or track goes one layer in, a double click straight to the track, `Q` one layer out (user, 2026-12-25)
+- [x] NV.2 👁 `Shift+F`: the floating window used last as large as the app, and back; also a double click on its title
+- [ ] NV.1 leftover: in the big imported set the view stands still for about a second on its first way into a group, and its modules are empty plates for up to two more
+- [ ] PL.1 👁 The circuit shows which tracks and groups sound, also with the whole song in view (user, 2026-12-25)
 - [ ] Classic: the module after an instrument's group stands 12 units (`kPushGap`) from its frame, so the cable makes a loop over its corner; seen with nothing opened inside, before IS.8c too
 - [ ] Tests: the four plugin window cases (test_plugin_editors.cpp: VP.6, VP.6b, VP.6c, PB.5) are red while the screen is switched off, green after waking it (2026-12-25, twice): have them say so
 - [ ] Found beside IS.5: the Tab menu with a library of 120,000 samples opens in 22 to 39 ms, its perf case (AQ.13, test_node_menu_samples.cpp) allows 16; the same on 72bb823dd, so not from the islands. In no tier, seen by hand

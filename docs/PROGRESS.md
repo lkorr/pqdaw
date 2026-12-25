@@ -3940,10 +3940,18 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Live (release): the 23-track song: a mixer dragged, undone, Reset Track Layout, that undone; a small track by its node with the whole song in view, undone; double click on the Envelope. The big set: a track a few pixels high dragged and undone.
 - Notes: left open in TASKS (room by bounding box, drags inside a group not undoable, a cable over the Frequency module). Not played, not heard.
 
-## 2026-12-25 11:00 · IS.8d · task/IS.8d-marks
+## 2026-12-25 10:45 · IS.8d · task/IS.8d-marks
 - Did: what is wrong with a block is marked at every zoom, Islands and Classic, at a size that stays readable (project_patch/warnings.cpp). `ViewContext::pluginProblem` returns a kind with its text: missing = red, an MTS-ESP plugin that plays the wrong tuning = amber, one that only may = no mark, since it works.
 - Verified: `check`, no warnings: views and app default + slow; app green, in views only the six goldens below.
 - Goldens: device-group-panel, project-patch-group, project-patch-nested, theme-ribbon-silicon-group, theme-mandala-tiles-group, theme-mixed-cream-ribbon-group: in each the one mark of 8 x 10 px, looked at.
 - Perf / CPU-efficiency check: the marks are listed once a scene and drawn for blocks in view only; not measured.
 - Live (release): the big set with a plugin that is not there on the Master: red mark with the whole song in view, the reason in its tooltip.
 - Notes: open in TASKS: a missing plugin in a closed group.
+
+## 2026-12-25 11:20 · NV.1 + NV.2 · task/IS.8d-marks
+- Did: Islands: clicks go in, `Q` goes out (project_patch/step_in.cpp). A click on the island of a track or group the view is not on goes one level towards it, a double click all the way; the release does it, after the press was taken back, so a drag stays a drag. Under zoom 0.5 modules take no clicks for a track the view is not on. Small tracks are framed up to zoom 3 (was 1.5). `Shift+F` (`view.fillWindow`, `FloatingWindow::setFilled`): the floating window used last as large as the app, in front of the others, and back.
+- Verified: VERIFIED
+- Tests changed: seven cases of the islands selected a module far out with a plain click, which goes in now: they use Shift+click; one worked a fader in the middle of the camera's way and waits now.
+- Perf / CPU-efficiency check: nothing runs at rest; a move of the pointer onto another island paints that island and the one before.
+- Live (release): 23-track song: Ctrl+W, Shift+F without a click, group, track, Q, Q, Shift+F; big set: into a group: about a second of standstill on the first way in (TASKS).
+- Notes: keys chosen by me: Shift+F (F11 stays the app's own), Q. Classic has no levels, so clicks there do what they did.

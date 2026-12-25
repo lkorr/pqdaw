@@ -71,23 +71,23 @@ TEST_CASE("islands camera (IS.5): a track selected in the arrangement moves the 
   CHECK(u.pp().bands.size() == 6);
 }
 
-TEST_CASE("islands camera (IS.5): a selection made in the circuit moves nothing, also in another track; the arrangement follows it") {
+TEST_CASE("islands camera (IS.5): a selection made in the circuit (NV.1: with Shift; a click goes there) moves nothing, also in another track; the arrangement follows it") {
   Ui u;
   u.header(u.pads);
   u.open();
   u.d.press("F");
   u.rest();
   const View was = u.canvas().view();
-  u.d.click(u.at(u.b, 0.5f, 0.1f));
+  u.d.click(u.at(u.b, 0.5f, 0.1f), mod::kShift);
   u.d.advance(1.0);
   CHECK(u.ctx.selectedTrack() == u.keys);
   CHECK(u.view().selectedDevices() == Ids{u.b});
   CHECK(u.canvas().view() == was);
   // By its island's name too.
   const Island& is = u.pp().islands[u.pp().bandOf(u.bass)];
-  u.d.click(u.dev({is.nameX + 0.8f * is.nameSize, is.nameY}));
+  u.d.click(u.dev({is.nameX + 0.8f * is.nameSize, is.nameY}), mod::kShift);
   u.d.advance(1.0);
-  CHECK(u.ctx.selectedTrack() == u.bass);
+  CHECK(std::count(u.ctx.selectedTracks().begin(), u.ctx.selectedTracks().end(), u.bass) == 1);
   CHECK(u.canvas().view() == was);
   // The header of the track it is already on, in the arrangement: the camera goes there.
   u.header(u.bass);
@@ -665,7 +665,7 @@ TEST_CASE("islands edits (IS.5): cables: from an output to an input, off again, 
   }
   u.d.move(u.water());
   CHECK(brighter() < 0.1);
-  u.d.click(u.at(lfo, 0.5f, 0.04f));  // … selected
+  u.d.click(u.at(lfo, 0.5f, 0.04f), mod::kShift);  // … selected
   u.d.move(u.water());
   CHECK(brighter() > 0.6);
   REQUIRE(u.view().selectedDevices() == Ids{lfo});
@@ -869,8 +869,10 @@ TEST_CASE("islands edits (IS.5): a knob turned lays nothing out again, its track
 TEST_CASE("islands edits (IS.5): the mixer's fader, pan, mute and sends, the groove and the tuning opened, by the window's events") {
   Ui u;
   const doc::TrackId space = u.run(doc::ops::createTrack(u.now(), u.ctx.store().ids(), doc::TrackKind::Return, {}, "Space")).tracks.at(0);
-  u.header(u.keys);
   u.open();
+  u.header(u.keys);
+  u.rest();  // (NV.1: a fader seen from far away is not the pointer's)
+  REQUIRE(u.where() == "Master > Synths > Keys");
   const auto mixer = [&]() -> const Node& { return u.pp().nodes[u.pp().bands[u.pp().bandOf(u.keys)].mixer]; };
   // (the face's own units, as in test_project_patch.cpp)
   const auto on = [&](float x, float y) { return u.dev({mixer().x + x * mixer().scale, mixer().y + y * mixer().scale}); };
@@ -971,7 +973,7 @@ TEST_CASE("islands edits (IS.5): what stands where it is does not lift: a drag o
   }
   const Island& is = u.pp().islands[u.pp().master];
   held(u.dev({is.nameX + 0.8f * is.nameSize, is.nameY}), mod::kNone);
-  u.d.click(u.at(u.b, 0.5f, 0.06f));  // … which selects, as a click does
+  u.d.click(u.at(u.b, 0.5f, 0.06f), mod::kShift);  // … which selects
   CHECK(u.view().selectedDevices() == Ids{u.b});
 }
 

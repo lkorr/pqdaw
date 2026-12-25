@@ -220,7 +220,7 @@ TEST_CASE("islands drags (IS.7a): onto another track's island: it is lit, the bl
     u.settled();
   }
   SUBCASE("a selection") {
-    u.d.click(u.grip(u.a));
+    u.d.click(u.grip(u.a), mod::kShift);
     u.d.click(u.grip(u.b), mod::kShift);
     const Vec2 from = u.grip(u.b), to = u.ground(u.bass);
     u.hold(from, to);
@@ -291,7 +291,7 @@ TEST_CASE("islands drags (IS.7a): into an opened group and out of it, one block 
     CHECK(u.on(d) == u.bass);
   }
   SUBCASE("two out of it") {
-    u.d.click(u.grip(u.a));
+    u.d.click(u.grip(u.a), mod::kShift);
     u.d.click(u.grip(u.b), mod::kShift);
     const Vec2 to = u.ground(u.keys);
     u.hold(u.grip(u.b), to);
@@ -448,7 +448,7 @@ TEST_CASE("islands drags (IS.7a): with Ctrl a copy goes there: the original stan
     u.settled();
   }
   SUBCASE("a click with Ctrl still picks it") {
-    u.d.click(u.grip(u.a));
+    u.d.click(u.grip(u.a), mod::kShift);
     u.d.click(u.grip(u.b), mod::kCtrl);
     CHECK(u.view().selectedDevices().size() == 2);
     CHECK(u.history() == h);

@@ -1637,7 +1637,8 @@ public:
   // HK.1: Help > Hotkeys (F1): the hotkey sheet (installHotkeySheet sets the handler).
   static constexpr std::string_view kHelpActions[] = {"view.hotkeys"};
   // FS.1: View > Full Screen (F11, as in Live): the app's window sets the handler (disabled without a window).
-  static constexpr std::string_view kWindowActions[] = {"view.toggleFullscreen"};
+  // NV.2: the floating window used last as large as the app's window, and back (Shift+F; the shell sets the handler).
+  static constexpr std::string_view kWindowActions[] = {"view.toggleFullscreen", "view.fillWindow"};
   // VS.1: View > Visualizer (Ctrl+Alt+V), forwarded the same way (installVisualizer sets the handler; disabled without
   // a VisualizerPort).
   static constexpr std::string_view kVisualizerActions[] = {"view.toggleVisualizer"};

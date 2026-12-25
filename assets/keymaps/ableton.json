@@ -50,6 +50,7 @@
     {"scope": "global", "keys": "F1", "action": "view.hotkeys", "status": "implemented", "task": "HK.1"},
     {"scope": "global", "keys": "F10", "action": "view.menuBar", "status": "implemented", "task": "SW.U1"},
     {"scope": "global", "keys": "F11", "action": "view.toggleFullscreen", "status": "implemented", "task": "FS.1"},
+    {"scope": "global", "keys": "Shift+F", "action": "view.fillWindow", "status": "implemented", "task": "NV.2"},
     {"scope": "global", "keys": "Ctrl+CapsLock", "action": "macro.toggle", "status": "implemented", "task": "T8.1"},
     {"scope": "global", "keys": "Ctrl+M", "action": "mapping.toggleMidiMap", "status": "implemented", "task": "VP.9"},
     {"scope": "global", "keys": "Escape", "action": "mapping.cancel", "status": "implemented", "task": "MM.2"},

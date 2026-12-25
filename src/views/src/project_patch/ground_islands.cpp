@@ -292,7 +292,7 @@ private:
       l.dim = l.dim || !n.active;
       l.picked = view_.selectedGroup() == n.device;
     }
-    l.lit = r == c_.islandDrop().region;
+    l.lit = r == c_.islandDrop().region || r == c_.stepRegion();  // (NV.1: a click goes there)
     if (l.lit) l.dim = false;
     return l;
   }

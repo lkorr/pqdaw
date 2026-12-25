@@ -483,6 +483,7 @@ public:
   // ends. A click on empty canvas (or a right click) lets whatever still hangs go (not connected). Esc, a lost capture or
   // focus: the original wire back exactly. The whole cut and its reconnections are ONE undo step.
   static constexpr ui::Key kCutKey = 'x';
+  static constexpr ui::Key kOutKey = 'q';  // NV.1: one layer out
   static constexpr uint32_t kCutSourceSlot = 1, kCutTargetSlot = 2;
   bool cutting() const noexcept { return drag_ == Drag::Cut; }
   bool cutSourceHanging() const noexcept { return cutting() && cutSrc_; }
@@ -583,6 +584,7 @@ public:
   // BR23.A: the background inside `node` (an opened group under its title strip, a circuit area where it is edited): a
   // press there draws a selection box; the title strip (the module around the area) is what moves it.
   bool interiorAt(uint32_t node, ui::Vec2 device) const;
+  uint32_t stepRegion() const noexcept;  // NV.1: the island a click under the pointer goes to (lit), or kNone
 
   void arrange(ui::LayoutPass& pass) override;  // TL.1: the ruler over the top strip; SV.1b: the rename field
 
@@ -631,6 +633,20 @@ private:
   bool dragsNode(uint32_t node) const noexcept;  // IS.7a: … but a block can be dragged to where it changes something
   bool dragsBand(uint32_t band) const noexcept;  // … and a track by its island's name
   bool heldPress(Drag d) const noexcept;         // … a press on what cannot: no drag comes of it
+  // NV.1 (step_in.cpp): a click on the island of a track the view is not on goes one layer towards it.
+  static constexpr double kWorkZoom = 0.5;  // under it nothing on another track's island is aimed at: all of it is the track
+  struct StepIn {
+    doc::TrackId to, at;       // where the click goes; the track that was clicked (a double click: there)
+    bool name = false;         // on its name
+    bool all = false;          // (under kWorkZoom)
+    explicit operator bool() const noexcept { return to.valid(); }
+  };
+  StepIn stepAt(ui::Vec2 pos) const;
+  bool stepPointer(const ui::PointerEvent& e);
+  void hoverStep(const StepIn& s);
+  ui::InfoText stepInfo() const;
+  StepIn step_, stepped_, hoverStep_;  // the press; the click before (for a double click's second); under the pointer
+  ui::Vec2 stepPress_{};
   // IS.7a (island_drag.cpp).
   void updateIslandDrop(ui::Vec2 pos);
   void updateTrackDrop(ui::Vec2 pos);

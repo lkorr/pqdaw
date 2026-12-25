@@ -34,6 +34,7 @@ namespace {
 
 constexpr double kEnter = 0.95, kLeave = 0.75;  // of a level's zoom: from there it is entered, under that left
 constexpr double kDeeper = 1.1;                 // … and so much closer than all of what is around it
+constexpr double kAsLarge = 1.0;                // a small one, which is framed larger than this, is entered from here on
 constexpr double kStillFramed = 1.25, kStillSeen = 0.6;  // closer than that, or less of it in view: Zoom out shows all of it first
 constexpr double kRevealMargin = 12.0;                   // logical px
 constexpr size_t kAnchors = 12;
@@ -45,8 +46,8 @@ struct Frame {
 constexpr Frame frameOf(Level::Kind k) noexcept {
   switch (k) {
     case Level::Kind::Song: return {0.02, 1.5};
-    case Level::Kind::Track: return {0.04, 1.5};
-    case Level::Kind::Group: return {0.05, 2.0};
+    case Level::Kind::Track: return {0.04, 3.0};  // (NV.1: a track of two modules fills the view too)
+    case Level::Kind::Group: return {0.05, 3.0};
     case Level::Kind::Area: return {0.03, 1e300};
   }
   return {0.04, 1.5};
@@ -409,7 +410,7 @@ void ProjectPatchView::readLevels() {
     for (const Level& l : levelsIn(path.back())) {
       ui::Rect r;
       if (!levelRect(l, r) || cx < r.x0 || cx > r.x1 || cy < r.y0 || cy > r.y1) continue;
-      const double z = fitted(lw, lh, r, frameOf(l.kind)).zoom;
+      const double z = std::min(kAsLarge, fitted(lw, lh, r, frameOf(l.kind)).zoom);
       const bool was = std::find(levels_.begin(), levels_.end(), l) != levels_.end();
       if (was ? v.zoom < kLeave * z : v.zoom < kEnter * z || v.zoom < kDeeper * around) continue;
       path.push_back(l);

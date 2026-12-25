@@ -337,6 +337,10 @@ std::vector<MenuItem> MenuBar::items(int32_t i) const {
       break;
     case 3:  // View
       v.push_back(check(act("Full Screen", "view.toggleFullscreen"), ctx_.fullscreen()));  // FS.1
+      {  // NV.2
+        const ui::FloatingWindow* w = ui::FloatingWindow::current(*this);
+        v.push_back(check(act("Window as Large as the App", "view.fillWindow"), w != nullptr && w->filled()));
+      }
       v.push_back(MenuItem::sep());
       if (!ctx_.shelved().mixerView) v.push_back(act("Arrangement / Mixer", "view.toggleMixer"));  // SV.1 (pq/views/shelved.h)
       v.push_back(act("Circuit", "view.togglePatch"));  // T4.13

@@ -31,6 +31,7 @@ constexpr HelpEntry kWindows[] = {
     {"{browser.search}", "Search the browser", ""},
     {"{view.toggleMixer}", "Mixer", ""},
     {"{arrangement.openGroove}", "Groove", "In the arrangement."},
+    {"{view.fillWindow}", "A window as large as the app, and back", "The window you clicked last: the circuit, a clip editor, the visualizer. A double click on its title does the same."},
     {"{view.toggleFullscreen}", "Full screen", ""},
     {"{view.menuBar}", "Menu bar", "Opens the File menu; the arrow keys go on from there."},
     {"{app.preferences}", "Preferences", ""},
@@ -88,6 +89,12 @@ constexpr HelpEntry kMoving[] = {
     {"{arrangement.markerHome} / {arrangement.markerEnd}", "To the start / end", ""},
     {"{arrangement.trackUp} / {arrangement.trackDown}", "Track above / below", "With automation points selected: moves their value."},
     {"{arrangement.pointsUpFine} / {arrangement.pointsDownFine}", "Move automation points finely", ""},
+};
+
+constexpr HelpEntry kCircuit[] = {
+    {"[Q]", "One layer out", "Islands: from a track to its group, in the end to the whole song. A click on an island goes in."},
+    {"[F]", "The whole song", ""},
+    {"[Tab]", "Add a module at the pointer", ""},
 };
 
 constexpr HelpEntry kTracks[] = {
@@ -148,6 +155,7 @@ constexpr HelpSection kSections[] = {
     {"File and undo", "", kFile},
     {"Arrangement: clips", "", kClips},
     {"Arrangement: moving", "", kMoving},
+    {"Circuit", "While the pointer is over the circuit.", kCircuit},
     {"Tracks", "", kTracks},
     {"Grid and drawing", "", kGrid},
     {"Piano roll", "The most used ones. The ? button in the piano roll explains all of them, and its mouse gestures.", kRoll},
@@ -202,6 +210,11 @@ namespace pq::views {
 
 void installHotkeySheet(Shell& shell) {
   ViewContext& ctx = shell.context();
+  // NV.2: any floating window, so the shell's.
+  const auto window = [&shell] { return ui::FloatingWindow::current(shell.overlay()); };
+  ctx.setViewAction("view.fillWindow", [window] {
+    if (ui::FloatingWindow* w = window()) w->setFilled(!w->filled());
+  }, [window] { return window() != nullptr; });
   ctx.setViewAction("view.hotkeys", [&shell, &ctx] { shell::toggleHotkeySheet(shell.overlay(), ctx); });
 }
 

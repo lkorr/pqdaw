@@ -123,8 +123,8 @@ private:
 PathBar::PathBar(ViewContext& ctx, std::string name) : Widget(std::move(name)) {
   setLayout(ui::LayoutKind::Custom);
   zoomOut_ = &add<PathButton>("zoom-out", "\xE2\x86\x91 Zoom out", PathButton::Look::Accent);
-  zoomOut_->setInfo("Zoom Out", "One layer out: from an instrument to its track, from a track to its group, in the end to the whole song. Esc does "
-                                "the same when nothing is selected in the circuit.");
+  zoomOut_->setInfo("Zoom Out", "One layer out: from an instrument to its track, from a track to its group, in the end to the whole song. Q does "
+                                "the same, and Esc when nothing is selected in the circuit. A click on an island goes in.");
   zoomOut_->setEnabled(false);
   zoomOut_->onClick = [this] {
     if (onZoomOut) onZoomOut();

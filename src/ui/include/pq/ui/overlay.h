@@ -87,6 +87,7 @@ public:
   const OverlayOptions* optionsOf(const Widget& popup) const noexcept;
   size_t openCount() const noexcept { return entries_.size(); }
   Widget* top() const noexcept { return entries_.empty() ? nullptr : entries_.back().popup; }
+  Widget* popup(size_t i) const noexcept { return entries_[i].popup; }  // bottom to top
 
   // The layer of `w`'s tree: the last child of the root, if it is an OverlayLayer.
   static OverlayLayer* of(const Widget& w) noexcept;
@@ -286,6 +287,9 @@ public:
 //   title bar   its title and × (closes); dragging the title moves the window, kept wholly inside the layer.
 //   edges       a press within kEdge of an edge resizes from that edge, near a corner (kGrip) from the corner (the
 //               bottom-right one has a grip); at least the minimum size, inside the layer.
+//   filled      NV.2: as large as the layer, over the other windows (setFilled, a double click on the title bar; the app's key
+//               asks current()); again: where it was, as large as it was. It is no place of the window's: geometry()
+//               stays, onGeometry does not run, a window opened again is not filled.
 // Place and size are logical px (top-left from the layer's top-left), the owner's view state: `onGeometry` runs at
 // the end of each move / resize. The layer keeps the window on screen when it shrinks (Placement::Free clamps the
 // place, the size is capped at the layer's). Subclasses lay out their content in arrangeBody (under the title bar).
@@ -309,6 +313,10 @@ public:
   const Geometry& geometry() const noexcept { return geo_; }
   void setGeometry(const Geometry& g);
   std::function<void(FloatingWindow&)> onGeometry;
+  bool filled() const noexcept { return filled_; }
+  void setFilled(bool on);
+  // The window of `from`'s tree that was used last: the one with the focus in it, else the topmost (nullptr: none is open).
+  static FloatingWindow* current(const Widget& from) noexcept;
   // Options that open it at `g` as a floating window (`scale`: the tree's).
   static OverlayOptions floatingOptions(const Geometry& g, float scale);
   // The × button; the content area under the title bar (device px, from the last layout).
@@ -338,6 +346,7 @@ private:
   std::string title_;
   float minW_, minH_;
   Geometry geo_;
+  bool filled_ = false;
   Button* close_ = nullptr;
   uint8_t drag_ = 0;
   Vec2 press_{0.0f, 0.0f};

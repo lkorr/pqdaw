@@ -61,8 +61,8 @@ bool CircuitWindow::onKey(const KeyEvent& e) {
 InfoText CircuitWindow::info() const {
   if (view_.wholeSong())  // IS.5
     return {"Circuit Window", "The circuit of the whole song in a window beside the arrangement (Preferences \xE2\x86\x92 Display \xE2\x86\x92 "
-                              "Circuit: Floating). Select a track in the arrangement to go to it; Zoom out, or Esc with nothing selected, "
-                              "goes one layer out, F to the whole song. Classic and Islands in the title are two ways to lay it out. "
+                              "Circuit: Floating). Click a group or a track to go to it, or select it in the arrangement; Q or Zoom out "
+                              "goes one layer out, F to the whole song, Shift+F makes the window as large as the app. Classic and Islands in the title are two ways to lay it out. "
                               "Drag the title to move it, an edge or corner to resize it; \xC3\x97 closes it."};
   return {"Circuit Window", "The circuit of the selected tracks in a window beside the arrangement (Preferences \xE2\x86\x92 Display \xE2\x86\x92 "
                             "Circuit: Floating); it works as the circuit view in place. Select a track in the "

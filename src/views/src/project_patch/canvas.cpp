@@ -1599,6 +1599,7 @@ bool ProjectCanvas::onPointer(const ui::PointerEvent& e) {
   }
   if (!scene()) return CircuitCanvas::onPointer(e);
   if (settle_.on && e.type == ui::PointerType::Down) endSettle();  // IS.7a: what was let go is there
+  if (drag_ != Drag::Cut && stepPointer(e)) return true;  // NV.1: a click on another track's island goes there
   // bug-wire-cut: a cut cable's halves hang on the pointer (no button held): a left click connects one (or, on empty
   // canvas, lets go), a right click lets go; the moves draw them; the wheel and a middle drag still zoom and pan.
   if (drag_ == Drag::Cut) {
@@ -1621,19 +1622,22 @@ bool ProjectCanvas::onPointer(const ui::PointerEvent& e) {
     }
     return taken || e.type == ui::PointerType::Move;
   }
+  // NV.1: far out a press on a track the view is not on is the track's (or takes hold of a block): nothing on it is small enough to mean.
+  const bool through = e.type == ui::PointerType::Down && step_ && step_.all;
+  const bool idle = drag_ == Drag::None && !through;
   // FD.5 / FD.11: the lane tabs over a module on a lane cable (outside its block: before everything a block takes).
-  if (drag_ == Drag::None && e.type == ui::PointerType::Down && laneTabPointer(e)) return true;
-  if (drag_ == Drag::None && e.type == ui::PointerType::Down && spreadColumnPointer(e)) return true;  // FD.12
+  if (idle && e.type == ui::PointerType::Down && laneTabPointer(e)) return true;
+  if (idle && e.type == ui::PointerType::Down && spreadColumnPointer(e)) return true;  // FD.12
   // FD.10: a left press on empty canvas (no block, no face, no cable; a band's lane counts as empty) ends the lane tab:
   // the controls show All again. The press goes on to whatever it does there.
   // SW-A-24: not an Alt press (a pan: the page stays).
-  if (drag_ == Drag::None && e.type == ui::PointerType::Down && e.button == ui::PointerButton::Left && !(e.mods & ui::mod::kAlt) &&
+  if (idle && e.type == ui::PointerType::Down && e.button == ui::PointerButton::Left && !(e.mods & ui::mod::kAlt) &&
       v.context().laneTab() && nodeAt(e.pos) == kNone && lanePageAt(e.pos) == kNone && !faceTakes(e.pos) &&
       hitTest(e.pos).kind != circuit::CanvasHit::Kind::Wire)
     v.context().setLaneTab(std::nullopt);
   // TX.resize: S + a left press on a block resizes it (before its face's controls: S-drag over a knob scales the block);
   // S + double-click gives it its own size again.
-  if (drag_ == Drag::None && e.type == ui::PointerType::Down && e.button == ui::PointerButton::Left &&
+  if (idle && e.type == ui::PointerType::Down && e.button == ui::PointerButton::Left &&
       !(e.mods & ui::mod::kAlt) && resizeHeld())
     if (const uint32_t node = resizableAt(e.pos); node != kNone) {
       if (tree()) tree()->setFocus(this);
@@ -1674,7 +1678,7 @@ bool ProjectCanvas::onPointer(const ui::PointerEvent& e) {
     }
   // DT.3: a press on the left / right edge of a block whose face stretches drags that edge (before the face's controls).
   bool stretchLeft = false;
-  if (drag_ == Drag::None && e.type == ui::PointerType::Down && e.button == ui::PointerButton::Left && !(e.mods & ui::mod::kAlt))
+  if (idle && e.type == ui::PointerType::Down && e.button == ui::PointerButton::Left && !(e.mods & ui::mod::kAlt))
     if (const uint32_t node = stretchEdgeAt(e.pos, &stretchLeft); node != kNone) {
       const bool left = stretchLeft;
       const Node& n = pp.nodes[node];
@@ -1722,9 +1726,9 @@ bool ProjectCanvas::onPointer(const ui::PointerEvent& e) {
     swallowUp_ = false;
     return true;
   }
-  if (drag_ == Drag::None && labelPointer(e)) return true;  // IS.8
+  if (idle && labelPointer(e)) return true;  // IS.8
   // BP.1: a module's Bypass button (before its face's controls: the button sits over the face's corner).
-  if (drag_ == Drag::None && e.type == ui::PointerType::Down && e.button == ui::PointerButton::Left && !(e.mods & ui::mod::kAlt))
+  if (idle && e.type == ui::PointerType::Down && e.button == ui::PointerButton::Left && !(e.mods & ui::mod::kAlt))
     if (const uint32_t b = bypassAt(e.pos); b != kNone) {
       if (tree()) tree()->setFocus(this);
       (void)v.bypassPress(b);
@@ -1732,17 +1736,17 @@ bool ProjectCanvas::onPointer(const ui::PointerEvent& e) {
       markDirty();
       return true;
     }
-  if (drag_ == Drag::None && chainPointer(e)) return true;  // SV.2: a chain's M and S
-  if (drag_ == Drag::None && e.type == ui::PointerType::Down && e.button == ui::PointerButton::Left && !(e.mods & ui::mod::kAlt) &&
+  if (idle && chainPointer(e)) return true;  // SV.2: a chain's M and S
+  if (idle && e.type == ui::PointerType::Down && e.button == ui::PointerButton::Left && !(e.mods & ui::mod::kAlt) &&
       !(e.mods & ui::mod::kCtrl) && backWireHeld() && pressBackWire(e))  // (Ctrl+W is the circuit key)
     return true;
   // TL.1: a face over a lane (a block, or its open popup reaching down over it) keeps the pointer.
   // FD.13: and so does a module's page stack (drawn over the lane: the module's plate).
   const bool onHeader = columnBandAt(e.pos) != kNone && nodeAt(e.pos) == kNone;  // CI.2: it covers the blocks under it
-  const bool overFace = !onHeader && drag_ == Drag::None && e.type != ui::PointerType::Wheel && (faceTakes(e.pos) || lanePageAt(e.pos) != kNone);
+  const bool overFace = !onHeader && idle && e.type != ui::PointerType::Wheel && (faceTakes(e.pos) || lanePageAt(e.pos) != kNone);
   if (overFace && e.type == ui::PointerType::Down) laneFocus_ = false;  // a press elsewhere: the canvas's keys again
   // RT.3: a press on an Audio In terminal's chip opens its Audio From menu (a cable is drawn onto it from an output).
-  if (!overFace && drag_ == Drag::None && e.type == ui::PointerType::Down &&
+  if (!overFace && idle && e.type == ui::PointerType::Down &&
       (e.button == ui::PointerButton::Left || e.button == ui::PointerButton::Right) && !(e.mods & ui::mod::kAlt))
     if (const uint32_t ai = audioInAt(e.pos); ai != kNone) {
       if (tree()) tree()->setFocus(this);
@@ -1754,7 +1758,7 @@ bool ProjectCanvas::onPointer(const ui::PointerEvent& e) {
   if (!overFace && laneRulerPointer(e)) return true;  // TL.4: a lane's scrub ruler (under its top edge)
   // CB.1: a free segment of an orthogonal cable crossing a lane is the cable's (it is drawn over the lane, the cursor
   // says so): before the lane's own editing.
-  if (!overFace && drag_ == Drag::None && e.type == ui::PointerType::Down && e.button == ui::PointerButton::Left && !(e.mods & ui::mod::kAlt) &&
+  if (!overFace && idle && e.type == ui::PointerType::Down && e.button == ui::PointerButton::Left && !(e.mods & ui::mod::kAlt) &&
       v.laneAt(e.pos) != kNone && (nodeAt(e.pos) == kNone || pp.nodes[nodeAt(e.pos)].kind == NodeKind::Lane) && routePress(e)) {
     if (tree()) tree()->setFocus(this);
     return true;
@@ -1762,7 +1766,7 @@ bool ProjectCanvas::onPointer(const ui::PointerEvent& e) {
   if (!overFace && lanePointer(e)) return true;  // TX.lane-edit: a lane is the arrangement's editing surface
   // MM.1: in MIDI Map mode a press on a control (a face's or panel's knob, a value block) picks it for the next
   // controller (ViewContext::setMidiMapTarget) instead of moving it; a press elsewhere clears the pick.
-  if (v.context().midiMapMode() && drag_ == Drag::None && e.type == ui::PointerType::Down &&
+  if (v.context().midiMapMode() && idle && e.type == ui::PointerType::Down &&
       e.button == ui::PointerButton::Left && !v.embedded()) {
     doc::Binding ctl = v.controlAt(e.pos);
     if (const FaceParamHit fh = faceParamAt(e.pos); fh.param == doc::kGroupMixSetting && fh.node < v.scene().modelNode.size())
@@ -1777,7 +1781,7 @@ bool ProjectCanvas::onPointer(const ui::PointerEvent& e) {
   }
   // GU.5: a left press selects the control under it (a face's or panel's, a param pin, a value block): what P sends.
   // MD.3: not a press on a control's modulation range (its ring / band: the cable's depth, not the control).
-  if (drag_ == Drag::None && e.type == ui::PointerType::Down && e.button == ui::PointerButton::Left && !(e.mods & ui::mod::kAlt) &&
+  if (idle && e.type == ui::PointerType::Down && e.button == ui::PointerButton::Left && !(e.mods & ui::mod::kAlt) &&
       !v.embedded() && !faceDepthAt(e.pos)) {
     doc::Binding ctl = v.controlAt(e.pos);
     // TL.2: a press on a control (a face's or panel's, a value block; not a param pin: that press draws a cable) shows its
@@ -1788,9 +1792,15 @@ bool ProjectCanvas::onPointer(const ui::PointerEvent& e) {
   }
   // BR.tuning-outside: an opened tuning block's Wheel button grows it to the full wheel or back (before its face: the
   // toggle re-lays out and replaces the face, which must not happen inside its own dispatch).
-  if (drag_ == Drag::None && e.type == ui::PointerType::Down && e.button == ui::PointerButton::Left && tuningWheelPress(e.pos)) return true;
+  if (idle && e.type == ui::PointerType::Down && e.button == ui::PointerButton::Left && tuningWheelPress(e.pos)) return true;
   const bool toFaces = drag_ == Drag::None;
-  if (toFaces && facePointer(e)) return true;  // TMM.4: a face's control (its drag, hover, wheel)
+  if (toFaces && through) {
+    ui::PointerEvent beside = e;
+    beside.pos = {-1e6f, -1e6f};
+    (void)facePointer(beside);  // (NV.1: as a press on none of them)
+  } else if (toFaces && facePointer(e)) {
+    return true;  // TMM.4: a face's control (its drag, hover, wheel)
+  }
   const FacesDone facesDone(*this, e, toFaces);  // BR.U: CircuitCanvas::onPointer below does not hand it over again
   switch (e.type) {
     case ui::PointerType::Wheel: return CircuitCanvas::onPointer(e);  // (over a lane: laneEdgePointer)
@@ -3120,7 +3130,7 @@ bool ProjectCanvas::onKeyAtPointer(const ui::KeyEvent& e) {
   if ((e.mods & ui::mod::kChordMask) != ui::mod::kNone) return false;
   // IS.5: a track selected in the arrangement has flown the view to it, and the keys are still the arrangement's: Esc over the
   // circuit goes out again. (The focus stays: the next Delete is not the circuit's.)
-  if (e.key == ui::key::kEscape) return e.down && view_.wholeSong() && view_.canZoomOut() && onKey(e);
+  if (e.key == ui::key::kEscape || e.key == kOutKey) return e.down && view_.wholeSong() && view_.canZoomOut() && onKey(e);
   if (e.key != ui::key::kTab) return false;
   tree()->setFocus(this);
   pointer_ = tree()->pointerPos();
@@ -3288,6 +3298,11 @@ bool ProjectCanvas::onKey(const ui::KeyEvent& e) {
     view_.fitAll();
     return true;
   }
+  // NV.1: one layer out, whatever is selected (Esc lets go of that first); what is selected stays so.
+  if (mods == ui::mod::kNone && e.key == kOutKey && drag_ == Drag::None && !sticky_ && view_.wholeSong()) {
+    if (e.down) (void)view_.zoomOut();
+    return true;
+  }
   // FD.12: Esc leaves the spread tool first, then the lane page.
   if (const std::optional<ViewContext::LaneSpreadTool> t = view_.context().laneSpreadTool();
       mods == ui::mod::kNone && e.key == ui::key::kEscape && t && t->on) {
@@ -3424,6 +3439,7 @@ void ProjectCanvas::onCaptureLost() {
 }
 
 void ProjectCanvas::onInteractionCancelled() {
+  step_ = {};  // NV.1
   if (drag_ == Drag::Cut) endCut(false);  // bug-wire-cut: Esc — the cut cable back exactly, nothing else changed
   Settle letGo = (drag_ == Drag::MoveDevice || drag_ == Drag::MoveTrack || drag_ == Drag::MoveMixer) && !copying_ ? heldNow() : Settle{};  // IS.7a
   endLift();  // TX.block-drag: the blocks back in place, their cables swing back
@@ -4265,6 +4281,7 @@ ui::InfoText ProjectCanvas::info() const {
                      : "Released here it leaves its signal path, which closes, and stands there. Hold Ctrl to put a copy there, Esc cancels."};
   if (drag_ == Drag::MoveTrack && target_.region != kNone)
     return {"Move Track", "Released here the track goes into the group whose island is lit (the song's: out of its group), to the marked place in the order. Esc cancels."};
+  if (ui::InfoText t = stepInfo(); !t.empty()) return t;  // NV.1
   if (drag_ == Drag::Resize || (drag_ == Drag::None && resizeHeld() && resizableAt(pointer_) != kNone)) {  // TX.resize
     const ProjectPatch& pp = view_.patch();
     const uint32_t at = drag_ == Drag::Resize ? (resizeTrack_.valid() ? kNone : pp.nodeOf(resizeDevice_)) : resizableAt(pointer_);

@@ -147,7 +147,7 @@ TEST_CASE("islands places (IS.7b): in the water around its track a block takes t
   u.all();
   const size_t h = u.history();
   const graph::Point2 a = u.place(u.a), b = u.place(u.b);
-  u.d.click(u.grip(u.a));
+  u.d.click(u.grip(u.a), mod::kShift);
   u.d.click(u.grip(u.b), mod::kShift);
   const Vec2 from = u.grip(u.b);
   const float dy = u.pp().islands[u.pp().bandOf(u.keys)].outline.outerBounds.y0 - u.node(u.b).y - 60.0f;
@@ -224,7 +224,7 @@ TEST_CASE("islands places (IS.7b): a track by its node: about on its own ground,
   CHECK(u.origin(u.keys) == was);
 }
 
-TEST_CASE("islands places (IS.7b): a track too small to aim into is taken hold of anywhere: a drag moves it, a click selects it, a double click goes in") {
+TEST_CASE("islands places (IS.7b): a track too small to aim into is taken hold of anywhere: a drag moves it, a click goes one layer towards it (NV.1), a double click goes in") {
   Places u;
   u.all();
   const auto high = [&] { return u.pp().nodes[u.pp().bands[u.pp().bandOf(u.keys)].source].h * u.canvas().deviceScale(); };
@@ -252,7 +252,8 @@ TEST_CASE("islands places (IS.7b): a track too small to aim into is taken hold o
   u.rest();
   u.d.click(u.grip(u.b));
   u.d.step();
-  CHECK(u.ctx.selectedTrack() == u.keys);
+  CHECK(u.ctx.selectedTrack() == u.synths);
+  CHECK(u.where() == "Master > Synths");
   CHECK(u.view().selectedDevices().empty());
   u.rest();
   u.all();

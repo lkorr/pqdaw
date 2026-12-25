@@ -55,6 +55,7 @@ The "Live 12 manual section" column names the subsection of the Live Reference M
 | `tuning.openMosWheel` | `Shift+W` | global | — (pqdaw) | implemented (HK.1: one hand; the menus show this one, `Ctrl+Shift+W` works too) |
 | `tuning.openMosWheel` | `Ctrl+Shift+W` | global | — (pqdaw; Q15 provisional) | implemented (T3.14; the MOS wheel for the clip in the clip view, else the project's default tuning (TU.3: it edits the named tuning the clip resolves to); pressed again: closes it, keeping the change) |
 | `view.toggleFullscreen` | `F11` | global | Showing and Hiding Views | implemented (FS.1: the window covers its display without a border, View > Full Screen; again to leave) |
+| `view.fillWindow` | `Shift+F` | global | — (pqdaw) | implemented (NV.2: the floating window used last covers the app's window; again: where it was, as large as it was; View > Window as Large as the App, a double click on its title bar) |
 | `view.toggleTunings` | `Shift+T` | global | — (pqdaw) | implemented (HK.1; the Tunings panel, View > Tunings) |
 | `view.hotkeys` | `F1` | global | — (pqdaw) | implemented (HK.1: the hotkey sheet, every key as it is bound now; again: closes it; Help > Hotkeys) |
 | `view.menuBar` | `F10` | global | Accessing Menus | implemented (SW.U1: opens File with its first item highlighted; in a menu Left / Right open the neighbouring menu, wrapping; Up / Down / Enter / Esc as in any menu) |

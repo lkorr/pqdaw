@@ -989,7 +989,30 @@ void FloatingWindow::place(const IRect& d) {
   if (parent()) parent()->invalidateArrange();
 }
 
+void FloatingWindow::setFilled(bool on) {
+  if (on == filled_) return;
+  filled_ = on;
+  drag_ = 0;
+  if (OverlayLayer* layer = OverlayLayer::of(*this); on && layer != nullptr) layer->raise(*this);  // over the other windows
+  if (parent()) parent()->invalidateArrange();  // (as large as the layer it lies at its corner: Placement::Free)
+  markDirty();
+}
+
+FloatingWindow* FloatingWindow::current(const Widget& from) noexcept {
+  const OverlayLayer* layer = OverlayLayer::of(from);
+  if (layer == nullptr || from.tree() == nullptr) return nullptr;
+  FloatingWindow* best = nullptr;
+  for (size_t i = layer->openCount(); i-- > 0;) {
+    auto* w = dynamic_cast<FloatingWindow*>(layer->popup(i));
+    if (w == nullptr || !w->visible()) continue;
+    if (inSubtree(*w, from.tree()->focus())) return w;
+    if (best == nullptr) best = w;
+  }
+  return best;
+}
+
 ISize FloatingWindow::contentExtent(ISize viewport) const {
+  if (filled_) return viewport;
   const float sc = tree() ? tree()->scale() : 1.0f;
   auto dev = [sc](float v) { return static_cast<int32_t>(std::lround(v * sc)); };
   return {std::min(viewport.w, std::max(dev(minW_), dev(geo_.w))), std::min(viewport.h, std::max(dev(minH_), dev(geo_.h)))};
@@ -1035,7 +1058,7 @@ void FloatingWindow::onFocusWithin(bool) {
 
 void FloatingWindow::paintOver(PaintContext& ctx) {
   const Theme* th = ctx.res.theme;
-  if (!th) return;
+  if (!th || filled_) return;
   // The bottom-right grip: a triangle of six dots.
   const IRect r = rect();
   const float dot = std::max(1.0f, std::round(2.0f * ctx.scale.factor)), step = std::round(4.0f * ctx.scale.factor);
@@ -1049,6 +1072,7 @@ void FloatingWindow::paintOver(PaintContext& ctx) {
 }
 
 bool FloatingWindow::hitsOver(Vec2 p) const noexcept {
+  if (filled_) return false;
   const IRect r = rect();
   const float g = kGrip * (tree() ? tree()->scale() : 1.0f);
   const float rt = static_cast<float>(r.right()) - p.x, bt = static_cast<float>(r.bottom()) - p.y;
@@ -1057,7 +1081,7 @@ bool FloatingWindow::hitsOver(Vec2 p) const noexcept {
 
 uint8_t FloatingWindow::zoneAt(Vec2 p) const noexcept {
   const IRect r = rect();
-  if (!r.contains(p)) return 0;
+  if (filled_ || !r.contains(p)) return 0;
   const float sc = tree() ? tree()->scale() : 1.0f;
   const float e = kEdge * sc, g = kGrip * sc;
   const float l = p.x - static_cast<float>(r.x), rt = static_cast<float>(r.right()) - p.x;
@@ -1078,6 +1102,10 @@ uint8_t FloatingWindow::zoneAt(Vec2 p) const noexcept {
 bool FloatingWindow::onPointer(const PointerEvent& e) {
   if (e.type == PointerType::Down && e.button == PointerButton::Left) {
     drag_ = zoneAt(e.pos);
+    if (e.clickCount == 2 && (drag_ == kMove || (filled_ && rect().contains(e.pos) && e.pos.y < static_cast<float>(body().y)))) {  // NV.2
+      setFilled(!filled_);
+      return true;
+    }
     press_ = e.pos;
     pressRect_ = rect();
     if (drag_ != 0) return true;

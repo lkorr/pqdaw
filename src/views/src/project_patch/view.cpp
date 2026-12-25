@@ -3694,7 +3694,7 @@ doc::TrackId ProjectPatchView::trackOn() const {
 }
 
 ui::MenuItem ProjectPatchView::zoomOutItem() {
-  ui::MenuItem out = ui::MenuItem::item("Zoom Out", [this] { (void)zoomOut(); }, "Esc");
+  ui::MenuItem out = ui::MenuItem::item("Zoom Out", [this] { (void)zoomOut(); }, "Q");
   out.enabled = canZoomOut();
   return out;
 }
