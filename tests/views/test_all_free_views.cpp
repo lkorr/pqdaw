@@ -234,17 +234,20 @@ TEST_CASE("all-free (Device view): Delete dissolves — the block and its wires 
 TEST_CASE("all-free (Device view): a block dragged from the free rack onto the list is spliced in; back onto the rack, "
           "taken off" * doctest::test_suite("shelved")) {
   DeviceUi u;
-  // (GU.11: the LFO module's only output is its main port; the wire it keeps is one into its Rate, from the notes.)
-  const doc::WireId rateWire = [&] {
+  // (BR25.E: a block that lets the sound out again, what does not stays in the rack; the wire it keeps is one into its Drive, from the notes.)
+  const doc::DeviceId block = test_blocks::addModule(u.ctx.store(), u.keys, "saturator", doc::ops::kOffPath);
+  u.d.tree().layoutNow();
+  u.d.step();
+  const doc::WireId driveWire = [&] {
     auto e = doc::ops::connectNoteWire(*u.ctx.doc(), u.ctx.store().ids(), u.keys, "velocity",
-                                       test_blocks::member(*u.ctx.doc(), u.lfo, "Rate"), std::string(doc::kValueParam));
+                                       test_blocks::member(*u.ctx.doc(), block, "Drive"), std::string(doc::kValueParam));
     REQUIRE(e.ok());
     REQUIRE(u.ctx.store().dispatch(e->command).ok());
     return e->wires.at(0);
   }();
-  // The LFO block's top strip in the rack onto the Saturator's left half: between the Utility and the Saturator.
+  // The block's top strip in the rack onto the Saturator's left half: between the Utility and the Saturator.
   const ProjectPatch& pp = u.rack().patch();
-  const uint32_t n = pp.nodeOf(u.lfo);
+  const uint32_t n = pp.nodeOf(block);
   REQUIRE(n != kNone);
   const Node& x = pp.nodes[n];
   const Vec2 from = u.rack().canvas().toDevice({x.x + x.w * 0.5f, x.y + 6.0f});
@@ -254,19 +257,19 @@ TEST_CASE("all-free (Device view): a block dragged from the free rack onto the l
   u.d.tree().layoutNow();
   u.d.step();
   CHECK(u.history() == h0 + 1);
-  CHECK(u.onPath() == Ids{u.synth, u.util, u.lfo, u.sat});
-  CHECK(u.listed() == Ids{u.synth, u.util, u.lfo, u.sat});
-  CHECK(u.linked(u.util, u.lfo));
-  CHECK(u.linked(u.lfo, u.sat));
-  CHECK_FALSE(u.inRack(u.lfo));
+  CHECK(u.onPath() == Ids{u.synth, u.util, block, u.sat});
+  CHECK(u.listed() == Ids{u.synth, u.util, block, u.sat});
+  CHECK(u.linked(u.util, block));
+  CHECK(u.linked(block, u.sat));
+  CHECK_FALSE(u.inRack(block));
   // Its title bar onto the rack: off the path again, its neighbours joined.
-  u.d.drag(u.title(u.lfo), mid(u.chain().freeRackRect()), 8);
+  u.d.drag(u.title(block), mid(u.chain().freeRackRect()), 8);
   u.d.step();
   CHECK(u.history() == h0 + 2);
   CHECK(u.onPath() == Ids{u.synth, u.util, u.sat});
   CHECK(u.linked(u.util, u.sat));
-  CHECK(u.inRack(u.lfo));
-  CHECK(doc::findWire(*u.ctx.doc(), rateWire) != nullptr);  // a block taken off keeps its other wires
+  CHECK(u.inRack(block));
+  CHECK(doc::findWire(*u.ctx.doc(), driveWire) != nullptr);  // a block taken off keeps its other wires
 }
 
 TEST_CASE("all-free (Device view): a broken path lists what is still on it; the rest is in the free rack" * doctest::test_suite("shelved")) {
