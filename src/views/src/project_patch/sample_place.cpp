@@ -9,6 +9,7 @@
 #include <utility>
 
 #include "internal.h"
+#include "saved_places.h"
 #include "pq/document/drum_kit.h"
 #include "pq/document/main_path.h"
 #include "pq/document/edit_devices.h"
@@ -331,7 +332,7 @@ std::vector<doc::DeviceId> ProjectPatchView::dropSamplers(std::span<const Probed
   settleHeld_ = true;
   if (Status s = ctx_.store().dispatchCoalescing(doc::Batch{label, std::move(k.steps)}, key); !s) {
     settleHeld_ = false;
-    for (const Made& m : made) ctx_.store().view().patchNudges.erase(m.sampler.value);
+    for (const Made& m : made) saved().drop(m.sampler.value);
     ctx_.setStatus(std::string(label) + ": " + s.error().message);
     return {};
   }

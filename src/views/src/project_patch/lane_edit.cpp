@@ -122,11 +122,12 @@ ui::IRect LaneEditSurface::rowLaneRect(int32_t row) const {
 
 ui::IRect LaneEditSurface::viewport() const { return view_.canvas().rect(); }
 
-// Every lane spans the same x range (TL.1): one axis for the clip rows and (TL.2) the sub-lanes of bands without one.
-arrangement::TimeAxis LaneEditSurface::axis(int32_t) const {
-  const ProjectPatch& pp = view_.patch();
-  if (!(pp.laneX1 > pp.laneX0)) return {};
-  const Rect b = snapRect(view_.canvas().deviceRect(pp.laneX0, 0.0f, pp.laneX1 - pp.laneX0, 0.0f));
+// TL.1: the lanes' x range over the shared time window. IS.3: the row's own band's; row −1 (TL.2: the sub-lanes of bands
+// without a clip row): the range all lanes share.
+arrangement::TimeAxis LaneEditSurface::axis(int32_t row) const {
+  const Rect r = view_.laneRange(bandOf(row));
+  if (!(r.x1 > r.x0)) return {};
+  const Rect b = snapRect(r);
   const double span = std::max(1.0, view_.laneSpan());
   const double k = std::max(1e-9, static_cast<double>(b.x1 - b.x0) / span);
   return {static_cast<double>(b.x0), view_.laneStart(), k};
@@ -154,17 +155,15 @@ void LaneEditSurface::syncLanes() const {
   laneKey_ = key;
   laneDoc_ = snap;
   lanes_.clear();
-  laneX_ = laneW_ = 0;
-  if (subs.empty() || !(pp.laneX1 > pp.laneX0)) return;
-  const ui::IRect xr = toIRect(snapRect(c.deviceRect(pp.laneX0, 0.0f, pp.laneX1 - pp.laneX0, 0.0f)));
-  laneX_ = xr.x;
-  laneW_ = xr.w;
+  laneXW_.clear();
+  if (subs.empty()) return;
   sync();
   for (const ProjectPatchView::SubLane& sl : subs) {
     if (sl.band >= pp.bands.size() || c.bandLifted(sl.band)) continue;
     const Band& band = pp.bands[sl.band];
+    if (!(band.laneX1 > band.laneX0)) continue;
     const float dy = c.bandNow(sl.band).y1 - (band.y + band.h);
-    const Rect r = snapRect(c.deviceRect(pp.laneX0, sl.y + dy, pp.laneX1 - pp.laneX0, sl.h));
+    const Rect r = snapRect(c.deviceRect(band.laneX0, sl.y + dy, band.laneX1 - band.laneX0, sl.h));
     AutomationLaneRow lr;
     lr.track = band.track;
     lr.row = sl.band < rowOfBand_.size() ? rowOfBand_[sl.band] : -1;
@@ -178,6 +177,10 @@ void LaneEditSurface::syncLanes() const {
     lanes_.push_back(lr);
   }
   std::stable_sort(lanes_.begin(), lanes_.end(), [](const AutomationLaneRow& a, const AutomationLaneRow& b) { return a.y < b.y; });
+  for (const AutomationLaneRow& lr : lanes_) {
+    const ui::IRect xr = toIRect(snapRect(view_.laneRange(pp.bandOf(lr.track))));
+    laneXW_.emplace_back(xr.x, xr.w);
+  }
 }
 
 std::span<const AutomationLaneRow> LaneEditSurface::laneRows() const {
@@ -188,7 +191,7 @@ std::span<const AutomationLaneRow> LaneEditSurface::laneRows() const {
 ui::IRect LaneEditSurface::laneRect(size_t i) const {
   syncLanes();
   if (i >= lanes_.size()) return {};
-  return {laneX_, lanes_[i].y, laneW_, lanes_[i].h};
+  return {laneXW_[i].first, lanes_[i].y, laneXW_[i].second, lanes_[i].h};
 }
 
 double LaneEditSurface::gridPxPerTick() const {
@@ -379,10 +382,11 @@ void ProjectPatchView::paintLaneDrop(ui::PaintContext& ctx) {
   if (arr == nullptr || ctx.res.theme == nullptr) return;
   arrangement::FileDrop& fd = arr->fileDrop();
   if (!fd.hovering() || fd.plan().items.empty() || fd.surface() != laneEdit_.get()) return;
-  const arrangement::TimeAxis ax = laneEdit_->axis(0);
+  const int32_t row = std::max(0, fd.spot().row);  // (as FileDrop: on a new track, the first lane's)
+  const arrangement::TimeAxis ax = laneEdit_->axis(row);
   if (!(ax.k > 0.0)) return;
   const ui::IRect cr = canvas_->rect();
-  const Rect lx = snapRect(canvas_->deviceRect(patch_.laneX0, 0.0f, patch_.laneX1 - patch_.laneX0, 0.0f));
+  const Rect lx = snapRect(laneRange(laneEdit_->bandOf(row)));
   const ui::IRect r = ui::intersect({static_cast<int32_t>(ax.x0), cr.y, static_cast<int32_t>(lx.x1 - lx.x0), cr.h}, cr);
   const ui::IRect c = ui::intersect(r, ctx.clip);
   if (c.empty()) return;
@@ -448,13 +452,13 @@ uint32_t ProjectPatchView::laneBodyAt(Vec2 device) const {
   return kNone;
 }
 
-void ProjectPatchView::placeStartAt(float deviceX) {
-  const Rect r = canvas_->deviceRect(patch_.laneX0, 0.0f, patch_.laneX1 - patch_.laneX0, 0.0f);
+void ProjectPatchView::placeStartAt(float deviceX, uint32_t band) {
+  const Rect r = laneRange(band);
   const double span = laneSpan();
   if (!(span > 0.0) || !(r.x1 > r.x0)) return;
   const float us = tree() != nullptr ? tree()->scale() : 1.0f;
   const double pxPerTick = static_cast<double>(r.x1 - r.x0) / span / static_cast<double>(us);  // logical, as the ruler's
-  const auto raw = static_cast<Ticks>(std::floor(laneTickAt(deviceX)));
+  const auto raw = static_cast<Ticks>(std::floor(laneTickAt(deviceX, band)));
   const Ticks tick = std::max<Ticks>(0, Grid(ctx_.grid(), ctx_.doc()->timeline->sigMap, pxPerTick).snap(std::max<Ticks>(0, raw)));
   ctx_.placeStart(tick);
 }
@@ -628,7 +632,7 @@ std::optional<ui::Rect> ProjectPatchView::subLanePinDevice(size_t i) const {
   const Band& band = patch_.bands[sl.band];
   const float us = tree() != nullptr ? tree()->scale() : 1.0f;
   const float dy = canvas_->bandNow(sl.band).y1 - (band.y + band.h);
-  const Rect r = snapRect(canvas_->deviceRect(patch_.laneX0, sl.y + dy, patch_.laneX1 - patch_.laneX0, sl.h));
+  const Rect r = snapRect(canvas_->deviceRect(band.laneX0, sl.y + dy, band.laneX1 - band.laneX0, sl.h));
   const float sz = std::round(metrics::kSubLanePin * us);
   if (r.y1 - r.y0 < sz + 4.0f * us || r.x1 - r.x0 < sz + 8.0f * us) return std::nullopt;
   const float x0 = std::round(r.x0 + 2.0f * us), y0 = std::round(r.y0 + 2.0f * us);
@@ -650,7 +654,9 @@ bool ProjectPatchView::toggleSubLanePin(size_t i) {
 ui::Rect ProjectPatchView::subLaneDevice(size_t i) const {
   if (i >= subLanes_.size()) return {};
   const SubLane& sl = subLanes_[i];
-  return snapRect(canvas_->deviceRect(patch_.laneX0, sl.y, patch_.laneX1 - patch_.laneX0, sl.h));
+  if (sl.band >= patch_.bands.size()) return {};
+  const Band& band = patch_.bands[sl.band];
+  return snapRect(canvas_->deviceRect(band.laneX0, sl.y, band.laneX1 - band.laneX0, sl.h));
 }
 
 uint32_t ProjectPatchView::subLaneAt(Vec2 device) const {
@@ -937,10 +943,12 @@ void ProjectPatchView::paintAutomationWire(ui::PaintContext& ctx) {
 
 namespace {
 
-// The band lanes as the arrangement Ruler's axis: the lanes' x range on the canvas over the shared time window.
+// The band lanes as the arrangement Ruler's axis: the lanes' x range on the canvas over the shared time window. IS.3: `band`:
+// the lane the compact ruler is in (paintLaneRuler, laneRulerPointer set it); kNone: the range all lanes share (the pinned ruler).
 class LaneRulerAxis final : public arrangement::RulerAxis {
 public:
   explicit LaneRulerAxis(ProjectPatchView& v) : v_(v) {}
+  uint32_t band = kNone;
   ViewContext& context() const override { return v_.context(); }
   const doc::Project& project() const override { return *v_.context().doc(); }
   float x0() const override { return lanes().x0; }
@@ -953,8 +961,8 @@ public:
   double pxPerTick() const override { return devicePxPerTick() / static_cast<double>(uiScale()); }
   ui::IRect range() const override {
     const ProjectPatch& pp = v_.patch();
-    if (pp.scoped || v_.embedded() || !(pp.laneX1 > pp.laneX0)) return {};
     const Rect r = lanes();
+    if (pp.scoped || v_.embedded() || !(r.x1 > r.x0)) return {};
     const ui::IRect cr = v_.canvas().rect();
     const auto x0 = static_cast<int32_t>(std::floor(r.x0)), x1 = static_cast<int32_t>(std::ceil(r.x1));
     return ui::intersect(cr, {x0, cr.y, x1 - x0, cr.h});
@@ -966,7 +974,7 @@ public:
   }
   void zoomAt(float x, double factor) override {
     if (!(factor > 0.0)) return;
-    v_.zoomLanes(std::log(factor) / std::log(ProjectPatchView::kLaneZoomStep), v_.laneAnchor({x, 0.0f}));
+    v_.zoomLanes(std::log(factor) / std::log(ProjectPatchView::kLaneZoomStep), v_.laneAnchor({x, 0.0f}, band));
   }
   void scrollByPx(double px) override {
     const double k = devicePxPerTick();
@@ -983,10 +991,7 @@ public:
 
 private:
   float uiScale() const { return v_.tree() != nullptr ? v_.tree()->scale() : 1.0f; }
-  Rect lanes() const {
-    const ProjectPatch& pp = v_.patch();
-    return v_.canvas().deviceRect(pp.laneX0, 0.0f, pp.laneX1 - pp.laneX0, 0.0f);
-  }
+  Rect lanes() const { return v_.laneRange(band); }
   ProjectPatchView& v_;
 };
 
@@ -999,12 +1004,16 @@ ui::Widget& addCompactLaneRuler(ProjectCanvas& canvas, ProjectPatchView& view) {
   return r;
 }
 
-void paintLaneRuler(ui::Widget& ruler, ui::PaintContext& ctx, const ui::IRect& strip) {
-  static_cast<arrangement::Ruler&>(ruler).paintStrip(ctx, strip);
+void paintLaneRuler(ui::Widget& ruler, ui::PaintContext& ctx, const ui::IRect& strip, uint32_t band) {
+  auto& r = static_cast<arrangement::Ruler&>(ruler);
+  static_cast<LaneRulerAxis&>(r.axis()).band = band;
+  r.paintStrip(ctx, strip);
 }
 
-bool laneRulerPointer(ui::Widget& ruler, const ui::PointerEvent& e, const ui::IRect& strip) {
-  return static_cast<arrangement::Ruler&>(ruler).pointerStrip(e, strip);
+bool laneRulerPointer(ui::Widget& ruler, const ui::PointerEvent& e, const ui::IRect& strip, uint32_t band) {
+  auto& r = static_cast<arrangement::Ruler&>(ruler);
+  static_cast<LaneRulerAxis&>(r.axis()).band = band;
+  return r.pointerStrip(e, strip);
 }
 
 void cancelLaneRuler(ui::Widget& ruler) {

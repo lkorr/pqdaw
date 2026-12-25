@@ -1,12 +1,16 @@
 # T4.13 the project patch view: the model (lowered graph -> bands, nodes, edges, layout), its scene, the view.
 set(PQ_VIEWS_PROJECT_PATCH_SOURCES
   src/project_patch/model.cpp
+  src/project_patch/layouts.cpp  # IS.1: which class does which layout (LayoutOptions::layout)
+  src/project_patch/arrange_strips.cpp  # IS.1: Strips: the bands under each other, their lanes, the buses round them
   src/project_patch/scene.cpp
   src/project_patch/view.cpp
   src/project_patch/group_pack.cpp  # BR22.B: Ctrl+G packs what it groups; its undo / redo of places
   src/project_patch/circuit_window.cpp  # CW.1: the floating circuit window (setting In place / Floating, shared selection, tether)
   src/project_patch/inline_circuit.cpp  # CI.1: the clicked device's circuit in its frame / under its track's row
   src/project_patch/canvas.cpp
+  src/project_patch/ground.cpp  # IS.2: what lies under the blocks, by layout (ground.h)
+  src/project_patch/ground_strips.cpp  # IS.2: … Strips: band strips, capsules, the pinned column, live growth
   src/project_patch/root.cpp  # MX.18: unbounded zoom into nested circuit areas (the view roots itself in the interior it is inside)
   src/project_patch/panels.cpp  # TX.panel-faces: closed stock devices as their Device-view panels
   src/project_patch/panel_windows.cpp  # GU.5: the groups' panel windows, send-to-panel, link lines

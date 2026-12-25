@@ -142,8 +142,8 @@ void paintLanes(ui::PaintContext& ctx, const ProjectCanvas& canvas, ProjectPatch
 ui::Widget& addLaneRuler(ProjectCanvas& canvas, ProjectPatchView& view);
 // TL.4: the compact one (hidden: drawn into each lane's ruler strip and handed the presses there) and its use.
 ui::Widget& addCompactLaneRuler(ProjectCanvas& canvas, ProjectPatchView& view);
-void paintLaneRuler(ui::Widget& ruler, ui::PaintContext& ctx, const ui::IRect& strip);
-bool laneRulerPointer(ui::Widget& ruler, const ui::PointerEvent& e, const ui::IRect& strip);
+void paintLaneRuler(ui::Widget& ruler, ui::PaintContext& ctx, const ui::IRect& strip, uint32_t band);  // (IS.3: `strip`: that band's)
+bool laneRulerPointer(ui::Widget& ruler, const ui::PointerEvent& e, const ui::IRect& strip, uint32_t band);
 void cancelLaneRuler(ui::Widget& ruler);
 
 // TX.mixer-look: a track's mixer drawn as a face (mixer_face.cpp). A mixer node's SceneFace has the track as its owner
@@ -278,7 +278,7 @@ private:
   ProjectPatchView& view_;
   // TL.2: laneRows' cache and what it was computed at.
   mutable std::vector<AutomationLaneRow> lanes_;
-  mutable int32_t laneX_ = 0, laneW_ = 0;  // every lane's x range (device px)
+  mutable std::vector<std::pair<int32_t, int32_t>> laneXW_;  // IS.3: x and width (device px), per lane of lanes_
   mutable std::vector<double> laneKey_;    // view x, y, zoom, rect, scale, rebuilds, then each band's drag shift (lifted: 1e300)
   mutable doc::Snapshot laneDoc_;          // the document lanes_' lane pointers point into
   mutable doc::Snapshot doc_;          // what rows_ point into

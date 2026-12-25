@@ -92,6 +92,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include "pq/document/circuit_places.h"
 #include "pq/document/devices.h"
 #include "pq/document/lower.h"
 #include "pq/document/model.h"
@@ -106,6 +107,10 @@
 namespace pq::views::project_patch {
 
 inline constexpr uint32_t kNone = 0xFFFFFFFFu;
+
+// IS.1: a model's LAYOUT is one of the document's four (doc::CircuitLayout: each has places of its own in the project), or
+// none of them: STRIPS, the one they replace (the bands under each other, below), whose places are ViewState::patchNudges'.
+inline constexpr std::nullopt_t kStrips = std::nullopt;
 
 // TX.groups: Terminal = the inner side of an opened group's frame sockets (`device` = the group's id). BR.patch-io (user
 // 2026-11-13: the group's input and output "should be consistent with the general look and feel of the cables and module
@@ -467,9 +472,10 @@ struct Band {
   bool mixerFollows = false;
   // Groups: the container around the group's band and its members' bands.
   float cx0 = 0, cy0 = 0, cx1 = 0, cy1 = 0;
-  // TL.1: its lane (world: ProjectPatch::laneX0 … laneX1 × laneY … laneY + laneH), at the bottom of its strip; a folded
+  // TL.1: its lane (world: laneX0 … laneX1 × laneY … laneY + laneH), at the bottom of its strip; a folded
   // band (its circuit collapsed) keeps its title strip and its lane.
   float laneY = 0, laneH = 0;
+  float laneX0 = 0, laneX1 = 0;  // IS.3: … and its x range (Strips: ProjectPatch::laneX0 … laneX1 for every band, a laneH of 0 too)
   bool folded = false;
   // CI.1 (ticket 2026-12-21_17-45-35): a folded band reads as an arrangement track: no title strip and no ruler of its own
   // — its lane, and right of it, over its whole height, its HEADER in the track's colour (world x; 0, 0: not folded).
@@ -484,13 +490,28 @@ struct Band {
   std::string linkedNames;
 };
 
+// IS.3: a REGION: ground that blocks stand on — a track's own, or the inside of an opened device group —, in the region around
+// it. Read off the bands and nodes when they have their places (buildProjectPatch), the same way for every layout.
+struct Region {
+  uint32_t band = kNone;    // the track whose ground it is (on)
+  uint32_t node = kNone;    // the opened group's node; kNone: the track's own
+  uint32_t parent = kNone;  // the region around it: a group's: the group's it is in, else its track's; a track's: its group
+                            // track's (Band::parent; kNone: none)
+  uint16_t depth = 0;       // a track's: Band::depth; a group's: one more than its parent's
+};
+
 struct ProjectPatch {
+  std::optional<doc::CircuitLayout> layout = kStrips;  // IS.2: LayoutOptions::layout: how it was arranged
   std::vector<Band> bands;
   std::vector<Node> nodes;
   std::vector<Edge> edges;
   std::vector<uint32_t> chains;          // SV.2: the nodes that are chains of a rack (Node::chainGate)
   float x0 = 0, y0 = 0, x1 = 0, y1 = 0;  // bounds of the bands and nodes
-  float laneX0 = 0, laneX1 = 0;          // TL.1: every band's lane spans this x range (one ruler)
+  // IS.3: one per band, at the band's index, then one per opened device group in node order: an inner one after an outer one.
+  std::vector<Region> regions;
+  // TL.1: the x range all lanes have (one ruler over them, playhead and all); IS.3: 0, 0: there are none, or they do not
+  // share one (each its own: Band::laneX0 … laneX1), and no pinned ruler.
+  float laneX0 = 0, laneX1 = 0;
   uint32_t master = kNone;               // band
   // CI.2: LayoutOptions::mixerColumn — every band's header column right of the lanes (Band::headX0 … headX1, one range).
   bool mixerColumn = false;
@@ -713,6 +734,8 @@ struct LayoutOptions {
   // bands, a group with its members, a member whose group is not listed as a top-level band. Empty (or none of them in the
   // project): every track. A cable between two of them is drawn; one to a track left out is not (Band::linked names it).
   std::span<const doc::TrackId> onlyTracks;
+  // IS.1: where everything stands. Only Strips is built so far (layouts.cpp).
+  std::optional<doc::CircuitLayout> layout = kStrips;
 };
 
 // TX.mod-all: which edge of its block an anchored param's wire enters by (the one nearest the control; never the
@@ -726,6 +749,16 @@ inline EntrySide entrySide(const Node& n, const Port& p) noexcept {
   return dt <= db ? EntrySide::Top : EntrySide::Bottom;
 }
 
+// GU.2: whether model node `n` sits inside the opened capsule `cap` at any depth.
+inline bool insideNode(const ProjectPatch& pp, uint32_t n, uint32_t cap) noexcept {
+  if (cap == kNone) return false;
+  uint32_t guard = 0;
+  for (uint32_t c = n < pp.nodes.size() ? pp.nodes[n].capsule : kNone; c != kNone && c < pp.nodes.size() && guard < 32;
+       c = pp.nodes[c].capsule, ++guard)
+    if (c == cap) return true;
+  return false;
+}
+
 // A world rect (x0, y0) … (x1, y1).
 struct LaneRect {
   float x0 = 0, y0 = 0, x1 = 0, y1 = 0;
@@ -735,20 +768,27 @@ struct LaneRect {
 // No order reversed, none overlap; the gaps at `scale` (the blocks'). Their new top-left corners, from (0, 0).
 std::vector<graph::Point2> packBlocks(std::span<const LaneRect> blocks, std::span<const std::pair<uint32_t, uint32_t>> cables,
                                       float scale = 1.0f);
-// TL.1: band `b`'s whole lane (world units): its top edge (the cable taps), its ruler, its clip row.
-inline LaneRect laneStrip(const ProjectPatch& pp, const Band& b) noexcept { return {pp.laneX0, b.laneY, pp.laneX1, b.laneY + b.laneH}; }
+// IS.3: region `r`'s rect: a track's own ground (a group track's: the container around its members), an opened group's frame.
+LaneRect regionRect(const ProjectPatch& pp, const Region& r) noexcept;
+// IS.3: the innermost region at world point `w` on band `band`'s ground (kNone: on any): an opened group's, but never that of a
+// node of `skip` or of one inside it (what is being dragged), else the band's own (kNone for band kNone). WHICH band's ground
+// a point is on is the layout's to say: ProjectCanvas::bandAt.
+uint32_t regionAt(const ProjectPatch& pp, graph::Point2 w, uint32_t band, std::span<const uint32_t> skip = {}) noexcept;
+// TL.1: band `b`'s whole lane (world units): its top edge (the cable taps), its ruler, its clip row. (IS.3: all of it is in the
+// band; the model is still handed in, as to all of these.)
+inline LaneRect laneStrip(const ProjectPatch&, const Band& b) noexcept { return {b.laneX0, b.laneY, b.laneX1, b.laneY + b.laneH}; }
 // TL.4: its compact scrub ruler along its top, and its body under it (the clip row: what the lane editor edits).
-inline LaneRect laneRuler(const ProjectPatch& pp, const Band& b) noexcept {
-  return {pp.laneX0, b.laneY, pp.laneX1, b.laneY + (b.folded ? 0.0f : std::min(b.laneH, metrics::kLaneRulerH))};  // CI.1: folded: none
+inline LaneRect laneRuler(const ProjectPatch&, const Band& b) noexcept {
+  return {b.laneX0, b.laneY, b.laneX1, b.laneY + (b.folded ? 0.0f : std::min(b.laneH, metrics::kLaneRulerH))};  // CI.1: folded: none
 }
-inline LaneRect laneBody(const ProjectPatch& pp, const Band& b) noexcept {
-  return {pp.laneX0, b.laneY + (b.folded ? 0.0f : std::min(b.laneH, metrics::kLaneRulerH)), pp.laneX1, b.laneY + b.laneH};
+inline LaneRect laneBody(const ProjectPatch&, const Band& b) noexcept {
+  return {b.laneX0, b.laneY + (b.folded ? 0.0f : std::min(b.laneH, metrics::kLaneRulerH)), b.laneX1, b.laneY + b.laneH};
 }
 // Whether a band's lane has a clip row (a MIDI or an audio track; group / return / master lanes hold automation only).
 inline bool hasClipRow(const Band& b) noexcept { return b.kind == doc::TrackKind::Midi || b.kind == doc::TrackKind::Audio; }
 // TL.2: band `b`'s automation sub-lanes, all of them (world units: under its lane, as wide; empty when none).
-inline LaneRect subLanesBody(const ProjectPatch& pp, const Band& b) noexcept {
-  return {pp.laneX0, b.laneY + b.laneH, pp.laneX1, b.laneY + b.laneH + b.subH};
+inline LaneRect subLanesBody(const ProjectPatch&, const Band& b) noexcept {
+  return {b.laneX0, b.laneY + b.laneH, b.laneX1, b.laneY + b.laneH + b.subH};
 }
 // The space a band's lane takes at its bottom (with its gaps; TL.2: and its automation sub-lanes under it).
 inline float laneBlock(const Band& b) noexcept {
@@ -776,11 +816,11 @@ inline constexpr std::string_view kLanePortLabels[] = {"notes", "Hz", "gate", "v
 inline constexpr float kLaneChipH = 12.0f, kLaneChipGap = 2.0f, kLaneChipLeft = 4.0f;
 inline constexpr float lanePortChipW(size_t port) noexcept { return 7.0f * static_cast<float>(kLanePortLabels[port].size()) + 10.0f; }
 // Chip `port` of band `b`'s lane (empty: not a MIDI lane, no such output, the lane too narrow for it).
-inline LaneRect lanePortChip(const ProjectPatch& pp, const Band& b, size_t port) noexcept {
+inline LaneRect lanePortChip(const ProjectPatch&, const Band& b, size_t port) noexcept {
   if (b.kind != doc::TrackKind::Midi || b.laneH <= 0.0f || b.folded || port >= std::size(kLanePortLabels)) return {};
-  float x = pp.laneX0 + kLaneChipLeft;
+  float x = b.laneX0 + kLaneChipLeft;
   for (size_t i = 0; i < port; ++i) x += lanePortChipW(i) + kLaneChipGap;
-  if (x + lanePortChipW(port) > pp.laneX1) return {};
+  if (x + lanePortChipW(port) > b.laneX1) return {};
   return {x, b.laneY - kLaneChipH - 1.0f, x + lanePortChipW(port), b.laneY - 1.0f};
 }
 
@@ -794,10 +834,10 @@ inline float audioInChipW(std::string_view source) noexcept {
   const float label = kAudioInRing + audioInLabelW();
   return source.empty() ? label : label + kAudioInCharW * static_cast<float>(source.size()) + 2.0f * kAudioInPad;
 }
-inline LaneRect audioInChip(const ProjectPatch& pp, const Band& b, std::string_view source) noexcept {
+inline LaneRect audioInChip(const ProjectPatch&, const Band& b, std::string_view source) noexcept {
   if (b.kind != doc::TrackKind::Audio || b.laneH <= 0.0f) return {};
-  const float x = pp.laneX0 + kLaneChipLeft;
-  return {x, b.laneY - kLaneChipH - 1.0f, std::min(x + audioInChipW(source), pp.laneX1), b.laneY - 1.0f};
+  const float x = b.laneX0 + kLaneChipLeft;
+  return {x, b.laneY - kLaneChipH - 1.0f, std::min(x + audioInChipW(source), b.laneX1), b.laneY - 1.0f};
 }
 
 // The y offset of pin `i` (an input, or an output) from its node's top: the main pin (0) at the band's spine, the rest

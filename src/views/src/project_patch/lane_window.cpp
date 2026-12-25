@@ -212,7 +212,7 @@ void paintLanes(ui::PaintContext& ctx, const ProjectCanvas& canvas, ProjectPatch
     // TL.4: its compact scrub ruler along the top (the top ruler's numbers, start marker and playhead).
     // CPU: under 5 px it is a strip in the ruler's colour (no ticks to read: 64 lanes fitted far out cost nothing more).
     if (const Rect rr = laneRulerDevice(canvas, pp, band, dy); laneRuler != nullptr && rr.y1 - rr.y0 >= 5.0f * us)
-      paintLaneRuler(*laneRuler, ctx, ui::intersect(toIRect(rr), canvas.rect()));
+      paintLaneRuler(*laneRuler, ctx, ui::intersect(toIRect(rr), canvas.rect()), bi);
     else if (rr.y1 > rr.y0)
       dl.addRectFilled(rr, th.arrangement.ruler);
     if (!(body.y1 - body.y0 >= 1.0f) || !overlaps(body, clip)) continue;
@@ -362,7 +362,7 @@ void paintLanes(ui::PaintContext& ctx, const ProjectCanvas& canvas, ProjectPatch
     if (sl.band >= pp.bands.size() || (canvas.bandLifted(sl.band) ? 1 : 0) != layer) continue;
     const Band& band = pp.bands[sl.band];
     const float dy = canvas.bandNow(sl.band).y1 - (band.y + band.h);
-    const Rect r = snapRect(canvas.deviceRect(pp.laneX0, sl.y + dy, pp.laneX1 - pp.laneX0, sl.h));
+    const Rect r = snapRect(canvas.deviceRect(band.laneX0, sl.y + dy, band.laneX1 - band.laneX0, sl.h));
     if (!overlaps(r, clip) || r.x1 - r.x0 < 2.0f || r.y1 - r.y0 < 2.0f) continue;
     anySub = true;
     background(r, th.automation.lane, false);  // TL.4: the arrangement's automation lane look

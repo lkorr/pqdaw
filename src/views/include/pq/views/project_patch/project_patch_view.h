@@ -238,6 +238,8 @@ struct ProjectScene {
 ProjectScene buildProjectScene(const ProjectPatch& patch, std::span<const InnerScene> inner = {});
 
 class ProjectPatchView;
+class Ground;  // IS.2 (ground.h)
+class SavedPlaces;  // IS.3: saved_places.h
 
 // CD.1: a place in the signal path under a drop: a block's half or a mixer (`node`), or a cable (`edge`); model indices.
 struct SeriesDrop {
@@ -252,6 +254,7 @@ struct SeriesDrop {
 class ProjectCanvas : public circuit::CircuitCanvas {
 public:
   explicit ProjectCanvas(ProjectPatchView& view);
+  ~ProjectCanvas() override;
   void damageReadout();  // BR.U: the hovered wire's readout repaints (its box as last painted)
   using circuit::CircuitCanvas::faceDepthAt;  // MD.4: (tests) a face's range ring under a device point
   using circuit::CircuitCanvas::faceParamAt;
@@ -323,6 +326,8 @@ public:
   uint32_t areaAt(graph::Point2 w, uint32_t skip = 0xFFFFFFFFu) const;
   // The band under a device point, kNone: none.
   uint32_t bandAt(ui::Vec2 device) const;
+  // IS.3: the band what is placed at world point `w` goes to: the one whose ground it is, else the nearest (kNone: no band).
+  uint32_t bandNear(graph::Point2 w) const;
   // World rect → device rect.
   ui::Rect deviceRect(float x, float y, float w, float h) const;
 
@@ -524,7 +529,7 @@ public:
   struct WorldRect {
     float x0 = 0, y0 = 0, x1 = 0, y1 = 0;
   };
-  bool growing() const noexcept { return growing_; }
+  bool growing() const noexcept;
   WorldRect bandNow(uint32_t band) const noexcept;       // a band's strip as drawn now (x0, y, x1, y + h)
   WorldRect containerNow(uint32_t band) const noexcept;  // a group band's container as drawn now
   WorldRect frameNow(uint32_t node) const noexcept;      // a node's rect as drawn now (an opened capsule: its frame)
@@ -535,7 +540,7 @@ public:
   // ViewPrefs::circuitPinMixers; else it is always in its place, 0); 0 while it is in view, and zoomed in so
   // far that it would cover more than kColumnMaxPart of the canvas. The mixers in it are a shift layer of the canvas.
   static constexpr float kColumnMaxPart = 0.6f;
-  float columnShift() const noexcept { return columnDx_; }
+  float columnShift() const noexcept;
   void updateColumn(bool force = false);  // the view, the canvas's size or the scene changed
   // TX.block-drag: below this many device px across, a block is hit as if it were this size (a tiny block can be grabbed)
   // and its pins reach no further than kSmallPinReach of its size (its body is not all pins).
@@ -559,16 +564,20 @@ protected:
   void paintOverlay(ui::PaintContext& ctx) override;
 
 private:
-  bool panLane_ = false;  // BR.AJ: the pan began over a lane (x moves the time window)
+  uint32_t panLane_ = kNone;  // BR.AJ: the band over whose lane the pan began (x moves the time window; kNone: over none)
   friend class ProjectPatchView;
+  // IS.3: what holds a drop at world point `w` on band `band`'s ground (kNone: on any): GU.2: the innermost opened group there
+  // (regionAt; never the dragged block — `skip`: or one of those dragged — or a group inside it), or, MX.11, the circuit area
+  // there while its inside is editable (areaAt; one inside a group: the area). A node; kNone: the track itself.
+  uint32_t holderAt(graph::Point2 w, uint32_t band, std::span<const uint32_t> skip) const;
+  uint32_t holderAt(graph::Point2 w, uint32_t band) const { return holderAt(w, band, {&dragNode_, 1}); }
+  // IS.2: what lies under the blocks, and all that depends on how the tracks are laid out (ground.h): bandAt, the growth
+  // of a drag, the pinned column; made anew when the model comes in another layout (afterRebuild).
+  friend class Ground;
+  std::optional<doc::CircuitLayout> groundLayout_ = kStrips;
   ui::Cursor pressCursor(ui::Vec2 pos) const;  // T4.16c: the cursor for what a left press at `pos` would start
-  // CI.1; CI.2: `dx` further right than its place, `placed`: in a shift layer's pass (the view has the band's shift).
-  void paintFoldedHeader(ui::PaintContext& ctx, uint32_t band, bool dim, float dx = 0.0f, bool placed = false);
-  void paintMixerColumn(ui::PaintContext& ctx);  // CI.2: this pass's headers
   uint32_t columnBandAt(ui::Vec2 pos) const;     // CI.2: the band whose header column is under a device point (kNone: none)
   bool columnNode(uint32_t node) const noexcept;  // CI.2: a mixer (or the master's Out) in the column
-  void shiftColumnNodes();                       // CI.2: the column's mixers into the shift layers (columnShift)
-  float columnDx_ = 0.0f;
   bool headerClick_ = false;  // CI.2: a header was pressed: released in place it folds / unfolds its band
   std::optional<ui::Mods> headerMods_;  // BR25.B: at the press on a header or title strip (clickTrack); none: a double click's second
   void finishWire(ui::Vec2 pos);
@@ -579,21 +588,8 @@ private:
   void buildLift();
   void endLift();
   void pickDragDevices(uint32_t pressed);  // the pressed block, or the selection it is in
-  // TX.drag-grow: the live growth for the lift's offset now (liftDrag), and none (endLift).
-  void updateGrow();
-  void clearGrow();
   std::vector<doc::DeviceId> dragDevices_;
   std::vector<uint8_t> liftModel_;  // per model node: its canvas layer (1 lifted, ≥ 2 shifted by the growth)
-  bool growing_ = false;
-  std::vector<WorldRect> growBand_, growCont_;  // per band (growing_)
-  std::vector<WorldRect> growFrame_;            // per model node: an opened capsule's frame (growing_)
-  std::vector<float> growShift_, growDelta_;    // per band: its shift down, its growth (growing_)
-  std::vector<float> growWall_;                 // BR22.B: per band: its blocks' shift right off its left edge (growing_)
-  std::vector<float> growMixer_;                // per band: how far its mixer (and Out) follow its blocks right
-  std::vector<uint8_t> growTop_;                // per model node: 1 a dragged block the drop places (scratch)
-  std::vector<uint32_t> shiftScene_;
-  std::vector<uint8_t> shiftLayers_;
-  std::vector<graph::Point2> shiftOffsets_;
   std::vector<uint32_t> liftScene_;
   bool liftBuilt_ = false;
   bool liftDragging() const noexcept {
@@ -602,6 +598,7 @@ private:
   void finishMixerMove(ui::Vec2 pos);  // TX.mixer-look: a mixer dropped (placed there)
 
   ProjectPatchView& view_;
+  std::unique_ptr<Ground> ground_;  // IS.2 (after view_: it reads that)
   Drag drag_ = Drag::None;
   // CB.1: the free segment of an orthogonal cable pressed (Drag::MaybeRoute) or dragged (Drag::Route: the canvas's
   // beginCableRoute … endCableRoute; on release ProjectPatchView::routeCables stores what it returns, one undo step).
@@ -702,7 +699,8 @@ private:
   // TL.4: a press on a lane's compact scrub ruler and its gesture (the view's compact Ruler, in that lane's strip).
   bool laneRulerPointer(const ui::PointerEvent& e);
   uint32_t laneRulerAt(ui::Vec2 device) const;  // the band whose ruler strip is under it (not its top edge), else kNone
-  ui::IRect laneRulerStrip_{};          // LaneRuler: the pressed strip (device)
+  ui::IRect laneRulerStrip_{};          // LaneRuler: the pressed strip (device), the band's it is
+  uint32_t laneRulerBand_ = kNone;
   doc::TrackId laneTrack_;               // LaneSize: the lane's track; its height and the press's y at the press
   float laneH0_ = 0.0f;
   std::optional<doc::ParamRef> laneSub_;  // TL.2: LaneSize of that track's automation sub-lane of this parameter
@@ -929,13 +927,16 @@ public:
   double laneSpan() const noexcept;
   void setLaneTime(double start, double span);
   void scrollLanes(double notches);                  // + = later
-  void scrollLanesPx(double devicePx);               // BR.AJ: by device px across the lanes (+ = later)
+  // IS.3: the x range (device px; no height) of band `band`'s lane; kNone: the one all lanes share (ProjectPatch::laneX0 …
+  // laneX1: the pinned ruler's; empty: none). Of whatever maps x to time on a lane, `band` says on which.
+  ui::Rect laneRange(uint32_t band = kNone) const;
+  void scrollLanesPx(double devicePx, uint32_t band = kNone);  // BR.AJ: by device px across the lanes (+ = later)
   void zoomLanes(double notches, float anchor = 0.0f);  // + = zoom in (a shorter span); anchor: 0..1 across the lanes
-  float laneAnchor(ui::Vec2 device) const;           // where a device x is across the lanes (0..1)
-  double laneTickAt(float deviceX) const;            // the tick at a device x on the lanes
+  float laneAnchor(ui::Vec2 device, uint32_t band = kNone) const;  // where a device x is across the lanes (0..1)
+  double laneTickAt(float deviceX, uint32_t band = kNone) const;  // the tick at a device x on the lanes
   // BR.ui: a plain click at device x of a lane moves where play starts there (snapped to the grid at the lanes' zoom; the
   // playhead too while stopped), as a click on a clip lane's empty space does (arrangement::Editor::placeStart).
-  void placeStartAt(float deviceX);
+  void placeStartAt(float deviceX, uint32_t band = kNone);
   // A lane's height (world units; view state saved with the project, kLaneH by default) and a band's folded circuit.
   float laneHeight(doc::TrackId track) const noexcept;
   void setLaneHeight(doc::TrackId track, float h);
@@ -1318,7 +1319,7 @@ public:
                   const std::unordered_map<uint32_t, float>& heightsBefore);
   void noteSeenBlocks();  // seenBlocks_ += the top-level blocks of patch_
   // BR.H: how many world units one unit of block `entity`'s stored place is (Node::frameScale; 1 for a band or a block
-  // outside any group), and a world move added to a stored place in those units.
+  // outside any group).
   float placeUnit(uint32_t entity) const noexcept;
   // BR.H: the last build's places of group members that have none stored (pendingPlaces_) into the store — on a
   // document change, before a move or a push: from then on they stay where they are shown.
@@ -1326,7 +1327,8 @@ public:
   // BR.H: opened group `group`'s frame moved (its own place) so its top-left is at world `topLeft` again (an S-resize
   // holds it there); re-laid out. False: it is there (within half a unit) or not shown.
   bool holdFrame(doc::DeviceId group, graph::Point2 topLeft);
-  static void addPlace(doc::PatchNudge& n, float dx, float dy, float unit);
+  // IS.3: what the project remembers of the tracks and blocks here (sizes, pins, folds, places): the one way to it.
+  SavedPlaces saved() const;
   // Where a block placed at world point `at` goes: its track, the capsule (innermost opened one under it; the group
   // panel's group) and the band. False: no track to place it on.
   bool placeTarget(graph::Point2 at, doc::TrackId& track, doc::DeviceId& group, uint32_t& band) const;
@@ -1710,6 +1712,7 @@ private:
   void refreshTransport();
   void readPlayhead();
   void schedulePlayhead(double jumpsIn);
+  float laneReach() const noexcept;
   void damageLaneColumn(Ticks t);
   // BR.ui: the start marker moved — the rulers that draw it (the top one, every lane's scrub strip) repaint.
   void damageLaneRulers();

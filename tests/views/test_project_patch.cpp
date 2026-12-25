@@ -2081,6 +2081,24 @@ TEST_CASE("one circuit: from a device's opened band, zooming out alone reaches e
   CHECK(v.focusedDevice() == sat);
 }
 
+TEST_CASE("lanes (IS.3): all of a lane is over its own band's x range, whatever range the lanes share") {
+  ProjectPatch pp;
+  pp.laneX0 = 40.0f, pp.laneX1 = 900.0f;
+  Band b;
+  b.laneX0 = -500.0f, b.laneX1 = -100.0f, b.laneY = 10.0f, b.laneH = 72.0f, b.subH = 30.0f;
+  const auto over = [&](const LaneRect& r) { return r.x0 == b.laneX0 && r.x1 == b.laneX1; };
+  CHECK(over(laneStrip(pp, b)));
+  CHECK(over(laneRuler(pp, b)));
+  CHECK(over(laneBody(pp, b)));
+  CHECK(over(subLanesBody(pp, b)));
+  CHECK(lanePortChip(pp, b, 0).x0 == b.laneX0 + kLaneChipLeft);
+  b.laneX1 = b.laneX0 + kLaneChipLeft + lanePortChipW(0) - 1.0f;  // too narrow for the first chip
+  CHECK(lanePortChip(pp, b, 0).x1 == 0.0f);
+  b.kind = doc::TrackKind::Audio;
+  CHECK(audioInChip(pp, b, "").x0 == b.laneX0 + kLaneChipLeft);
+  CHECK(audioInChip(pp, b, "a long name of a source").x1 == b.laneX1);
+}
+
 TEST_CASE("lanes (TL.1): every band ends in its lane, over one x range, showing its clips over the shared time window") {
   Ui u;
   u.show();
@@ -2091,6 +2109,8 @@ TEST_CASE("lanes (TL.1): every band ends in its lane, over one x range, showing 
   // a group's band has none (its members' buses into its input socket feed it).
   for (const Band& b : pp0.bands) {
     CAPTURE(b.name);
+    CHECK(b.laneX0 == pp0.laneX0);  // IS.3
+    CHECK(b.laneX1 == pp0.laneX1);
     if (b.kind == doc::TrackKind::Group) {
       CHECK(b.laneH == 0.0f);
       CHECK(b.subH == 0.0f);

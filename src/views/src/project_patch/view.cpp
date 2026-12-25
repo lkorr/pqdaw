@@ -16,6 +16,7 @@
 #include "../common/paint.h"
 #include "../common/playhead_pace.h"
 #include "internal.h"
+#include "saved_places.h"
 #include "pq/document/plugin_devices.h"
 #include "pq/views/depth_arcs.h"
 #include "pq/views/plugin_editors.h"
@@ -867,17 +868,13 @@ void ProjectPatchView::rebuild() {
     layoutCache_.placed.clear();
     patch_ = bare ? emptyRack(*snap, rackTrack_) : buildProjectPatch(*snap, *lowered_, devlib, opt);
     pendingPlaces_.clear();
-    auto& nudges = ctx_.store().view().patchNudges;
+    SavedPlaces nudges = saved();
     for (const ModelCache::Placed& pl : layoutCache_.placed) {
       if (pl.group != 0 || pl.pin || pl.wall) {
         pendingPlaces_.push_back(pl);
         continue;
       }
-      const auto it = nudges.find(pl.device);
-      if (it == nudges.end()) continue;
-      it->second.placeIn = 0;
-      it->second.dx = it->second.dy = 0.0f;
-      if (it->second.empty()) nudges.erase(it);
+      (void)nudges.home(pl.device);
     }
     layoutCache_.placed.clear();
     // MX.18: the root has no block with an area in this document after all (inside a group drawn as a miniature): the
@@ -908,13 +905,13 @@ void ProjectPatchView::rebuild() {
       if (now.wall) continue;  // BR22.B: where the band's blocks are now (held: above)
       const ModelCache::Placed* w = was(now);
       if (w == nullptr || std::find(resized.begin(), resized.end(), now.group) != resized.end()) continue;
-      doc::PatchNudge& nu = nudges[now.device];
+      doc::PatchNudge& nu = nudges.at(now.device);
       if (now.pin) {
         if (w->x == now.x && w->w == now.w && w->h == now.h) continue;
         nu.pinTop = w->x, nu.slotW = w->w, nu.slotH = w->h;
       } else {
         if (w->x == now.x && w->y == now.y) continue;
-        nu.placeIn = w->group, nu.dx = w->x, nu.dy = w->y;
+        nudges.putIn(now.device, w->group, w->x, w->y);
       }
       kept = true;
     }
@@ -1232,7 +1229,8 @@ void ProjectPatchView::focusBand(doc::TrackId track, bool animate) {
   const Band& band = patch_.bands[b];
   const float x0 = band.kind == doc::TrackKind::Group ? band.cx0 : band.x0;
   float x1 = band.kind == doc::TrackKind::Group ? band.cx1 : band.x1;
-  for (const Band& o : patch_.bands) x1 = std::max(x1, o.headX1);  // CI.1: the folded tracks' headers beside it stay in view
+  for (const Band& o : patch_.bands)
+    if (o.headX1 > o.headX0) x1 = std::max(x1, o.headX1);  // CI.1: the folded tracks' headers beside it stay in view
   const auto v = fitRect(canvas_->rect(), tree() ? tree()->scale() : 1.0f, x0, band.y, x1, band.y + band.h, 1.5, rulerInset());
   if (animate) animateViewTo(v);
   else canvas_->setView(v);
@@ -1362,9 +1360,15 @@ void ProjectPatchView::scrollLanes(double notches) {
   ctx_.setTimeWindow(w.start + notches * kLaneScrollStep * w.span, w.span);
 }
 
-void ProjectPatchView::scrollLanesPx(double devicePx) {
+Rect ProjectPatchView::laneRange(uint32_t band) const {
+  const bool own = band < patch_.bands.size();
+  const float x0 = own ? patch_.bands[band].laneX0 : patch_.laneX0, x1 = own ? patch_.bands[band].laneX1 : patch_.laneX1;
+  return canvas_->deviceRect(x0, 0.0f, x1 - x0, 0.0f);
+}
+
+void ProjectPatchView::scrollLanesPx(double devicePx, uint32_t band) {
   const ViewContext::TimeWindow w = ctx_.timeWindow();
-  const Rect r = canvas_->deviceRect(patch_.laneX0, 0.0f, patch_.laneX1 - patch_.laneX0, 0.0f);
+  const Rect r = laneRange(band);
   ctx_.setTimeWindow(w.start + devicePx / static_cast<double>(std::max(1.0f, r.x1 - r.x0)) * w.span, w.span);
 }
 
@@ -1376,8 +1380,8 @@ void ProjectPatchView::zoomLanes(double notches, float anchor) {
   ctx_.setTimeWindow(at - u * span, span);
 }
 
-float ProjectPatchView::laneAnchor(Vec2 device) const {
-  const Rect r = canvas_->deviceRect(patch_.laneX0, 0.0f, patch_.laneX1 - patch_.laneX0, 0.0f);
+float ProjectPatchView::laneAnchor(Vec2 device, uint32_t band) const {
+  const Rect r = laneRange(band);
   return (device.x - r.x0) / std::max(1.0f, r.x1 - r.x0);
 }
 
@@ -1457,9 +1461,9 @@ uint32_t ProjectPatchView::laneAt(Vec2 device) const {
   return kNone;
 }
 
-double ProjectPatchView::laneTickAt(float deviceX) const {
+double ProjectPatchView::laneTickAt(float deviceX, uint32_t band) const {
   const ViewContext::TimeWindow tw = ctx_.timeWindow();
-  const Rect r = canvas_->deviceRect(patch_.laneX0, 0.0f, patch_.laneX1 - patch_.laneX0, 0.0f);
+  const Rect r = laneRange(band);
   return tw.start + static_cast<double>(deviceX - r.x0) / static_cast<double>(std::max(1e-6f, r.x1 - r.x0)) * tw.span;
 }
 
@@ -1468,7 +1472,7 @@ doc::ClipRef ProjectPatchView::laneClipAt(Vec2 device) const {
   if (b == kNone || !hasClipRow(patch_.bands[b]) || !(ctx_.timeWindow().span > 0.0)) return {};
   const doc::Track* t = bandTrack(b);
   if (t == nullptr) return {};
-  const auto tick = static_cast<Ticks>(std::floor(laneTickAt(device.x)));
+  const auto tick = static_cast<Ticks>(std::floor(laneTickAt(device.x, b)));
   doc::ClipRef hit;
   for (const doc::ClipSlot& c : t->clips)  // the last one starting at or before the tick wins (drawn on top)
     if (c.start() <= tick && tick < c.end()) hit = {t->id, c.id};
@@ -1521,7 +1525,7 @@ void ProjectPatchView::damageLaneColumn(Ticks t) {
   // The ruler's playhead line: its column (BR.U: it was the whole ruler — every tick and label of it painted again at
   // every px the playhead moved, 60 times a second while playing).
   if (ruler_ != nullptr && ruler_->visible()) {
-    const Rect lr = canvas_->deviceRect(patch_.laneX0, 0.0f, patch_.laneX1 - patch_.laneX0, 0.0f);
+    const Rect lr = laneRange();
     const float x = std::floor(lr.x0 + static_cast<float>((tt - tw.start) / tw.span * static_cast<double>(lr.x1 - lr.x0)));
     const ui::IRect rr = ruler_->rect();
     const ui::IRect col = ui::intersect(toIRect({x - 2.0f, static_cast<float>(rr.y), x + w + 2.0f, static_cast<float>(rr.bottom()) + 1.0f}), rr);
@@ -1545,89 +1549,84 @@ void ProjectPatchView::damageLaneRulers() {
 // ---- lane height, folding (TL.1: view state, saved, not undoable) ----------------------------------------------------
 
 float ProjectPatchView::laneHeight(doc::TrackId track) const noexcept {
-  const auto& nudges = ctx_.store().view().patchNudges;
-  const auto it = nudges.find(track.value);
-  return it != nudges.end() && it->second.laneH > 0.0f ? it->second.laneH : metrics::kLaneH;
+  const doc::PatchNudge* n = saved().find(track.value);
+  return n != nullptr && n->laneH > 0.0f ? n->laneH : metrics::kLaneH;
 }
 
 void ProjectPatchView::setLaneHeight(doc::TrackId track, float h) {
   h = std::round(std::clamp(h, std::max(doc::kMinPatchLaneH, metrics::kLaneMinH), doc::kMaxPatchLaneH) / 4.0f) * 4.0f;
-  auto& nudges = ctx_.store().view().patchNudges;
-  doc::PatchNudge& n = nudges[track.value];
+  SavedPlaces nudges = saved();
+  doc::PatchNudge& n = nudges.at(track.value);
   const float v = h == metrics::kLaneH ? 0.0f : h;
   if (n.laneH == v) {
-    if (n.empty()) nudges.erase(track.value);
+    nudges.tidy(track.value);
     return;
   }
   n.laneH = v;
-  if (n.empty()) nudges.erase(track.value);
+  nudges.tidy(track.value);
   ctx_.viewStateChanged();
   relayout();  // model + scene again (the lowering kept: view state is not the document)
 }
 
 bool ProjectPatchView::bandFolded(doc::TrackId track) const noexcept {
-  const auto& nudges = ctx_.store().view().patchNudges;
-  const auto it = nudges.find(track.value);
-  return it != nudges.end() && it->second.folded;
+  const doc::PatchNudge* n = saved().find(track.value);
+  return n != nullptr && n->folded;
 }
 
 void ProjectPatchView::setBandFolded(doc::TrackId track, bool folded) {
-  auto& nudges = ctx_.store().view().patchNudges;
+  SavedPlaces nudges = saved();
   if (bandFolded(track) == folded) return;
   std::erase(openedBands_, track);  // BR22.A: the user's now
-  doc::PatchNudge& n = nudges[track.value];
+  doc::PatchNudge& n = nudges.at(track.value);
   n.folded = folded;
-  if (n.empty()) nudges.erase(track.value);
+  nudges.tidy(track.value);
   ctx_.viewStateChanged();
   relayout();
 }
 
 bool ProjectPatchView::tuningOpen(doc::TrackId track) const noexcept {
-  const auto& nudges = ctx_.store().view().patchNudges;
-  const auto it = nudges.find(track.value);
-  return it != nudges.end() && it->second.tuningOpen;
+  const doc::PatchNudge* n = saved().find(track.value);
+  return n != nullptr && n->tuningOpen;
 }
 
 void ProjectPatchView::setTuningOpen(doc::TrackId track, bool open) {
   if (tuningOpen(track) == open) return;
-  auto& nudges = ctx_.store().view().patchNudges;
-  doc::PatchNudge& n = nudges[track.value];
+  SavedPlaces nudges = saved();
+  doc::PatchNudge& n = nudges.at(track.value);
   n.tuningOpen = open;
   n.tuningWheel = n.tuningWheel && open;  // BR.tuning-outside: closing folds the wheel too
-  if (n.empty()) nudges.erase(track.value);
+  nudges.tidy(track.value);
   ctx_.viewStateChanged();
   relayout();
 }
 
 bool ProjectPatchView::grooveOpen(doc::TrackId track) const noexcept {
-  const auto& nudges = ctx_.store().view().patchNudges;
-  const auto it = nudges.find(track.value);
-  return it != nudges.end() && it->second.grooveOpen;
+  const doc::PatchNudge* n = saved().find(track.value);
+  return n != nullptr && n->grooveOpen;
 }
 
 void ProjectPatchView::setGrooveOpen(doc::TrackId track, bool open) {
   if (grooveOpen(track) == open) return;
-  auto& nudges = ctx_.store().view().patchNudges;
-  doc::PatchNudge& n = nudges[track.value];
+  SavedPlaces nudges = saved();
+  doc::PatchNudge& n = nudges.at(track.value);
   n.grooveOpen = open;
-  if (n.empty()) nudges.erase(track.value);
+  nudges.tidy(track.value);
   ctx_.viewStateChanged();
   relayout();
 }
 
 bool ProjectPatchView::tuningWheel(doc::TrackId track) const noexcept {
-  const auto& nudges = ctx_.store().view().patchNudges;
-  const auto it = nudges.find(track.value);
-  return it != nudges.end() && it->second.tuningOpen && it->second.tuningWheel;
+  const doc::PatchNudge* n = saved().find(track.value);
+  return n != nullptr && n->tuningOpen && n->tuningWheel;
 }
 
 void ProjectPatchView::setTuningWheel(doc::TrackId track, bool wheel) {
   if (tuningWheel(track) == wheel) return;
-  auto& nudges = ctx_.store().view().patchNudges;
-  doc::PatchNudge& n = nudges[track.value];
+  SavedPlaces nudges = saved();
+  doc::PatchNudge& n = nudges.at(track.value);
   n.tuningWheel = wheel;
   n.tuningOpen = n.tuningOpen || wheel;
-  if (n.empty()) nudges.erase(track.value);
+  nudges.tidy(track.value);
   ctx_.viewStateChanged();
   relayout();
 }
@@ -1669,12 +1668,12 @@ void ProjectPatchView::followSelection() {
 }
 
 bool ProjectPatchView::openBands(std::span<const doc::TrackId> tracks) {
-  auto& nudges = ctx_.store().view().patchNudges;
+  SavedPlaces nudges = saved();
   bool changed = false;
   const auto fold = [&](doc::TrackId t, bool folded) {
-    doc::PatchNudge& n = nudges[t.value];
+    doc::PatchNudge& n = nudges.at(t.value);
     n.folded = folded;
-    if (n.empty()) nudges.erase(t.value);
+    nudges.tidy(t.value);
     changed = true;
   };
   std::erase_if(openedBands_, [&](doc::TrackId t) {
@@ -1727,14 +1726,14 @@ ui::Menu* ProjectPatchView::openSpaceMenu(Vec2 at) {
 
 void ProjectPatchView::foldAllBut(std::span<const doc::TrackId> tracks) {
   openedBands_.assign(tracks.begin(), tracks.end());
-  auto& nudges = ctx_.store().view().patchNudges;
+  SavedPlaces nudges = saved();
   bool changed = false;
   for (const Band& b : patch_.bands) {
     const bool folded = std::find(tracks.begin(), tracks.end(), b.track) == tracks.end();
     if (bandFolded(b.track) == folded) continue;
-    doc::PatchNudge& n = nudges[b.track.value];
+    doc::PatchNudge& n = nudges.at(b.track.value);
     n.folded = folded;
-    if (n.empty()) nudges.erase(b.track.value);
+    nudges.tidy(b.track.value);
     changed = true;
   }
   if (!changed) return;
@@ -1743,13 +1742,13 @@ void ProjectPatchView::foldAllBut(std::span<const doc::TrackId> tracks) {
 }
 
 void ProjectPatchView::setAllFolded(bool folded) {
-  auto& nudges = ctx_.store().view().patchNudges;
+  SavedPlaces nudges = saved();
   bool changed = false;
   for (const Band& b : patch_.bands) {
     if (bandFolded(b.track) == folded) continue;
-    doc::PatchNudge& n = nudges[b.track.value];
+    doc::PatchNudge& n = nudges.at(b.track.value);
     n.folded = folded;
-    if (n.empty()) nudges.erase(b.track.value);
+    nudges.tidy(b.track.value);
     changed = true;
   }
   if (!changed) return;
@@ -1765,7 +1764,8 @@ bool ProjectPatchView::setCableTap(doc::WireId wire, std::optional<float> worldX
   const uint32_t b = patch_.bandOf(w->noteSource);
   if (b == kNone) return false;
   std::optional<float> tap;
-  if (worldX) tap = std::round(std::clamp(*worldX, patch_.laneX0 + 4.0f, std::max(patch_.laneX0 + 4.0f, patch_.laneX1 - 4.0f)) - patch_.bands[b].x0);
+  const Band& band = patch_.bands[b];
+  if (worldX) tap = std::round(std::clamp(*worldX, band.laneX0 + 4.0f, std::max(band.laneX0 + 4.0f, band.laneX1 - 4.0f)) - band.x0);
   tapOnly_ = true;  // a view-only change: the lowering stays
   const bool done = dispatch(doc::SetWireTap{wire, tap}, "Move Cable");
   tapOnly_ = false;
@@ -2034,6 +2034,14 @@ void ProjectPatchView::refreshTransport() {
   }
 }
 
+// The width (world units) of the widest lane, or of the ruler over them: the playhead moves on it soonest.
+float ProjectPatchView::laneReach() const noexcept {
+  float w = patch_.laneX1 - patch_.laneX0;
+  for (const Band& b : patch_.bands)
+    if (b.laneH > 0.0f) w = std::max(w, b.laneX1 - b.laneX0);
+  return w;
+}
+
 // While playing, wake in the frame that shows the playhead on its next device px in the lanes (from the tempo there), at
 // the latest after 100 ms (VS.26: common/playhead_pace.h).
 void ProjectPatchView::schedulePlayhead(double jumpsIn) {
@@ -2042,7 +2050,7 @@ void ProjectPatchView::schedulePlayhead(double jumpsIn) {
   const Ticks t = playhead_.value_or(static_cast<Ticks>(tw.start));
   const double bpm = p.timeline->tempoMap.bpmAt(t);
   const double ticksPerSecond = bpm / 60.0 * static_cast<double>(kPpq);
-  const double pxPerTick = static_cast<double>((patch_.laneX1 - patch_.laneX0) * canvas_->deviceScale()) / std::max(1.0, tw.span);
+  const double pxPerTick = static_cast<double>(laneReach() * canvas_->deviceScale()) / std::max(1.0, tw.span);
   playheadTimer_ = requestFrameTimer(playheadWait((static_cast<double>(t) - tw.start) * pxPerTick, pxPerTick * ticksPerSecond, jumpsIn));
 }
 
@@ -2068,7 +2076,7 @@ void ProjectPatchView::readPlayhead() {
     return;
   }
   if (!playhead_ || *playhead_ != ph.tick) {
-    const double k = static_cast<double>((patch_.laneX1 - patch_.laneX0) * canvas_->deviceScale()) / std::max(1.0, tw.span);
+    const double k = static_cast<double>(laneReach() * canvas_->deviceScale()) / std::max(1.0, tw.span);
     const bool moved = !playhead_ || std::floor((static_cast<double>(*playhead_) - tw.start) * k) != std::floor((at - tw.start) * k);
     if (moved && playhead_) damageLaneColumn(*playhead_);
     playhead_ = ph.tick;
@@ -2590,13 +2598,12 @@ bool ProjectPatchView::ungroup(doc::DeviceId group) {
         const bool open = n.group && n.groupOpen;
         shown.push_back({n.device.value, (open ? n.frameX0 : n.x) - patch_.bands[n.band].x0, (open ? n.frameY0 : n.y) - patch_.bands[n.band].y});
       }
-  auto& nudges = ctx_.store().view().patchNudges;
+  SavedPlaces nudges = saved();
   PlaceStep step;
   step.before = ctx_.doc();
   if (const doc::Track* t = ctx_.findDevice(group).track)
     for (const doc::DevicePtr& d : t->devices) {
-      const auto it = nudges.find(d->id.value);
-      step.places.emplace_back(d->id.value, it != nudges.end() ? std::optional(it->second) : std::nullopt);
+      step.places.emplace_back(d->id.value, nudges.copy(d->id.value));
     }
   std::vector<Place> before = places();  // (its members' are in its frame: `shown` has where they are)
   std::erase_if(before, [&](const Place& pl) { return std::any_of(shown.begin(), shown.end(), [&](const Shown& s) { return s.device == pl.device; }); });
@@ -2617,9 +2624,7 @@ bool ProjectPatchView::ungroup(doc::DeviceId group) {
     const float dx = s.x + patch_.bands[nd.band].x0 - (open ? nd.frameX0 : nd.x);
     const float dy = s.y + patch_.bands[nd.band].y - (open ? nd.frameY0 : nd.y);
     if (std::fabs(dx) < 0.5f && std::fabs(dy) < 0.5f) continue;
-    doc::PatchNudge& nu = nudges[s.device];
-    if (nu.placeIn != 0) nu.placeIn = 0, nu.dx = nu.dy = 0.0f;
-    addPlace(nu, dx, dy, 1.0f);
+    nudges.moveTop(s.device, dx, dy);
     moved = true;
   }
   if (moved) {
@@ -2735,7 +2740,7 @@ bool ProjectPatchView::moveIntoGroup(std::span<const doc::DeviceId> devices, doc
   }
   sync();
   // Each at its place in the group (its own units: Node::frameScale) and its size there, the box's arrangement kept.
-  auto& nudges = ctx_.store().view().patchNudges;
+  SavedPlaces nudges = saved();
   const float ox = metrics::kCapsulePad, oy = metrics::kCapsuleTitle + metrics::kCapsulePad;
   for (const Moved& m : moved) {
     const uint32_t n = patch_.nodeOf(m.d);
@@ -2744,10 +2749,9 @@ bool ProjectPatchView::moveIntoGroup(std::span<const doc::DeviceId> devices, doc
     const Node& cap = patch_.nodes[nd.capsule];
     const float k = nd.frameScale > 0.0f ? nd.frameScale : 1.0f;
     const float tx = bx + (m.x - sx0) * f, ty = by + (m.y - sy0) * f;  // world
-    doc::PatchNudge& nu = nudges[m.d.value];
-    nu.placeIn = cap.device.value;
-    nu.dx = std::round((ox + (tx - cap.frameX0 - ox) / k) * 100.0f) / 100.0f;
-    nu.dy = std::round((oy + (ty - cap.frameY0 - oy) / k) * 100.0f) / 100.0f;
+    nudges.putIn(m.d.value, cap.device.value, std::round((ox + (tx - cap.frameX0 - ox) / k) * 100.0f) / 100.0f,
+                 std::round((oy + (ty - cap.frameY0 - oy) / k) * 100.0f) / 100.0f);
+    doc::PatchNudge& nu = nudges.at(m.d.value);
     nu.scale = std::clamp(m.scale * f / k, doc::kMinPatchScale, doc::kMaxPatchScale);
     if (std::fabs(nu.scale - 1.0f) < 1e-4f) nu.scale = 1.0f;
     moved_.push_back(m.d.value);  // (they give way most to the members there)
@@ -2874,16 +2878,16 @@ bool ProjectPatchView::pasteAt(graph::Point2 at, bool loose) {
     if (!d->group.valid()) ++count, copied.push_back(d->id.value);
   const std::vector<doc::DeviceId> top(e->devices.begin(), e->devices.begin() + static_cast<std::ptrdiff_t>(std::min(count, e->devices.size())));
   // bug-spawn-resize: a paste keeps the copied blocks' sizes (not the zoom's), and the blocks already there their places.
-  auto& nudges = ctx_.store().view().patchNudges;
+  SavedPlaces nudges = saved();
   for (size_t i = 0; i < top.size() && i < copied.size(); ++i)
     for (const auto& [id, k] : ctx_.clipboards().blocks.scales)
-      if (id == copied[i]) nudges[top[i].value].scale = k;
+      if (id == copied[i]) nudges.at(top[i].value).scale = k;
   const std::vector<Place> before = places();
   StoreGesture gesture(ctx_.store(), "Paste");
   settleHeld_ = true;
   if (!apply(e, "Paste")) {
     settleHeld_ = false;
-    for (const doc::DeviceId d : top) nudges.erase(d.value);
+    for (const doc::DeviceId d : top) nudges.drop(d.value);
     return false;
   }
   (void)keepPlaces(before);
@@ -2948,14 +2952,14 @@ bool ProjectPatchView::duplicateSelection() {
     if (!dev->group.valid()) ++count;
   const std::vector<doc::DeviceId> top(e->devices.begin(), e->devices.begin() + static_cast<std::ptrdiff_t>(std::min(count, e->devices.size())));
   // The copies keep their originals' sizes.
-  auto& nudges = ctx_.store().view().patchNudges;
+  SavedPlaces nudges = saved();
   size_t oi = 0;
   for (const doc::DevicePtr& dev : set->devices) {
     if (dev->group.valid()) continue;
     if (oi < top.size())
-      if (const auto it = nudges.find(dev->id.value); it != nudges.end() && it->second.scale != 1.0f) {
-        const float k = it->second.scale;
-        nudges[top[oi].value].scale = k;
+      if (const doc::PatchNudge* its = nudges.find(dev->id.value); its != nullptr && its->scale != 1.0f) {
+        const float k = its->scale;
+        nudges.at(top[oi].value).scale = k;
       }
     ++oi;
   }
@@ -2966,7 +2970,7 @@ bool ProjectPatchView::duplicateSelection() {
   settleHeld_ = true;
   if (!apply(e, "Duplicate")) {
     settleHeld_ = false;
-    for (const doc::DeviceId id : top) nudges.erase(id.value);
+    for (const doc::DeviceId id : top) nudges.drop(id.value);
     return false;
   }
   (void)keepPlaces(before);
@@ -3126,22 +3130,19 @@ void ProjectPatchView::nudge(uint32_t entity, float dx, float dy) { nudge(std::s
 
 void ProjectPatchView::commitPlaces() {
   if (pendingPlaces_.empty()) return;
-  auto& nudges = ctx_.store().view().patchNudges;
+  SavedPlaces nudges = saved();
   for (const ModelCache::Placed& pl : pendingPlaces_) {
-    doc::PatchNudge& nu = nudges[pl.device];
+    doc::PatchNudge& nu = nudges.at(pl.device);
     if (pl.pin) {  // a group's slot: its chain pins' row and its size
       if (nu.pinTop == 0.0f) nu.pinTop = pl.x, nu.slotW = pl.w, nu.slotH = pl.h;
       continue;
     }
     if (pl.wall) {  // BR22.B: the band's blocks held right of its left edge
-      if (nu.placeIn != 0) nu.placeIn = 0, nu.dx = nu.dy = 0.0f;
-      addPlace(nu, pl.x, 0.0f, 1.0f);
+      nudges.moveTop(pl.device, pl.x, 0.0f);
       continue;
     }
     if (nu.placeIn == pl.group) continue;  // (another view stored it first)
-    nu.placeIn = pl.group;
-    nu.dx = pl.x;
-    nu.dy = pl.y;
+    nudges.putIn(pl.device, pl.group, pl.x, pl.y);
   }
   pendingPlaces_.clear();
 }
@@ -3153,7 +3154,7 @@ bool ProjectPatchView::holdFrame(doc::DeviceId group, graph::Point2 topLeft) {
   if (std::fabs(dx) < 0.5f && std::fabs(dy) < 0.5f) return false;
   commitPlaces();
   const float unit = placeUnit(group.value);
-  addPlace(ctx_.store().view().patchNudges[group.value], dx, dy, unit);
+  saved().move(group.value, dx, dy, unit);
   ctx_.viewStateChanged();
   relayout();
   return true;
@@ -3165,17 +3166,7 @@ float ProjectPatchView::placeUnit(uint32_t entity) const noexcept {
   return 1.0f;
 }
 
-void ProjectPatchView::addPlace(doc::PatchNudge& n, float dx, float dy, float unit) {
-  // A world move: in the block's group's units (BR.H: a member's place scales with its group); whole units at 1, else
-  // hundredths (a place in a small group still lands where it was dropped).
-  if (unit == 1.0f) {
-    n.dx = std::round(n.dx + dx);
-    n.dy = std::round(n.dy + dy);
-    return;
-  }
-  n.dx = std::round((n.dx + dx / unit) * 100.0f) / 100.0f;
-  n.dy = std::round((n.dy + dy / unit) * 100.0f) / 100.0f;
-}
+SavedPlaces ProjectPatchView::saved() const { return SavedPlaces(ctx_.store().view().patchNudges); }
 
 float ProjectPatchView::heldAtWall(std::span<const uint32_t> entities, float dx) const noexcept {
   if (dx >= 0.0f || patch_.scoped) return dx;
@@ -3191,11 +3182,11 @@ void ProjectPatchView::nudge(std::span<const uint32_t> entities, float dx, float
   dx = heldAtWall(entities, dx);  // BR22.B
   if ((dx == 0.0f && dy == 0.0f) || entities.empty()) return;
   commitPlaces();  // BR.H: a move is from where the blocks are shown
+  SavedPlaces nudges = saved();
   for (const uint32_t entity : entities) {
     const float unit = placeUnit(entity);
-    doc::PatchNudge& n = ctx_.store().view().patchNudges[entity];
-    addPlace(n, dx, dy, unit);
-    if (n.empty()) ctx_.store().view().patchNudges.erase(entity);  // TX.resize: a scaled block keeps its entry
+    nudges.move(entity, dx, dy, unit);
+    nudges.tidy(entity);  // TX.resize: a scaled block keeps its entry
     movedByHand(entity);  // BR22.B
     moved_.push_back(entity);  // TX.block-drag: it gives way most if it now overlaps a block
   }
@@ -3311,7 +3302,7 @@ bool ProjectPatchView::holdPlaces(const std::vector<Held>& before, const BandCab
     if (holds[b] == 0 && heldBandH_.erase(patch_.bands[b].track.value) != 0) relaid = true;  // (built with it: again)
     holds[b] &= changed[b];
   }
-  auto& nudges = ctx_.store().view().patchNudges;
+  SavedPlaces nudges = saved();
   bool moved = relaid;
   // BR.Z: a change of CABLES only (every band's blocks as before) also keeps the bands' heights and the mixers:
   const bool cablesOnly = !blocksChanged && std::find(holds.begin(), holds.end(), uint8_t{1}) != holds.end();
@@ -3334,9 +3325,7 @@ bool ProjectPatchView::holdPlaces(const std::vector<Held>& before, const BandCab
       const Band& b = patch_.bands[bi];
       const Node& mx = patch_.nodes[b.mixer];
       if (std::fabs(mx.x - b.x0 - h.x) < 0.5f && std::fabs(mx.y - b.y - h.y) < 0.5f) continue;
-      doc::PatchNudge& nu = nudges[h.track];
-      nu.mixerPlaced = true;
-      nu.mixerX = h.x, nu.mixerY = h.y;
+      (void)nudges.placeMixer(h.track, h.x, h.y);
       moved = true;
     }
   for (const Held& h : before) {
@@ -3350,8 +3339,8 @@ bool ProjectPatchView::holdPlaces(const std::vector<Held>& before, const BandCab
     const bool capsule = n.group && n.groupOpen;
     const float dx = h.x - ((capsule ? n.frameX0 : n.x) - b.x0), dy = h.y - ((capsule ? n.frameY0 : n.y) - b.y);
     if (std::fabs(dx) < 0.5f && std::fabs(dy) < 0.5f) continue;
-    if (const auto it = nudges.find(h.device); it != nudges.end() && it->second.placeIn != 0) continue;  // (BR.H's)
-    addPlace(nudges[h.device], dx, dy, n.frameScale > 0.0f ? n.frameScale : 1.0f);
+    if (const doc::PatchNudge* e = nudges.find(h.device); e != nullptr && e->placeIn != 0) continue;  // (BR.H's)
+    nudges.move(h.device, dx, dy, n.frameScale > 0.0f ? n.frameScale : 1.0f);
     moved = true;
   }
   if (moved) ctx_.viewStateChanged();
@@ -3365,7 +3354,7 @@ bool ProjectPatchView::keepPlaces(const std::vector<Place>& before) {
   was.reserve(before.size());
   for (const Place& p : before) was.emplace(p.device, graph::Point2{p.x, p.y});
   commitPlaces();  // BR.H
-  auto& nudges = ctx_.store().view().patchNudges;
+  SavedPlaces nudges = saved();
   bool moved = false;
   for (const Place& now : places()) {
     const auto it = was.find(now.device);
@@ -3373,9 +3362,8 @@ bool ProjectPatchView::keepPlaces(const std::vector<Place>& before) {
     const float dx = it->second.x - now.x, dy = it->second.y - now.y;
     if (std::fabs(dx) < 0.5f && std::fabs(dy) < 0.5f) continue;
     const float unit = placeUnit(now.device);
-    doc::PatchNudge& n = nudges[now.device];
-    addPlace(n, dx, dy, unit);
-    if (n.empty()) nudges.erase(now.device);
+    nudges.move(now.device, dx, dy, unit);
+    nudges.tidy(now.device);
     moved = true;
   }
   if (!moved) return false;
@@ -3389,19 +3377,9 @@ bool ProjectPatchView::keepPlaces(const std::vector<Place>& before) {
 
 void ProjectPatchView::resetLayout() {
   // TX.resize: the positions only; a block's size is the user's choice for that block (Reset Size / S + double-click).
-  auto& nudges = ctx_.store().view().patchNudges;
-  bool changed = !heldBandH_.empty();
+  const bool held = !heldBandH_.empty();
   heldBandH_.clear();  // BR.Z: the bands at the layout's own heights again
-  for (auto it = nudges.begin(); it != nudges.end();) {
-    if (it->second.dx != 0.0f || it->second.dy != 0.0f || it->second.mixerPlaced || it->second.placeIn != 0) changed = true;
-    it->second.dx = it->second.dy = 0.0f;
-    it->second.placeIn = 0;  // BR.H: a group's members where its layouter puts them
-    if (it->second.pinTop != 0.0f) changed = true;
-    it->second.pinTop = it->second.slotW = it->second.slotH = 0.0f;
-    it->second.mixerPlaced = false;  // TX.mixer-look: back to the band's top right
-    it->second.mixerX = it->second.mixerY = 0.0f;
-    it = it->second.empty() ? nudges.erase(it) : std::next(it);
-  }
+  const bool changed = saved().homeAll() || held;
   if (!changed) return;
   ctx_.viewStateChanged();
   stale_ = true;
@@ -3416,12 +3394,7 @@ bool ProjectPatchView::placeMixer(doc::TrackId track, graph::Point2 at) {
   const Band& band = patch_.bands[b];
   // From the band's top-left (whole units), never left of it nor over its title strip (the layout keeps that too).
   const float rx = std::max(0.0f, std::round(at.x - band.x0)), ry = std::max(metrics::kTitle, std::round(at.y - band.y));
-  auto& nudges = ctx_.store().view().patchNudges;
-  doc::PatchNudge& n = nudges[track.value];
-  if (n.mixerPlaced && n.mixerX == rx && n.mixerY == ry) return false;
-  n.mixerPlaced = true;
-  n.mixerX = rx;
-  n.mixerY = ry;
+  if (!saved().placeMixer(track.value, rx, ry)) return false;
   ctx_.viewStateChanged();
   stale_ = true;
   sync();
@@ -3429,12 +3402,7 @@ bool ProjectPatchView::placeMixer(doc::TrackId track, graph::Point2 at) {
 }
 
 bool ProjectPatchView::unplaceMixer(doc::TrackId track) {
-  auto& nudges = ctx_.store().view().patchNudges;
-  const auto it = nudges.find(track.value);
-  if (it == nudges.end() || !it->second.mixerPlaced) return false;
-  it->second.mixerPlaced = false;
-  it->second.mixerX = it->second.mixerY = 0.0f;
-  if (it->second.empty()) nudges.erase(it);
+  if (!saved().unplaceMixer(track.value)) return false;
   ctx_.viewStateChanged();
   stale_ = true;
   sync();
@@ -3442,15 +3410,12 @@ bool ProjectPatchView::unplaceMixer(doc::TrackId track) {
 }
 
 bool ProjectPatchView::mixerPlaced(doc::TrackId track) const noexcept {
-  const auto& nudges = ctx_.store().view().patchNudges;
-  const auto it = nudges.find(track.value);
-  return it != nudges.end() && it->second.mixerPlaced;
+  return saved().mixerPlaced(track.value);
 }
 
 float ProjectPatchView::blockScale(doc::DeviceId device) const noexcept {
-  const auto& nudges = ctx_.store().view().patchNudges;
-  const auto it = nudges.find(device.value);
-  return it == nudges.end() ? 1.0f : it->second.scale;
+  const doc::PatchNudge* n = saved().find(device.value);
+  return n == nullptr ? 1.0f : n->scale;
 }
 
 float ProjectPatchView::clampBlockScale(float scale, bool snap) noexcept {
@@ -3464,10 +3429,10 @@ float ProjectPatchView::clampBlockScale(float scale, bool snap) noexcept {
 bool ProjectPatchView::setBlockScale(doc::DeviceId device, float scale) {
   const float k = clampBlockScale(scale, false);
   if (k == blockScale(device)) return false;
-  auto& nudges = ctx_.store().view().patchNudges;
-  doc::PatchNudge& n = nudges[device.value];
+  SavedPlaces nudges = saved();
+  doc::PatchNudge& n = nudges.at(device.value);
   n.scale = k;
-  if (n.empty()) nudges.erase(device.value);
+  nudges.tidy(device.value);
   ctx_.viewStateChanged();
   ++stats_.rescales;
   if (std::find(resized_.begin(), resized_.end(), device.value) == resized_.end()) resized_.push_back(device.value);
@@ -3480,9 +3445,8 @@ float ProjectPatchView::mixerBaseScale() const noexcept {
 }
 
 float ProjectPatchView::mixerScale(doc::TrackId track) const noexcept {
-  const auto& nudges = ctx_.store().view().patchNudges;
-  const auto it = nudges.find(track.value);
-  const float f = it == nudges.end() || !std::isfinite(it->second.scale) ? 1.0f : it->second.scale;
+  const doc::PatchNudge* n = saved().find(track.value);
+  const float f = n == nullptr || !std::isfinite(n->scale) ? 1.0f : n->scale;
   return std::clamp(mixerBaseScale() * f, doc::kMinPatchScale, doc::kMaxPatchScale);
 }
 
@@ -3491,10 +3455,10 @@ bool ProjectPatchView::setMixerScale(doc::TrackId track, float scale) {
   const float base = mixerBaseScale();
   const float k = std::clamp(clampBlockScale(scale / base, false) * base, doc::kMinPatchScale, doc::kMaxPatchScale);
   if (k == mixerScale(track)) return false;
-  auto& nudges = ctx_.store().view().patchNudges;
-  doc::PatchNudge& n = nudges[track.value];
+  SavedPlaces nudges = saved();
+  doc::PatchNudge& n = nudges.at(track.value);
   n.scale = k / base;
-  if (n.empty()) nudges.erase(track.value);
+  nudges.tidy(track.value);
   ctx_.viewStateChanged();
   ++stats_.rescales;
   relayout();
@@ -3504,16 +3468,15 @@ bool ProjectPatchView::setMixerScale(doc::TrackId track, float scale) {
 // ---- TX.orbit-ports ---------------------------------------------------------------------------------------------------
 
 bool ProjectPatchView::portPinned(doc::DeviceId device, bool input) const noexcept {
-  const auto& nudges = ctx_.store().view().patchNudges;
-  const auto it = nudges.find(device.value);
-  return it != nudges.end() && (input ? it->second.inPinned : it->second.outPinned);
+  const doc::PatchNudge* n = saved().find(device.value);
+  return n != nullptr && (input ? n->inPinned : n->outPinned);
 }
 
 bool ProjectPatchView::pinPort(doc::DeviceId device, bool input, float angle) {
   if (!device.valid() || !std::isfinite(angle)) return false;
   const float a = doc::patchPinQuantise(angle);
-  auto& nudges = ctx_.store().view().patchNudges;
-  doc::PatchNudge& n = nudges[device.value];
+  SavedPlaces nudges = saved();
+  doc::PatchNudge& n = nudges.at(device.value);
   bool& pinned = input ? n.inPinned : n.outPinned;
   float& at = input ? n.inAngle : n.outAngle;
   if (pinned && at == a) return false;
@@ -3525,12 +3488,12 @@ bool ProjectPatchView::pinPort(doc::DeviceId device, bool input, float angle) {
 }
 
 bool ProjectPatchView::unpinPort(doc::DeviceId device, bool input) {
-  auto& nudges = ctx_.store().view().patchNudges;
-  const auto it = nudges.find(device.value);
-  if (it == nudges.end() || !(input ? it->second.inPinned : it->second.outPinned)) return false;
-  (input ? it->second.inPinned : it->second.outPinned) = false;
-  (input ? it->second.inAngle : it->second.outAngle) = 0.0f;
-  if (it->second.empty()) nudges.erase(it);
+  if (!portPinned(device, input)) return false;
+  SavedPlaces nudges = saved();
+  doc::PatchNudge& n = nudges.at(device.value);
+  (input ? n.inPinned : n.outPinned) = false;
+  (input ? n.inAngle : n.outAngle) = 0.0f;
+  nudges.tidy(device.value);
   ctx_.viewStateChanged();
   relayout();
   return true;
@@ -3622,7 +3585,7 @@ ui::Menu* ProjectPatchView::openBandMenu(uint32_t band, Vec2 at) {
     }));
   }
   ui::MenuItem reset = ui::MenuItem::item("Reset Layout", [this] { resetLayout(); });
-  reset.enabled = !ctx_.store().view().patchNudges.empty();
+  reset.enabled = !saved().empty();
   items.push_back(std::move(reset));
   ui::MenuItem tidy = ui::MenuItem::item(selectedCables().empty() ? "Tidy Cables" : "Tidy Selected Cables", [this] { (void)tidyCables(); });  // CB.1
   tidy.enabled = routedCables() != 0;
@@ -3826,20 +3789,14 @@ ui::Menu* ProjectPatchView::openNodeMenu(uint32_t node, Vec2 at) {
     const doc::TrackId bandTrackId = patch_.bands[n.band].track;
     ui::MenuItem circuit = ui::MenuItem::item("Open in Circuit View", [this, d, bandTrackId] { (void)openCircuit(bandTrackId, d); });
     items.push_back(std::move(circuit));
-    const auto& nudges0 = ctx_.store().view().patchNudges;
-    const auto own = nudges0.find(d.value);
+    const doc::PatchNudge* own = saved().find(d.value);
     ui::MenuItem reset = ui::MenuItem::item("Reset Position", [this, d] {
-      auto& nudges = ctx_.store().view().patchNudges;
-      const auto it = nudges.find(d.value);
-      if (it == nudges.end()) return;
-      it->second.dx = it->second.dy = 0.0f;  // TX.resize: its size stays
-      it->second.placeIn = 0;                 // BR.H: in a group: where its layouter puts it
-      if (it->second.empty()) nudges.erase(it);
+      if (!saved().home(d.value)) return;  // TX.resize: its size stays
       ctx_.viewStateChanged();
       stale_ = true;
       sync();
     });
-    reset.enabled = own != nudges0.end() && (own->second.dx != 0.0f || own->second.dy != 0.0f || own->second.placeIn != 0);
+    reset.enabled = own != nullptr && (own->dx != 0.0f || own->dy != 0.0f || own->placeIn != 0);
     items.push_back(std::move(reset));
     // TX.resize: S-drag scales a block; this (or S + double-click) gives it its own size again.
     ui::MenuItem size = ui::MenuItem::item("Reset Size", [this, d] { (void)setBlockScale(d, 1.0f); });
