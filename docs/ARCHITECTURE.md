@@ -1414,8 +1414,8 @@ drew and repaints only on a change; `PanelTarget::transportPlaying`); the readou
   the first get hues of their own; back as soon as the reason is gone. `freq_axis.h`: the frequency axis and rules of both panes. `PrintPicture`: the spectrogram as one
   ring texture, a line per song column of the level in view and 384 rows across, so neighbours in the song are neighbours
   in the texture (no tiles, no seams) and zoom / scroll move one quad. `print_compose.h` composes a column: hue by the
-  sources' powers to the 4th, brightness by the total over a floor that is higher in the lows, a gain per source and row (hover and outdated today, VS.4's EQ
-  response later). A column is composed when it comes into view or its stamp changed; a change of looks is spread over
+  sources' powers to the 4th, brightness by the total (`brightnessAt`: a straight line in dB towards a floor that is higher in the lows, and a foot
+  under it), a gain per source and row (hover and outdated today, VS.4's EQ response later). A column is composed when it comes into view or its stamp changed; a change of looks is spread over
   frames. While playing it looks only at what the writer can have reached. `StereoPane` (above it): every source's ribbon
   over the others: while playing `newest()`, eased by the Stereo Image module's own rule (`dsp::StereoEase`, which
   `CrossSpectrum` uses too); while not, the print's mean over the 8 columns at the start marker. `meta/stereo_ribbon.h` is
@@ -1672,11 +1672,17 @@ drew and repaints only on a change; `PanelTarget::transportPlaying`); the readou
   doesn't outshine what is; what is marked on it is as bright as ever. Turned out of Front it comes back; without a front wall it is never so.
 - **Tilt (VS.43: `RowHeights`, print_compose.h)**: the heights of 3D and Front (`PrintPicture::high()`) have a law of their own, apart from the
   picture's brightness: a dB is as high in every row, tilted by a slope in an analyzer's dB an octave (3: pink noise is level, and a tone is as
-  high at every frequency) about `kPivotHz`, with a soft shoulder over full scale, so a loud low keeps its peak. Where the picture is black
-  there is no height. Flat, the stereo image and the land's colours don't know it. What moves a height (an edit, dynamics) goes there and back
+  high at every frequency) about `kPivotHz`, with a soft shoulder over full scale, so a loud low keeps its peak. Flat, the stereo image and the land's colours don't know it. What moves a height (an edit, dynamics) goes there and back
   by the same law (`moved`), readouts have the sound's own level (`levelDb`), and Front's scale at the left is `placeOfLevel`. A view setting
-  (`ViewPrefs::visualizerTilt`), one of the view's undo steps. A new one is 3 KB of tables and the columns composed again, spread over frames as
+  (`ViewPrefs::visualizerTilt`), one of the view's undo steps. A new one is 8 KB of tables and the columns composed again, spread over frames as
   for a colour; nothing is analysed again.
+- **No floor (VS.51: `Foot`, print_compose.h)**: nothing that sounds is quite gone, whatever the tilt. A level's way to its height and to its brightness
+  is a straight line in dB down to a knee; what lies between the knee and silence (`kSilenceDb`, a print's byte 0) shares what is left under it, the quieter
+  the closer together: `Foot::of` and its way back, one function for both, for one row or eight. The height's knee is `kKneeDb` over where its line meets the ground, so it goes
+  with the tilt; the brightness has its own (`kDarkKnee`), which doesn't. The lower the frequency the steeper it is, and in the lows the knee is higher (`kLowBend`, `floorDbAt`): what a note's
+  start and end leave in the 128 ms window there stays low. The prints' 8 bits reach down to −110 dB, where the foot is less than a pixel high: 24 bits' noise is silence.
+  In Front low parts of what was are see-through (`TerrainPicture::thin`), as they would be at the usual tilt if this one lowers them: a slot's second height carries that in its whole
+  part (`terrainThin`). A name, the Sum and Find's card go by `kLeastBright`, at the front edge by `kLeastHigh`. `print_lift.h` ("Nothing added") and the stereo image have floors of their own.
 - **The window's buttons (`VisualizerWindow::arrangeBody`, `ToolStrip::fitOf`)** go by the width alone, never by the tool in hand:
   what is seen, and which sound, in the top row; Marks, EQ Plane and Flat | 3D | Front at the right end of the tools' row, which the strip
   leaves free (`keepFree`); too narrow for all of these, EQ Plane goes to the sounds. The tools' controls are beside them where all fit
@@ -1730,8 +1736,8 @@ drew and repaints only on a change; `PanelTarget::transportPlaying`); the readou
 - **GPU terrains** (VS.0, `pq/ui/terrain.h`, `src/ui/src/renderer_terrain.*`, `shaders/terrain*`; ported from PQ Meter's
   waterfall_gl): a height field drawn into a texture. `Terrain` is a face's handle: `attach(pool)` (true: upload all of it
   again), `setLevels(slot, dB)` (512 levels a slot, 320 slots + a live one, an R32F texture: a slice is uploaded once,
-  2 KB), `setSecond(slot, levels)` (asked for in `attach`: another height for each of the 320, 640 KB; the vertex shader mixes the two by
-  `TerrainPicture::second` and reads only one of them at 0 and at 1), `setPalette` (64 × 64, frequency × level), `render(w, h, rows, view, line)`, `draw(dl, x, y)`. A `TerrainRow` is a
+  2 KB), `setSecond(slot, levels)` (asked for in `attach`: another height for each of the 320, 640 KB, and how see-through it is, `terrainThin`; the vertex
+  shader mixes the two by `TerrainPicture::second` and reads only one of them at 0 and at 1), `setPalette` (64 × 64, frequency × level), `render(w, h, rows, view, line)`, `draw(dl, x, y)`. A `TerrainRow` is a
   cross-section: a blend of two slots at a depth T, and the row behind it for the slope; who the levels come from is not the
   renderer's business (the Waterfall face today; VS.9's compressor feeds the same rows). `render` queues a `TerrainPass` only
   when the levels, palette, rows, view or line differ from the last one: a display at rest costs nothing.

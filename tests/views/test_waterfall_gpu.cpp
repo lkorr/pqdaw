@@ -506,6 +506,70 @@ TEST_CASE("Terrain: on the way between its slots' two heights it is drawn as if 
   CHECK(Gpu::get().ctx->validationErrorCount() == 0);
 }
 
+// VS.51: what is low because the picture is tilted is not see-through for that.
+TEST_CASE("Terrain: from the front a second height is as see-through as it says, not as it is high") {
+  constexpr uint32_t kAcross = 384, kSlices = 12;
+  constexpr float kLow = 0.08f;
+  const auto pool = Gpu::get().renderer->images();
+  const auto texture = pool->create(kAcross, kSlices + 2, TextureFilter::Linear);
+  REQUIRE(texture.ok());
+  const std::vector<Rgba> cells(size_t{kAcross} * (kSlices + 2), rgba(60, 160, 90));
+  REQUIRE(pool->update(*texture, {0, 0, kAcross, kSlices + 2}, {reinterpret_cast<const uint8_t*>(cells.data()), cells.size() * sizeof(Rgba)}).ok());
+  std::vector<TerrainRow> rows;
+  std::vector<TerrainRowLook> looks;
+  for (uint32_t n = 0; n < kSlices; ++n) {
+    TerrainRow row;
+    row.slotA = row.slotB = static_cast<float>(n);
+    row.T = 2.0f * static_cast<float>(n) / (kSlices - 1) - 1.0f;
+    if (n > 0) row.refA = row.refB = rows.back().slotA, row.invDT = 0.5f * (kSlices - 1);
+    rows.push_back(row);
+    TerrainRowLook look;
+    look.column = static_cast<float>(n) + 0.5f;
+    looks.push_back(look);
+  }
+  Terrain t;
+  REQUIRE(t.attach(pool.get(), 0, true));
+  // The slices reach up to kLow, one after the other a little lower, so that every strip has a face; the light in the picture, and over them.
+  const auto seen = [&](auto&& as) {
+    std::vector<float> levels(size_t{kSlices} * kTerrainCols, 0.0f), second;
+    for (uint32_t n = 0; n < kSlices; ++n)
+      for (uint32_t r = 0; r < kAcross; ++r) second.push_back(as(n % 2 == 0 ? kLow : 0.0f));
+    t.setLevels(0, levels);
+    t.setSecond(0, second, kAcross);
+    TerrainView v;
+    const cam3d::Projector p(cam3d::Pose{0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f}, false, 0.0f, Rect{0.0f, 0.0f, 300.0f, 300.0f});
+    std::copy_n(p.R, 9, v.R);
+    v.R[2] = v.R[5] = 0.0f;
+    v.sx = p.sx, v.sy = p.sy, v.cx = p.cx, v.cy = p.cy;
+    v.floorDb = 0.0f, v.invRange = 1.0f, v.height = 0.5f, v.shading = 0.0f;
+    TerrainPicture pic;
+    pic.texture = *texture;
+    pic.lines = static_cast<float>(kSlices), pic.rows = pic.row1 = static_cast<float>(kAcross);
+    pic.front = kSlices + 1, pic.thin = 1.0f, pic.second = 1.0f, pic.wallAlpha = 0.0f;
+    std::fill(std::begin(pic.rules), std::end(pic.rules), -1.0f);
+    REQUIRE(t.render(300, 300, rows, v, pic, looks, {}));
+    Canvas cv(300, 300);
+    cv.begin();
+    t.draw(cv.dl, 0.0f, 0.0f);
+    const Image img = cv.image();
+    const auto line = [&](float h) { return static_cast<uint32_t>(std::lround(p.cy - p.sy * (h - 0.5f))); };
+    std::pair<int, int> sum{0, 0};
+    const uint8_t none = img.pixel(150, line(0.5f))[1];
+    for (uint32_t y = line(kLow) + 2; y + 2 < line(0.0f); ++y) sum.first += img.pixel(150, y)[1] - none;
+    for (uint32_t y = line(1.0f); y + 2 < line(kLow); ++y) sum.second += std::abs(img.pixel(150, y)[1] - none);
+    return sum;
+  };
+  const std::pair<int, int> own = seen([](float h) { return h; }), same = seen([](float h) { return terrainThin(h, h); }), little = seen([](float h) { return terrainThin(h, 0.2f); }), whole = seen([](float h) { return terrainThin(h, 1.0f); });
+  MESSAGE("light where it stands: " << own.first << " as see-through as it is high, " << same.first << " told so, " << little.first << " told a fifth, " << whole.first << " told all of it");
+  CHECK(own.first == 0);
+  CHECK(same.first == 0);
+  CHECK(little.first > 100);
+  CHECK(whole.first > 2 * little.first);
+  for (const auto& x : {own, same, little, whole}) CHECK(x.second == 0);  // (it is as high as before)
+  pool->destroy(*texture);
+  CHECK(Gpu::get().ctx->validationErrorCount() == 0);
+}
+
 // Which side of the surface a pixel shows is read from its triangle's winding, which turns over with the order of the rows
 // and of the columns: a wrong case would light the top as an underside.
 TEST_CASE("Terrain: a flat surface has the same light from every side above it, and is dimmer from below") {

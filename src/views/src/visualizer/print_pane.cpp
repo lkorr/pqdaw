@@ -646,7 +646,7 @@ std::optional<uint32_t> PrintPane::tell(Vec2 at, const PlotMap& map, std::vector
     float pan = 0.0f;
     const uint8_t most = loudest(chain.sum, revision, pan, c0, c1);
     seen = most == 0 ? -1e9f : PrintStore::levelDb(most) + picture_.sumChangeDb(revision, t0, t1, here, pan);
-    if (seen + kTiltDb * std::log2(hz / 1000.0f) > floorDbAt(hz)) {
+    if (brightnessAt(hz, seen) > kLeastBright) {
       lines.push_back({"Sum", 0, rgba(255, 255, 255, 235), decibels(seen)});
       other = SumMixer::otherShare(std::pow(10.0f, 0.1f * seen), amplitudes, apart);
     }
@@ -654,8 +654,8 @@ std::optional<uint32_t> PrintPane::tell(Vec2 at, const PlotMap& map, std::vector
   // Grey: a track that is not among these, or that has changed since one of the two was played.
   const auto sayOther = [&] { lines.push_back({kOtherName, packed(blended({}, {})), rgba(255, 255, 255, 235), {}}); };
   if (other > 0.5f) sayOther();
-  // (Under the picture's black there is nothing to see.)
-  if (first.source != nullptr && other < 0.9f && seen + kTiltDb * std::log2(hz / 1000.0f) > floorDbAt(hz)) {
+  // (What cannot be told from the ground has no name.)
+  if (first.source != nullptr && other < 0.9f && brightnessAt(hz, seen) > kLeastBright) {
     strongest = first.source->number;
     auto say = [&](const Heard& h, Rgba ink) {
       PointerLine l;

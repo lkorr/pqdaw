@@ -39,7 +39,7 @@ vec2 linePoint(vec4 r0, int i, out float level, out float depth) {
   vec2 px;
   float z, w, F = 2.0 * float(i) / float(N - 1) - 1.0;
   if (pc.mode != 0) {
-    level = rowLevelAt(r0.xyz, rowAt(float(i)));
+    level = rowLevelAt(r0.xyz, rowAt(float(i))).x;
     F = acrossAt(float(i));
   } else {
     level = levelAt(r0.xyz, i);

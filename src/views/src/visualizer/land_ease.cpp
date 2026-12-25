@@ -21,8 +21,9 @@ constexpr float kShort = 0.735f;            // … in half such a window from mo
 constexpr float kHole = 6.0f;               // dB under the noise: a hole in it is no deeper than this
 constexpr int kNoise = 8;                   // the rows to either side that noise is the mean of
 constexpr int kSkirt = 15;                  // rows
-constexpr float kDip = 6.0f;                // dB: what gets less by up to this from slice to slice (a note's dip) is seen as it is
+constexpr float kDip = 6.0f * kHeightPerDb;  // 6 dB: what gets less by up to this from slice to slice (a note's dip) is seen as it is
 constexpr double kNear = 3.0;               // with fewer columns a slice (2 bars in view and less) the slope after a hit is steeper: a short gap is looked at there
+constexpr float kLeast = 0.25f;             // dB over silence: the quietest there is in a print is half a dB
 constexpr int kPad = 16;
 constexpr float kDbPerOct = 3.01029996f;
 static_assert(kAround <= kPad && kNoise <= kPad && kSkirt <= kPad && kRows % 8 == 0);
@@ -48,25 +49,6 @@ template <class F>
 void eachEight(F&& f) noexcept {
   for (uint32_t r = 0; r < kRows; r += 8) f(r);
 }
-// RowHeights::levelDb and heightOf, eight rows at a time: dB over the foot. Nothing is 0 to the last bit: what an EQ does (TurnView::slice) lifts all else.
-__m256 overFoot(const RowHeights& law, const float* foot, uint32_t r, __m256 height) noexcept {
-  const __m256 perDb = _mm256_set1_ps(kHeightPerDb), dBs = _mm256_set1_ps(1.0f / kHeightPerDb), full = _mm256_set1_ps(kFullHeight), room = _mm256_set1_ps(kOverHeight);
-  const __m256 ground = _mm256_load_ps(law.ground.data() + r), black = _mm256_load_ps(law.black.data() + r), apart = _mm256_sub_ps(black, ground);
-  const __m256 more = _mm256_min_ps(_mm256_max_ps(_mm256_sub_ps(height, full), _mm256_setzero_ps()), _mm256_set1_ps(0.999f * kOverHeight));
-  const __m256 way = _mm256_add_ps(_mm256_min_ps(height, full), _mm256_div_ps(_mm256_mul_ps(room, more), _mm256_sub_ps(room, more)));
-  const __m256 root = _mm256_sqrt_ps(_mm256_fmadd_ps(apart, apart, _mm256_mul_ps(height, _mm256_set1_ps(4.0f * kSettleDb / kHeightPerDb))));
-  const __m256 settling = _mm256_mul_ps(_mm256_add_ps(_mm256_add_ps(black, ground), root), _mm256_set1_ps(0.5f));
-  const __m256 settled = _mm256_cmp_ps(height, _mm256_mul_ps(_mm256_add_ps(apart, _mm256_set1_ps(kSettleDb)), perDb), _CMP_GE_OQ);
-  const __m256 over = _mm256_sub_ps(_mm256_blendv_ps(settling, _mm256_fmadd_ps(way, dBs, ground), settled), _mm256_load_ps(foot + r));
-  return _mm256_and_ps(over, _mm256_cmp_ps(height, _mm256_setzero_ps(), _CMP_GT_OQ));
-}
-__m256 heightOver(const RowHeights& law, const float* foot, uint32_t r, __m256 over) noexcept {
-  const __m256 zero = _mm256_setzero_ps(), full = _mm256_set1_ps(kFullHeight), room = _mm256_set1_ps(kOverHeight), dB = _mm256_add_ps(over, _mm256_load_ps(foot + r));
-  const __m256 way = _mm256_max_ps(_mm256_mul_ps(_mm256_sub_ps(dB, _mm256_load_ps(law.ground.data() + r)), _mm256_set1_ps(kHeightPerDb)), zero);
-  const __m256 more = _mm256_max_ps(_mm256_sub_ps(way, full), zero);
-  const __m256 there = _mm256_min_ps(_mm256_max_ps(_mm256_mul_ps(_mm256_sub_ps(dB, _mm256_load_ps(law.black.data() + r)), _mm256_set1_ps(1.0f / kSettleDb)), zero), _mm256_set1_ps(1.0f));
-  return _mm256_mul_ps(there, _mm256_add_ps(_mm256_min_ps(way, full), _mm256_div_ps(_mm256_mul_ps(room, more), _mm256_add_ps(room, more))));
-}
 __m256 tintsAt(const uint32_t* p) noexcept { return _mm256_castsi256_ps(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(p))); }
 // The mean of the rows around each, the nearer the more.
 void around(const Row& of, int by, Row& to) noexcept {
@@ -90,7 +72,6 @@ LandEase::Part LandEase::near(const Part& p, int64_t slice, int64_t per) noexcep
 bool LandEase::set(const RowHeights& law, int64_t per, double seconds) {
   if (law.slope() != slope_ || per_ == 0) {
     slope_ = law.slope();
-    for (uint32_t r = 0; r < kRows; ++r) foot_[r] = std::max(law.black[r], law.ground[r]);
     made_.assign(kKept, Made{});
   }
   seconds = std::exp2(0.5 * std::round(2.0 * std::log2(seconds)));  // (a tempo that moves doesn't make all of it anew every frame)
@@ -117,7 +98,7 @@ void LandEase::forget(int64_t from, int64_t to) {
     if (m.slice >= 0 && (m.slice + 1) * per_ > from && std::max(m.slice * per_ - kReach, m.part.first) < to) m = {};
 }
 
-// A slice by itself, dB over the foot.
+// A slice by itself: worked out in dB over silence, kept as it is high.
 LandEase::Alone LandEase::alone(const PrintPicture& picture, int64_t n, const Part& part) {
   const auto at = static_cast<size_t>(n) % kKept;
   float* to = kept_.data() + at * kRows;
@@ -145,7 +126,7 @@ LandEase::Alone LandEase::alone(const PrintPicture& picture, int64_t n, const Pa
     colours_[static_cast<size_t>(c)] = picture.colours(of);
     eachEight([&](uint32_t r) {
       const __m256 v = _mm256_cvtepi32_ps(_mm256_cvtepu16_epi32(_mm_loadu_si128(reinterpret_cast<const __m128i*>(h + r))));
-      _mm256_storeu_ps(d + r, overFoot(picture.high(), foot_.data(), r, _mm256_mul_ps(v, _mm256_set1_ps(1.0f / 65535.0f))));
+      _mm256_storeu_ps(d + r, _mm256_sub_ps(picture.high().levelsDb(r, _mm256_mul_ps(v, _mm256_set1_ps(1.0f / 65535.0f))), _mm256_set1_ps(kSilenceDb)));
     });
   }
   // Its peaks, and what noise there is: the mean of the power, once the holes between two rows are gone, and of that in dB over more rows
@@ -200,7 +181,7 @@ LandEase::Alone LandEase::alone(const PrintPicture& picture, int64_t n, const Pa
   for (int c = 0; c < kReach; ++c) {
     const float less = skirt_ * static_cast<float>((kReach - c) * (kReach - c));
     const uint32_t* rgb = colours_[static_cast<size_t>(c)];
-    if (less > 80.0f || rgb == nullptr) continue;
+    if (less > -kSilenceDb || rgb == nullptr) continue;
     const float* d = column(c);
     for (uint32_t r = 0; r < kRows && low_[r] > 0.0f; r += 8) {
       const __m256 v = _mm256_mul_ps(_mm256_sub_ps(_mm256_loadu_ps(d + r), _mm256_set1_ps(less)), _mm256_load_ps(low_.data() + r));
@@ -221,7 +202,9 @@ LandEase::Alone LandEase::alone(const PrintPicture& picture, int64_t n, const Pa
         c = _mm256_blendv_ps(c, tintsAt(q.at(o)), _mm256_or_ps(_mm256_cmp_ps(beside, v, _CMP_GT_OQ), none));
         v = _mm256_max_ps(v, beside);
       }
-    _mm256_storeu_ps(to + r, v);
+    // (Nothing is 0 to the last bit: what an EQ does, TurnView::slice, lifts all else.)
+    const __m256 high = picture.high().heightsOf(r, _mm256_add_ps(v, _mm256_set1_ps(kSilenceDb)));
+    _mm256_storeu_ps(to + r, _mm256_and_ps(high, _mm256_cmp_ps(v, _mm256_set1_ps(kLeast), _CMP_GT_OQ)));
     _mm256_storeu_ps(reinterpret_cast<float*>(tints + r), c);
   });
   return {to, tints};
@@ -234,14 +217,14 @@ void LandEase::slice(const PrintPicture& picture, int64_t n, const Part& part, f
   for (int64_t j = 0; j <= kSlices; ++j) s[j] = alone(picture, std::max(n - j, std::min(first, n)), own);
   const __m256 rest = _mm256_set1_ps(0.4f), most = _mm256_set1_ps(0.6f), dip = _mm256_set1_ps(kDip);
   eachEight([&](uint32_t r) {
-    __m256 x = _mm256_loadu_ps(s[kSlices].dB + r), c = tintsAt(s[kSlices].tints + r);
+    __m256 x = _mm256_loadu_ps(s[kSlices].high + r), c = tintsAt(s[kSlices].tints + r);
     for (int64_t j = kSlices - 1; j >= 0; --j) {
-      const __m256 now = _mm256_loadu_ps(s[j].dB + r), old = _mm256_mul_ps(_mm256_sub_ps(x, dip), rest), here = _mm256_mul_ps(now, most);
+      const __m256 now = _mm256_loadu_ps(s[j].high + r), old = _mm256_mul_ps(_mm256_sub_ps(x, dip), rest), here = _mm256_mul_ps(now, most);
       c = _mm256_blendv_ps(tintsAt(s[j].tints + r), c, _mm256_cmp_ps(old, here, _CMP_GT_OQ));  // (whose the larger part of it is)
       x = _mm256_max_ps(now, _mm256_add_ps(old, here));
     }
     _mm256_store_ps(reinterpret_cast<float*>(tints_.data() + r), c);
-    _mm256_storeu_ps(out + r, heightOver(picture.high(), foot_.data(), r, x));
+    _mm256_storeu_ps(out + r, x);
   });
 }
 

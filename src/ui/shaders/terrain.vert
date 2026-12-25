@@ -30,7 +30,8 @@ void main() {
   vec4 look = pic ? lookOf(row) : vec4(0.0, 1.0, 1.0, 0.0);
   float at = pic ? rowAt(float(i)) : 0.0;
   if (pic) F = acrossAt(float(i));
-  float level = pic ? rowLevelAt(r0.xyz, at) : levelAt(r0.xyz, i), H = heightOf(level * look.y), foot = 0.0;
+  vec2 high = pic ? rowLevelAt(r0.xyz, at) : vec2(levelAt(r0.xyz, i));
+  float level = high.x, H = heightOf(level * look.y), foot = 0.0;
   float lit = 1.0;
   vCoat = vec4(0.0);
   vOver = pic && u.sheet0.w * u.sheet3.z > 0.0 ? gainAt(r0.xyz, at) : 0.0;
@@ -49,13 +50,13 @@ void main() {
   } else if (pic) {
     // The slope over at least a row to either side (closer in, the points lie closer than what they show).
     float per = float(N - 1) / (u.pic0.w - u.pic0.z), by = max(1.0, per), i0 = max(float(i) - by, 0.0), i1 = min(float(i) + by, float(N - 1));
-    float dF = (heightOf(rowLevelAt(r0.xyz, rowAt(i1)) * look.y) - heightOf(rowLevelAt(r0.xyz, rowAt(i0)) * look.y)) / (acrossAt(i1) - acrossAt(i0));
-    float dT = (H - heightOf(rowLevelAt(r1.xyz, at) * look.y)) * r1.w;
+    float dF = (heightOf(rowLevelAt(r0.xyz, rowAt(i1)).x * look.y) - heightOf(rowLevelAt(r0.xyz, rowAt(i0)).x * look.y)) / (acrossAt(i1) - acrossAt(i0));
+    float dT = (H - heightOf(rowLevelAt(r1.xyz, at).x * look.y)) * r1.w;
     if (u.pic3.w > 0.0) {  // VS.30: the slope to both sides; and the steeper it is the less the light makes of it
       int next = row + 1;
       vec4 n0 = next < int(u.pic2.w) ? rows[2 * next] : vec4(0.0), n1 = next < int(u.pic2.w) ? rows[2 * next + 1] : vec4(0.0);
       if (n1.w > 0.0) {
-        float dN = (heightOf(rowLevelAt(n0.xyz, at) * look.y) - H) * n1.w;
+        float dN = (heightOf(rowLevelAt(n0.xyz, at).x * look.y) - H) * n1.w;
         dT = r1.w > 0.0 ? mix(dT, 0.5 * (dT + dN), u.pic3.w) : mix(dT, dN, u.pic3.w);
       }
       float softer = 1.0 / (1.0 + 0.35 * u.pic3.w * length(vec2(dF, dT)));
@@ -72,7 +73,7 @@ void main() {
     vTop = (rows[2 * first + 2].w > rows[2 * first].w) == (pc.flip == 0) ? 1 : -1;
   }
   if (pic) vNormal = vec3(dot(u.R0.xyz, vNormal), dot(u.R1.xyz, vNormal), dot(u.R2.xyz, vNormal));
-  vShade = vec4(pic ? shadeRow(at) : f, level, foot, pic ? look.z * (pc.mode == 0 ? seen(level) : 1.0) : fadeOf(ageOf(T)));
+  vShade = vec4(pic ? shadeRow(at) : f, level, foot, pic ? look.z * (pc.mode == 0 ? seen(high.y) : 1.0) : fadeOf(ageOf(T)));
   vec2 px;
   float z, w;
   project(F, H, T, px, z, w);

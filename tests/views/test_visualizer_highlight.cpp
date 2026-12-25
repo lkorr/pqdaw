@@ -940,14 +940,16 @@ TEST_CASE("visualizer spectrogram: the box beside the pointer: who is strongest 
   s.d.move(at(w, 5.0, row(8000.0f)));
   CHECK(w.print().pointerLines().size() == 1);
   CHECK_FALSE(w.legend().lit().valid());
-  // What is black in the picture has no name: in the lows that begins higher (floorDbAt).
-  print(s, "Bass", 0.0, 16.0, column({{100.0f, -68.0f}, {1500.0f, -78.0f}}));
+  // What cannot be told from the ground has no name: in the lows that begins higher (floorDbAt). A level is some 0.2 dB off.
+  print(s, "Bass", 0.0, 16.0, column({{100.0f, -82.0f}, {1500.0f, -78.0f}, {3000.0f, -96.0f}}));
   s.port.changed();
   s.d.advance(0.1);
   s.d.move(at(w, 5.0, row(100.0f)));
   CHECK(w.print().pointerLines().size() == 1);
   s.d.move(at(w, 5.0, row(1500.0f)));
   CHECK(text().find("Bass \xE2\x88\x92" "78 dB|") == 0);
+  s.d.move(at(w, 5.0, row(3000.0f)));  // (a trace, and it is seen: VS.51)
+  CHECK(text().find("Bass \xE2\x88\x92" "96 dB|") == 0);
   // Not while something is drawn, not when it has left.
   s.d.down(at(w, 5.0, row(2000.0f)));
   s.d.move(at(w, 7.0, row(600.0f)));

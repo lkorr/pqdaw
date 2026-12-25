@@ -319,22 +319,90 @@ TEST_CASE("visualizer: heights: a dB is as high at every frequency, tilted by th
         if (was[r] > 40) CHECK(std::fabs(static_cast<double>(law.moved(r, static_cast<float>(was[r]) / 65535.0f, 1.0f)) - is) < 1.5e-3);  // as if it were composed louder
         CHECK((was[r] == 0 || h[r] > was[r]));  // louder is higher, up to full scale at every slope
         CHECK(h[r] < 65535);
-        CHECK((h[r] == 0 || (texels[r] >> 24) != 0 || h[r] < 400));  // nothing stands up that is black
+        CHECK((texels[r] >> 24 != 0 || h[r] < 3300));  // what is black hardly stands up (VS.51: not at all before; a trace of the lows is 4 %)
         was[r] = h[r];
       }
     }
-    // Well over black and under full scale: the slope less 3, and nothing else.
+    // Over the knee and under full scale: the slope less 3, and nothing else.
     const std::vector<uint16_t> even = composed(law, -30.0).second;
     const auto tall = [&](uint32_t r) { return static_cast<double>(even[r]) / 65535.0 / static_cast<double>(kHeightPerDb); };
     for (const auto& [a, b] : {std::pair{60.0, 250.0}, std::pair{250.0, 1000.0}, std::pair{1000.0, 4000.0}}) {
       const uint32_t from = rowAt(a), to = rowAt(b);
-      if (law.ground[to] < -100.0f || law.ground[to] > -45.0f || law.heightOf(to, -30.0f) > kFullHeight) continue;
+      if (law.ground[to] < -100.0f || law.knee[to] > -30.0f || law.heightOf(to, -30.0f) > kFullHeight) continue;
       CHECK(tall(to) - tall(from) == doctest::Approx((static_cast<double>(slope) - 3.0103) * octaves(from, to)).epsilon(0.05).scale(1.0));
     }
     // An 808: 3 dB are to be seen up to 0 dBFS.
     const uint32_t low = rowAt(45.0);
     for (const float db : {-6.0f, -3.0f}) CHECK(law.heightOf(low, db + 3.0f) - law.heightOf(low, db) > 2.0f * kHeightPerDb);
   }
+}
+
+TEST_CASE("visualizer: nothing that sounds is gone, however the land is tilted, and silence is the ground (VS.51)") {
+  const auto hzAt = [](uint32_t r) { return dsp::sourceRowHz(static_cast<float>(r) + 0.5f); };
+  const auto rowAt = [](double hz) { return static_cast<uint32_t>(dsp::sourceRowOf(static_cast<float>(hz))); };
+  for (const float slope : {-3.0f, -2.0f, 0.0f, 1.5f, 3.0f, 6.0f}) {
+    CAPTURE(slope);
+    const RowHeights law(slope);
+    alignas(32) std::array<float, kRows> high, back;
+    for (uint32_t r = 0; r < kRows; r += 5) {
+      CAPTURE(r);
+      CHECK(law.heightOf(r, kSilenceDb) == 0.0f);
+      CHECK(law.levelDb(r, 0.0f) == doctest::Approx(static_cast<double>(kSilenceDb)));
+      // All a print can hold: louder is higher, and back again.
+      float was = 0.0f;
+      for (float db = PrintStore::kDbFloor; db < 6.0f; db += 0.5f) {
+        const float is = law.heightOf(r, db);
+        CHECK(is > was);
+        CHECK(std::fabs(law.levelDb(r, is) - db) < 0.05f);
+        was = is;
+      }
+      // From the knee on a dB is a dB; it is met without a step, and without an edge where the lows aren't pressed harder.
+      const float knee = law.knee[r], over = law.heightOf(r, knee + 1.0f) - law.heightOf(r, knee), under = law.heightOf(r, knee) - law.heightOf(r, knee - 1.0f);
+      CHECK(law.heightOf(r, knee) == doctest::Approx(static_cast<double>((knee - law.ground[r]) * kHeightPerDb)));
+      CHECK(over == doctest::Approx(static_cast<double>(kHeightPerDb)).epsilon(0.01));
+      CHECK(under > 0.9f * kHeightPerDb);
+      if (hzAt(r) > kLowBendHz) CHECK(under == doctest::Approx(static_cast<double>(kHeightPerDb)).epsilon(0.08));
+    }
+    // Eight rows at a time it is the same.
+    for (const float db : {-150.0f, kSilenceDb, -110.0f, -87.3f, -60.0f, -31.7f, -4.0f, 9.0f})
+      for (uint32_t r = 0; r < kRows; r += 8) {
+        _mm256_store_ps(high.data() + r, law.heightsOf(r, _mm256_set1_ps(db)));
+        _mm256_store_ps(back.data() + r, law.levelsDb(r, _mm256_load_ps(high.data() + r)));
+        for (uint32_t k = r; k < r + 8; ++k) {
+          CHECK_UNARY(std::fabs(high[k] - law.heightOf(k, db)) < 1e-6f);
+          CHECK_UNARY(std::fabs(back[k] - std::max(db, kSilenceDb)) < 0.05f);
+        }
+      }
+    // The ticket: at Tilt −2 there was nothing over 1 kHz. A hi-hat of −60 dB a row is well over the ground at any tilt; what is 40 dB quieter
+    // is a trace.
+    for (const double hz : {2000.0, 5000.0, 12000.0}) {
+      CHECK(law.heightOf(rowAt(hz), -60.0f) > 0.035f);
+      CHECK(law.heightOf(rowAt(hz), -100.0f) > 0.004f);
+      if (slope <= 3.0f) CHECK(law.heightOf(rowAt(hz), -100.0f) < 0.03f);
+    }
+  }
+  // As bright as that whatever the tilt; the quietest hi-hat is told from the ground.
+  float was = 0.0f;
+  for (float db = PrintStore::kDbFloor; db < 6.0f; db += 0.5f) CHECK(brightnessAt(5000.0f, db) > std::exchange(was, brightnessAt(5000.0f, db)));
+  CHECK(brightnessAt(5000.0f, kSilenceDb) == 0.0f);
+  CHECK(brightnessAt(5000.0f, -98.0f) > kLeastBright);
+  CHECK(brightnessAt(60.0f, -80.0f) < kLeastBright);  // (what a note leaves in the window of the lows)
+  // Silence is silence next to what sounds, of any number of tracks, and nothing raises it.
+  std::vector<uint8_t> levels(kRows, 0);
+  for (uint32_t r = 0; r < kRows; r += 8) levels[r] = 100;
+  const std::vector<float> gain(kRows, 1.0f), much(kRows, 1e4f), white(4 * kRowGroups, 200.0f);
+  std::vector<PrintLayer> layers(16, PrintLayer{levels.data(), gain.data(), white.data()});
+  std::vector<uint32_t> texels(kRows), colours(kRows);
+  std::vector<uint16_t> heights(kRows), mixed(kRows);
+  const RowHeights law(-2.0f);
+  const auto silent = [&] {
+    for (uint32_t r = 0; r < kRows; ++r) CHECK_UNARY((heights[r] == 0) == (r % 8 != 0) && (texels[r] == 0 || r % 8 == 0));
+  };
+  (void)composeColumn(layers.data(), 16, texels.data(), heights.data(), &law);
+  silent();
+  (void)mixColumn(layers.data(), 16, mixed.data(), colours.data());
+  lightColumn(mixed.data(), colours.data(), much.data(), texels.data(), heights.data(), &law);
+  silent();
 }
 
 TEST_CASE("visualizer: a cell has the hue of its strongest source and the brightness of the total") {
@@ -362,9 +430,7 @@ TEST_CASE("visualizer: a cell has the hue of its strongest source and the bright
       sum += p, weights += w;
       for (uint32_t k = 0; k < 3; ++k) c[k] += w * colour[s][4 * (r / 8) + k];
     }
-    const float hz = dsp::sourceRowHz(static_cast<float>(r) + 0.5f);
-    const double oct = std::log2(static_cast<double>(hz) / 1000.0), floor = floorDbAt(hz);
-    const double b = std::clamp((10.0 * std::log10(std::max(sum, 1e-30)) + kTiltDb * oct - floor) / (kCeilDb - floor), 0.0, 1.15);
+    const double b = std::min(static_cast<double>(brightnessAt(dsp::sourceRowHz(static_cast<float>(r) + 0.5f), static_cast<float>(10.0 * std::log10(std::max(sum, 1e-30))))), 1.15);
     if (weights > 0.0) {  // the darker, the more chroma: away from its grey
       const double grey = (0.30 * c[0] + 0.59 * c[1] + 0.11 * c[2]) / weights, more = 1.0 + kVivid * std::max(0.0, 1.0 - b);
       for (double& x : c) x = weights * std::max(0.0, grey + (x / weights - grey) * more);

@@ -22,9 +22,9 @@ void main() {
   int c = gl_VertexIndex / 2, c0 = max(c - 1, 0), c1 = min(c + 1, N - 1), first = pc.row + gl_InstanceIndex;
   vec4 r0 = rows[2 * first], r1 = rows[2 * first + 2], l0 = lookOf(first), l1 = lookOf(first + 1);
   float at = rowAt(float(c)), F = acrossAt(float(c));
-  vec2 rise = vec2(l0.y, l1.y), level = vec2(rowLevelAt(r0.xyz, at), rowLevelAt(r1.xyz, at));
-  vHeight = level * rise;
-  vAlpha = vec2(l0.z * seen(level.x), l1.z * seen(level.y)) - taken();
+  vec2 rise = vec2(l0.y, l1.y), level0 = rowLevelAt(r0.xyz, at), level1 = rowLevelAt(r1.xyz, at);
+  vHeight = vec2(level0.x, level1.x) * rise;
+  vAlpha = vec2(l0.z * seen(level0.y), l1.z * seen(level1.y)) - taken();
   vLit = vec2(1.0);
   vCoat0 = vCoat1 = vec4(0.0);
   if (u.pic2.x + u.pic3.x > 0.0) {
@@ -35,8 +35,8 @@ void main() {
   // A pixel larger: on a flank that is as much as the rows rise within a pixel across.
   float wide = u.xf.x * u.R0.w, px = 1.0 / (2.0 * u.size.w * u.xf.y * u.R1.w), before = wide * (F - acrossAt(float(c0))), after = wide * (acrossAt(float(c1)) - F);  // (px to the points beside it)
   float a0 = rowAt(float(c0)), a1 = rowAt(float(c1));
-  vec2 next = vec2(rowLevelAt(r0.xyz, a1), rowLevelAt(r1.xyz, a1)) * rise;
-  vec2 h0 = mix(vHeight, vec2(rowLevelAt(r0.xyz, a0), rowLevelAt(r1.xyz, a0)) * rise, 1.0 / max(before, 1.0)), h1 = mix(vHeight, next, 1.0 / max(after, 1.0));
+  vec2 next = vec2(rowLevelAt(r0.xyz, a1).x, rowLevelAt(r1.xyz, a1).x) * rise;
+  vec2 h0 = mix(vHeight, vec2(rowLevelAt(r0.xyz, a0).x, rowLevelAt(r1.xyz, a0).x) * rise, 1.0 / max(before, 1.0)), h1 = mix(vHeight, next, 1.0 / max(after, 1.0));
   vec2 slope = (next - vHeight) / max(after, 1e-3);
   vColumn = vec4(mod(l0.x, u.pic0.y), l1.x - l0.x, px, max(after, 1e-3) / max(a1 - at, 1e-6));
   vEdge = vec3(1.0 / sqrt(slope * slope + px * px), u.pic2.y > 0.0 ? nearestRule(at) : -1e6);

@@ -1783,7 +1783,7 @@ TEST_CASE("visualizer turn: from the front a sound stands where the dB scale say
   const auto* box = dynamic_cast<const DragBox*>(s.turn().find("tilt"));
   REQUIRE(box != nullptr);
   CHECK(box->valueText() == "Tilt 1.5");
-  for (const float slope : {0.0f, 1.5f, 3.0f, 4.5f}) {
+  for (const float slope : {-3.0f, -2.0f, 0.0f, 1.5f, 3.0f, 4.5f}) {
     CAPTURE(slope);
     s.turn().setSlope(slope);
     s.settle(1.0);
@@ -1815,6 +1815,90 @@ TEST_CASE("visualizer turn: from the front a sound stands where the dB scale say
       CHECK(std::fabs(static_cast<float>(drawn) - want) < 3.0f);
     }
   }
+}
+
+TEST_CASE("visualizer turn: the highs are seen from the front and from the side, however the picture is tilted (VS.51)") {
+  // A hi-hat on every quarter of a bar, 35 dB down a row, that has stopped: what is seen of it is the past (from the front each hit is a faint
+  // veil, and they lie over each other; now there is nothing that would stand before them). Beside it the same view with nothing in it.
+  Turned s, nothing;
+  dsp::SourceColumn c{};
+  c.silent = false;
+  for (uint32_t r = static_cast<uint32_t>(dsp::sourceRowOf(2000.0f)); r < kRows; ++r) c.power[r] = std::pow(10.0f, -3.5f);
+  for (Turned* x : {&s, &nothing}) {
+    (void)x->track("Hats", 0x46E08A, doc::TrackKind::Audio);
+    for (double bar = 4.0; x == &s && bar < 9.5; bar += 0.25)
+      x->port.store.write(x->port.list.back().source, bar * static_cast<double>(kBar), (bar + 0.125) * static_cast<double>(kBar), 1, vtest::steady(c));
+    x->port.store.flush(x->port.list.back().source);
+    x->ctx.setStartMarker(10 * kBar);
+    x->show(4, 12);
+    x->d.leave();
+  }
+  const auto light = [](const uint8_t* p) { return int{p[0]} + p[1] + p[2]; };
+  for (const char* mode : {"front", "turned"})
+    for (const float slope : {3.0f, 1.5f, 0.0f, -2.0f, -3.0f}) {
+      CAPTURE(mode);
+      CAPTURE(slope);
+      for (Turned* x : {&s, &nothing}) x->to(mode), x->turn().setSlope(slope), x->settle(1.0);
+      const Image with = s.picture(), without = nothing.picture();
+      const bool front = s.turn().mode() == visualizer::TurnMode::Front;
+      int all = 0;
+      for (const double hz : {3000.0, 5000.0, 7000.0, 11000.0}) {
+        CAPTURE(hz);
+        // From the front a little under its top (towards the ground it is less and less); from the side on top of it.
+        const TurnView::Window& w = s.turn().window();
+        const float F = s.turn().across().at(static_cast<double>(dsp::sourceRowOf(static_cast<float>(hz)))), T = static_cast<float>(2.0 * (6.06 * static_cast<double>(kBar) - w.t0) / (w.t1 - w.t0) - 1.0);
+        const Vec2 foot = s.turn().projector()(F, -turn::kHeight, T);
+        Vec2 p = s.turn().placeOfLevel(hz, -35.0);
+        if (front) p.y += 0.15f * (foot.y - p.y);
+        else p = s.turn().projector()(F, turn::kHeight * (2.0f * RowHeights(slope).heightOf(static_cast<uint32_t>(dsp::sourceRowOf(static_cast<float>(hz))), -35.0f) - 1.0f), T);
+        const auto x = static_cast<uint32_t>(std::lround(p.x)), y = static_cast<uint32_t>(std::lround(p.y));
+        const int more = light(with.pixel(x, y)) - light(without.pixel(x, y));
+        CHECK(more >= 30);
+        all += more;
+      }
+      MESSAGE(std::string(mode) << ", tilt " << slope << ": " << all / 4 << " of 765 brighter than where nothing is");
+    }
+}
+
+TEST_CASE("visualizer turn: the level that was put in is what the pointer says, above and below the knee, at any tilt (VS.51)") {
+  constexpr std::pair<float, float> kPut[] = {{80.0f, -25.0f}, {500.0f, -45.0f}, {2000.0f, -70.0f}, {6000.0f, -52.0f}, {12000.0f, -90.0f}};  // Hz, dB
+  Turned s;
+  (void)s.track("Steps", 0x46E08A, doc::TrackKind::Audio);
+  dsp::SourceColumn c{};
+  c.silent = false;
+  for (const auto& [hz, db] : kPut)
+    for (uint32_t r = static_cast<uint32_t>(dsp::sourceRowOf(hz)) - 8, k = 0; k < 17; ++k) c.power[r + k] = std::pow(10.0f, 0.1f * db);
+  s.port.store.write(s.port.list.back().source, 0.0, 16.0 * static_cast<double>(kBar), 1, vtest::steady(c));
+  s.port.store.flush(s.port.list.back().source);
+  s.ctx.setStartMarker(8 * kBar);
+  s.show(4, 12);
+  const auto said = [](std::span<const PointerLine> lines) {  // dB of the track's line
+    for (const PointerLine& l : lines)
+      if (l.text == "Steps" && l.value.size() > 3) return -std::atof(l.value.c_str() + 3);
+    return 0.0;
+  };
+  for (const auto& [hz, db] : kPut) {
+    s.d.move(s.flatAt(6.0 * static_cast<double>(kBar), static_cast<double>(hz)));
+    s.settle(0.1);
+    CAPTURE(hz);
+    CHECK(said(s.w->print().pointerLines()) == doctest::Approx(static_cast<double>(db)).epsilon(0.01));
+  }
+  s.to("front");
+  int below = 0;
+  for (const float slope : {-3.0f, -2.0f, 0.0f, 1.5f, 3.0f}) {
+    s.turn().setSlope(slope);
+    s.settle(1.0);
+    const RowHeights law(slope);
+    for (const auto& [hz, db] : kPut) {
+      CAPTURE(slope);
+      CAPTURE(hz);
+      s.d.move(s.turn().place(static_cast<double>(hz), 6.0));
+      s.settle(0.1);
+      CHECK(said(s.turn().pointerLines()) == doctest::Approx(static_cast<double>(db)).epsilon(0.015).scale(1.0));
+      below += db < law.knee[static_cast<size_t>(dsp::sourceRowOf(hz))] ? 1 : 0;
+    }
+  }
+  CHECK(below > 10);
 }
 
 TEST_CASE("visualizer turn: what is highlighted is lit, the rest is dark") {

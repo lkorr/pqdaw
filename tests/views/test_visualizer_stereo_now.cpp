@@ -529,7 +529,8 @@ TEST_CASE("VS.34 pan: the picture, the front edge, the pointer's and the highlig
     int seen = 0;
     for (uint32_t r = 0; r < kRows; ++r) {
       const float is = law.levelDb(r, static_cast<float>(a[r]) / 65535.0f), was = law.levelDb(r, static_cast<float>(b[r]) / 65535.0f);
-      if (std::max(is, was) < law.black[r] + 12.0f) continue;
+      const float hz = dsp::sourceRowHz(static_cast<float>(r) + 0.5f);
+      if (std::max(is, was) < floorDbAt(hz) - kTiltDb * std::log2(hz / 1000.0f) + kSettleDb) continue;
       ++seen, out = std::max(out, std::fabs(static_cast<double>(is - was)));
     }
     CHECK(seen > 20);

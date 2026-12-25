@@ -156,7 +156,7 @@ public:
   void setAhead(bool on);
   // VS.43: where a sound of that level is in the front edge, as it is drawn: what the scale at the left of Front goes by.
   ui::Vec2 placeOfLevel(double hz, double db) const noexcept;
-  static constexpr double kLevels[] = {-10.0, -30.0, -50.0};  // dB, its lines (over where the picture turns black, and off the EQ's own lines at the left)
+  static constexpr double kLevels[] = {-10.0, -30.0, -50.0, -70.0};  // dB, its lines (at the left, off the EQ's own lines)
   // How much the highs are lifted against the lows, here and in Front (RowHeights).
   float slope() const noexcept { return picture_.high().slope(); }
   void setSlope(float slope);

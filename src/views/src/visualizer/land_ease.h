@@ -63,21 +63,21 @@ private:
     Part part;
   };
   struct Alone {
-    const float* dB;
+    const float* high;
     const uint32_t* tints;
   };
   Alone alone(const PrintPicture& picture, int64_t n, const Part& part);
 
-  alignas(32) std::array<float, kRows> foot_{}, low_{}, high_{}, across_{};  // foot_: dB, up to there there is no height; all in here is over it
+  alignas(32) std::array<float, kRows> low_{}, high_{}, across_{};
   int64_t per_ = 0;
   double seconds_ = 0.0;
   float slope_ = 0.0f;
   float skirt_ = 0.5f;          // dB a column², in the lows
   alignas(32) std::array<uint32_t, kRows> tints_{};
-  std::vector<float> kept_;     // kKept · kRows, dB over the foot
+  std::vector<float> kept_;     // kKept · kRows, heights
   std::vector<uint32_t> keptTints_;
   std::vector<Made> made_;
-  std::vector<float> dB_;       // the columns it is made from
+  std::vector<float> dB_;       // the columns it is made from, over silence
   std::vector<const uint32_t*> colours_;
 };
 

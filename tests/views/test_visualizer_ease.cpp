@@ -176,6 +176,32 @@ TEST_CASE("visualizer ease: a tone stands as high as its peak and in its row, no
   CHECK(std::fabs(mean - static_cast<double>(dB(Printed::kNoise))) < 2.0);
 }
 
+TEST_CASE("visualizer ease: the noise of a 24-bit file is silence to the prints, a 16-bit one's hardly more (VS.51)") {
+  dsp::SourceKernel kernel(vtest::kRate);
+  std::mt19937 rng{5};
+  std::uniform_real_distribution<float> u{-0.5f, 0.5f};
+  for (const int bits : {24, 16}) {
+    CAPTURE(bits);
+    dsp::PrintStore store;
+    dsp::SourceAnalyzer x(kernel, 0.0);
+    const float step = std::exp2(static_cast<float>(1 - bits));
+    std::vector<float> l(4096), r(4096);
+    int64_t columns = 0, traces = 0;
+    float most = 0.0f;
+    for (int i = 0; i < 24; ++i) {
+      for (size_t k = 0; k < l.size(); ++k) l[k] = step * (u(rng) + u(rng) + u(rng)), r[k] = step * (u(rng) + u(rng) + u(rng));  // (dithered and rounded)
+      x.push(l.data(), r.data(), 4096, [&](const dsp::SourceColumn& c) {
+        ++columns;
+        for (uint32_t k = 0; k < kRows && !c.silent; ++k) most = std::max(most, c.power[k]), traces += dB(c.power[k]) > kSilenceDb ? 1 : 0;
+      });
+    }
+    MESSAGE(bits << " bits' noise: " << dB(most) << " dB at most in a cell, " << 100.0 * static_cast<double>(traces) / static_cast<double>(columns * kRows) << " % of the cells over silence");
+    REQUIRE(columns > 50);
+    if (bits == 24) CHECK(traces == 0);
+    for (uint32_t k = 0; k < kRows; k += 16) CHECK(RowHeights(3.0f).heightOf(k, dB(most)) < 0.015f);
+  }
+}
+
 TEST_CASE("visualizer ease: from the front everything is as high as it was printed, and on the way there in between") {
   Hilly s(columnAt(8.0));
   const int64_t a = columnAt(6.0) / s.per(), b = columnAt(10.0) / s.per();
@@ -289,9 +315,10 @@ TEST_CASE("visualizer ease: a short kick keeps its height and its time, a gap of
       s.to("turned");
       const PrintPicture& p = s.w->print().picture();
       const int64_t per = s.turn().sliceColumns(), at = static_cast<int64_t>(kAt / kABar * static_cast<double>(kBar) / p.columnTicks());
-      // The highest near 55 Hz, slice by slice, dB over the ground: as printed, and on the land. From 0.1 s before it to 0.3 s after it.
+      // The highest near 55 Hz, slice by slice, dB over the ground: as printed, and on the land. From 0.1 s before it to 0.4 s after it
+      // (VS.51: the slope after a hit goes down to silence now, not to where the picture was black: up to 0.1 s more).
       std::vector<float> printed, land;
-      const int64_t first = (at - 10) / per, last = (at + 30) / per;
+      const int64_t first = (at - 10) / per, last = (at + 40) / per;
       for (int64_t n = first; n <= last; ++n) {
         std::array<float, kRows> h;
         TurnView::Coat coat;

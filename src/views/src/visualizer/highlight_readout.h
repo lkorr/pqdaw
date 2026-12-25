@@ -70,7 +70,7 @@ public:
   static constexpr size_t kMostRows = 10;    // with the one for the others
   static constexpr float kFold = 0.01f;      // shares below this are folded into it
   static constexpr float kTold = 0.02f;      // a part of the time that is worth a remark
-  static constexpr float kNothingDb = kFloorDb - 7.0f;  // of power: the picture's black at 20 kHz, its tilt taken off
+  static constexpr float kNothingDb = -103.0f;  // of power: the least that is seen at 20 kHz (kLeastBright), where that is the quietest
   static constexpr float kQuietDb = -62.0f;
   struct Source {
     uint32_t source = 0, revision = 0;

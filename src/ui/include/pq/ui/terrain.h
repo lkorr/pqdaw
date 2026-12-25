@@ -116,6 +116,11 @@ inline float terrainSlope(float level, uint32_t rgb) noexcept {
   const uint32_t c = four(0) + 16u * (four(8) + 16u * four(16));
   return c < 2 ? level : static_cast<float>(c) + std::min(level, 4095.0f / 4096.0f);
 }
+// VS.51: a second level (Terrain::setSecond), and how see-through it is: as one of `as` would be (0 … 1, to 1 / 255), whatever tilts the heights. In
+// the whole part, the level behind the point. (< 2: a level alone, as see-through as it is high.)
+inline float terrainThin(float level, float as) noexcept {
+  return static_cast<float>(2 + static_cast<int>(std::clamp(as, 0.0f, 1.0f) * 255.0f + 0.5f)) + std::clamp(level, 0.0f, 4095.0f / 4096.0f);
+}
 // A colour (0 … 1) in such a cell of a curve's slot (TerrainCurve::kCells).
 inline float terrainColour(float r, float g, float b) noexcept {
   const auto byte = [](float v) { return static_cast<uint32_t>(std::clamp(v, 0.0f, 1.0f) * 255.0f + 0.5f); };
@@ -144,7 +149,7 @@ struct TerrainPicture {
   float bend = 0.0f, bendHz = 10.0f;  // 0: rows lie evenly; 1: by log(1 + Hz / bendHz)
   float ground[3] = {0.0f, 0.0f, 0.0f};  // under what is transparent in it
   float lift = 0.0f;              // how much its dark parts are brightened (0: not): the height says how loud it is, the colour whose it is
-  float thin = 0.0f;              // how see-through its low parts are: seen along the ground, all rows end at the least there ever was
+  float thin = 0.0f;              // how see-through its low parts are (terrainThin): seen along the ground, all rows end at the least there ever was
   // VS.30: how much what is darker than it is high is filled up with the colour of the cell its height comes from (terrainSlope), and how much
   // softer its light is.
   float risen = 0.0f;
@@ -233,7 +238,7 @@ public:
   // is 0 and range 1, the marks after them.)
   void setLevels(uint32_t slot, std::span<const float> levels);
   // The second levels (0 … 1) of slots before the live one, `cols` each: with a picture they can be as high as that instead, or anything between
-  // (TerrainPicture::second). What is live, and the curves, have one height.
+  // (TerrainPicture::second), and as see-through as terrainThin says. What is live, and the curves, have one height.
   void setSecond(uint32_t slot, std::span<const float> levels, uint32_t cols);
   void setPalette(std::span<const Rgba> colours);  // kTerrainPalette² entries
   // The terrain seen by `view` in a w × h px target, in `rows` (≤ kTerrainMaxRows + kTerrainMoreRows). False: nothing to draw.

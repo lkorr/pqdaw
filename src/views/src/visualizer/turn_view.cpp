@@ -826,6 +826,14 @@ void TurnView::slices(const Piece& p, int64_t first, int64_t last) {
     s = {n, false, slice(n, out, printed, coat, here), here};
     land_.put(slot, out, printed);
     for (uint32_t r = 0; r < kRows; ++r) out[r] = terrainSlope(out[r], ease_.tints()[r]);
+    // VS.51: as see-through as they would be at the usual tilt, or less where this one lifts them. (At the usual one nothing is packed: as they are
+    // high. In Front that is the same; on the way there from 3D it is the height that is drawn, between what is held and what was printed.)
+    if (picture_.high().slope() != kSlope) {
+      static const RowHeights usual;
+      alignas(32) std::array<float, kRows> as;
+      for (uint32_t r = 0; r < kRows; r += 8) _mm256_store_ps(as.data() + r, usual.heightsOf(r, picture_.high().levelsDb(r, _mm256_loadu_ps(printed + r))));
+      for (uint32_t r = 0; r < kRows; ++r) printed[r] = terrainThin(printed[r], std::max(as[r], printed[r]));
+    }
     const bool shaped = !shape_.empty();
     std::array<bool, kMaskCells> lit{};
     if (shaped && !std::exchange(cut, true))
@@ -1693,26 +1701,34 @@ Vec2 TurnView::placeOfLevel(double hz, double db) const noexcept {
 }
 
 // Seen from the front: how loud the sound is, a few faint lines behind it with their dB at the left. A line is one level as it is drawn at each
-// frequency, so with a tilt it falls or rises; the EQ's own scale is the grid with its numbers at the right.
+// frequency, so with a tilt it falls or rises; the EQ's own scale is the grid with its numbers at the right. Where they lie closer together (VS.51:
+// under the knee) they are named at the right, too, or a strip of quiet highs would look much louder than it is.
 void TurnView::paintLevels(PaintContext& ctx, float alpha, bool names) {
   TextSystem* ts = ctx.res.text;
   if (alpha <= 0.0f || (names && (ts == nullptr || ctx.res.uiFonts == nullptr))) return;
   const float s = ctx.scale.factor, top = view_(0.0f, turn::kHeight, 1.0f).y, foot = view_(0.0f, -turn::kHeight, 1.0f).y;
-  constexpr int kParts = 32;
+  constexpr int kParts = 32, kRight = kParts - 3;  // (beside the EQ's numbers)
   FacePainter p(ctx.dl, {{0.0f, 0.0f}, 1.0f});
+  float over = -1e9f;  // (the last name there, from above)
   for (const double db : kLevels) {
     const auto at = [&](int k) { return placeOfLevel(hzOfRow(mix(static_cast<float>(across_.row0), static_cast<float>(across_.row1), static_cast<float>(k) / kParts)), db); };
     Vec2 a = at(0);
     if (names) {
-      // (At the left end; where the line begins on the ground, the picture being black there, as soon as it has come up. At the pane's own foot
+      // (At the left end; where the line begins at the ground, as soon as it has come up. At the pane's own foot
       // the frequencies stand, when the floor's is below it.)
       const float lowest = std::min(foot - 6.0f * s, static_cast<float>(rect().bottom()) - 14.0f * s);
       int k = 0;
       while (a.y > lowest && k < kParts) a = at(++k);
-      if (a.y < top + 8.0f * s || a.y > lowest) continue;
       char text[16];
       const std::string_view name(text, static_cast<size_t>(std::max(0, std::snprintf(text, sizeof text, "\xE2\x88\x92%.0f dB", -db))));
-      ts->draw(ctx.dl, ctx.res.uiFonts->small, {std::round(a.x + 4.0f * s), std::round(a.y - 3.0f * s)}, name, rgba(198, 202, 212, static_cast<uint8_t>(std::lround(110.0f * alpha))));
+      const auto say = [&](float x, float y) {
+        ts->draw(ctx.dl, ctx.res.uiFonts->small, {std::round(x), std::round(y - 3.0f * s)}, name, rgba(198, 202, 212, static_cast<uint8_t>(std::lround(110.0f * alpha))));
+      };
+      if (a.y >= top + 8.0f * s && a.y <= lowest) say(a.x + 4.0f * s, a.y);
+      const auto r = static_cast<uint32_t>(std::clamp(mix(static_cast<float>(across_.row0), static_cast<float>(across_.row1), static_cast<float>(kRight) / kParts), 0.0f, static_cast<float>(kRows - 1)));
+      const Vec2 b = at(kRight);
+      if (static_cast<float>(db + pane_.liftDb()) < picture_.high().knee[r] && b.y >= std::max(top + 8.0f * s, over + 11.0f * s) && b.y <= lowest)
+        say(b.x - 0.5f * static_cast<float>(ts->measure(ctx.res.uiFonts->small, name)), over = b.y);
       continue;
     }
     for (int k = 1; k <= kParts; ++k) {
@@ -1983,12 +1999,13 @@ void TurnView::readPointer() {
     const std::span<const PrintPicture::Source> sources = pane_.sources();
     const auto r = static_cast<size_t>(std::clamp(row, 0.0, static_cast<double>(kRows - 1)));
     std::pair<float, size_t> first{0.0f, 0}, second{0.0f, 0};
+    const bool summed = picture_.summed(), sounds = held_[r] > kLeastHigh;
     for (size_t i = 0; i < sources.size() && (i + 1) * kRows <= heldEach_.size(); ++i) {
       const float h = heldEach_[i * kRows + r];
+      if (!summed && h <= kLeastHigh) continue;
       if (h > first.first) second = std::exchange(first, {h, i});
       else if (h > second.first) second = {h, i};
     }
-    const bool summed = picture_.summed();
     const auto dbOf = [&](float h) { return picture_.high().levelDb(static_cast<uint32_t>(r), h) - static_cast<float>(pane_.liftDb()); };  // (as loud as it is)
     const auto tell = [&](const std::pair<float, size_t>& x, Rgba ink) {
       PointerLine l;
@@ -2002,7 +2019,7 @@ void TurnView::readPointer() {
       lines.push_back(std::move(l));
     };
     if (summed) {
-      if (held_[r] <= 0.0f) first.first = second.first = 0.0f;
+      if (!sounds) first.first = second.first = 0.0f;
       else {
         char buf[24];
         std::snprintf(buf, sizeof buf, "\xE2\x88\x92%.0f dB", static_cast<double>(std::fabs(dbOf(held_[r]))));
@@ -2011,7 +2028,7 @@ void TurnView::readPointer() {
       if (second.first < 0.1f) second.first = 0.0f;  // (a tenth of the colour)
     }
     const auto tellOther = [&] {
-      if (held_[r] > 0.0f && other_[r] >= 0.1f) lines.push_back({kOtherName, packed(blended({}, {})), rgba(255, 255, 255, 235), {}});
+      if (sounds && other_[r] >= 0.1f) lines.push_back({kOtherName, packed(blended({}, {})), rgba(255, 255, 255, 235), {}});
     };
     const bool mostly = summed && other_[r] > first.first;
     if (mostly) tellOther();
@@ -2022,7 +2039,7 @@ void TurnView::readPointer() {
     if (const PlotTool* t = pane_.tool(); t != nullptr && hand_) {  // (what is painted there, at this moment)
       PrintPane::said(*t, *hand_, landMap(hand_->x), lines);
     }
-    edge_ = PointedAt{first.first > 0.0f ? std::optional(sources[first.second].number) : std::nullopt, held_[r] > 0.0f && mostly, static_cast<double>(hz),
+    edge_ = PointedAt{first.first > 0.0f ? std::optional(sources[first.second].number) : std::nullopt, sounds && mostly, static_cast<double>(hz),
                       now_ - static_cast<double>(picture_.earlier(now_, kColumn)) * kColumn};
     char freq[24], note[24], text[64];
     stereo::hzText(hz, freq, sizeof freq);
