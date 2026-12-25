@@ -33,6 +33,7 @@
 #include "pq/views/mixer/audio_from.h"
 #include "pq/views/panel/group_panel_face.h"
 #include "pq/views/project_patch/project_patch.h"
+#include "track_face.h"
 
 namespace pq::views::project_patch {
 
@@ -1630,7 +1631,7 @@ struct Builder {
     n.expanded = expanded;
     // TL.4: its scale (the default 2×, times the track's stored factor), the whole face in proportion. bug-spawn-resize:
     // laid out at the default, the factor applied in place afterwards (Node::pendingScale), as for a block.
-    const float k0 = std::clamp(column() ? m::kColumnMixerScale : m::kMixerScale, doc::kMinPatchScale, doc::kMaxPatchScale);
+    const float k0 = std::clamp(mixerScale(), doc::kMinPatchScale, doc::kMaxPatchScale);
     float k = k0;
     if (const doc::PatchNudge* e = nudgeEntry(t.id.value); e != nullptr && std::isfinite(e->scale)) k *= e->scale;
     k = std::clamp(k, doc::kMinPatchScale, doc::kMaxPatchScale);
@@ -1678,18 +1679,20 @@ struct Builder {
       // TL.1: the track's note source is its lane (the node's rect is the strip: layout()); its notes and (TMM.10-fix2)
       // its note outputs, each a wire source (as a device's export) onto any device param.
       Node s;
-      s.kind = NodeKind::Lane;
+      s.kind = trackNodes() ? NodeKind::Track : NodeKind::Lane;  // IS.4
       s.band = bi;
       s.title = "Notes";
       s.outputs.push_back({"notes", ""});
       for (const doc::NoteOutput& o : doc::kNoteOutputs) s.outputs.push_back({std::string(o.port), std::string(o.pin)});
+      if (trackNodes()) shapeTrackNode(s, t.kind);
       band.source = addNode(std::move(s));
     } else if (t.kind == doc::TrackKind::Audio) {  // T5.3: the clip player (graph: clipPlayer → its chain)
       Node s;
-      s.kind = NodeKind::Lane;
+      s.kind = trackNodes() ? NodeKind::Track : NodeKind::Lane;
       s.band = bi;
       s.title = "Audio";
       s.outputs.push_back({"out", ""});
+      if (trackNodes()) shapeTrackNode(s, t.kind);
       band.source = addNode(std::move(s));
     } else {
       Node s;
@@ -1705,8 +1708,8 @@ struct Builder {
     // BR.patch-io: its input socket on its left edge — a summing band's bus input, an audio track's input (BR.input-port:
     // every audio track's — its lane's clips and its recording input enter there), a MIDI track's notes (BR22.B: the jack
     // its note cables come from). Not in a scoped model (no bands).
-    if (lanes()) {
-      {
+    if (whole()) {
+      if (lanes()) {
         Node s;
         s.kind = NodeKind::Input;
         s.band = bi;
@@ -1729,6 +1732,7 @@ struct Builder {
         s.inputs.push_back(std::move(in));
         s.h = kLaneChipH;
         s.w = audioInChipW(s.inputs[0].label);
+        if (trackNodes()) s.w -= s.inputs[0].label.empty() ? 0.0f : audioInLabelW() - kAudioInPad;  // IS.4: the source alone
         out.bands[bi].audioIn = addNode(std::move(s));
       }
       // BR.tuning-block: a MIDI track's tuning block (a view of its tuning: no device, BR22.B: no sockets), closed or
@@ -2218,8 +2222,19 @@ struct Builder {
     return x - m::kNodeGap;
   }
 
-  // TL.1: whether bands have lanes (not in a scoped model: a group's panel, the free rack).
-  bool lanes() const noexcept { return !opt.scope.valid() && !opt.freeTrack.valid(); }
+  // The tracks with all that is theirs (not in a scoped model: a group's panel, the free rack).
+  bool whole() const noexcept { return !opt.scope.valid() && !opt.freeTrack.valid(); }
+  // IS.4: whether a track's notes and clips come from a track node in its row (NodeKind::Track) …
+  virtual bool trackNodes() const noexcept { return false; }
+  // TL.1: … or from its lane, under the circuit (whose input socket is then on the band's edge).
+  bool lanes() const noexcept { return whole() && !trackNodes(); }
+  static void shapeTrackNode(Node& n, doc::TrackKind kind) {
+    n.w = kTrackNodeW, n.h = kTrackNodeH;
+    const std::span<const TrackPin> pins = trackPins(kind);
+    for (size_t i = 0; i < n.outputs.size() && i < pins.size(); ++i) n.outputs[i].y = pins[i].y;
+  }
+  // ProjectPatch::mixerScale.
+  virtual float mixerScale() const noexcept { return column() ? m::kColumnMixerScale : m::kMixerScale; }
   bool column() const noexcept { return opt.mixerColumn && lanes(); }  // CI.2
 
   // ---- IS.1: a LAYOUT is a class on top of this one ------------------------------------------------------------------
@@ -2439,6 +2454,15 @@ struct Builder {
 
   // Which ports orbit, and the pinned ones (view state); then each port's angle toward its cables' other ends (an end
   // that orbits too: its block's centre; an anchored control: its centre; any other pin: the pin), with the spacing rule.
+  // Whether orbit() gives it orbiting ports; its main input, its main output.
+  static bool isRound(const Node& n) noexcept {
+    return n.kind == NodeKind::Device && !n.expanded && !(n.group && n.groupOpen) && !n.symbol && !n.folded;
+  }
+  static bool inOrbits(const Node& n) noexcept {
+    return n.mainIn >= 0 && static_cast<size_t>(n.mainIn) < n.inputs.size() && !n.inputs[static_cast<size_t>(n.mainIn)].anchored &&
+           !n.inputs[static_cast<size_t>(n.mainIn)].jack;  // MX.4: a jack stays on its panel
+  }
+  static bool outOrbits(const Node& n) noexcept { return !n.outputs.empty() && !n.outputs[0].jack; }
   void orbit() {
     std::vector<uint32_t> blocks;
     for (uint32_t i = 0; i < out.nodes.size(); ++i) {
@@ -2446,12 +2470,11 @@ struct Builder {
       // TX.ports-always: every closed block, wherever it sits (top level or inside an opened group), a value block's knob
       // too — its face or panel draws no jacks, so the canvas draws its main ports. Only an atom block's circuit symbol
       // keeps its pins where the symbol's leads are (the canvas draws them as stubs: visible and hit there).
-      if (n.kind != NodeKind::Device || n.expanded || (n.group && n.groupOpen) || n.symbol || n.folded) continue;
+      if (!isRound(n)) continue;
       n.outline = outlineOf(n);
       if (!n.outline.valid()) continue;
-      n.orbitIn.on = n.mainIn >= 0 && static_cast<size_t>(n.mainIn) < n.inputs.size() && !n.inputs[static_cast<size_t>(n.mainIn)].anchored &&
-                     !n.inputs[static_cast<size_t>(n.mainIn)].jack;  // MX.4: a jack stays on its panel
-      n.orbitOut.on = !n.outputs.empty() && !n.outputs[0].jack;
+      n.orbitIn.on = inOrbits(n);
+      n.orbitOut.on = outOrbits(n);
       if (const doc::PatchNudge* e = nudgeEntry(n.device.value)) {
         n.orbitIn.pinned = e->inPinned;
         n.orbitIn.angle = e->inAngle;
@@ -2803,6 +2826,9 @@ struct Builder {
 // The builder of `options.layout` (layouts.cpp).
 std::unique_ptr<Builder> makeBuilder(const doc::Project& project, const doc::LoweredProject& lowered, const doc::DeviceLibrary* lib,
                                      const LayoutOptions& options);
+// … Islands: nested outlines, from a track's opened groups to the master (arrange_islands.cpp).
+std::unique_ptr<Builder> islandsBuilder(const doc::Project& project, const doc::LoweredProject& lowered, const doc::DeviceLibrary* lib,
+                                        const LayoutOptions& options);
 // … Strips: the bands under each other, each with its lane under its chain (arrange_strips.cpp).
 std::unique_ptr<Builder> stripsBuilder(const doc::Project& project, const doc::LoweredProject& lowered, const doc::DeviceLibrary* lib,
                                        const LayoutOptions& options);

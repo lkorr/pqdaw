@@ -833,6 +833,10 @@ public:
   doc::DeviceId scope() const noexcept { return scope_; }
   bool freeRack() const noexcept { return freeRack_; }
   bool embedded() const noexcept { return scope_.valid() || freeRack_; }
+  // IS.4: how the tracks are laid out (kStrips: the default; doc::CircuitLayout::Islands: nested outlines), fitted to the view.
+  // Not in an embedded one. Nothing in the app sets it yet.
+  void setCircuitLayout(std::optional<doc::CircuitLayout> layout);
+  std::optional<doc::CircuitLayout> circuitLayout() const noexcept { return layout_; }
   void setRackTrack(doc::TrackId track);
   doc::TrackId rackTrack() const noexcept { return rackTrack_; }
   // TX.free-rack hooks (set by the host): a block of the canvas dragged out of it (`drop` false while moving: show
@@ -1794,6 +1798,8 @@ private:
   bool stale_ = true;
   PluginEditors* editorsListening_ = nullptr;  // VP.6: the editor host this view's layout listener is registered with
   bool fitted_ = false;
+  std::optional<doc::CircuitLayout> layout_ = kStrips;  // IS.4
+  float aspect_ = 1.6f;                                  // … LayoutOptions::aspect: the view's when the layout was chosen
   ui::Widget* home_ = nullptr;  // CW.1: the slot over the track area
   Ticks songEnd_ = 0;
   std::vector<doc::TrackId> expandedMixers_;

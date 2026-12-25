@@ -37,6 +37,10 @@ public:
   // (device px) the blocks' own names then keep off; it adds the tracks'.
   virtual void paintNames(ui::PaintContext& ctx, std::vector<ui::Rect>& placed) = 0;
 
+  // ---- what of a block looks as the ground does (IS.4). False: the canvas draws its own.
+  virtual bool paintVeil(ui::PaintContext&, uint32_t /*node*/) { return false; }  // over a module that is off
+  virtual bool paintAudioIn(ui::PaintContext&, uint32_t /*node*/, bool /*hot*/) { return false; }  // an audio track's Audio In chip
+
   // ---- what is under a point
   virtual uint32_t bandAt(ui::Vec2 device) const = 0;        // ProjectCanvas::bandAt: the track whose ground it is
   virtual uint32_t bandNear(graph::Point2 w) const = 0;      // ProjectCanvas::bandNear: … or the nearest track's
@@ -113,6 +117,8 @@ protected:
 
 // The ground of `layout` for `canvas` (layouts.cpp).
 std::unique_ptr<Ground> makeGround(std::optional<doc::CircuitLayout> layout, ProjectCanvas& canvas);
+// … Islands (ground_islands.cpp).
+std::unique_ptr<Ground> islandsGround(ProjectCanvas& canvas);
 // … Strips (ground_strips.cpp).
 std::unique_ptr<Ground> stripsGround(ProjectCanvas& canvas);
 

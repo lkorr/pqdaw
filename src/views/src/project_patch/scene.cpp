@@ -49,10 +49,15 @@ SymbolSpec specOf(const Node& n) {
   float inStub = 8.0f, outStub = 8.0f;
   switch (n.kind) {
     case NodeKind::Lane: s.symbol = Symbol::Subcircuit; break;  // TL.1: a lane (hidden: the view draws the lane)
+    case NodeKind::Track:  // IS.4: drawn as its face, with its sockets on its edge
+      s.symbol = Symbol::Subcircuit;
+      inStub = outStub = 0.0f;
+      break;
     case NodeKind::Sum:
       s.symbol = Symbol::Summer;
       s.glyph = Glyph::Plus;
       outStub = 6.0f;
+      if (n.w == n.h) s.glyph = Glyph::None, inStub = outStub = 0.0f;  // IS.4: Islands': a Σ in a ring, its pins on it
       break;
     case NodeKind::Device:
     case NodeKind::Mixer: s.symbol = Symbol::Subcircuit; break;
@@ -155,6 +160,7 @@ uint64_t nodeIdentity(const ProjectPatch& pp, uint32_t i) noexcept {
     case NodeKind::AudioIn: return (9ull << 60) | track;  // RT.3
     case NodeKind::Groove: return (10ull << 60) | track;  // GL.2
     case NodeKind::Strip: return (11ull << 60) | n.device.value;  // BR22.B
+    case NodeKind::Track: return (12ull << 60) | track;  // IS.4
   }
   return 0;
 }
@@ -236,6 +242,7 @@ ProjectScene buildProjectScene(const ProjectPatch& pp, std::span<const InnerScen
         ScenePin pin;
         pin.input = side == 0;
         pin.x = side == 0 ? n.x : n.x + n.w;
+        if (const std::vector<Port>& ports = side == 0 ? n.inputs : n.outputs; k < ports.size()) pin.x += ports[k].x;  // IS.4
         pin.y = n.y + pins[k].y;
         pin.stub = pins[k].stub;
         pin.node = v;
@@ -346,6 +353,14 @@ ProjectScene buildProjectScene(const ProjectPatch& pp, std::span<const InnerScen
       f.panel = true;
       sc.faces.push_back(std::move(f));
     }
+    if (n.kind == NodeKind::Track && n.band < pp.bands.size()) {  // IS.4
+      circuit::SceneFace f;
+      f.node = v;
+      f.owner = pp.bands[n.band].track.value;
+      f.path = std::string(kTrackFacePrefix);
+      f.panel = true;
+      sc.faces.push_back(std::move(f));
+    }
     // BR.tuning-block: a MIDI band's tuning block is drawn as its face (TuningFace: the view's panelMaker makes it; closed
     // and opened are two faces, the open one hosting the wheel). Its title is the face's own.
     if (n.kind == NodeKind::Tuning && n.band < pp.bands.size()) {
@@ -373,7 +388,8 @@ ProjectScene buildProjectScene(const ProjectPatch& pp, std::span<const InnerScen
     title.x0 = n.x + 8.0f;
     title.x1 = n.x + n.w - 8.0f;
     switch (n.kind) {
-      case NodeKind::Lane: title.node = UINT32_MAX; break;  // (hidden)
+      case NodeKind::Lane:
+      case NodeKind::Track: title.node = UINT32_MAX; break;  // (hidden; its face says it)
       case NodeKind::Device:
         title.y = n.y + 8.0f;
         if (n.editor || n.pluginFace) title.node = UINT32_MAX;  // VP.6 / PB.4: the face's strip says it
@@ -462,7 +478,7 @@ ProjectScene buildProjectScene(const ProjectPatch& pp, std::span<const InnerScen
     if (e.points.size() < 2) continue;
     WireStyle style = styleOf(e);
     // TMM.13-fix2 (M10): a note output's wire (Hz, gate, velocity into a param or an input) is a note wire.
-    if (e.kind == EdgeKind::Modulation && pp.nodes[e.from].kind == NodeKind::Lane) style.notes = true;
+    if (e.kind == EdgeKind::Modulation && playsTrack(pp.nodes[e.from].kind)) style.notes = true;
     const bool cable = e.cable;
     if (cable && e.ortho) {  // CB.1: an orthogonal cable: its two ends (routeOrthoWires below gives it its path)
       cablePts.assign({e.points.front(), e.points.back()});
@@ -488,6 +504,8 @@ ProjectScene buildProjectScene(const ProjectPatch& pp, std::span<const InnerScen
     }
     SceneWire& sw = sc.wires.back();
     sw.cable = cable;
+    sw.curve = e.curve;  // IS.4
+    sw.dashed = e.curve && e.kind == EdgeKind::Send;
     if (cable) sw.cableKey = cableKeyOf(pp, e);
     if (cable && e.ortho) sw.ortho = true, sw.dirA = e.dirA, sw.dirB = e.dirB, sw.route = e.route;  // CB.1
     if (cable && !e.ortho && e.from == e.to) sw.cableSlack = circuit::kLoopCableSlack;

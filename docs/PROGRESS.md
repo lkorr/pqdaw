@@ -3891,3 +3891,10 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: `check` on eb5015735: views default in two parts 2722 cases, both exit 0; slow 37/37; app 125/125. No golden recorded. On the draft's base the 505 pictures of the default tier were the same bytes before and after each step.
 - Perf / CPU-efficiency check: view code only; three virtual calls a paint, none per node. Not measured.
 - Notes: a canvas that changes its layout has not run yet, there is only one (IS.4). Not tried in the live app.
+
+## 2026-12-25 03:27 · IS.4, tile colour · task/IS.4-islands
+- Did: the circuit view can show a whole song as nested islands (master, group tracks, tracks, opened device groups, sends), arranged in columns for the window's shape, each track with a small track node (name, M / S / record, its clips in miniature), names in the ground, cables in the gutters between the islands. `ProjectPatchView::setCircuitLayout`; nothing in the app calls it before IS.5, Strips is unchanged. Text above 64 px is drawn as shapes (`text_outline.h`): the glyph atlas ran full.
+- Repair of a fault on main: a panel element drawn as a small tile painted its live part white (white squares in far-out circuits).
+- Verified: `check`: views default 2777 cases, red only the two pictures the tile repair moves (`project-cables-far`, `project-patch-far`, by at most 7 of 255; looked at, recorded, run again: green), views slow, ui and app default and slow green; pqdaw builds. New: 57 cases for the islands, 2 for the letters.
+- Perf / CPU-efficiency check (release flags, 3176 x 1828, 23-track song / big imported set, Strips in brackets): rebuild 4.5 ms (1.5) / 108 ms (59), full paint 3.0 ms (1.2) / 13.6 ms (5.4), a meter's area close up 0.12 ms (0.07) / 0.80 ms (0.80), at rest no frame. Outlines are made at a rebuild only, thinned once per octave of the zoom, and only what the clip touches is written.
+- Notes: judged from pictures the app's code drew without a window; not tried by hand. In Islands a dragged block goes back (IS.7) and an opened group's Mix / OS strip is missing (IS.8).

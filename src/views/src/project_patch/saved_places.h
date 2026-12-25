@@ -8,7 +8,8 @@
 //   INSIDE a device group (placeIn: from the group's corner, in its units). An entry is read with find, changed with at.
 //   EACH LAYOUT'S OWN: where a track, its mixer, or a block that is in no group stands. Strips keep it in the same entry (dx,
 //   dy: world units from where the arranger puts it; mixerPlaced). Only the functions under "a place" know that: the layouts
-//   of doc::CircuitLayout, whose places are in the project (doc::circuitSpot, SetCircuitPlaces), answer there (IS.7).
+//   of doc::CircuitLayout, whose places are in the project (doc::circuitSpot, SetCircuitPlaces), answer there (IS.7). Until
+//   then such a place is where the layout puts it: there is none here (`strips` false), and none is written.
 
 #include <cmath>
 #include <cstdint>
@@ -24,7 +25,7 @@ namespace pq::views::project_patch {
 class SavedPlaces {
 public:
   using Entries = std::unordered_map<uint32_t, doc::PatchNudge>;
-  explicit SavedPlaces(Entries& entries) noexcept : entries_(entries) {}
+  explicit SavedPlaces(Entries& entries, bool strips = true) noexcept : entries_(entries), strips_(strips) {}
 
   // ---- an entry
   bool empty() const noexcept { return entries_.empty(); }
@@ -49,15 +50,18 @@ public:
   // ---- a place
   graph::Point2 placeOf(uint32_t id) const noexcept {  // (0, 0): where the layout puts it
     const doc::PatchNudge* n = find(id);
-    return n != nullptr ? graph::Point2{n->dx, n->dy} : graph::Point2{0.0f, 0.0f};
+    return n != nullptr && (strips_ || n->placeIn != 0) ? graph::Point2{n->dx, n->dy} : graph::Point2{0.0f, 0.0f};
   }
   // Moved by (dx, dy) world units; `unit`: how many of them one unit of its place is (ProjectPatchView::placeUnit).
-  void move(uint32_t id, float dx, float dy, float unit) { add(entries_[id], dx, dy, unit); }
+  void move(uint32_t id, float dx, float dy, float unit) {
+    if (strips_ || inGroup(id)) add(entries_[id], dx, dy, unit);
+  }
   // The same of a block that is in no group now: a place in the one it was in is none.
   void moveTop(uint32_t id, float dx, float dy) {
+    if (!strips_ && !inGroup(id)) return;
     doc::PatchNudge& n = entries_[id];
     if (n.placeIn != 0) n.placeIn = 0, n.dx = n.dy = 0.0f;
-    add(n, dx, dy, 1.0f);
+    if (strips_) add(n, dx, dy, 1.0f);
   }
   // At (x, y) in device group `group` (its units, from its corner).
   void putIn(uint32_t id, uint32_t group, float x, float y) {
@@ -69,7 +73,7 @@ public:
   // Where the layout puts it again (BR.H: in a group: its layouter); what else is remembered stays. False: nothing was.
   bool home(uint32_t id) {
     const auto it = entries_.find(id);
-    if (it == entries_.end()) return false;
+    if (it == entries_.end() || (!strips_ && it->second.placeIn == 0)) return false;
     it->second.placeIn = 0;
     it->second.dx = it->second.dy = 0.0f;
     if (it->second.empty()) entries_.erase(it);
@@ -78,9 +82,10 @@ public:
   // TX.mixer-look: track `id`'s mixer at (x, y) from its band's top-left corner; back in the layout's place. False: it is.
   bool mixerPlaced(uint32_t id) const noexcept {
     const doc::PatchNudge* n = find(id);
-    return n != nullptr && n->mixerPlaced;
+    return strips_ && n != nullptr && n->mixerPlaced;
   }
   bool placeMixer(uint32_t id, float x, float y) {
+    if (!strips_) return false;
     doc::PatchNudge& n = entries_[id];
     if (n.mixerPlaced && n.mixerX == x && n.mixerY == y) return false;
     n.mixerPlaced = true;
@@ -90,7 +95,7 @@ public:
   }
   bool unplaceMixer(uint32_t id) {
     const auto it = entries_.find(id);
-    if (it == entries_.end() || !it->second.mixerPlaced) return false;
+    if (!strips_ || it == entries_.end() || !it->second.mixerPlaced) return false;
     it->second.mixerPlaced = false;
     it->second.mixerX = it->second.mixerY = 0.0f;
     if (it->second.empty()) entries_.erase(it);
@@ -100,6 +105,10 @@ public:
   bool homeAll() {
     bool changed = false;
     for (auto it = entries_.begin(); it != entries_.end();) {
+      if (!strips_ && it->second.placeIn == 0) {  // (what Strips remembers of it)
+        ++it;
+        continue;
+      }
       if (it->second.dx != 0.0f || it->second.dy != 0.0f || it->second.mixerPlaced || it->second.placeIn != 0) changed = true;
       it->second.dx = it->second.dy = 0.0f;
       it->second.placeIn = 0;  // BR.H: a group's members where its layouter puts them
@@ -124,7 +133,12 @@ public:
   }
 
 private:
+  bool inGroup(uint32_t id) const noexcept {
+    const doc::PatchNudge* n = find(id);
+    return n != nullptr && n->placeIn != 0;
+  }
   Entries& entries_;
+  bool strips_ = true;
 };
 
 }  // namespace pq::views::project_patch

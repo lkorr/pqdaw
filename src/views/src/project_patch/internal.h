@@ -150,6 +150,8 @@ void cancelLaneRuler(ui::Widget& ruler);
 // and mixerFacePath as its path (the prefix, its size and its send pins: a new layout of the strip is a new face); the
 // view's panelMaker makes the face for it.
 inline constexpr std::string_view kMixerFacePrefix = "\x01mixer:";
+// IS.4: the SceneFace path of a track node (NodeKind::Track; owner: the track): makeTrackFace (track_face.h).
+inline constexpr std::string_view kTrackFacePrefix = "\x01track:";
 // GU.3: the SceneFace path of a closed group drawn as its panel ("<prefix><w>x<h>").
 inline constexpr std::string_view kGroupPanelFacePrefix = "\x01group-panel:";
 // GU.5b: the SceneFace path of a value block drawn as its knob ("<prefix><w>x<h>"): a one-knob panel bound to it.
@@ -287,5 +289,11 @@ private:
   mutable std::vector<uint32_t> bands_;    // per row
   mutable std::vector<int32_t> rowOfBand_;  // per band
 };
+
+// IS.4: the least x and y a top-level block of band `b` has in `p`: its strip's wall and title. An island has neither (its
+// outline follows what it holds), nor has a scoped patch.
+inline bool walled(const ProjectPatch& p) noexcept { return !p.scoped && p.islands.empty(); }
+inline float leastX(const ProjectPatch& p, const Band& b) noexcept { return walled(p) ? bandWall(b) : -1e9f; }
+inline float leastY(const ProjectPatch& p, const Band& b) noexcept { return walled(p) ? b.y + metrics::kTitle : -1e9f; }
 
 }  // namespace pq::views::project_patch

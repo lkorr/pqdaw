@@ -47,6 +47,7 @@ pq_add_module(pq_ui
     src/terrain.cpp
     src/text.cpp
     src/text_edit.cpp
+    src/text_outline.cpp  # IS.4: letters as triangles, for names that grow with a zoomed picture
     src/texture_pool.cpp
     src/code_editor.cpp
     src/theme.cpp

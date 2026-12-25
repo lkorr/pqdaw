@@ -11,6 +11,7 @@
 #include <unordered_map>
 
 #include "internal.h"
+#include "track_face.h"
 #include "pq/core/automation_curve.h"
 #include "pq/views/browser/library.h"
 #include "pq/views/devices/analysis.h"
@@ -27,6 +28,9 @@ std::unique_ptr<Face> ProjectPatchView::makePanel(const circuit::SceneFace& f) {
     const uint32_t mn = f.node < scene_.modelNode.size() ? scene_.modelNode[f.node] : kNone;
     return mn < patch_.nodes.size() ? makeMixerFace(*this, patch_, patch_.nodes[mn]) : nullptr;
   }
+  // IS.4: a track node.
+  if (std::string_view(f.path).starts_with(kTrackFacePrefix))
+    return makeTrackFace(ctx_, doc::TrackId{f.owner}, {[this] { return arrangement(); }, [this](const doc::ClipRef& clip) { openClip(clip); }});
   // BR.tuning-block: a MIDI band's tuning block (closed or opened to its wheel).
   if (std::string_view(f.path).starts_with(kTuningFacePrefix)) {
     const uint32_t mn = f.node < scene_.modelNode.size() ? scene_.modelNode[f.node] : kNone;

@@ -727,6 +727,21 @@ void paintBody(ui::DrawList& dl, const SymbolSpec& spec, ui::Vec2 origin, float 
       break;
     case Symbol::Comparator:
     case Symbol::Summer:
+      if (spec.symbol == Symbol::Summer && spec.glyph == Glyph::None) {  // IS.4: what a track or the master sums: a Σ in a ring
+        const float c = 0.5f * spec.w, u = spec.w / 60.0f;
+        p.circle(c, c, 0.5f * spec.w - 1.5f * u, fill);
+        if (!fill) {
+          p.circle(c, c, 0.5f * spec.w - 3.0f * u, false);
+          p.begin();
+          p.add(c + 8.5f * u, c - 11.0f * u);
+          p.add(c - 8.0f * u, c - 11.0f * u);
+          p.add(c + 2.0f * u, c);
+          p.add(c - 8.0f * u, c + 11.0f * u);
+          p.add(c + 8.5f * u, c + 11.0f * u);
+          p.stroke();
+        }
+        break;
+      }
       triangle(p, 8, 1, 31, 34);
       shape();
       if (!fill) {

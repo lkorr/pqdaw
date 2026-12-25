@@ -133,6 +133,9 @@ struct SceneWire {
   // `cableKey` names the connection across rebuilds of the scene (a kept cable keeps its motion). A cable with
   // `control` ends on that control (its last point is the control's centre when the scene was built).
   bool cable = false;
+  // IS.4: a trace whose points follow a curve (no cable, not along the axes): drawn as one smooth line, as wide as a cable;
+  // `dashed`: in dashes (a send).
+  bool curve = false, dashed = false;
   uint64_t cableKey = 0;
   float cableSlack = 0.0f;  // BR.F: > 0 its rest length / chord (a loop round one block: kLoopCableSlack), else by chord
   // CB.1 (pq/views/circuit/ortho.h): an ORTHOGONAL cable — a signal cable (every cable that does not end on a

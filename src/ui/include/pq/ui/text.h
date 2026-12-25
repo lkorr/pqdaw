@@ -34,6 +34,7 @@
 #include "pq/ui/atlas.h"
 #include "pq/ui/color.h"
 #include "pq/ui/draw_list.h"
+#include "pq/ui/text_outline.h"
 #include "pq/ui/ui_scale.h"
 
 namespace pq::ui {
@@ -157,6 +158,9 @@ public:
     return font(role.face, scale.fontPx(role.logicalPx), role.options);
   }
   const FontMetrics& metrics(FontId font) const noexcept;
+  FaceId faceOf(FontId font) const noexcept;  // IS.4: … to ask for it at another size (0: no such font)
+  // IS.4: `utf8` as shapes, to be drawn at any size (pq/ui/text_outline.h). `font`: the face, at any size. Not cached.
+  TextOutline outline(FontId font, std::string_view utf8);
 
   // Frame boundary: trims the run cache if it is over kMaxCachedRuns and lets the atlas evict pages that
   // earlier frames used. Runs returned before this call are invalid after it.

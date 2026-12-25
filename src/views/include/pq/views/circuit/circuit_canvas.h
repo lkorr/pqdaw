@@ -121,6 +121,9 @@ public:
   void setZoomLimits(double min, double max);
   double zoomFloor() const noexcept;
   void setFarLevel(bool on);
+  // IS.4: how thin the cables get, zoomed out (logical px; default 1.25): a scene with no far level has them thinner, and
+  // paler the further out.
+  void setLeastCable(float px);
   std::function<double(ui::Vec2 device)> onZoomCap;
   std::function<void()> onViewMoved;
   float deviceScale() const noexcept;           // device px per world unit (zoom × UI scale)

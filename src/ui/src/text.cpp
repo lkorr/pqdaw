@@ -3,6 +3,7 @@
 
 #include <ft2build.h>
 #include FT_FREETYPE_H
+#include FT_OUTLINE_H
 #include <hb.h>
 #include <SDL3/SDL_filesystem.h>
 
@@ -514,6 +515,73 @@ Result<FontId> TextSystem::font(FaceId face, uint32_t pixelSize, const FontOptio
 
 const FontMetrics& TextSystem::metrics(FontId font) const noexcept {
   return font < impl_->fonts.size() ? impl_->fonts[font].metrics : kNoMetrics;
+}
+
+FaceId TextSystem::faceOf(FontId font) const noexcept { return font < impl_->fonts.size() ? impl_->fonts[font].face : 0; }
+
+TextOutline TextSystem::outline(FontId font, std::string_view utf8) {
+  TextOutline out;
+  if (font >= impl_->fonts.size()) return out;
+  const Font& f = impl_->fonts[font];
+  constexpr float kOff = 1.0f / 2500.0f;
+  // The contours of one glyph as polygons no further than kOff (of the type's size) from the curves.
+  struct Path {
+    std::vector<Vec2> points;
+    std::vector<uint32_t> ends;
+    Vec2 at{}, origin{};
+    float unit = 1.0f;
+    Vec2 of(const FT_Vector* v) const { return {origin.x + unit * static_cast<float>(v->x), origin.y - unit * static_cast<float>(v->y)}; }
+    void close() {
+      const uint32_t from = ends.empty() ? 0 : ends.back();
+      if (points.size() > from + 1 && points.back().x == points[from].x && points.back().y == points[from].y) points.pop_back();
+      if (points.size() > from) ends.push_back(static_cast<uint32_t>(points.size()));
+    }
+    void to(Vec2 p) {
+      if (p.x != at.x || p.y != at.y) points.push_back(p);
+      at = p;
+    }
+    void cubic(Vec2 b, Vec2 c, Vec2 d) {
+      const Vec2 a = at;
+      const float bend = 0.75f * std::max(std::hypot(a.x - 2.0f * b.x + c.x, a.y - 2.0f * b.y + c.y), std::hypot(b.x - 2.0f * c.x + d.x, b.y - 2.0f * c.y + d.y));
+      const int n = std::clamp(static_cast<int>(std::ceil(std::sqrt(bend / kOff))), 1, 32);
+      for (int i = 1; i < n; ++i) {
+        const float t = static_cast<float>(i) / static_cast<float>(n), u = 1.0f - t;
+        const float w0 = u * u * u, w1 = 3.0f * u * u * t, w2 = 3.0f * u * t * t, w3 = t * t * t;
+        to({w0 * a.x + w1 * b.x + w2 * c.x + w3 * d.x, w0 * a.y + w1 * b.y + w2 * c.y + w3 * d.y});
+      }
+      to(d);
+    }
+  } path;
+  FT_Outline_Funcs funcs{};
+  funcs.move_to = [](const FT_Vector* p, void* u) { return static_cast<Path*>(u)->close(), static_cast<Path*>(u)->to(static_cast<Path*>(u)->of(p)), 0; };
+  funcs.line_to = [](const FT_Vector* p, void* u) { return static_cast<Path*>(u)->to(static_cast<Path*>(u)->of(p)), 0; };
+  funcs.conic_to = [](const FT_Vector* c, const FT_Vector* p, void* u) {
+    Path& s = *static_cast<Path*>(u);
+    const Vec2 a = s.at, b = s.of(c), d = s.of(p);
+    return s.cubic({a.x + 2.0f / 3.0f * (b.x - a.x), a.y + 2.0f / 3.0f * (b.y - a.y)}, {d.x + 2.0f / 3.0f * (b.x - d.x), d.y + 2.0f / 3.0f * (b.y - d.y)}, d), 0;
+  };
+  funcs.cubic_to = [](const FT_Vector* b, const FT_Vector* c, const FT_Vector* p, void* u) {
+    Path& s = *static_cast<Path*>(u);
+    return s.cubic(s.of(b), s.of(c), s.of(p)), 0;
+  };
+  const uint32_t n = impl_->hbShape(f, utf8);
+  const hb_glyph_info_t* info = hb_buffer_get_glyph_infos(impl_->buf, nullptr);
+  const hb_glyph_position_t* pos = hb_buffer_get_glyph_positions(impl_->buf, nullptr);
+  const float em = 1.0f / (64.0f * static_cast<float>(f.pixelSize));  // of a shaped length: of the type's size
+  path.unit = 1.0f / static_cast<float>(f.ft->units_per_EM);
+  int32_t pen = 0;
+  for (uint32_t i = 0; i < n; ++i) {
+    path.points.clear(), path.ends.clear();
+    path.origin = {em * static_cast<float>(pen + pos[i].x_offset), -em * static_cast<float>(pos[i].y_offset)};
+    path.at = {1e30f, 1e30f};
+    pen += pos[i].x_advance;
+    if (FT_Load_Glyph(f.ft, info[i].codepoint, FT_LOAD_NO_SCALE | FT_LOAD_NO_BITMAP) != 0 || f.ft->glyph->format != FT_GLYPH_FORMAT_OUTLINE) continue;
+    if (FT_Outline_Decompose(&f.ft->glyph->outline, &funcs, &path) != 0) continue;
+    path.close();
+    out.add(path.points, path.ends);
+  }
+  out.advance = em * static_cast<float>(pen);
+  return out;
 }
 
 void TextSystem::beginFrame() {

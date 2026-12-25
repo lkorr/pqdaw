@@ -447,7 +447,7 @@ bool ProjectPatchView::placeInSeries(std::span<const doc::DeviceId> devices, con
   if (row) {
     // Level with the block they go beside.
     const Sibling& level0 = left != nullptr ? *left : *right;
-    to.y = std::max(0.5f * (level0.r.y0 + level0.r.y1) - 0.5f * h, level == kNone && !patch_.scoped ? patch_.bands[band].y + metrics::kTitle : -1e9f);
+    to.y = std::max(0.5f * (level0.r.y0 + level0.r.y1) - 0.5f * h, level == kNone ? leastY(patch_, patch_.bands[band]) : -1e9f);
     LaneRect line = unite(level0.r, LaneRect{level0.r.x0, to.y, level0.r.x1, to.y + h});
     // The block across the gap: the cable's other end, or the row's next one on that side.
     if (right == nullptr && left != nullptr) {
@@ -461,7 +461,7 @@ bool ProjectPatchView::placeInSeries(std::span<const doc::DeviceId> devices, con
     const float beside = std::clamp(space, 0.5f * gap, 1.5f * gap);
     float lo = -1e30f;
     if (left != nullptr) lo = shownAt(*left).x1 + beside;
-    else if (level == kNone) lo = patch_.scoped ? shownAt(*right).x0 : bandWall(patch_.bands[band]);
+    else if (level == kNone) lo = walled(patch_) ? bandWall(patch_.bands[band]) : shownAt(*right).x0;
     else lo = patch_.nodes[level].circuit ? shownAt(*right).x0 : patch_.nodes[level].x + patch_.nodes[level].fitL;
     const float hi = right != nullptr ? shownAt(*right).x0 - beside - w : 1e30f;
     const float want = old != nullptr ? box.x0 : at.kind == SeriesPlace::Kind::Before && !at.mixer.valid() ? hi : lo;

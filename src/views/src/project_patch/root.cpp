@@ -93,7 +93,8 @@ void ProjectPatchView::dropLostRoots(const doc::Project& p) {
 }
 
 void ProjectPatchView::rootBuilt() {
-  canvas_->setFarLevel(!patch_.rooted);
+  canvas_->setFarLevel(!patch_.rooted && patch_.islands.empty());  // IS.4: one look at every zoom
+  canvas_->setLeastCable(patch_.islands.empty() ? 1.25f : 0.5f);
   if (patch_.rooted && !rootPath_.empty() && !patch_.nodes.empty()) {
     const Node& h = patch_.nodes[0];
     RootLevel& l = rootPath_.back();

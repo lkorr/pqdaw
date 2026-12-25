@@ -221,6 +221,7 @@ ProjectPatch buildProjectPatch(const doc::Project& project, const doc::LoweredPr
   Builder& b = *builder;
   b.out.layout = options.layout;
   b.run();
+  b.out.mixerScale = b.mixerScale();  // IS.4
   makeRegions(b.out);  // IS.3
   markDeadEnds(b.out, project, *b.derived);
   markLatencies(b.out, project, *b.derived);

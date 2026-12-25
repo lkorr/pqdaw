@@ -653,7 +653,7 @@ void ProjectPatchView::paint(ui::PaintContext& ctx) {
           r.y0 > static_cast<float>(ctx.clip.bottom()))
         continue;
       if (g.node >= patch_.nodes.size() || patch_.nodes[g.node].folded) continue;  // TL.1: hidden on a folded band
-      const bool source = patch_.nodes[g.node].kind == NodeKind::Lane;
+      const bool source = playsTrack(patch_.nodes[g.node].kind);
       if (source) {  // TL.1: the band's lane (the arrangement's lane colour all along: it is the same lane)
         dl.addRectFilled(r, th->arrangement.lane);
         continue;
@@ -769,6 +769,9 @@ void ProjectPatchView::rebuild() {
   opt.onlyTracks = shownTracks_;
   opt.root = root();
   opt.mixerColumn = !embedded() && floating();  // CI.2
+  if (!embedded()) opt.layout = layout_;        // IS.4
+  if (const ui::IRect r = canvas_->rect(); !fitted_ && r.w > 0 && r.h > 0) aspect_ = static_cast<float>(r.w) / static_cast<float>(r.h);
+  opt.aspect = aspect_;
   opt.layoutCache = &layoutCache_;
   opt.snapshot = snap;
   opt.lowering = lowered_;
@@ -857,7 +860,7 @@ void ProjectPatchView::rebuild() {
   std::unordered_map<uint32_t, float> heldHeights;  // track → its band's circuit height as shown
   // (MX.18: not in a rooted model — it has no bands; the project's blocks keep their nudges untouched.)
   const bool rootedBuild = patch_.rooted || opt.root.valid();
-  if (!sameDoc && fitted_ && !rootedBuild) {
+  if (!sameDoc && fitted_ && !rootedBuild && patch_.nudged && opt.layout == patch_.layout) {  // (IS.4: where places are kept so)
     held = heldPlaces(), heldCables = bandCables();
     std::erase_if(held, [&](const Held& h) { return std::find(restored_.begin(), restored_.end(), h.device) != restored_.end(); });  // BR22.B
     for (const Band& b : patch_.bands)
@@ -1004,7 +1007,7 @@ void ProjectPatchView::rebuild() {
   // BR.H: a group panel or the free rack settles only what its own gestures moved — a change made in the circuit (a
   // spawn there, before it has placed the block) is the circuit's to settle; both pushing the same blocks moved the
   // blocks already there.
-  const bool settles = !embedded() || !moved_.empty() || !resized_.empty();
+  const bool settles = !embedded() || !moved_.empty() || !resized_.empty();  // (IS.4: collectBodies: only what has a place of its own)
   if (settles && !settleHeld_ && !pushing() && !blockGestureRunning()) {
     if (!moved_.empty() || !resized_.empty()) cascade_ = 0;
     if (cascade_ < kPushCascade) {
@@ -1138,6 +1141,9 @@ bool ProjectPatchView::relabel(const doc::Project& before, const doc::Project& a
   };
   if (!sameList(before.tracks, after.tracks) || !sameList(before.returns, after.returns) || !same(same, before.master, after.master))
     return false;
+  if (!patch_.islands.empty())  // IS.4: a name has a place on its island and takes room there: laid out anew
+    for (const Label& l : labels)
+      if (const uint32_t b = patch_.bandOf(l.track); b != kNone && patch_.bands[b].name != *l.name) return false;
   for (const Label& l : labels)
     if (const uint32_t b = patch_.bandOf(l.track); b != kNone) {
       patch_.bands[b].name = *l.name;
@@ -2722,7 +2728,7 @@ bool ProjectPatchView::moveIntoGroup(std::span<const doc::DeviceId> devices, doc
   // … and clear of the blocks there (the nearest free spot: the group grows where there is none inside), so no push
   // pulls the arrangement apart.
   {
-    float minY = !patch_.scoped ? patch_.bands[g.band].y + metrics::kTitle : -1e9f;
+    float minY = leastY(patch_, patch_.bands[g.band]);
     for (uint32_t c = gi; !patch_.scoped && c < patch_.nodes.size(); c = patch_.nodes[c].capsule) minY += patch_.nodes[c].fitT;
     std::vector<doc::DeviceId> skip;
     for (const Moved& m : moved) skip.push_back(m.d);
@@ -3166,10 +3172,10 @@ float ProjectPatchView::placeUnit(uint32_t entity) const noexcept {
   return 1.0f;
 }
 
-SavedPlaces ProjectPatchView::saved() const { return SavedPlaces(ctx_.store().view().patchNudges); }
+SavedPlaces ProjectPatchView::saved() const { return SavedPlaces(ctx_.store().view().patchNudges, patch_.nudged); }
 
 float ProjectPatchView::heldAtWall(std::span<const uint32_t> entities, float dx) const noexcept {
-  if (dx >= 0.0f || patch_.scoped) return dx;
+  if (dx >= 0.0f || !walled(patch_)) return dx;
   for (const Node& n : patch_.nodes) {
     if (n.kind != NodeKind::Device || n.capsule != kNone || n.band >= patch_.bands.size()) continue;
     if (std::find(entities.begin(), entities.end(), n.device.value) == entities.end()) continue;
@@ -3440,8 +3446,19 @@ bool ProjectPatchView::setBlockScale(doc::DeviceId device, float scale) {
   return true;
 }
 
+void ProjectPatchView::setCircuitLayout(std::optional<doc::CircuitLayout> layout) {
+  if (layout == layout_) return;
+  layout_ = layout;
+  finishMorph();
+  landPush();
+  pendingPlaces_.clear();
+  fitted_ = false;
+  stale_ = true;
+  sync();
+}
+
 float ProjectPatchView::mixerBaseScale() const noexcept {
-  return patch_.mixerColumn ? metrics::kColumnMixerScale : metrics::kMixerScale;
+  return patch_.mixerScale;
 }
 
 float ProjectPatchView::mixerScale(doc::TrackId track) const noexcept {
@@ -3568,12 +3585,14 @@ ui::Menu* ProjectPatchView::openBandMenu(uint32_t band, Vec2 at) {
     items.push_back(std::move(every));
   }
   // TL.1: a band's circuit folded to its title strip and its lane (all of them: the view reads as the arrangement).
+  if (patch_.islands.empty()) {  // (an island has no strip to fold to, and no lane)
   items.push_back(ui::MenuItem::sep());
   items.push_back(ui::MenuItem::item(b.folded ? "Unfold Circuit" : "Fold Circuit", [this, track, f = b.folded] { setBandFolded(track, !f); }));
   items.push_back(ui::MenuItem::item("Fold All Circuits", [this] { setAllFolded(true); }));
   items.push_back(ui::MenuItem::item("Unfold All Circuits", [this] { setAllFolded(false); }));
   if (b.laneH != metrics::kLaneH)
     items.push_back(ui::MenuItem::item("Reset Lane Height", [this, track] { setLaneHeight(track, metrics::kLaneH); }));
+  }
   // TL.2: the automation sub-lanes under the lane (the arrangement's lanes of the track: one state).
   if (!embedded() && b.laneH > 0.0f && arrangement() != nullptr) {
     const bool shown = subLanesShown(track);

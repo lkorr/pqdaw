@@ -42,11 +42,11 @@ namespace {
 
 // TMM.10-fix2: a MIDI track's note source (TL.1: its lane), whose outputs start wires.
 bool isNoteSource(const ProjectPatch& pp, const Node& n) noexcept {
-  return n.kind == NodeKind::Lane && n.band < pp.bands.size() && pp.bands[n.band].kind == doc::TrackKind::Midi;
+  return playsTrack(n.kind) && n.band < pp.bands.size() && pp.bands[n.band].kind == doc::TrackKind::Midi;
 }
 // TX.all-free: a band's source (TL.1: its lane, or a Σ): its output 0 is the track's own signal (its notes, its clips,
 // its sum), a wire's kMainPort source.
-bool isTrackSource(const Node& n) noexcept { return n.kind == NodeKind::Lane || n.kind == NodeKind::Sum; }
+bool isTrackSource(const Node& n) noexcept { return playsTrack(n.kind) || n.kind == NodeKind::Sum; }
 // TL.1: a node the canvas draws and hits (a lane is no block; a folded band's blocks are hidden).
 bool shownNode(const Node& n) noexcept { return n.kind != NodeKind::Lane && !n.folded && !n.rootHost; }  // (MX.18: a rooted model's root module)
 // Whether a press on output pin `pin` starts a wire: a device's (TX.patching: any output, its main one too), a mixer's
@@ -72,7 +72,7 @@ static std::optional<doc::Wire> audioInStart(const ProjectPatch& pp, const Proje
   if (a.kind == NodeKind::Mixer) {
     if (port != "out") return std::nullopt;
     w.mixerOut = pp.bands[a.band].track;
-  } else if (a.kind == NodeKind::Lane || a.kind == NodeKind::Sum) {
+  } else if (isTrackSource(a)) {
     w.noteSource = pp.bands[a.band].track;
     if (from.port != 0) w.port = port;
   } else if (a.kind == NodeKind::Device || a.kind == NodeKind::Terminal) {
@@ -626,7 +626,8 @@ void ProjectCanvas::paintNodeOverlay(ui::PaintContext& ctx) {
       } else if (n.kind == NodeKind::Device && ((!n.lowered && !n.noteStage) || !n.active || !band.active || n.frozen)) {
         // Bypassed (deactivated, missing, on a deactivated track, a render in its place): veiled; the chain wire passes under it.
         const Rect r = snapRect(nr);
-        if (n.mathOp) {  // MX.18: a round one-operation face — its circle veiled; the dim glyph and the unlit button say it
+        const bool veiled = ground_->paintVeil(ctx, i);  // IS.4
+        if (n.mathOp && !veiled) {  // MX.18: a round one-operation face — its circle veiled; the dim glyph and the unlit button say it
           // (MX.24: the circle under the label strip — the panel's round shape, not the block's rect)
           const Rect cr = n.panelRound ? deviceRect(n.x + (n.roundX - n.roundR) * n.scale, n.y + (n.roundY - n.roundR) * n.scale,
                                                      2.0f * n.roundR * n.scale, 2.0f * n.roundR * n.scale)
@@ -634,8 +635,8 @@ void ProjectCanvas::paintNodeOverlay(ui::PaintContext& ctx) {
           dl.addCircleFilled({(cr.x0 + cr.x1) * 0.5f, (cr.y0 + cr.y1) * 0.5f}, (cr.y1 - cr.y0) * 0.5f, ui::mulAlpha(th.circuit.background, 0.55f));
           continue;
         }
-        dl.addRectFilled(r, ui::mulAlpha(th.circuit.background, 0.55f));
-        if (text) {
+        if (!veiled) dl.addRectFilled(r, ui::mulAlpha(th.circuit.background, 0.55f));
+        if (text && (!veiled || n.missing || n.frozen)) {
           const char* why = n.missing ? "missing" : !n.active ? "off" : n.frozen ? "frozen" : "inactive";
           const ui::IRect box{static_cast<int32_t>(r.x0), static_cast<int32_t>(r.y1 - std::round(14.0f * s)), static_cast<int32_t>(r.x1 - r.x0),
                               static_cast<int32_t>(std::round(12.0f * s))};
@@ -682,7 +683,7 @@ void ProjectCanvas::paintNodeOverlay(ui::PaintContext& ctx) {
       const float pad = std::round(3.0f * us), lh = std::round(px + 4.0f * us);
       std::vector<Rect> placed;
       ground_->paintNames(ctx, placed);  // IS.2: the bands' names first: no block's goes over one
-      for (uint32_t i = 0; i < pp.nodes.size(); ++i) {
+      for (uint32_t i = 0; i < pp.nodes.size() && pp.islands.empty(); ++i) {  // (IS.4: there a block looks the same at every zoom)
         const Node& n = pp.nodes[i];
         if (i < ps.sceneNode.size() && ps.sceneNode[i] == kNone) continue;  // opened: its frame has the title
         if (!mine(n) || !shownNode(n)) continue;
@@ -2803,6 +2804,7 @@ void ProjectCanvas::finishMixerMove(Vec2 pos) {
   const ProjectPatch& pp = v.patch();
   if (dragNode_ >= pp.nodes.size() || pp.nodes[dragNode_].kind != NodeKind::Mixer) return;
   const Node& mx = pp.nodes[dragNode_];
+  if (!pp.nudged) return;  // IS.4: placed by the arranger (moved by hand from IS.7 on)
   if (bandAt(pos) != mx.band) {
     v.context().setStatus("A mixer stays in its track's band: drop it there");
     return;
@@ -4504,6 +4506,7 @@ void ProjectCanvas::paintLanePorts(ui::PaintContext& ctx) {
       const Rect cr = snapRect(deviceRect(n.x + kAudioInRing, n.y + dy, n.w - kAudioInRing, n.h));
       if (!overlaps(cr, clip)) continue;
       const bool hot = drag_ == Drag::None && audioInAt(pointer_) == b.audioIn;
+      if (ground_->paintAudioIn(ctx, b.audioIn, hot)) continue;  // IS.4
       const Rgba audio = th.circuit.wireAudio;
       dl.addRoundedRectFilled(cr, 2.0f * us, ui::lerp(th.circuit.background, audio, hot ? 0.40f : 0.20f));
       dl.addRoundedRectStroke(cr, 2.0f * us, ui::mulAlpha(audio, hot ? 1.0f : 0.7f), std::max(1.0f, std::round(us)));
@@ -4605,7 +4608,7 @@ bool ProjectCanvas::laneEdgePointer(const ui::PointerEvent& e) {
       v.embedded() || pp.scoped)
     return false;
   // The fold triangle in a band's title strip; TL.2: the automation toggle after it.
-  if (const uint32_t b = bandAt(e.pos); b != kNone && metrics::kTitle * deviceScale() >= 8.0f) {
+  if (const uint32_t b = pp.islands.empty() ? bandAt(e.pos) : kNone; b != kNone && metrics::kTitle * deviceScale() >= 8.0f) {
     const LaneRect fr = ProjectCanvas::foldButtonRect(pp.bands[b]);
     graph::Point2 w = toWorld(e.pos);
     if (pp.bands[b].folded) w.x -= columnShift();  // CI.2: its header where it is drawn

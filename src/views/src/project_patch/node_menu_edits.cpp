@@ -466,7 +466,7 @@ void ProjectPatchView::placeAt(doc::DeviceId device, graph::Point2 at, std::stri
   // Never above its band's title strip (the band grows down and right to hold it, never up). BR.H: inside groups, low
   // enough that their frames (which fit it with their margins) stay under it too: else the wall pushed the whole group
   // (every block in it) down.
-  if (nd.band < patch_.bands.size()) {
+  if (nd.band < patch_.bands.size() && patch_.islands.empty()) {
     float top = patch_.bands[nd.band].y + metrics::kTitle;
     for (uint32_t c = nd.capsule; c < patch_.nodes.size(); c = patch_.nodes[c].capsule) top += patch_.nodes[c].fitT;
     if (nd.y + dy < top) dy = top - nd.y;
@@ -502,7 +502,7 @@ graph::Point2 ProjectPatchView::freeSpotFor(uint32_t node) const {
   const graph::Point2 at{nd.x, nd.y};
   if (nd.band >= patch_.bands.size()) return at;
   const uint32_t level = nd.band * 65536u + (nd.capsule == kNone ? 65535u : std::min<uint32_t>(nd.capsule, 65534u));
-  float minY = !patch_.scoped ? patch_.bands[nd.band].y + metrics::kTitle : -1e9f;
+  float minY = leastY(patch_, patch_.bands[nd.band]);
   for (uint32_t c = nd.capsule; !patch_.scoped && c < patch_.nodes.size(); c = patch_.nodes[c].capsule) minY += patch_.nodes[c].fitT;  // BR.H
   const doc::DeviceId self[] = {nd.device};
   return freeSpotRect(level, minY, at, nd.w, nd.h, self);
@@ -577,14 +577,15 @@ void ProjectPatchView::collectBodies(std::vector<Push::Body>& out, bool onlyOver
     const bool standing = n.kind == NodeKind::Sum || n.kind == NodeKind::Mixer || n.kind == NodeKind::Output || n.kind == NodeKind::Terminal;
     if (!device && !standing) continue;
     if (n.folded) continue;  // TL.1: hidden on a folded band (a lane is no body)
+    if (n.capsule == kNone && !patch_.nudged) continue;  // IS.4: the layout keeps those apart
     if (n.w <= 0.0f || n.h <= 0.0f) continue;
     Push::Body b;
     b.device = device ? n.device : doc::DeviceId{};
     b.x = n.x, b.y = n.y, b.w = n.w, b.h = n.h;
     b.level = n.band * 65536u + (n.capsule == kNone ? 65535u : std::min<uint32_t>(n.capsule, 65534u));
-    // The band's title strip is a wall (a group's panel and the free rack have none: their band is only the room
-    // around their blocks).
-    b.minY = n.capsule == kNone && !patch_.scoped ? patch_.bands[n.band].y + metrics::kTitle : -1e9f;
+    // The band's title strip is a wall (a group's panel, the free rack and an island have none: their band is only the
+    // room around their blocks).
+    b.minY = n.capsule == kNone ? leastY(patch_, patch_.bands[n.band]) : -1e9f;
     b.movable = device;
     if (device) {
       b.mass = std::max(1.0f, n.w * n.h);

@@ -103,6 +103,7 @@
 #include "pq/views/circuit/orbit.h"
 #include "pq/views/circuit/ortho.h"
 #include "pq/views/circuit/symbols.h"
+#include "pq/views/project_patch/island_outline.h"
 
 namespace pq::views::project_patch {
 
@@ -131,7 +132,10 @@ inline constexpr std::nullopt_t kStrips = std::nullopt;
 // BR.K: the hover text of a dead-end port (Port::deadEnd).
 inline constexpr std::string_view kDeadEndInputText = "Nothing reads this input \xE2\x80\x94 the audio stops here.";
 inline constexpr std::string_view kDeadEndOutputText = "Nothing reads this output \xE2\x80\x94 the audio stops here.";
-enum class NodeKind : uint8_t { Lane, Sum, Device, Mixer, Output, Terminal, Input, Tuning, AudioIn, Groove, Strip };
+// IS.4: Track = a MIDI or audio track's TRACK NODE (track_face.h), its band's source where a layout has no lanes (Band::source:
+// what a Lane is there): its outputs are the lane's.
+enum class NodeKind : uint8_t { Lane, Sum, Device, Mixer, Output, Terminal, Input, Tuning, AudioIn, Groove, Strip, Track };
+inline constexpr bool playsTrack(NodeKind k) noexcept { return k == NodeKind::Lane || k == NodeKind::Track; }  // its notes or clips
 
 struct Port {
   std::string name;   // the graph port (`in`, `out`, an export, a param, `notes`, a note output, "s<id>" for a send)
@@ -154,6 +158,7 @@ struct Port {
   // BR.patch-io: an opened capsule's frame socket (the capsule's ports, its terminals' and a band's Input): its row, the
   // offset from the node's top in world units (< 0: the node's own rows, pinOffset).
   float y = -1.0f;
+  float x = 0.0f;  // IS.4: … and how far right of the node's edge it is (an island's edge is no straight line)
   // MX.4: a closed group's port that its panel shows as a JACK element (doc panel kind "jack": an Input binding for an
   // input, a Signal binding for an output; Q?-MX.3-a option 2). The pin IS the jack: at (jx, jy), the jack's centre
   // (node-local world units, scaled with the block), drawn by the canvas as a socket there and hit there; its cables
@@ -423,6 +428,7 @@ struct Edge {
   circuit::OrthoDir dirA = circuit::OrthoDir::Right, dirB = circuit::OrthoDir::Right;
   circuit::OrthoRoute route;
   bool routable = false;
+  bool curve = false;  // IS.4: a trace (no cable) along `points` as a smooth curve; not: along the axes
   // A trace (route / send): from pin … to pin (orthogonal). TX.cables: a cable has its two ends — the source pin and the
   // target pin, or an anchored param's control centre (n.x + ax, n.y + ay) — and hangs between them (cables.h).
   std::vector<graph::Point2> points;
@@ -500,6 +506,17 @@ struct Region {
   uint16_t depth = 0;       // a track's: Band::depth; a group's: one more than its parent's
 };
 
+// IS.4: a region drawn as an ISLAND: its outline, its name in the ground (world units; both scale with the zoom).
+struct Island {
+  enum class Look : uint8_t { Track, Instrument, Effects, Nested, Group, Master };
+  Look look = Look::Track;
+  IslandOutline outline;
+  std::string name, tag;            // `tag`: small, after the name ("16 notes at once")
+  float nameX = 0.0f, nameY = 0.0f;  // its left end, the middle of its capitals
+  float nameSize = 0.0f;             // of its type; 0: no name
+  float grow = 1.0f;                 // how much wider its lines and margins are than a small one's
+};
+
 struct ProjectPatch {
   std::optional<doc::CircuitLayout> layout = kStrips;  // IS.2: LayoutOptions::layout: how it was arranged
   std::vector<Band> bands;
@@ -513,6 +530,10 @@ struct ProjectPatch {
   // share one (each its own: Band::laneX0 … laneX1), and no pinned ruler.
   float laneX0 = 0, laneX1 = 0;
   uint32_t master = kNone;               // band
+  // IS.4: what the layout decided, as data (nothing asks which one it was).
+  std::vector<Island> islands;           // by region (index); empty: the layout draws bands and frames
+  float mixerScale = 2.0f;               // a mixer's size before the track's own factor (metrics::kMixerScale …)
+  bool nudged = true;                    // a track's and a top-level block's place is its PatchNudge's dx, dy (Strips)
   // CI.2: LayoutOptions::mixerColumn — every band's header column right of the lanes (Band::headX0 … headX1, one range).
   bool mixerColumn = false;
   // TX.groups: the model holds only one group's contents (LayoutOptions::scope: the Device view's group panel): one band
@@ -734,8 +755,9 @@ struct LayoutOptions {
   // bands, a group with its members, a member whose group is not listed as a top-level band. Empty (or none of them in the
   // project): every track. A cable between two of them is drawn; one to a track left out is not (Band::linked names it).
   std::span<const doc::TrackId> onlyTracks;
-  // IS.1: where everything stands. Only Strips is built so far (layouts.cpp).
+  // IS.1: where everything stands (layouts.cpp). Built so far: Strips, Islands (IS.4).
   std::optional<doc::CircuitLayout> layout = kStrips;
+  float aspect = 1.6f;  // IS.4: of the window (width / height) a layout that fills it arranges for
 };
 
 // TX.mod-all: which edge of its block an anchored param's wire enters by (the one nearest the control; never the
@@ -854,6 +876,7 @@ inline float pinOffset(const Node& n, size_t i) noexcept {
     case NodeKind::Terminal: return metrics::kTerminalH * 0.5f * n.scale;  // TX.group-resize: scaled with its group
     case NodeKind::Tuning: return metrics::kPinTop;  // BR.tuning-block: no pins (BR22.B); its top level with the band's spine
     case NodeKind::Strip: return n.h * 0.5f;
+    case NodeKind::Track: return n.h * 0.5f;  // IS.4 (its ports say where: Port::y)
     case NodeKind::Groove: return metrics::kPinTop;  // GL.2: no pins; its top level with the tuning block's
     case NodeKind::Mixer:  // TX.mixer-look: in / out under the header; a send's pin level with its row (TL.4: scaled)
       return (i == 0 ? metrics::kPinTop : metrics::kMixerSendTop + metrics::kPinPitch * static_cast<float>(i - 1)) * n.scale;
@@ -886,7 +909,7 @@ inline graph::Point2 inputEntry(const Node& n, size_t i) noexcept {
       case EntrySide::Bottom: return {n.x + std::max(2.0f, p.ax - p.aclear), n.y + n.h};
     }
   }
-  return {n.x, n.y + pinOffset(n, i, true)};
+  return {n.x + (i < n.inputs.size() ? n.inputs[i].x : 0.0f), n.y + pinOffset(n, i, true)};
 }
 
 // TX.orbit-ports: where output `i` / input `i` of `n` meets its wires — an orbiting main port's settled place (Node::
@@ -895,7 +918,7 @@ inline graph::Point2 outPortPoint(const Node& n, size_t i) noexcept {
   if (i < n.outputs.size() && n.outputs[i].jack) return {n.x + n.outputs[i].jx, n.y + n.outputs[i].jy};  // MX.4: on its jack
   if (i == 0 && n.orbitOut.on) return n.orbitOut.at;
   if (n.kind == NodeKind::Lane) return {n.x, n.y};  // TL.1: each cable at its own tap (Edge::tapX)
-  return {n.x + n.w, n.y + pinOffset(n, i, false)};
+  return {n.x + n.w + (i < n.outputs.size() ? n.outputs[i].x : 0.0f), n.y + pinOffset(n, i, false)};
 }
 inline graph::Point2 inPortPoint(const Node& n, size_t i) noexcept {
   if (n.orbitIn.on && n.mainIn >= 0 && i == static_cast<size_t>(n.mainIn)) return n.orbitIn.at;
