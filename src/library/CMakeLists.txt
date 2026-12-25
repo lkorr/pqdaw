@@ -10,6 +10,8 @@ pq_add_module(pq_library
     src/search.cpp
     src/tags.cpp
     src/usage.cpp  # SP.1: use counts (usage.json)
+    src/song_tree.cpp  # SS.1: the songs folder read as a tree
+    src/song_map.cpp  # SS.1: … where each of them lies (songs.json)
     src/plugins.cpp  # VP.7: the Plugins category
   DEPS pq_media pq_doc
   PRIVATE_DEPS shell32 ole32

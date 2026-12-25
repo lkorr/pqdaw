@@ -81,9 +81,10 @@ public:
   views::ViewContext& context() noexcept { return front().context(); }
   void invalidateTrees();  // TB.5: the theme changed: every tab's tree lays out and paints again when it is shown
 
-  // ---- views::ProjectTabs (TB.5): posted, but tabs(), tabCount(), projectOpenIn() ----
+  // ---- views::ProjectTabs (TB.5): posted, but tabs(), tabCount(), shows(), projectOpenIn() ----
   std::vector<Tab> tabs() const override;
   size_t tabCount() const override { return tabs_.size(); }
+  bool shows(const views::ViewContext& asking) const override { return !tabs_.empty() && &tabs_[front_]->context() == &asking; }
   void showTab(uint32_t id) override;
   void stepTab(int by) override;
   void closeTab(uint32_t id) override;

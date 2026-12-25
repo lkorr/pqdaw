@@ -78,6 +78,9 @@ public:
   virtual std::optional<Picture> picture(doc::DeviceId d, ui::TexturePool& pool) = 0;
   // Whether the node is on screen (its face inside the canvas's viewport): the capture runs only while it is.
   virtual void setShown(doc::DeviceId d, bool shown) = 0;
+  // IS.9: canvas `key` zooms (a flight, the wheel), or stands again. An editor opens on this thread, up to a second of it: those a zoom only
+  // passes do not, and those on screen when it stands do then.
+  virtual void setMoving(const void* /*key*/, bool /*moving*/) {}
   // Where the face was last drawn: its editor area in the main window's device px (popups the editor opens are moved
   // to where the node shows the point they open at; the press-follow places the hidden window under the cursor).
   virtual void setPlacement(doc::DeviceId d, ui::Rect windowPx) = 0;

@@ -245,6 +245,15 @@ const Track* sourceTrackOf(const Project& p, const Wire& w) noexcept;
 // with `lib`), by id: every wire from another track, and (BR21.G) every wire from an earlier point of its own chain
 // (cableSources' own entries).
 std::vector<WireId> crossTrackWiresInto(const Project& p, const DeviceLibrary* lib, DeviceId input, std::string_view param);
+// IS.9: the same for many inputs at once (a list each, in their order): ONE pass over the cables, and one over the blocks when any
+// cable reaches one of the inputs.
+struct CableInput {
+  DeviceId block;
+  std::string_view param;
+};
+std::vector<std::vector<WireId>> crossTrackWiresInto(const Project& p, const DeviceLibrary* lib, std::span<const CableInput> inputs);
+// How many cables this thread has looked at for them (tests).
+uint64_t cableSourceReads() noexcept;
 // ONE undo step ("Cable Source"): every cable source's wire into `input`.`param` removed and, with a `source`,
 // a wire from its source end into it connected (Add law, canonicalWire); with `on` (a control: a value block's
 // `value`, `onParam`) it set to 1 when a source is picked, 0 when none. Picking what is already the one source is an

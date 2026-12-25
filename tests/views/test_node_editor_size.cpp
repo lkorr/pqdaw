@@ -7,6 +7,7 @@
 #include <doctest/doctest.h>
 
 #include <map>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -51,6 +52,11 @@ public:
   std::optional<Picture> picture(doc::DeviceId, TexturePool&) override { return std::nullopt; }
   void setShown(doc::DeviceId, bool on) override { shown = on; }
   bool shown = false;
+  void setMoving(const void* key, bool on) override {
+    if (on) CHECK(moving.insert(key).second);  // (told once)
+    else moving.erase(key);
+  }
+  std::set<const void*> moving;
   void setPlacement(doc::DeviceId, Rect) override {}
   void setFrameListener(doc::DeviceId, const void*, std::function<void()>) override {}
   bool framePending(doc::DeviceId) override { return false; }
@@ -122,6 +128,34 @@ struct Rig {
 };
 
 }  // namespace
+
+TEST_CASE("IS.9 node editor: the host is told while the canvas zooms, and that it stands; also when the view goes in between") {
+  FixedEditors* eds = nullptr;
+  Rig r;
+  eds = &r.eds;
+  r.zoom(1.0);
+  CHECK(eds->moving.empty());
+  circuit::CircuitCanvas& c = r.u.view().canvas();
+  circuit::CircuitCanvas::View v = c.view();
+  v.x += 500.0;  // (a pan is no zoom)
+  c.setView(v);
+  CHECK(eds->moving.empty());
+  for (int i = 0; i < 20; ++i) {  // 0.33 s of zoom, longer than it takes to stand
+    v.zoom *= 0.97;
+    c.setView(v);
+    r.u.d.advance(1.0 / 60.0);
+    r.u.d.step();
+    CHECK(eds->moving.size() == 1);
+  }
+  r.u.d.advance(0.5);
+  r.u.d.step();
+  CHECK(eds->moving.empty());
+  v.zoom *= 0.9;
+  c.setView(v);
+  CHECK(eds->moving.size() == 1);
+  r.u.d.tree().setRoot(std::make_unique<Widget>());
+  CHECK(eds->moving.empty());
+}
 
 TEST_CASE("PB.5 node editor: its size is in world units — a zoom scales it like any block and never changes it") {
   Rig r;

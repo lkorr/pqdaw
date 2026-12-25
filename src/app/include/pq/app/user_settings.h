@@ -37,6 +37,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
+#include <filesystem>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -121,6 +122,9 @@ std::string flattenedDir();
 // T5.x-samples-folder: the Samples folder chosen in Preferences → Library ({"samplesFolder": "E:\\…"}); "" = none.
 std::string loadSamplesFolderSetting(const std::string& path);
 Status saveSamplesFolderSetting(const std::string& path, const std::string& rootUtf8);
+// SS.1: the songs folder, whose songs lie around the open one in the circuit ({"songsFolder": "D:\\…"}); "" = none chosen.
+std::string loadSongsFolderSetting(const std::string& path);
+Status saveSongsFolderSetting(const std::string& path, const std::string& rootUtf8);
 
 // T6.4: the "midi" section: the MIDI input ports the user has seen, each with its Track switch and bend range (Preferences
 // → MIDI). Lenient (a missing file or section: none; an entry without a name is skipped).
@@ -139,6 +143,10 @@ std::string userLibraryDir();
 // when it cannot be). "" = the default, <User Library>\Samples (views::Library::samplesFolder resolves it, so it follows
 // a moved User Library).
 std::string samplesFolderDir();
+// SS.1: the songs folder the app starts with: $PQ_SONGS_DIR, else loadSongsFolderSetting. As it is set: it may be on a drive that is not
+// connected, and is never made. songPlacesFile: songs.json in libraryDataDir() (empty: nothing is kept).
+std::string songsFolderDir();
+std::filesystem::path songPlacesFile();
 
 // VZ.1: the "metaDefaults" section: the meta module types' saved defaults (a display module's SAVE DEFAULT,
 // pq/meta/user_defaults.h), one record of numbers per type id: {"spectrogram": {"map": 2, "gamma": 1.2}, …}.

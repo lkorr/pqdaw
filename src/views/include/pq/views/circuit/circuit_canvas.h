@@ -125,6 +125,7 @@ public:
   // paler the further out.
   void setLeastCable(float px);
   std::function<double(ui::Vec2 device)> onZoomCap;
+  std::function<double()> onZoomFloor;  // SS.1: the host's floor, where that is further out than the scene's (0: none)
   std::function<void()> onViewMoved;
   std::function<void()> onMovedByHand;  // IS.5: … about to be, by a pan or a zoom of the user's (a host's own flight ends there)
   float deviceScale() const noexcept;           // device px per world unit (zoom × UI scale)
@@ -229,6 +230,7 @@ public:
   Face* madeFaceOn(uint32_t node) const noexcept;  // the face of any kind on scene node `node`, null: none or not made
   MetaFace* madeFaceAt(size_t i) const noexcept;   // faceAt, null: not made
   Face* madePanelAt(size_t i) const noexcept;      // panelAt, null: not made
+  std::function<void(bool)> onZooming;             // IS.9: zooming() changed
   std::function<void()> onFacesMade;               // sparse: faces were made (from onFrame, once all on screen are there)
   std::function<void()> onFacesDropped;            // sparse: the faces out of sight were looked through (a timer)
   std::function<std::unique_ptr<Face>(const SceneFace&)> panelMaker;

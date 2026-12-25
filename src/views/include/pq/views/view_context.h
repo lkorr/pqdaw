@@ -73,6 +73,7 @@ class AudioPrefsPort;  // pq/views/prefs/audio_prefs.h
 class PluginScanPort;  // pq/views/prefs/plugin_prefs.h (VP.7)
 class MacroMode;       // pq/views/macro/macro_mode.h (T8.1)
 class ProjectTabs;     // pq/views/project_tabs.h (TB.5)
+class SongSpace;       // pq/views/song_space.h (SS.1)
 class RenderEditPort;  // pq/views/render_edit_port.h (FZ.4)
 struct RenderEditJob;
 class Waveforms;       // pq/views/waveforms.h (T5.5)
@@ -1126,6 +1127,9 @@ public:
   // (and ask about nothing), and Save As refuses a folder another tab has open.
   void setProjectTabs(ProjectTabs* tabs) noexcept { tabs_ = tabs; }
   ProjectTabs* projectTabs() const noexcept { return tabs_; }
+  // SS.1: the songs folder as a map, one for all tabs (null: none; tests, scenes). Before the Shell is made.
+  void setSongSpace(std::shared_ptr<SongSpace> s) { songSpace_ = std::move(s); }
+  SongSpace* songSpace() const noexcept { return songSpace_.get(); }
 
   // --- undo ---
   // VS.32: by what has the focus: a view with undo steps of its own (view_steps.h) takes back the last thing done, one of those or an
@@ -1758,6 +1762,7 @@ private:
   RenderEditPort* renderEdits_ = nullptr;  // FZ.4
   const doc::DeviceLibrary* devices_ = nullptr;
   std::shared_ptr<Clipboards> clipboards_ = std::make_shared<Clipboards>();  // GU.2, AQ.7, TB.9
+  std::shared_ptr<SongSpace> songSpace_;  // SS.1
   Result<std::string> placeTake(const std::string& path) const;  // TB.9: a carried recording into this project's own
   RollHelpView rollHelp_;         // KB.help2
   RollHelpView hotkeySheet_;      // HK.1

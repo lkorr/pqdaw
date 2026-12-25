@@ -287,6 +287,33 @@ TEST_CASE("DY.3 transfer: repaints and edits the curve does not read never re-ev
   CHECK(*y == doctest::Approx(x - 0.25 * (x + 24.0)).epsilon(1e-4));
 }
 
+TEST_CASE("IS.9 transfer: put off, a display keeps the curve it had and one never drawn has none; nothing is prepared") {
+  Scene s;
+  const Reduction r = reductionScene(s);
+  GroupResponses& gr = s.ctx.groupResponses();
+  gr.setPace(GroupResponses::Pace::None);
+  s.show();
+  const double x = gridDb()[3];
+  const auto drawn = [&] { return panel::test::transferDrawn(s.element("transfer"), x).value(); };
+  CHECK(std::isnan(drawn()));
+  CHECK(gr.preparations() == 0);
+  CHECK(gr.putOffs() > 0);
+  gr.setPace(GroupResponses::Pace::All);
+  s.repaint();
+  const double first = drawn();
+  CHECK(first == doctest::Approx(x - 0.75 * std::max(0.0, x + 24.0)).epsilon(1e-4));
+  CHECK(gr.preparations() == 1);
+  s.setValue(r.slope, 0.5, dsp::curvePreset(dsp::CurvePreset::Linear, -0.5, 1.0));  // (another curve: a structural revision)
+  gr.setPace(GroupResponses::Pace::None);
+  for (int i = 0; i < 3; ++i) s.repaint();
+  CHECK(drawn() == first);
+  CHECK(gr.preparations() == 1);
+  gr.setPace(GroupResponses::Pace::All);
+  s.repaint();
+  CHECK(drawn() == doctest::Approx(x - 0.5 * std::max(0.0, x + 24.0)).epsilon(1e-4));
+  CHECK(gr.preparations() == 2);
+}
+
 TEST_CASE("render: transfer-saturator, transfer-reduction (DY.3, 2x)") {
   {
     Scene s;

@@ -181,6 +181,7 @@ public:
   void setLayoutListener(const void* key, std::function<void()> fn) override;
   std::optional<Picture> picture(doc::DeviceId d, ui::TexturePool& pool) override;
   void setShown(doc::DeviceId d, bool shown) override;
+  void setMoving(const void* key, bool moving) override;
   void setPlacement(doc::DeviceId d, ui::Rect windowPx) override;
   void setFrameListener(doc::DeviceId d, const void* key, std::function<void()> fn) override;
   bool framePending(doc::DeviceId d) override;
@@ -222,6 +223,7 @@ public:
     double lastIntoMicros = 0.0;  // the last capture → texture call (CPU µs)
     // BR.S
     uint64_t editorsOpened = 0;   // open() calls that opened an editor
+    uint64_t openLayouts = 0;     // IS.9: times the views were told to lay out for editors that opened
     uint64_t sessionsStarted = 0; // capture sessions started (a kept one coming back on screen is not one)
     uint64_t rescales = 0;        // editors asked for another scale after a zoom
     uint64_t hoverMoves = 0;      // hover moves asked for / sent to an editor (coalesced: one per pump)
@@ -248,7 +250,8 @@ private:
   void applyModes();
   void update(bool keysToo);           // pump(); from setMode without the keys that wait
   // BR.S
-  void openDue();                      // the entries due to open: one per pump
+  void openDue();                      // the entries due to open: one per pump, and one layout for all of them
+  Entry* nextDue(uint32_t& id);        // … the first of them (null: none)
   bool deviceReady();                  // the capture device exists (never waits; starts its creation)
   void warmDevice();                   // ... created on its own thread, if not yet
   void takeWarm();                     // ... taken when it finished (the taps and waiting sessions follow)
@@ -297,6 +300,8 @@ private:
   uint64_t storeSub_ = 0;
   bool modesDirty_ = true;
   bool front_ = true;  // TB.5
+  std::vector<const void*> moving_;  // IS.9: the canvases that zoom
+  bool layoutDue_ = false;           // IS.9: an editor opened whose block is another now
   uint32_t lastPressed_ = 0;  // the device of the last press (a menu it opens is its popup)
   double lastPressAt_ = 0.0;
   Stats stats_;

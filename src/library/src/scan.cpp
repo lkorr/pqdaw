@@ -8,6 +8,7 @@
 #include <unordered_map>
 #include <unordered_set>
 
+#include "dir_list.h"  // SS.1
 #include "pq/media/probe.h"
 #include "win_util.h"
 
@@ -33,15 +34,6 @@ std::string childRel(std::string_view rel, std::string_view name) {
   return r;
 }
 
-// Hidden / system entries, dot names and name-surrogate reparse points (junctions, symlinks, mount points) are left
-// out; cloud placeholders (OneDrive) are kept but flagged offline so nothing opens (and downloads) them.
-bool skipEntry(std::wstring_view name, DWORD attrs, DWORD reparseTag) {
-  if (name.empty() || name[0] == L'.') return true;
-  if (attrs & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM)) return true;
-  if ((attrs & FILE_ATTRIBUTE_REPARSE_POINT) && IsReparseTagNameSurrogate(reparseTag)) return true;
-  return false;
-}
-
 bool isProjectFile(std::string_view fileName) { return folded(fileName) == "project.pqd"; }  // doc::kProjectFileName
 
 bool isOfflineAttr(DWORD attrs) {
@@ -64,77 +56,22 @@ void addFile(Listing& out, std::wstring_view wname, uint64_t size, int64_t mtime
   out.files.push_back(std::move(r));
 }
 
-bool listFallback(const std::wstring& dir, uint64_t volume, Listing& out) {
-  WIN32_FIND_DATAW fd{};
-  HANDLE h = FindFirstFileExW((dir + L"\\*").c_str(), FindExInfoBasic, &fd, FindExSearchNameMatch, nullptr,
-                              FIND_FIRST_EX_LARGE_FETCH);
-  if (h == INVALID_HANDLE_VALUE) return GetLastError() == ERROR_FILE_NOT_FOUND;  // an empty directory
-  do {
-    const std::wstring_view name(fd.cFileName);
-    if (skipEntry(name, fd.dwFileAttributes, fd.dwReserved0)) continue;
-    if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
-      out.subdirs.push_back(toUtf8(name));
-      continue;
-    }
-    const uint64_t size = (uint64_t{fd.nFileSizeHigh} << 32) | fd.nFileSizeLow;
-    const int64_t mtime = static_cast<int64_t>((uint64_t{fd.ftLastWriteTime.dwHighDateTime} << 32) |
-                                               fd.ftLastWriteTime.dwLowDateTime);
-    addFile(out, name, size, mtime, volume, nullptr, 0, fd.dwFileAttributes);
-  } while (FindNextFileW(h, &fd));
-  FindClose(h);
-  return true;
-}
-
 }  // namespace
 
 // ---- DiskSource -----------------------------------------------------------------------------------------------------
 
 bool DiskSource::list(uint32_t /*placeIndex*/, const PlaceSpec& place, std::string_view relPath, Listing& out) {
-  const std::wstring dir = winPath(joinPath(place.root, relPath));
-  HANDLE h = CreateFileW(dir.c_str(), FILE_LIST_DIRECTORY, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                         nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
-  if (h == INVALID_HANDLE_VALUE) return false;
   uint64_t volume = 0;
-  FILE_ID_INFO fid{};
-  if (GetFileInformationByHandleEx(h, FileIdInfo, &fid, sizeof fid)) {
-    volume = fid.VolumeSerialNumber;
-  } else {
-    BY_HANDLE_FILE_INFORMATION bh{};
-    if (GetFileInformationByHandle(h, &bh)) volume = bh.dwVolumeSerialNumber;
-  }
-  if (buffer_.size() < (64u << 10)) buffer_.resize(64u << 10);
-  bool first = true;
-  for (;;) {
-    if (!GetFileInformationByHandleEx(h, first ? FileIdExtdDirectoryRestartInfo : FileIdExtdDirectoryInfo,
-                                      buffer_.data(), static_cast<DWORD>(buffer_.size()))) {
-      const DWORD err = GetLastError();
-      CloseHandle(h);
-      if (err == ERROR_NO_MORE_FILES) return true;
-      if (first && (err == ERROR_INVALID_PARAMETER || err == ERROR_NOT_SUPPORTED ||
-                    err == ERROR_INVALID_FUNCTION)) {
+  return detail::listDirectory(
+      winPath(joinPath(place.root, relPath)), buffer_, [&](uint64_t v, const uint8_t*) { volume = v; },
+      [&](const detail::DirEntry& e) {
+        if (e.directory()) out.subdirs.push_back(toUtf8(e.name));
+        else addFile(out, e.name, e.size, e.written, volume, e.id, 16, e.attrs);
+      },
+      [&] {
         out.files.clear();
         out.subdirs.clear();
-        return listFallback(dir, volume, out);
-      }
-      return false;
-    }
-    first = false;
-    const uint8_t* p = buffer_.data();
-    for (;;) {
-      const auto* info = reinterpret_cast<const FILE_ID_EXTD_DIR_INFO*>(p);
-      const std::wstring_view name(info->FileName, info->FileNameLength / sizeof(wchar_t));
-      if (!skipEntry(name, info->FileAttributes, info->ReparsePointTag)) {
-        if (info->FileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
-          out.subdirs.push_back(toUtf8(name));
-        } else {
-          addFile(out, name, static_cast<uint64_t>(info->EndOfFile.QuadPart), info->LastWriteTime.QuadPart, volume,
-                  info->FileId.Identifier, sizeof info->FileId.Identifier, info->FileAttributes);
-        }
-      }
-      if (info->NextEntryOffset == 0) break;
-      p += info->NextEntryOffset;
-    }
-  }
+      });
 }
 
 // ---- Probing --------------------------------------------------------------------------------------------------------

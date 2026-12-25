@@ -603,6 +603,15 @@ Status saveSamplesFolderSetting(const std::string& path, const std::string& root
   return saveSection(path, "library", json(rootUtf8), "samplesFolder");
 }
 
+std::string loadSongsFolderSetting(const std::string& path) {
+  const json f = libraryField(path, "songsFolder");
+  return f.is_string() ? f.get<std::string>() : std::string();
+}
+
+Status saveSongsFolderSetting(const std::string& path, const std::string& rootUtf8) {
+  return saveSection(path, "library", json(rootUtf8), "songsFolder");
+}
+
 namespace {
 std::string envUtf8(const wchar_t* name) {
   wchar_t buf[MAX_PATH];
@@ -647,6 +656,16 @@ std::string samplesFolderDir() {
   if (std::string d = envUtf8(L"PQ_SAMPLES_DIR"); !d.empty()) return ensureDir(pathFromUtf8(d));
   if (const std::string set = loadSamplesFolderSetting(userSettingsPath()); !set.empty()) return ensureDir(pathFromUtf8(set));
   return {};
+}
+
+std::string songsFolderDir() {
+  if (std::string d = envUtf8(L"PQ_SONGS_DIR"); !d.empty()) return d;
+  return loadSongsFolderSetting(userSettingsPath());
+}
+
+std::filesystem::path songPlacesFile() {
+  const std::string dir = libraryDataDir();
+  return dir.empty() ? std::filesystem::path() : pathFromUtf8(dir) / "songs.json";
 }
 
 void loadMetaDefaults(const std::string& path) {

@@ -163,8 +163,36 @@ bool pureSeries(const doc::Project& p, doc::DeviceId chain, const std::vector<do
   return links == n + 1;
 }
 
+// IS.9: whether a cable from or to a block of `t` is another in `b` than in `a` (sorted by id). Chunks both share are passed by their
+// address (chunk_list.h): after an edit a few dozen cables are left to compare, of tens of thousands. (More than kMost: "yes", without
+// comparing them all. A list made anew shares nothing.)
+bool cablesDiffer(const doc::WireList& a, const doc::WireList& b, const doc::Track& t) {
+  constexpr uint32_t kMost = 512;
+  const auto x = a.chunks(), y = b.chunks();
+  uint32_t looked = 0;
+  const auto anyOf = [&](const doc::WireList::Chunk& c, const doc::WireList& other) {
+    if ((looked += c.count) > kMost) return true;
+    const auto span = c.span();
+    return std::any_of(span.begin(), span.end(), [&](const doc::Wire& w) {
+      const doc::Wire* o = other.find(w.id);
+      return (o == nullptr || !(*o == w)) && (t.deviceIndex(w.from) >= 0 || t.deviceIndex(w.to) >= 0);
+    });
+  };
+  for (size_t i = 0, j = 0; i < x.size() || j < y.size();) {
+    if (i < x.size() && j < y.size() && x[i].items == y[j].items) {
+      ++i, ++j;
+    } else if (j == y.size() || (i < x.size() && !(y[j].span().back().id < x[i].span().back().id))) {
+      if (anyOf(x[i++], b)) return true;
+    } else if (anyOf(y[j++], a)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 struct Shown {
   doc::Snapshot snap;
+  const doc::Track* track = nullptr;  // the bound group's in `snap`, as last read
   doc::DeviceId bound;
   bool eq = false;
   uint32_t mode = 0, active = 0;  // EQ: Mode (doc::EqMode) and the chain the Edit Chain block picks (0 in Stereo)
@@ -176,11 +204,17 @@ struct Shown {
 
   bool split() const noexcept { return eq && mode != 0; }
   // Re-read for snapshot `s` (the bands' objects are kept while the band list is the same: their bindings stay where a
-  // target caches them, and a drag holds one). True: something may have changed.
-  bool sync(const doc::Snapshot& s, doc::DeviceId g) {
-    if (s == snap && g == bound) return false;
+  // target caches them, and a drag holds one).
+  // IS.9: what is read is the group's own track and its cables, both shared by the snapshots that did not change them: an edit elsewhere
+  // costs a look at the tracks and at what changed in the cables. (Reading an EQ walks all cables a dozen times, for each one on screen.)
+  void sync(const doc::Snapshot& s, doc::DeviceId g) {
+    if (s == snap && g == bound) return;
+    const bool unchanged = g == bound && track != nullptr && s && doc::findTrackPtr(*s, track->id) == track &&
+                           (s->wires == snap->wires || !cablesDiffer(doc::wiresOf(*snap), doc::wiresOf(*s), *track));
     snap = s;
+    if (unchanged) return;
     bound = g;
+    track = s && g.valid() ? doc::findDevice(*s, g).track : nullptr;
     eq = false;
     mode = active = 0;
     chain[0] = chain[1] = {};
@@ -249,7 +283,6 @@ struct Shown {
         passes[c].push_back(b->off ? 1 : 0);
       }
     }
-    return true;
   }
   // The groups whose responses are drawn: a chain's total (the inactive one only when split) — its bands when it is a
   // pure series, else the chain group — and the active chain's bands when `allBands`.
@@ -1050,7 +1083,10 @@ private:
           x->db = at(x->gain, x->db0);
         }
     shown_.groups(want_, true);
-    r->want(want_);
+    if (!r->want(want_)) {  // IS.9: not now: what was derived before stays
+      waiting_ = true;
+      return;
+    }
     waiting_ = r->waiting();  // VS.53
     const uint16_t lane = laneOf(t);
     const std::vector<double>& hz = grid();
@@ -1795,7 +1831,7 @@ private:
 
   Shown shown_;
   bool open_ = false;  // VS.11: the button is offered (last layout)
-  bool waiting_ = false;  // VS.53: the app's compile of this structure is not here yet (last refresh)
+  bool waiting_ = false;  // VS.53: the app's compile of this structure is not here yet, IS.9: or its curves are put off (last refresh)
   std::vector<doc::DeviceId> want_;
   Span area_[kAreas];
   Derived total_[2];

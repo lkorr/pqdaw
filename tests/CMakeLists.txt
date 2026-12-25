@@ -481,6 +481,8 @@ pq_add_test(pq_tests_views PERF  # T4.13: the project patch view's wall-clock ch
     views/test_islands_group.cpp  # IS.8: an opened group there: its strip, its buttons by its name, names typed over
     views/test_box_names.cpp  # IS.8b: gain, tanh … keep their name at every zoom
     views/test_step_in.cpp  # NV.1, NV.2: clicks that go into an island, Q out again; a window as large as the app
+    views/test_space_geo.cpp  # SS.1: the songs around the open one, as geometry
+    views/test_song_space.cpp  # SS.1: … seen, gone to and moved, through the window's events
     views/test_island_light.cpp  # PL.1: what sounds glows, over the finished picture
     views/test_warn_marks.cpp  # IS.8d: what is wrong with a block is marked at every zoom
     views/test_group_orders.cpp  # IS.8c: groups opened and closed in any order: nothing on another, the signal left to right
@@ -966,6 +968,8 @@ pq_add_test(pq_tests_library PERF SLOW_SHARDS 4
     library/test_progressive.cpp
     library/test_search.cpp
     library/test_tags.cpp
+    library/test_song_tree.cpp  # SS.1: the songs folder as a tree
+    library/test_song_map.cpp  # SS.1: … as a map: places grown, by hand, in an order; songs.json
     library/test_usage.cpp  # SP.1: use counts (usage.json round trip, renames by file ID, the debounced saver)
     library/test_plugins.cpp  # VP.7: the Plugins category list (merge, order, default format, search)
   DEPS pq_library)

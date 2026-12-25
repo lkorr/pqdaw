@@ -31,6 +31,7 @@
 #include "pq/views/circuit/patch_player.h"
 #include "pq/views/panel/style_schemas.h"
 #include "pq/views/shell/recover_recordings.h"
+#include "pq/views/song_space.h"
 #include "shell_events.h"
 
 namespace pq::app {
@@ -226,6 +227,11 @@ Result<std::unique_ptr<ShellApp>> ShellApp::create(WindowHost host, SDL_Window* 
   };
   sv.clipboards = std::make_shared<views::Clipboards>();
   sv.clipboards->setFolder(clipboardFolder());
+  // SS.1: read on its own worker when someone looks out past the song.
+  sv.songSpace = std::make_shared<views::SongSpace>(songPlacesFile(), songsFolderDir(), [raw](std::function<void()> fn) { raw->post(std::move(fn)); });
+  sv.songSpace->onFolder = [](const std::string& dir) {
+    if (const Status s = saveSongsFolderSetting(userSettingsPath(), dir); !s.ok()) std::fprintf(stderr, "pqdaw: %s\n", s.error().message.c_str());
+  };
   // TH.1; TB.5: a tab shown again takes over the choice another tab made (ProjectTab::follow), which is applied already.
   sv.applyTheme = [raw](std::string_view id, const ui::ThemeParts& parts) {
     if (raw->theme_.first == id && raw->theme_.second == parts) return;

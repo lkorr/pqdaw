@@ -5500,3 +5500,9 @@ stripes), and the Display tab golden with the new rows. Not checked live.
 - Play the song and paint over the place that plays, a cut and a boost: the sound should follow the brush while the button is down, and go on without a dip or a click when you let go. Esc while painting takes it back.
 - In a big song: how long until the first sound of a stroke? It waits for one compile.
 - The eraser, a drawn low- or high-pass and the other shapes are heard when the button is up. Nothing tried by hand.
+## SS.1 👁 Your songs as islands round the open one
+- In the circuit press Q past the whole song. The first time it asks where your songs are (also in Preferences, Library: Songs Folder). Then: the folder, Q again: the folder round it. F goes back into the song.
+- Drag a song or a folder where you want it: does it stay, do the others make room without a mess? Ctrl+Z takes it back. No file is moved by any of this.
+- Right click on a folder's ground, Arrange: My Places, By Name, By Date, Shuffle. Is the order easy to read? Does My Places bring back what was?
+- Click on another song: the view flies there and it opens in its own tab, the old one plays on until then. Is the moment of the switch smooth?
+- Live Sets are the grey ones (Show Live Sets in the same menu). Should they stay on?

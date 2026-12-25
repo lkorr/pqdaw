@@ -37,6 +37,7 @@ public:
   virtual ~ProjectTabs() = default;
   virtual std::vector<Tab> tabs() const = 0;  // in the strip's order
   virtual size_t tabCount() const = 0;
+  virtual bool shows(const ViewContext& /*asking*/) const { return true; }  // SS.1: its project is the one shown
 
   virtual void showTab(uint32_t id) = 0;
   virtual void stepTab(int by) = 0;         // the next (1) or the previous (−1) one, round the ends

@@ -16,6 +16,7 @@
 #include "../arrangement/internal.h"
 #include "../arrangement/lane_paint.h"
 #include "internal.h"
+#include "space_layer.h"
 #include "pq/document/module_presets.h"
 #include "pq/document/modules.h"
 #include "pq/document/note_devices.h"
@@ -324,6 +325,7 @@ static doc::DeviceId presetTarget(const ProjectPatchView& view, const ProjectCan
 }
 
 ui::DropFeedback ProjectCanvas::dragOver(const ui::DragPayload& p, Vec2 pos, ui::Mods mods) {
+  if (view_.songsAround() != nullptr && view_.songsAround()->out()) return {};  // SS.1: (the song is a few pixels there)
   if (p.kind == ui::DragKind::BrowserItems && p.paths.size() == 1 && doc::isNoteDevicePatch(catalogPatchOf(p.paths.front()))) {
     if (noteDropAt(view_, *this, p, pos)) return {ui::DropEffect::Copy, ui::Cursor::Arrow};
     return {};  // a note effect goes only onto a notes cable
@@ -346,6 +348,7 @@ void ProjectCanvas::dragLeave() {
 }
 
 ui::DropEffect ProjectCanvas::drop(const ui::DragPayload& p, Vec2 pos, ui::Mods mods) {
+  if (view_.songsAround() != nullptr && view_.songsAround()->out()) return ui::DropEffect::None;  // SS.1
   if (p.kind == ui::DragKind::BrowserItems && p.paths.size() == 1 && doc::isNoteDevicePatch(catalogPatchOf(p.paths.front()))) {
     const std::optional<NoteDrop> d = noteDropAt(view_, *this, p, pos);
     if (!d) return ui::DropEffect::None;

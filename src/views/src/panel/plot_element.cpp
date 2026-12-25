@@ -307,8 +307,10 @@ private:
   bool derive(PanelTarget& t, uint64_t& version, std::vector<Vec2>& pts, bool& finite, std::vector<double>* ys = nullptr) {
     GroupResponses* r = t.responses();
     const doc::Binding* b = binding();
+    bool late = false;
     const GroupResponses::TransferCurve* c =
-        r != nullptr && b != nullptr && b->device.valid() ? r->transferCurve(b->device, grid(), gridKey()) : nullptr;
+        r != nullptr && b != nullptr && b->device.valid() ? r->transferCurve(b->device, grid(), gridKey(), &late) : nullptr;
+    if (late) return version != 0 && finite && !pts.empty();  // IS.9: not now: the one it had
     if (c == nullptr || c->kind == graph::ResponseKind::Unavailable) {
       version = 0;
       return false;

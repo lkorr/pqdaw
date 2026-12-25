@@ -486,6 +486,7 @@ public:
   ui::Button* browseUserLibrary() const noexcept { return browse_; }
   ui::Button* browseSamplesFolder() const noexcept { return browseSamples_; }  // T5.x-samples-folder
   const std::string& samplesFolderText() const;
+  ui::Button* browseSongsFolder() const noexcept { return browseSongs_; }  // SS.1 (null: a context without a SongSpace)
   ui::Button* addFolder() const noexcept { return addFolder_; }
   ui::Button* removeFolder() const noexcept { return removeFolder_; }
   const std::string& userLibraryText() const;
@@ -597,8 +598,8 @@ private:
   ViewContext* ctx_ = nullptr;
   Tab tab_ = Tab::Audio;
   ui::Widget *tabs_ = nullptr, *audioPage_ = nullptr, *libraryPage_ = nullptr;
-  ui::Label *audioTab_ = nullptr, *libraryTab_ = nullptr, *userLibrary_ = nullptr, *samplesFolder_ = nullptr;
-  ui::Button *browse_ = nullptr, *browseSamples_ = nullptr, *addFolder_ = nullptr, *removeFolder_ = nullptr;
+  ui::Label *audioTab_ = nullptr, *libraryTab_ = nullptr, *userLibrary_ = nullptr, *samplesFolder_ = nullptr, *songsFolder_ = nullptr;
+  ui::Button *browse_ = nullptr, *browseSamples_ = nullptr, *browseSongs_ = nullptr, *addFolder_ = nullptr, *removeFolder_ = nullptr;
   ui::Widget* folderList_ = nullptr;
   ui::Label* midiTab_ = nullptr;          // T6.4
   ui::Widget *midiPage_ = nullptr, *midiList_ = nullptr;

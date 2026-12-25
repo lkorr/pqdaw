@@ -1656,16 +1656,19 @@ Lanes: w2 = Math (pqdaw-w2), w3 = everything else (pqdaw-w3). Ticket 2026-11-28_
 - [ ] IS.8d leftover: a missing plugin inside a closed group shows only when the group is opened; the mark for notes off the table appears at the next change of the model, not at once
 - [x] NV.1 👁 Islands: a click on a group or track goes one layer in, a double click straight to the track, `Q` one layer out (user, 2026-12-25)
 - [x] NV.2 👁 `Shift+F`: the floating window used last as large as the app, and back; also a double click on its title
-- [ ] NV.1 leftover: in the big imported set the view stands still for about a second on its first way into a group, and its modules are empty plates for up to two more
+- [x] IS.9 The big imported set stands still less: no new curves while the camera flies, plugin editors after it, displays only after a change of their own track, sidechain pickers in one pass
+- [ ] IS.9 leftover, big set: 0.3 s of standstill once, on the first way into a group (was 0.9 s); letting a module go on a cable 2.0 s; the picture after undoing that 0.6 s; editors that open cost one layout of 0.16 to 0.2 s
 - [x] PL.1 👁 Islands: tracks and groups that sound glow with their level, also with the whole song in view (user, 2026-12-25)
 - [x] PL.3 👁 Islands: what sounds sends out faint contour lines that drift away from it, instead of a glow of its edge (user, 2026-12-25)
 - [ ] PL.2 The circuit painted once a frame for all its changed places, instead of once for each. Measured 2026-12-25 (23-track song playing, circuit over the whole window, release, 60 frames/s, 8 ms of the UI thread a frame, machine 55-100 % busy with other work): the circuit asks for about 90 small places a frame, 43,000 px together; past 16 `ui::Damage` merges them into large boxes, 1.2 million px. Allowing 32 / 64 places paints 0.25-0.44 / 0.06 million px but takes as much CPU (88-108 / 107-120 % of a core against 98-103): every place is a pass over the whole view. Leaving out the cables' pulse changed nothing (earlier guess, wrong). So: one pass with the list of places in PaintContext, everything asks whether it reaches one of them, the renderer cuts to them (it does already); only then more places
 - [ ] IS.16 👁 Islands: more than one shape: Master not always at the right, cables out of a group's bottom, left or top as well (user, 2026-12-25: "experiment with variability in the layout"); first pictures of several variants with real songs, then a switch in the app
-- [ ] SS.1 👁 Zoom out past Master into the folder of songs: folders and songs as islands, a click opens a song in its own tab; places by hand, not a grid (user, 2026-12-25); then SS.2 pictures, SS.3 the flight with loading behind it, SS.4 the save card
+- [x] SS.1 👁 Zoom out past Master into the folder of songs: folders and songs as islands, a click opens a song in its own tab; places by hand, by name, by date, shuffled (user, 2026-12-25; plan docs/plans/SS.md)
+- [ ] SS.2 👁 Songs with their own picture (outline, colours) instead of a plain shape; the open song's name off its middle, onto its line
+- [ ] SS.3 👁 The flight to another song loads it meanwhile, and its picture turns into the song; SS.4 👁 the save card before leaving
 - [ ] Classic (only if it stays: the user is "99% sure" that only Islands does, 2026-12-25): the module after an instrument's group stands 12 units (`kPushGap`) from its frame, so the cable makes a loop over its corner; seen with nothing opened inside, before IS.8c too
 - [ ] Tests: the four plugin window cases (test_plugin_editors.cpp: VP.6, VP.6b, VP.6c, PB.5) are red while the screen is switched off, green after waking it (2026-12-25, twice): have them say so
 - [ ] Found beside IS.5: the Tab menu with a library of 120,000 samples opens in 22 to 39 ms, its perf case (AQ.13, test_node_menu_samples.cpp) allows 16; the same on 72bb823dd, so not from the islands. In no tier, seen by hand
 - [ ] IS.5 leftover: an edit in the big imported set costs about 1 s (Classic 0.7 + 0.6 s paint): find out of what, then propose
-- [ ] IS.9, IS.10 Stacked modules, clip lanes in Islands (IS.11 – IS.13, Free / Columns / Cards, dropped: only the Islands stay, user 2026-12-25)
+- [ ] IS.10 Stacked modules, clip lanes in Islands (IS.11 – IS.13, Free / Columns / Cards, dropped: only the Islands stay, user 2026-12-25)
 - [x] IS.14 👁 Islands as the app's default (settings without a choice); Classic by the switch
 - [ ] IS.15 The strips (Classic) deleted: only after the user has worked with Islands and says so

@@ -189,13 +189,22 @@ GroupResponses::Entry* GroupResponses::find(doc::DeviceId g) noexcept {
   return nullptr;
 }
 
-void GroupResponses::want(std::span<const doc::DeviceId> groups) {
+bool GroupResponses::mayPrepare() noexcept {
+  if (pace_ == Pace::All || (pace_ == Pace::Portion && (portion_ == 0 || portionMs_ < portionMax_))) return true;
+  ++putOffs_;
+  ++uses_;  // (SW.P7: who asked is drawn afresh)
+  return false;
+}
+
+bool GroupResponses::want(std::span<const doc::DeviceId> groups) {
   sync();
   std::vector<doc::DeviceId>& missing = scratchMissing_;
   missing.clear();
   for (const doc::DeviceId g : groups)
     if (g.valid() && find(g) == nullptr && std::find(missing.begin(), missing.end(), g) == missing.end()) missing.push_back(g);
-  if (missing.empty() || waiting_) return;  // (waiting: prepared once the compile of the new structure is here)
+  if (missing.empty() || waiting_) return true;  // (waiting: prepared once the compile of the new structure is here)
+  if (!mayPrepare()) return false;
+  const Prepared timed(*this);
   const bool lowered = lowerHere();
   const doc::Snapshot& snap = ctx_.doc();
   const doc::DeviceLibrary* lib = ctx_.deviceLibrary();
@@ -210,7 +219,7 @@ void GroupResponses::want(std::span<const doc::DeviceId> groups) {
   if (!lowered) {
     for (size_t k = first; k < entries_.size(); ++k)
       entries_[k].error = lowerError_.empty() ? std::string("no document or device library") : lowerError_;
-    return;
+    return true;
   }
   std::vector<doc::GroupEvaluator*> out;
   out.reserve(missing.size());
@@ -238,6 +247,7 @@ void GroupResponses::want(std::span<const doc::DeviceId> groups) {
     for (size_t j = 0; j < own.size(); ++j)
       if (theirs[j]) own[j]->error.clear(), own[j]->updated = own[j]->of = snap;
   }
+  return true;
 }
 
 doc::GroupResponse* GroupResponses::get(doc::DeviceId group) {
@@ -575,6 +585,8 @@ doc::GroupTransfer* GroupResponses::transfer(doc::DeviceId group) {
     if (x.group == group) e = &x;
   if (e == nullptr) {
     if (waiting_ || !group.valid()) return nullptr;  // (prepared once the compile of the new structure is here)
+    if (!mayPrepare()) return nullptr;
+    const Prepared timed(*this);
     transfers_.push_back({});
     e = &transfers_.back();
     e->group = group;
@@ -601,8 +613,10 @@ doc::GroupTransfer* GroupResponses::transfer(doc::DeviceId group) {
   return e->transfer.get();
 }
 
-const GroupResponses::TransferCurve* GroupResponses::transferCurve(doc::DeviceId group, std::span<const float> xs, uint64_t key) {
+const GroupResponses::TransferCurve* GroupResponses::transferCurve(doc::DeviceId group, std::span<const float> xs, uint64_t key, bool* late) {
+  const uint64_t putOffs = putOffs_;
   doc::GroupTransfer* t = transfer(group);
+  if (late != nullptr) *late = putOffs_ != putOffs;
   if (t == nullptr) return nullptr;
   TransferEntry* e = nullptr;
   for (TransferEntry& x : transfers_)

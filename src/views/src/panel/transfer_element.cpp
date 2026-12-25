@@ -141,7 +141,7 @@ public:
           p.ring(d, 3.0f, 1.0f, c);
         }
       }
-    } else {
+    } else if (!late_) {
       p.text({(r.x0 + r.x1) * 0.5f, (r.y0 + r.y1) * 0.5f}, "no static curve", 6.0f, th.device.displayText);
     }
     dl.popClip();
@@ -227,8 +227,10 @@ private:
   bool derive(PanelTarget& t, uint64_t& version, std::vector<double>& outDb, std::vector<Vec2>& pts) {
     GroupResponses* r = t.responses();
     const doc::Binding* b = binding();
+    late_ = false;
     const GroupResponses::TransferCurve* c =
-        r != nullptr && b != nullptr && b->device.valid() ? r->transferCurve(b->device, grid(), gridKey()) : nullptr;
+        r != nullptr && b != nullptr && b->device.valid() ? r->transferCurve(b->device, grid(), gridKey(), &late_) : nullptr;
+    if (late_) return version != 0 && !pts.empty() && finite_[&version == &version_ ? 0 : 1];  // IS.9: not now: the one it had
     if (c == nullptr || c->kind == graph::ResponseKind::Unavailable) {
       version = 0;
       return false;
@@ -276,6 +278,7 @@ private:
   std::vector<Vec2> pts_;
   uint64_t version_ = 0;
   bool curveValid_ = false;
+  bool late_ = false;  // IS.9: its curve is put off (the last derive)
   bool finite_[2] = {false, false};  // the solid curve's, the ghost's (derive)
   uint64_t ghostVersion_ = 0;        // bug-mod-ghost: the silhouette's evaluation, values and points
   std::vector<double> ghostOut_;

@@ -330,3 +330,97 @@ TEST_CASE("BR21.G2 the sidechain switch follows its cables: off when the last go
   CHECK(findWire(*store.current(), w) == nullptr);
   CHECK(onValue() == 0.0);
 }
+
+// IS.9: the cable sources of many inputs are read in one pass over the cables. The oracle: one input after the other, by the definition.
+TEST_CASE("IS.9 cable sources of many inputs: the same as one by one; a command reads the cables twice, however many pickers there are") {
+  Doc d;
+  const DeviceId util = test_blocks::addModule(d.store, d.bass, "utility");
+  const DeviceId comp = test_blocks::addModule(d.store, d.bass, "compressor");
+  const DeviceId late = test_blocks::addModule(d.store, d.bass, "utility");
+  const auto sidechain = [&](DeviceId module) {  // its picker's input and switch
+    std::pair<DeviceId, DeviceId> r;
+    for (const Device* x : groupMembers(findDevice(d.doc(), module).track->devices, module)) {
+      if (x->name == "Sidechain" && isGroupDevice(*x)) r.first = x->id;
+      if (x->name == "Sidechain" && isValueDevice(*x)) r.second = x->id;
+    }
+    REQUIRE((r.first.valid() && r.second.valid()));
+    return r;
+  };
+  const auto [input, on] = sidechain(comp);
+  // From another track, from its own chain, from its own track off the chain and after it, a track's own signal, into a named port.
+  d.wire(from(d.lat, "", input, ""));
+  d.wire(from(util, "", input, ""));
+  d.wire(from(d.val, "", input, ""));
+  d.wire(fromSource(d.pad, input, ""));
+  d.wire(fromSource(d.pad, d.sub, "b"));
+  d.wire(from(d.instrument(d.bass), "", d.sub, "b"));
+  d.wire(from(d.lat, "", d.val, std::string(kValueParam)));
+  const auto byDefinition = [&](const Project& p, DeviceId block, std::string_view param) {
+    std::vector<WireId> out;
+    const Track* own = findDevice(p, block).track;
+    if (own == nullptr) return out;
+    const std::vector<ops::CableSource> all = ops::cableSources(p, own->id, block);
+    for (const Wire& w : wiresOf(p)) {
+      if (w.toMixer() || w.to != block) continue;
+      Wire named;
+      named.to = block;
+      named.param = std::string(param);
+      if (w.param != param && w.param != canonicalWire(p, named, &library()).param) continue;
+      const Track* t = ops::sourceTrackOf(p, w);
+      if (t == nullptr) continue;
+      if (t != own || std::any_of(all.begin(), all.end(), [&](const ops::CableSource& x) { return x.own && ops::sameSourceEnd(w, x.ends); }))
+        out.push_back(w.id);
+    }
+    return out;
+  };
+  // Every block with every name a cable has, a block twice, one that is not there and no block at all.
+  const auto compare = [&](const Project& p) {
+    std::vector<std::string> names{"", "a", "b", "in", "x", std::string(kValueParam)};
+    std::vector<ops::CableInput> inputs;
+    forEachTrack(p, [&](const Track& t, const Track*) {
+      for (const DevicePtr& x : t.devices)
+        for (const std::string& n : names) inputs.push_back({x->id, n});
+    });
+    std::reverse(inputs.begin(), inputs.end());
+    inputs.push_back(inputs.front());
+    inputs.push_back({DeviceId{999999}, names[0]});
+    inputs.push_back({DeviceId{}, names[0]});
+    const auto got = ops::crossTrackWiresInto(p, &library(), inputs);
+    REQUIRE(got.size() == inputs.size());
+    size_t some = 0;
+    for (size_t i = 0; i < inputs.size(); ++i) {
+      CAPTURE(inputs[i].block.value);
+      CAPTURE(inputs[i].param);
+      CHECK(got[i] == byDefinition(p, inputs[i].block, inputs[i].param));
+      CHECK(got[i] == ops::crossTrackWiresInto(p, &library(), inputs[i].block, inputs[i].param));
+      some += got[i].empty() ? 0 : 1;
+    }
+    return some;
+  };
+  CHECK(ops::crossTrackWiresInto(d.doc(), &library(), input, "").size() == 3);  // (not the value block's)
+  CHECK(compare(d.doc()) >= 2);
+  d.edit(ops::deleteDevices(d.doc(), std::vector<DeviceId>{d.lat}));
+  CHECK(compare(d.doc()) >= 2);
+  CHECK(ops::crossTrackWiresInto(Project{}, &library(), std::vector<ops::CableInput>{{input, ""}}) == std::vector<std::vector<WireId>>(1));
+  // What a command reads: with one picker and with nine.
+  const auto cost = [&] {
+    const uint64_t before = ops::cableSourceReads();
+    const size_t cables = wiresOf(d.doc()).size();
+    const WireId w = d.wire(from(d.instrument(d.kick), "", late, ""));
+    CHECK(ops::cableSourceReads() - before == cables + wiresOf(d.doc()).size());
+    d.edit(ops::deleteWires(d.doc(), std::vector<WireId>{w}));
+  };
+  cost();
+  std::vector<std::pair<DeviceId, DeviceId>> more;
+  for (int i = 0; i < 8; ++i) more.push_back(sidechain(test_blocks::addModule(d.store, d.pad, "compressor")));
+  cost();
+  // … and each switch still follows its own cables.
+  const auto isOn = [&](DeviceId x) { return findDevice(d.doc(), x).device->param(kValueParam)->value == 1.0; };
+  const WireId a = d.wire(from(d.instrument(d.kick), "", more[2].first, "")), b = d.wire(from(d.instrument(d.kick), "", more[5].first, ""));
+  for (size_t i = 0; i < more.size(); ++i) CHECK(isOn(more[i].second) == (i == 2 || i == 5));
+  d.edit(ops::deleteWires(d.doc(), std::vector<WireId>{a}));
+  for (size_t i = 0; i < more.size(); ++i) CHECK(isOn(more[i].second) == (i == 5));
+  d.edit(ops::deleteWires(d.doc(), std::vector<WireId>{b}));
+  for (size_t i = 0; i < more.size(); ++i) CHECK_FALSE(isOn(more[i].second));
+  (void)on;
+}

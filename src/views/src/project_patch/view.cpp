@@ -18,6 +18,7 @@
 #include "internal.h"
 #include "path_bar.h"
 #include "saved_places.h"
+#include "space_layer.h"
 #include "pq/document/plugin_devices.h"
 #include "pq/views/depth_arcs.h"
 #include "pq/views/plugin_editors.h"
@@ -127,9 +128,14 @@ ProjectPatchView::ProjectPatchView(ViewContext& ctx) : Widget("project-patch"), 
   // MX.18: the view's zoom is relative to the interior it is rooted in (root.cpp): no fixed limits; a step's cap by
   // what is under the pointer.
   canvas_->setZoomLimits(1e-12, 1e12);
-  canvas_->onZoomCap = [this](ui::Vec2 device) { return zoomCapAt(device); };
+  canvas_->onZoomCap = [this](ui::Vec2 device) {
+    const double beyond = space_ != nullptr ? space_->zoomCap(device) : 0.0;  // SS.1
+    return beyond > 0.0 ? beyond : zoomCapAt(device);
+  };
+  canvas_->onZoomFloor = [this] { return space_ != nullptr ? space_->zoomFloor() : 0.0; };  // SS.1
   canvas_->onViewMoved = [this] { viewMoved(); };
   canvas_->onMovedByHand = [this] {  // IS.5: the wheel on the way somewhere: the user has the view (it flew on, over what the wheel did)
+    if (space_ != nullptr) space_->movedByHand();  // SS.1
     if (!viewAnim_.active) return;
     viewAnim_.active = false;
     animTarget_ = {};
@@ -138,6 +144,7 @@ ProjectPatchView::ProjectPatchView(ViewContext& ctx) : Widget("project-patch"), 
   circuitsSub_ = ctx_.addCircuitsShown([this](std::vector<doc::TrackId>& out) { circuitsShown(out); });  // AF.2
   viewSub_ = ctx_.observe([this](uint32_t bits) {
     if ((bits & view_change::kProject) && stale_ && shown()) sync();  // a project opened: laid out with its view state
+    if ((bits & view_change::kProject) && space_ != nullptr) space_->projectChanged();  // SS.1
     if (bits & view_change::kTransport) refreshTransport();
     if (bits & (view_change::kMidiMap | view_change::kKeyboard)) canvas_->markDirty();  // MM.1: the map tints, labels, the pick; VS.19: the S lamps
     if (bits & view_change::kAutomation) refreshAutomation();  // TL.6: overridden / re-enabled
@@ -635,6 +642,7 @@ void ProjectPatchView::onFrame(double now) {
       requestFrame();
     }
   }
+  if (space_ != nullptr) space_->onFrame(now);  // SS.1: the islands around the song on their way; a song reached
 }
 
 void ProjectPatchView::arrange(ui::LayoutPass& pass) {
@@ -931,7 +939,7 @@ void ProjectPatchView::rebuild() {
   }
   restored_.clear();
   // IS.5: the song laid out anew stands still where one looks, and what was all in view stays so.
-  const bool whole = wholeSong() && fitted_ && !rootedBuild && opt.layout == patch_.layout;
+  const bool whole = wholeSong() && fitted_ && !rootedBuild && opt.layout == patch_.layout && !(space_ != nullptr && space_->out());  // (SS.1: rebuilt())
   const std::vector<Anchor> anchored = whole ? anchors() : std::vector<Anchor>{};
   const bool wasFramed = whole && framedNow();
   if (wasFramed && !sameDoc && last != nullptr) {  // IS.7b: (frameAgain)
@@ -1058,6 +1066,7 @@ void ProjectPatchView::rebuild() {
   }
   fitted_ = true;
   rootBuilt();  // MX.18
+  if (space_ != nullptr) space_->rebuilt();  // SS.1: seen from outside it is the folder that stands
   levelsChanged(wasFramed);  // IS.5
   if (ours && !sameDoc) frameAgain(snap);  // IS.7b
   if (ours) ownView_ = viewAnim_.active ? viewAnim_.to : canvas_->view();
@@ -1121,9 +1130,11 @@ void ProjectPatchView::onDocument(const doc::StoreEvent& e) {
     focusKey_.clear();
     focusSet_.clear();
     autoWire_.reset();
+    if (space_ != nullptr) space_->replaced();  // SS.1
     fitted_ = false;
     stale_ = true;
     if (shown()) sync();  // the loaded project's view state is already installed (doc::openProject, AU.2)
+    if (space_ != nullptr) space_->replacedAndBuilt();  // SS.1
     return;
   }
   const doc::ChangeSet& c = e.changes;
@@ -3695,8 +3706,8 @@ doc::TrackId ProjectPatchView::trackOn() const {
 }
 
 ui::MenuItem ProjectPatchView::zoomOutItem() {
-  ui::MenuItem out = ui::MenuItem::item("Zoom Out", [this] { (void)zoomOut(); }, "Q");
-  out.enabled = canZoomOut();
+  ui::MenuItem out = ui::MenuItem::item("Zoom Out", [this] { goOneOut(); }, "Q");
+  out.enabled = canZoomOut() || (space_ != nullptr && space_->asks());
   return out;
 }
 
@@ -4464,6 +4475,7 @@ project_patch::ProjectPatchView& installProjectPatch(Shell& shell) {
   ViewContext& ctx = shell.context();
   auto& view = shell.slot(ShellSlot::Patch).add<project_patch::ProjectPatchView>(ctx);
   MixerView* mixer = findMixer(shell);
+  view.showSongsAround();  // SS.1
   if (const std::optional<doc::CircuitLayout> l = ctx.viewPrefs().circuitLayout) view.followLayout(l);  // IS.5
   view.hideOthers = [mixer] {
     if (mixer != nullptr && mixer->shown()) mixer->setShown(false);

@@ -240,6 +240,7 @@ ProjectScene buildProjectScene(const ProjectPatch& patch, std::span<const InnerS
 class ProjectPatchView;
 class Ground;  // IS.2 (ground.h)
 class PathBar;  // IS.5 (path_bar.h)
+class SpaceLayer;  // SS.1 (space_layer.h)
 class SavedPlaces;  // IS.3: saved_places.h
 
 // CD.1: a place in the signal path under a drop: a block's half or a mixer (`node`), or a cable (`edge`); model indices.
@@ -270,6 +271,7 @@ public:
   bool lightsPolling() const noexcept { return lightTimer_ != 0; }
   static constexpr float kLightLeast = 0.25f;
   void paintLights(ui::PaintContext& ctx) override;
+  void paint(ui::PaintContext& ctx) override;  // SS.1: far out among the other songs only the song's ground (space_layer.h); IS.9
   void onTimer(uint32_t id) override;
   using circuit::CircuitCanvas::faceDepthAt;  // MD.4: (tests) a face's range ring under a device point
   using circuit::CircuitCanvas::faceParamAt;
@@ -618,6 +620,7 @@ protected:
   void paintOverlay(ui::PaintContext& ctx) override;
 
 private:
+  friend class SpaceLayer;
   uint32_t panLane_ = kNone;  // BR.AJ: the band over whose lane the pan began (x moves the time window; kNone: over none)
   friend class ProjectPatchView;
   // IS.3: what holds a drop at world point `w` on band `band`'s ground (kNone: on any): GU.2: the innermost opened group there
@@ -823,6 +826,8 @@ private:
   mutable std::string infoTitle_;                  // TMM.10-fix2: a hovered note source's info (info() returns views)
   mutable std::string infoBody_;                   // PB.4: a hovered plugin block's info body
   // TX.lane-edit
+  bool curvesLate_ = false;  // IS.9: displays wait for their curves (GroupResponses::setPace)
+  bool paintAgain_ = false;  // … and the next frame paints for them
   bool laneFocus_ = false;   // the last press was in a lane, or a click on a track's header (BR25.B)
   bool laneHover_ = false;   // the pointer rests over a window body (laneCursor_ is what a press there would do)
   ui::Cursor laneCursor_ = ui::Cursor::Arrow;
@@ -984,8 +989,9 @@ public:
   // whatever frame the view is rooted (root.cpp).
   bool wholeSong() const noexcept;  // (layouts.cpp)
   struct Level {
-    enum class Kind : uint8_t { Song, Track, Group, Area } kind = Kind::Song;
-    uint32_t id = 0;  // the track's; the device's
+    // SS.1: Folder, Away: around the song, in the songs folder: a folder there, another song (space_layer.h; the app's circuit only).
+    enum class Kind : uint8_t { Song, Track, Group, Area, Folder, Away } kind = Kind::Song;
+    uint32_t id = 0;  // the track's; the device's; library::SongMap's
     friend bool operator==(const Level&, const Level&) = default;
   };
   static Level levelOf(doc::TrackId t) noexcept { return {Level::Kind::Track, t.value}; }
@@ -1001,6 +1007,9 @@ public:
   // song is in view.
   bool zoomOut(bool animate = true);
   bool canZoomOut() const;
+  // SS.1: the songs around this one (null: a circuit without them: tests, scenes, embedded ones).
+  SpaceLayer* songsAround() const noexcept { return space_.get(); }
+  void showSongsAround();  // once, before the view is shown; nothing without ViewContext::songSpace() and projectTabs()
   // Moves the view no more than it takes to have these blocks in it (one just made may stand anywhere on its track).
   void reveal(std::span<const doc::DeviceId> devices);
   void reveal(doc::TrackId track);  // … its island (IS.7a: dropped above another track it stood out of view)
@@ -2270,6 +2279,7 @@ private:
   void leaveRootsHere();  // out of all roots at once, with what is on screen staying where it is
   bool levelRect(const Level& l, ui::Rect& world) const;  // in the model as it is (false: not in it)
   double levelZoom(const Level& l) const;                 // the zoom goToLevel ends at (0: not in the model)
+  bool levelView(const Level& l, circuit::CircuitCanvas::View& to) const;  // … all of it
   bool levelFramed(const Level& l) const;                 // about all of it is in view, and little else
   bool projectTargetView(circuit::CircuitCanvas::View& to) const;  // animTargetView's for AnimTarget::level, tracks
   bool go(AnimTarget t, std::vector<Level> levels, bool animate);
@@ -2278,6 +2288,7 @@ private:
   void levelsChanged(bool wasFramed);  // after a rebuild
   std::vector<ui::MenuItem> levelItems(size_t step);
   ui::MenuItem zoomOutItem();
+  void goOneOut();  // SS.1: zoomOut() as Q, the button and the menu ask for it
   bool selectingHere() const;  // a click in the circuit itself selects
   uint32_t takerOf(uint32_t band, graph::Point2 at) const;  // what is put down on `band`'s ground at `at` goes to this one (levels.cpp)
   uint32_t keeperOf(uint32_t band, doc::DeviceId device) const;  // … when it is this block, dragged there from its place
@@ -2329,6 +2340,8 @@ private:
   std::vector<doc::TrackId> followed_;         // the selected tracks when the camera last heard of them
   std::optional<doc::CircuitLayout> prefLayout_ = kStrips;  // ViewPrefs::circuitLayout as last followed
   PathBar* pathBar_ = nullptr;                 // over the canvas (made with the first layout that has levels)
+  friend class SpaceLayer;
+  std::unique_ptr<SpaceLayer> space_;          // SS.1
   bool animTargetView(circuit::CircuitCanvas::View& to) const;
   bool goTo(AnimTarget t, bool animate);
   static constexpr double kViewAnimSeconds = 0.22;

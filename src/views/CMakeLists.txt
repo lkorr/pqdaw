@@ -28,6 +28,7 @@
 # which is included below once it exists.
 set(PQ_VIEWS_SOURCES
   src/clipboards.cpp  # TB.9
+  src/song_space.cpp  # SS.1: the songs folder, read and kept
   src/view_context.cpp
   src/view_steps.cpp  # VS.32: undo steps of a view, among the document's
   src/common/menu_help.cpp  # SW.U3: the stock menu entries' hover help (pq/views/menu_help.h)

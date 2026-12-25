@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -62,7 +63,8 @@ struct Ui {
   doc::TrackId synths, keys, pads, bass, drums;
   doc::DeviceId synth, a, b, c;
 
-  explicit Ui(bool islands = true, bool browser = false) {
+  // `before`: with the project made, the window not yet.
+  explicit Ui(bool islands = true, bool browser = false, const std::function<void(ViewContext&)>& before = {}) {
     circuit::clearRecentNodes();
     ctx.setDeviceLibrary(&library());
     if (browser) ctx.library().setIndex(browserDemoIndex(views::test::fixtureDir("audio") + "/samples", 0));
@@ -83,6 +85,7 @@ struct Ui {
     ctx.setViewPrefs(p);
     ctx.setBrowserVisible(browser);
     ctx.setDetailVisible(false);
+    if (before) before(ctx);
     auto s = Shell::create(d.tree(), ctx);
     REQUIRE_MESSAGE(s.ok(), (s.ok() ? "" : s.error().message));
     shell = std::move(*s);

@@ -2103,23 +2103,26 @@ TEST_CASE("BIGSET-1 editors: a switched-off plugin offers its editor without an 
 
 // A project's node editors (their modes there when the host starts) open when their nodes come on screen, one per
 // pump; an editor closed and shown again leaves its last picture until the new one.
+// A second synth (VST3) on a track of its own.
+static doc::DeviceId addSecond(EditorApp& a) {
+  doc::DocumentStore& st = a.ctx->store();
+  const plugins::PluginDescriptor desc = pqt::describeOne(pqt::synthPath(PluginFormat::Vst3));
+  auto t2 = doc::ops::createTrack(*st.current(), st.ids(), doc::TrackKind::Midi, {}, "Synth 2");
+  REQUIRE(t2.ok());
+  REQUIRE(st.dispatch(t2->command).ok());
+  auto e = doc::ops::addPluginDevice(*st.current(), st.ids(), t2->tracks[0], app::pluginRefOf(desc), true, doc::kAppend);
+  REQUIRE(e.ok());
+  REQUIRE(st.dispatch(e->command).ok());
+  a.link->flush();
+  a.frames(2);
+  return e->devices.at(0);
+}
+
 TEST_CASE("BR.S editors: node editors open lazily, one per pump; a reopened editor shows its last picture until the new one") {
   const uint32_t windowsBefore = app::EditorHost::liveWindows();
   EditorApp a(PluginFormat::Clap, [](app::EditorHost::Config& c) { c.openAdded = false; });
   doc::DocumentStore& st = a.ctx->store();
-  doc::DeviceId second{};
-  {
-    const plugins::PluginDescriptor desc = pqt::describeOne(pqt::synthPath(PluginFormat::Vst3));
-    auto t2 = doc::ops::createTrack(*st.current(), st.ids(), doc::TrackKind::Midi, {}, "Synth 2");
-    REQUIRE(t2.ok());
-    REQUIRE(st.dispatch(t2->command).ok());
-    auto e = doc::ops::addPluginDevice(*st.current(), st.ids(), t2->tracks[0], app::pluginRefOf(desc), true, doc::kAppend);
-    REQUIRE(e.ok());
-    REQUIRE(st.dispatch(e->command).ok());
-    second = e->devices.at(0);
-    a.link->flush();
-    a.frames(2);
-  }
+  const doc::DeviceId second = addSecond(a);
   // Out of sight, then their modes as a loaded project has them (the view state, then a store event: not asked for by
   // a command or setMode, so nothing is eager).
   views::circuit::CircuitCanvas::View away = a.view().canvas().view();
@@ -2211,6 +2214,73 @@ TEST_CASE("BR.S editors: node editors open lazily, one per pump; a reopened edit
   a.zoomTo(1.0);
   CHECK(a.host->capturing(a.dev));
   CHECK(a.host->stats().sessionsStarted == sessions);
+}
+
+TEST_CASE("IS.9 editors: none opens while the canvas zooms; those on screen then open one a pump, one layout for all, none when no size is new") {
+  EditorApp a(PluginFormat::Clap, [](app::EditorHost::Config& c) { c.openAdded = false; });
+  doc::DocumentStore& st = a.ctx->store();
+  const doc::DeviceId second = addSecond(a);
+  views::circuit::CircuitCanvas& canvas = a.view().canvas();
+  const auto look = [&](double dx, double zoom) {
+    const uint32_t n2 = a.view().patch().nodeOf(second);
+    REQUIRE(n2 != views::project_patch::kNone);
+    const views::project_patch::Node &n = a.node(), &m2 = a.view().patch().nodes[n2];
+    canvas.setView({std::min(n.x, m2.x) - 60.0 / zoom + dx, std::min(n.y, m2.y) - 60.0 / zoom, zoom});
+    a.d.tree().layoutNow();
+  };
+  // Both nodes out of sight, their modes as a loaded project has them (a store event, nothing eager), the zoom at rest.
+  const auto asLoaded = [&](doc::PluginEditorMode m) {
+    look(40000.0, 0.2);
+    a.frames(20);
+    for (const doc::DeviceId d : {a.dev, second}) st.view().pluginEditors[d.value].mode = m;
+    const doc::Device* dev = doc::findDevice(*a.ctx->doc(), a.dev).device;
+    REQUIRE(dev != nullptr);
+    REQUIRE_FALSE(dev->plugin->params.empty());
+    const uint32_t p = dev->plugin->params[0].id;
+    const bool on = m == doc::PluginEditorMode::Node;
+    REQUIRE(st.dispatch(doc::SetPluginParamConfigured{a.dev, p, on}).ok());
+    a.frames(4);
+    REQUIRE_FALSE(canvas.zooming());
+  };
+  const auto openCount = [&] { return (a.host->opened(a.dev) ? 1 : 0) + (a.host->opened(second) ? 1 : 0); };
+  // Zooms in on them for 10 frames, then stands: pumps from the first editor open to the last, and the views' layouts for it.
+  const auto fly = [&] {
+    const uint64_t told = a.host->stats().openLayouts;
+    double z = 0.2;
+    for (int i = 0; i < 10; ++i) {
+      look(0.0, z *= 1.02);
+      a.frames(1);
+      REQUIRE(canvas.zooming());
+      CHECK(openCount() == 0);
+      CHECK_FALSE(a.host->wantsTick());
+    }
+    for (int i = 0; i < 100 && openCount() < 2; ++i) {
+      const int before = openCount();
+      a.frames(1);
+      CHECK(openCount() - before <= 1);
+      if (openCount() < 2) CHECK(a.host->stats().openLayouts == told);
+    }
+    CHECK(openCount() == 2);
+  };
+  asLoaded(doc::PluginEditorMode::Node);
+  CHECK(openCount() == 0);
+  CHECK(a.node().editorW == 480.0f);  // (what an editor never seen gets)
+  uint64_t told = a.host->stats().openLayouts, laid = a.view().stats().relayouts + a.view().stats().rebuilds;
+  fly();
+  a.frames(3);
+  CHECK(a.node().editorW == a.host->nodeSize(a.dev)->x);
+  CHECK(a.node().editorW != 480.0f);
+  CHECK(a.host->stats().openLayouts == told + 1);
+  CHECK(a.view().stats().relayouts + a.view().stats().rebuilds == laid + 1);
+  // Closed and as loaded again: their sizes are known, their blocks have them from the start.
+  asLoaded(doc::PluginEditorMode::Off);
+  CHECK(openCount() == 0);
+  asLoaded(doc::PluginEditorMode::Node);
+  told = a.host->stats().openLayouts, laid = a.view().stats().relayouts + a.view().stats().rebuilds;
+  fly();
+  a.frames(3);
+  CHECK(a.host->stats().openLayouts == told);
+  CHECK(a.view().stats().relayouts + a.view().stats().rebuilds == laid);
 }
 
 // Audit findings 8 and 16: the editor is asked for a zoom's scale once the zoom stood still for Config::rescaleDelay

@@ -674,17 +674,31 @@ void EditorHost::applyModes() {
 // BR.S: the entries due to open — a Window at once, a node when it is on screen (its face told setShown) or, asked for
 // by the user just now and not on screen, at the third pump after it was asked — ONE per pump: the UI paints between
 // two editors (a project with ten node editors used to open all ten, visible or not, in one pump at load).
-void EditorHost::openDue() {
-  if (!front_) return;  // TB.5
-  for (auto& [id, ep] : entries_) {
+// IS.9: a node nobody asked for just now waits while a canvas zooms, and the views lay out once, with the last of them: a layout of a large project
+// is a frame or ten of its own. (Not at all when no block is another: the size was known.)
+EditorHost::Entry* EditorHost::nextDue(uint32_t& id) {
+  for (auto& [k, ep] : entries_) {
     Entry& e = *ep;
     if (e.opened || e.failed) continue;
     if (e.inst == nullptr) {
-      e.inst = instanceOf(doc::DeviceId{id});
+      e.inst = instanceOf(doc::DeviceId{k});
       if (e.inst == nullptr) continue;  // (its plugin is still being created)
     }
-    const bool due = e.mode == doc::PluginEditorMode::Window || e.shown || (e.eager && e.pumps >= 2);
-    if (!due) continue;
+    if (e.mode != doc::PluginEditorMode::Window && !(e.shown && (e.eager || moving_.empty())) && !(e.eager && e.pumps >= 2)) continue;
+    id = k;
+    return &e;
+  }
+  return nullptr;
+}
+
+void EditorHost::openDue() {
+  if (!front_) return;  // TB.5
+  uint32_t id = 0;
+  bool still = moving_.empty();
+  if (Entry* const due = nextDue(id)) {
+    Entry& e = *due;
+    still = true;  // (opened in the middle of a zoom: the user asked for it, and sees its block at once)
+    const std::optional<ui::Vec2> was = nodeSize(doc::DeviceId{id});
     const double t0 = nowSeconds();
     {
       const Lap lap("open (the UI thread's time)");
@@ -694,10 +708,18 @@ void EditorHost::openDue() {
     stats_.lastOpenMs = (nowSeconds() - t0) * 1e3;
     if (e.hwnd != nullptr) ++stats_.editorsOpened;
     std::erase(added_, id);
-    notifyLayout();  // (its size is known now, or it has none: the plugin face)
-    if (cfg_.wake) cfg_.wake();  // (the next one)
-    return;
+    // Its size is known now, or it has none (the plugin face). A size of the user's is the block's whatever the editor's is.
+    const std::optional<ui::Vec2> is = nodeSize(doc::DeviceId{id});
+    const ui::Vec2 own = userSize(id);
+    const bool same = was && is && ((own.x > 0.0f && own.y > 0.0f) || (was->x == is->x && was->y == is->y));
+    layoutDue_ = layoutDue_ || e.mode == doc::PluginEditorMode::Window || !same;
+    if (cfg_.wake) cfg_.wake();
+    if (nextDue(id) != nullptr) return;  // (at the next pump)
   }
+  if (!layoutDue_ || !still) return;
+  layoutDue_ = false;
+  ++stats_.openLayouts;
+  notifyLayout();
 }
 
 void EditorHost::open(uint32_t device, Entry& e, doc::PluginEditorMode m) {
@@ -816,7 +838,12 @@ void EditorHost::open(uint32_t device, Entry& e, doc::PluginEditorMode m) {
       if (got.width != 0 && got.height != 0) sz = got;
     }
   } else if (!key.empty()) {
-    lastWorld_[key] = e.world;
+    ui::Vec2& usual = lastWorld_[key];
+    if (usual.x != e.world.x || usual.y != e.world.y)  // IS.9: … the size of the plates of this plugin's other nodes, too
+      layoutDue_ = layoutDue_ || std::any_of(entries_.begin(), entries_.end(), [&](const auto& x) {
+        return x.first != device && !x.second->opened && x.second->mode == doc::PluginEditorMode::Node && keyOf(doc::DeviceId{x.first}) == key;
+      });
+    usual = e.world;
   }
   if (m == doc::PluginEditorMode::Window && e.resizable)
     SetWindowLongPtrW(e.hwnd, GWL_STYLE, GetWindowLongPtrW(e.hwnd, GWL_STYLE) | WS_THICKFRAME | WS_MAXIMIZEBOX);
@@ -1203,7 +1230,7 @@ bool EditorHost::wantsTick() const noexcept {
     if (e->followed || e->followHeld || (e->capture && e->capture->printing() && e->shown) || e->probeSince > 0.0 ||
         (e->glCheckUntil > 0.0 && nowSeconds() < e->glCheckUntil) ||
         // BR.S: an editor due to open soon, a held frame, a zoom's scale to ask
-        (front_ && !e->opened && !e->failed && (e->eager || e->shown)) || e->frameHeld || e->wantZoom > 0.0f)
+        (front_ && !e->opened && !e->failed && (e->eager || (e->shown && moving_.empty()))) || e->frameHeld || e->wantZoom > 0.0f)
       return true;
   return false;
 }
@@ -1522,6 +1549,12 @@ void EditorHost::setShown(doc::DeviceId d, bool shown) {
   else pauseCapture(e);  // BR.S: its session kept for a while
   if (was != shown && !e.followed) placeHost(e, false);
   if (shown && !e.opened && cfg_.wake) cfg_.wake();  // BR.S: it opens at the next pump (openDue)
+}
+
+void EditorHost::setMoving(const void* key, bool moving) {  // IS.9
+  std::erase(moving_, key);
+  if (moving) moving_.push_back(key);
+  else if (moving_.empty() && cfg_.wake) cfg_.wake();  // (what waited to open)
 }
 
 void EditorHost::setFront(bool front) {  // TB.5

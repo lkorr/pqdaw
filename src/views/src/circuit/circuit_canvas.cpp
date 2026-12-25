@@ -2308,8 +2308,11 @@ struct CircuitCanvas::Impl final : FaceHost {
     pinsMoved();
   }
 
+  void setZooming(bool on) {
+    if (std::exchange(zooming, on) != on && self.onZooming) self.onZooming(on);
+  }
   void zoomed() {
-    zooming = true;
+    setZooming(true);
     if (settleTimer) self.cancelTimer(settleTimer);
     settleTimer = self.requestTimer(kZoomSettleSeconds);
     self.markDirty();
@@ -2484,7 +2487,10 @@ void CircuitCanvas::setZoomLimits(double min, double max) {
   impl_->zoomMin = std::max(min, 1e-300);
   impl_->zoomMax = std::max(max, impl_->zoomMin);
 }
-double CircuitCanvas::zoomFloor() const noexcept { return impl_->zoomFloor(); }
+double CircuitCanvas::zoomFloor() const noexcept {
+  const double own = impl_->zoomFloor(), host = onZoomFloor ? onZoomFloor() : 0.0;
+  return host > 0.0 ? std::min(own, host) : own;
+}
 void CircuitCanvas::setFarLevel(bool on) {
   if (impl_->farOff == !on) return;
   impl_->farOff = !on;
@@ -2520,7 +2526,7 @@ void CircuitCanvas::zoomAt(Vec2 device, double factor) {
   // zoom already past one is not pulled back by a step the other way.
   double z = v.zoom * factor;
   if (factor > 1.0) z = std::min(z, std::max(v.zoom, onZoomCap ? onZoomCap(device) : impl_->zoomMax));
-  else z = std::max(z, std::min(v.zoom, impl_->zoomFloor()));
+  else z = std::max(z, std::min(v.zoom, zoomFloor()));
   if (z == v.zoom) return;
   const double sc = impl_->uiScale();
   const double lx = (device.x - rect().x) / sc, ly = (device.y - rect().y) / sc;  // logical px from the corner
@@ -4142,7 +4148,7 @@ void CircuitCanvas::onTimer(uint32_t id) {
   }
   if (id != m.settleTimer) return;
   m.settleTimer = 0;
-  m.zooming = false;
+  m.setZooming(false);
   markDirty();  // the settled frame: stale tiles are wanted again (paint asks for the build)
   requestFrame();  // CB.1: … and the faces prepare at the settled zoom (onFrame) whether or not anything else animates
 }

@@ -19,6 +19,7 @@
 
 #include "internal.h"
 #include "path_bar.h"
+#include "space_layer.h"
 #include "pq/document/devices.h"
 #include "pq/document/panel.h"
 #include "pq/ui/theme.h"
@@ -32,8 +33,8 @@ using Level = ProjectPatchView::Level;
 
 namespace {
 
-constexpr double kEnter = 0.95, kLeave = 0.75;  // of a level's zoom: from there it is entered, under that left
-constexpr double kDeeper = 1.1;                 // … and so much closer than all of what is around it
+constexpr double kEnter = kLevelEnter, kLeave = kLevelLeave;  // of a level's zoom: from there it is entered, under that left
+constexpr double kDeeper = kLevelDeeper;                      // … and so much closer than all of what is around it
 constexpr double kAsLarge = 1.0;                // a small one, which is framed larger than this, is entered from here on
 constexpr double kStillFramed = 1.25, kStillSeen = 0.6;  // closer than that, or less of it in view: Zoom out shows all of it first
 constexpr double kRevealMargin = 12.0;                   // logical px
@@ -49,6 +50,8 @@ constexpr Frame frameOf(Level::Kind k) noexcept {
     case Level::Kind::Track: return {0.04, 3.0};  // (NV.1: a track of two modules fills the view too)
     case Level::Kind::Group: return {0.05, 3.0};
     case Level::Kind::Area: return {0.03, 1e300};
+    case Level::Kind::Folder: return {0.03, 1e300};  // SS.1
+    case Level::Kind::Away: return {0.02, 1e300};    // (as the song it will be)
   }
   return {0.04, 1.5};
 }
@@ -91,15 +94,16 @@ static void canvasSize(const ProjectPatchView& v, double& lw, double& lh) noexce
 std::vector<Level> ProjectPatchView::pathTo(const Level& l) const {
   const doc::Snapshot& snap = ctx_.doc();
   if (!snap) return {};
-  std::vector<Level> out{Level{}};
+  if (SpaceLayer::beyond(l)) return space_ != nullptr ? space_->pathTo(l) : std::vector<Level>{};  // SS.1
+  std::vector<Level> out = space_ != nullptr ? space_->outside() : std::vector<Level>{};
+  out.push_back(Level{});
   const auto toTrack = [&](uint32_t id) {
     return (snap->master && snap->master->id.value == id) || trackPath(snap->tracks, id, out) || trackPath(snap->returns, id, out);
   };
   switch (l.kind) {
     case Level::Kind::Song: return out;
     case Level::Kind::Track: return toTrack(l.id) ? out : std::vector<Level>{};  // (the master's own: the song)
-    case Level::Kind::Group:
-    case Level::Kind::Area: break;
+    default: break;
   }
   const doc::DeviceLoc at = doc::findDevice(*snap, doc::DeviceId{l.id});
   if (at.device == nullptr || at.track == nullptr || !toTrack(at.track->id.value)) return {};
@@ -120,6 +124,7 @@ std::vector<Level> ProjectPatchView::levelsIn(const Level& l) const {
   const doc::Snapshot& snap = ctx_.doc();
   std::vector<Level> out;
   if (!snap) return out;
+  if (SpaceLayer::beyond(l)) return space_ != nullptr ? space_->levelsIn(l) : out;  // SS.1
   const auto blocksOf = [&](const doc::Track& t, doc::DeviceId in) {
     for (const doc::DevicePtr& d : t.devices) {
       if (d->group != in || !doc::isGroupDevice(*d)) continue;
@@ -144,6 +149,7 @@ std::vector<Level> ProjectPatchView::levelsIn(const Level& l) const {
 
 std::string ProjectPatchView::levelName(const Level& l) const {
   const doc::Snapshot& snap = ctx_.doc();
+  if (space_ != nullptr && (SpaceLayer::beyond(l) || (l.kind == Level::Kind::Song && space_->present()))) return space_->nameOf(l);  // SS.1
   if (!snap || l.kind == Level::Kind::Song) return "Master";
   if (l.kind == Level::Kind::Track) {
     const doc::Track* t = doc::findTrackPtr(*snap, doc::TrackId{l.id});
@@ -169,6 +175,8 @@ bool ProjectPatchView::levelRect(const Level& l, ui::Rect& r) const {
       if (!island(pp.master)) r = {pp.x0, pp.y0, pp.x1, pp.y1};
       return true;
     case Level::Kind::Track: return island(pp.bandOf(doc::TrackId{l.id}));
+    case Level::Kind::Folder:
+    case Level::Kind::Away: return space_ != nullptr && space_->rect(l, r);  // SS.1
     case Level::Kind::Group:
     case Level::Kind::Area: break;
   }
@@ -187,12 +195,18 @@ bool ProjectPatchView::levelRect(const Level& l, ui::Rect& r) const {
   return true;
 }
 
-double ProjectPatchView::levelZoom(const Level& l) const {
+bool ProjectPatchView::levelView(const Level& l, View& to) const {
   double lw = 0.0, lh = 0.0;
   canvasSize(*this, lw, lh);
   ui::Rect r;
-  if (!(lw > 0.0) || !(lh > 0.0) || !levelRect(l, r)) return 0.0;
-  return fitted(lw, lh, r, frameOf(l.kind)).zoom;
+  if (!(lw > 0.0) || !(lh > 0.0) || !levelRect(l, r)) return false;
+  to = fitted(lw, lh, r, frameOf(l.kind));
+  return true;
+}
+
+double ProjectPatchView::levelZoom(const Level& l) const {
+  View v;
+  return levelView(l, v) ? v.zoom : 0.0;
 }
 
 bool ProjectPatchView::projectTargetView(View& to) const {
@@ -200,11 +214,7 @@ bool ProjectPatchView::projectTargetView(View& to) const {
   canvasSize(*this, lw, lh);
   if (!(lw > 0.0) || !(lh > 0.0)) return false;
   ui::Rect all;
-  if (animTarget_.level) {
-    if (!levelRect(*animTarget_.level, all)) return false;
-    to = fitted(lw, lh, all, frameOf(animTarget_.level->kind));
-    return true;
-  }
+  if (animTarget_.level) return levelView(*animTarget_.level, to);
   bool any = false;
   for (const doc::TrackId t : animTarget_.tracks) {
     ui::Rect r;
@@ -236,6 +246,7 @@ bool ProjectPatchView::framedNow() const noexcept {
 }
 
 bool ProjectPatchView::go(AnimTarget t, std::vector<Level> to, bool animate) {
+  if (space_ != nullptr) space_->settle();  // SS.1
   animTarget_ = t;
   animTarget_.on = true;
   View there;
@@ -245,6 +256,7 @@ bool ProjectPatchView::go(AnimTarget t, std::vector<Level> to, bool animate) {
   framedView_ = canvas_->view();
   levels_ = std::move(to);
   showLevels();
+  if (space_ != nullptr && !levels_.empty() && SpaceLayer::beyond(levels_.back())) space_->look();  // SS.1
   return true;
 }
 
@@ -276,7 +288,7 @@ bool ProjectPatchView::goToTracks(std::span<const doc::TrackId> tracks, bool ani
   for (const doc::TrackId id : tracks) {
     const std::vector<Level> p = pathTo(levelOf(id));
     if (p.empty()) continue;
-    if (p.size() == 1) return goToLevel({}, animate);  // the master's: the song
+    if (p.back() == Level{}) return goToLevel({}, animate);  // the master's: the song
     t.tracks.push_back(id);
     if (path.empty()) path = p;
     else path.erase(std::mismatch(path.begin(), path.end(), p.begin(), p.end()).first, path.end());
@@ -295,7 +307,7 @@ bool ProjectPatchView::zoomOut(bool animate) {
   if (levels_.empty()) return goToLevel({}, animate);
   const Level here = levels_.back();
   if (!levelFramed(here)) return goToLevel(here, animate);
-  if (levels_.size() < 2) return false;
+  if (levels_.size() < 2) return space_ != nullptr && space_->chosen() && space_->goOut();  // SS.1
   return goToLevel(levels_[levels_.size() - 2], animate);
 }
 
@@ -388,6 +400,7 @@ bool ProjectPatchView::within(uint32_t band, uint32_t outer) const noexcept {
 void ProjectPatchView::readLevels() {
   if (!wholeSong() || canvas_->scene() == nullptr) return;
   if (viewAnim_.active && animTarget_.on) return;  // (levels_: where it goes)
+  if (space_ != nullptr && space_->gliding()) return;  // SS.1: (what is around it goes elsewhere, not the view)
   if (framedNow() && !levels_.empty()) {
     // Sent there, and still there: but the level may have gone, or be another now (a group closed or opened).
     if (std::vector<Level> now = pathTo(levels_.back()); !now.empty()) {
@@ -401,7 +414,13 @@ void ProjectPatchView::readLevels() {
   if (!(lw > 0.0) || !(lh > 0.0)) return;
   const View v = canvas_->view();
   const auto cx = static_cast<float>(v.x + 0.5 * lw / v.zoom), cy = static_cast<float>(v.y + 0.5 * lh / v.zoom);
-  std::vector<Level> path{Level{}};
+  if (space_ != nullptr && rootPath_.empty())  // SS.1: past the song
+    if (std::optional<std::vector<Level>> beyond = space_->read(v, v.x + 0.5 * lw / v.zoom, v.y + 0.5 * lh / v.zoom, levels_); beyond) {
+      levels_ = std::move(*beyond);
+      showLevels();
+      return;
+    }
+  std::vector<Level> path = pathTo(Level{});
   if (!rootPath_.empty())
     if (std::vector<Level> p = pathTo({Level::Kind::Area, rootPath_.back().id.value}); !p.empty()) path = std::move(p);
   for (bool in = true; in && path.size() < 64;) {
@@ -429,13 +448,15 @@ void ProjectPatchView::showLevels() {
   const ui::PaintResources* res = tree() != nullptr ? tree()->resources() : nullptr;
   const ui::Theme* th = res != nullptr ? res->theme : nullptr;
   PathBar::State s;
-  s.canZoomOut = canZoomOut();
+  s.canZoomOut = canZoomOut() || (space_ != nullptr && space_->asks());
   for (size_t i = 0; i < levels_.size(); ++i) {
     const Level& l = levels_[i];
     PathBar::Step& step = s.path.emplace_back();
     step.name = levelName(l);
     step.holds = i + 1 < levels_.size() || !levelsIn(l).empty();
-    if (l.kind == Level::Kind::Song) {
+    if (SpaceLayer::beyond(l)) {
+      step.kind = space_ != nullptr ? space_->kindOf(l) : std::string();
+    } else if (l.kind == Level::Kind::Song) {
       step.kind = "The whole song";
     } else if (l.kind == Level::Kind::Track) {
       if (const doc::Track* t = doc::findTrackPtr(*snap, doc::TrackId{l.id}); t != nullptr) {
@@ -456,6 +477,7 @@ void ProjectPatchView::showLevels() {
 std::vector<ui::MenuItem> ProjectPatchView::levelItems(size_t step) {
   std::vector<ui::MenuItem> items;
   if (step >= levels_.size()) return items;
+  if (SpaceLayer::beyond(levels_[step])) return space_ != nullptr ? space_->menuOf(levels_[step], true) : std::move(items);  // SS.1
   const doc::Snapshot& snap = ctx_.doc();
   bool tracks = false;
   for (const Level& l : levelsIn(levels_[step])) {
@@ -612,12 +634,22 @@ void ProjectPatchView::leaveRootsHere() {
   ++stats_.reroots;
 }
 
+// SS.1: … or, where nothing is known of what is around the song, asks for it.
+void ProjectPatchView::goOneOut() {
+  if (!zoomOut() && space_ != nullptr) (void)space_->goOut();
+}
+
+void ProjectPatchView::showSongsAround() {
+  if (space_ == nullptr && !embedded() && ctx_.songSpace() != nullptr && ctx_.projectTabs() != nullptr)
+    space_ = std::make_unique<SpaceLayer>(*this, *ctx_.songSpace(), *ctx_.projectTabs());
+}
+
 // ---- the layout ------------------------------------------------------------------------------------------------------
 
 void ProjectPatchView::layoutChanged() {
   if (wholeSong() && pathBar_ == nullptr) {
     pathBar_ = &add<PathBar>(ctx_);
-    pathBar_->onZoomOut = [this] { (void)zoomOut(); };
+    pathBar_->onZoomOut = [this] { goOneOut(); };
     pathBar_->onGo = [this](size_t step) {
       if (step < levels_.size()) (void)goToLevel(levels_[step]);
     };

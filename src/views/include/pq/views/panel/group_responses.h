@@ -19,6 +19,10 @@
 //              responses with the same lifetime: prepared the first time a display asks at a structural revision (its
 //              own inference: a transfer display is one per panel, not 67), its controls re-read per snapshot, its curve
 //              re-evaluated only when its stamp moves.
+//   pace       IS.9: preparing is an inference of a track's whole patch, 5 to 10 ms in a large project, and a flight across the circuit
+//              passes dozens of displays never drawn before. While its canvas zooms nothing new is prepared (Pace::None); after it what
+//              waited, as far as it is still in view, comes in portions of kPortionMs a paint, at least one of them (Pace::Portion).
+//              A display that waits keeps the curve it had.
 //   fit        VS.45 (eqface_grid): a group that is one second-order section (a band: whatever circuit makes it) is evaluated at 8
 //              frequencies spread over the caller's, and at the 3 about its pole; the section through 5 of them, checked at the others
 //              (graph::fitSecondOrder, matches), gives the rest in closed form, on every grid asked for at the same values. What does
@@ -36,6 +40,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <complex>
 #include <deque>
 #include <cstdint>
@@ -68,8 +73,16 @@ public:
   GroupResponses(const GroupResponses&) = delete;
   GroupResponses& operator=(const GroupResponses&) = delete;
 
-  // The groups a display is about to get(): those not prepared at this structural revision are prepared together.
-  void want(std::span<const doc::DeviceId> groups);
+  // The groups a display is about to get(): those not prepared at this structural revision are prepared together. False: put off
+  // (setPace): the display draws what it has, and is painted again.
+  bool want(std::span<const doc::DeviceId> groups);
+  // IS.9: how much is prepared from now on (see the file comment); the canvas sets it for its paint, and All after it.
+  enum class Pace : uint8_t { All, Portion, None };
+  static constexpr double kPortionMs = 2.0;
+  void setPace(Pace p) noexcept { pace_ = p, portion_ = 0, portionMs_ = 0.0; }
+  void setPortion(double ms) noexcept { portionMax_ = ms; }  // (tests: 0: one a paint)
+  uint64_t putOffs() const noexcept { return putOffs_; }     // times something was put off so far
+  uint64_t preparations() const noexcept { return preparations_; }  // tests: inferences made so far for want() and transfer()
   // `group`'s response at the current document's control values; null: none (no document or library, the group is not
   // lowered — switched off, folded away —, nothing reaches its In; why() says).
   doc::GroupResponse* get(doc::DeviceId group);
@@ -104,14 +117,14 @@ public:
   doc::GroupTransfer* transfer(doc::DeviceId group);
   // Its curve at In values `xs` (graph::StaticTransfer::evaluate's layout), cached per group until its transfer changes
   // (a structural revision, a control it reads) or `key` (the caller's name for xs), the point count or the rate do.
-  // `version` is unique per evaluation. Null: no transfer.
+  // `version` is unique per evaluation. Null: no transfer, or it is put off (`late`: setPace).
   struct TransferCurve {
     graph::ResponseKind kind = graph::ResponseKind::Unavailable;
     uint16_t out = 1;
     std::vector<float> y;
     uint64_t version = 0;
   };
-  const TransferCurve* transferCurve(doc::DeviceId group, std::span<const float> xs, uint64_t key);
+  const TransferCurve* transferCurve(doc::DeviceId group, std::span<const float> xs, uint64_t key, bool* late = nullptr);
   // Tests: transfer evaluations so far.
   uint64_t transferEvaluations() const noexcept { return transferEvaluations_; }
   // Tests: response evaluations so far (bug-mod-ghost: the solid curve and the silhouette are each evaluated only when
@@ -213,6 +226,15 @@ private:
   // Without an app: the document lowered here (once per structural revision); false: no lowering (lowerError_).
   bool lowerHere();
   Entry* find(doc::DeviceId g) noexcept;
+  bool mayPrepare() noexcept;  // IS.9: false: put off
+  struct Prepared {            // … and the time one takes
+    explicit Prepared(GroupResponses& x) noexcept : r(x), t0(std::chrono::steady_clock::now()) { ++r.preparations_, ++r.portion_; }
+    ~Prepared() { r.portionMs_ += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count(); }
+    Prepared(const Prepared&) = delete;
+    Prepared& operator=(const Prepared&) = delete;
+    GroupResponses& r;
+    std::chrono::steady_clock::time_point t0;
+  };
   // VS.45: `r`'s sections into c.sections (c.fit says whether it has them), and its curve on `hz` from them.
   void fitSections(doc::GroupResponse& r, std::span<const double> hz, double rate, Cached& c) noexcept;
   void drawSections(std::span<const double> hz, uint64_t key, double rate, Cached& c);
@@ -242,6 +264,10 @@ private:
   const panel::PanelTarget* positions_ = nullptr;
   bool ghost_ = false, sawGhost_ = false;
   uint64_t versions_ = 0, uses_ = 0;
+  Pace pace_ = Pace::All;  // IS.9
+  uint32_t portion_ = 0;   // prepared since setPace, and the time it took
+  double portionMs_ = 0.0, portionMax_ = kPortionMs;
+  uint64_t putOffs_ = 0, preparations_ = 0;
   std::array<FitGrid, 4> fitGrids_;  // VS.45 (the displays' two grids, and room for others: the oldest goes)
   size_t nextFitGrid_ = 0;
   uint64_t solved_ = 0;

@@ -17,6 +17,9 @@ set(PQ_VIEWS_PROJECT_PATCH_SOURCES
   src/project_patch/island_outline.cpp  # IS.4: … the outlines themselves
   src/project_patch/levels.cpp  # IS.5: the whole song: the camera to a level (track, group, module's inside), one out, the picture held over an edit
   src/project_patch/path_bar.cpp  # IS.5: … the bar over the canvas: Zoom out, where the view is, what is beside it; the layout switch
+  src/project_patch/space_geo.cpp  # SS.1: the other songs round this one: where each lies in its world, the outlines
+  src/project_patch/space_layer.cpp  # SS.1: … going about there, to another song, places by hand, the glide
+  src/project_patch/space_paint.cpp  # SS.1: … drawn
   src/project_patch/root.cpp  # MX.18: unbounded zoom into nested circuit areas (the view roots itself in the interior it is inside)
   src/project_patch/panels.cpp  # TX.panel-faces: closed stock devices as their Device-view panels
   src/project_patch/panel_windows.cpp  # GU.5: the groups' panel windows, send-to-panel, link lines

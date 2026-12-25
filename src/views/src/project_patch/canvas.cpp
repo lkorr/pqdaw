@@ -18,6 +18,7 @@
 #include "ground.h"
 #include "internal.h"
 #include "saved_places.h"
+#include "space_layer.h"
 #include "pq/ui/lines.h"
 #include "pq/ui/face_painter.h"
 #include "pq/views/browser/preset_menu.h"
@@ -30,6 +31,8 @@
 #include "pq/views/meta/face_targets.h"
 #include "pq/views/panel/group_panel_face.h"
 #include "pq/views/panel/panel_window.h"
+#include "pq/views/panel/group_responses.h"
+#include "pq/views/plugin_editors.h"
 #include "pq/views/project_patch/project_patch_view.h"
 
 namespace pq::views::project_patch {
@@ -149,6 +152,9 @@ ProjectCanvas::ProjectCanvas(ProjectPatchView& view) : CircuitCanvas("patch-canv
   };
   // The blocks drawn as panels (closed groups, AP.9 type panels, value knobs, mixers, tuning blocks): the view's.
   panelMaker = [this](const circuit::SceneFace& f) { return view_.makePanel(f); };
+  onZooming = [this](bool on) {  // IS.9
+    if (PluginEditors* pe = view_.context().pluginEditors()) pe->setMoving(this, on);
+  };
   onFacesMade = [this] { view_.refreshAutomation(); };  // TL.6: the new faces' automated controls
   onFacesDropped = [this] {
     if (devices::AnalysisHub* hub = view_.context().analysisHub()) (void)hub->trim();
@@ -161,7 +167,9 @@ ProjectCanvas::ProjectCanvas(ProjectPatchView& view) : CircuitCanvas("patch-canv
   };
 }
 
-ProjectCanvas::~ProjectCanvas() = default;  // (Ground: ground.h)
+ProjectCanvas::~ProjectCanvas() {  // (Ground: ground.h)
+  if (zooming()) onZooming(false);  // IS.9: (no editor waits for a canvas that is gone)
+}
 
 // ---- IS.2: what the ground answers (ground.h) -----------------------------------------------------------------------
 
@@ -479,6 +487,7 @@ static void paintMedallion(ui::DrawList& dl, const Rect& body, float s, ui::Rgba
 }
 
 void ProjectCanvas::paintUnderlay(ui::PaintContext& ctx) {
+  if (paintLayer() == 0 && view_.songsAround() != nullptr) view_.songsAround()->paint(ctx);  // SS.1
   // TH.1: the band strips and capsules sit on the theme's ground: their text takes the chrome text tokens.
   const ui::Theme& th = *ctx.res.theme;
   const ProjectPatch& pp = view_.patch();
@@ -1378,6 +1387,7 @@ void ProjectCanvas::paintOverlay(ui::PaintContext& ctx) {
   ui::DrawList& dl = ctx.dl;
   const float s = deviceScale();
   const float us = ctx.scale.factor;
+  if (view_.songsAround() != nullptr) view_.songsAround()->paintOver(ctx);  // SS.1
   paintCrumbs(ctx);  // MX.18: the container path (inside a circuit area)
   // Gestures. TX.node-menu-fix1: a new connection is drawn as the real cable (the canvas's loose cable, over the
   // blocks); here only what it would connect to: a soft ring on the port or control it snapped to, or the block whose
@@ -1543,6 +1553,11 @@ void ProjectCanvas::holdBand(uint32_t band, ui::Mods mods) {
 }
 
 bool ProjectCanvas::onPointer(const ui::PointerEvent& e) {
+  if (SpaceLayer* const space = view_.songsAround(); space != nullptr && drag_ == Drag::None && !faceDragging() && space->out()) {  // SS.1
+    if (e.type == ui::PointerType::Down && e.button == ui::PointerButton::Middle) return false;
+    if (e.type == ui::PointerType::Move || e.type == ui::PointerType::Down) pointer_ = e.pos;
+    return space->pointer(e) || CircuitCanvas::onPointer(e);
+  }
   hoverWarnMark(e);  // BR21.D: a warning mark's reason pops up above it
   if (e.type == ui::PointerType::Down && e.button == ui::PointerButton::Middle) return false;  // BR.AJ: the tree's pan
   ProjectPatchView& v = view_;
@@ -2669,6 +2684,7 @@ void ProjectCanvas::endStretch(bool commit) {
 }
 
 ui::Cursor ProjectCanvas::cursorAt(Vec2 pos) const {
+  if (const SpaceLayer* const space = view_.songsAround(); space != nullptr && drag_ == Drag::None && space->out()) return space->cursor();  // SS.1
   if (faceDragging()) return faceCursor(pos);  // TMM.4
   // TX.resize: S held over a block (what a press would do) and the resize drag itself.
   if (drag_ == Drag::Resize || (drag_ == Drag::None && !panning() && resizeHeld() && resizableAt(pos) != kNone))
@@ -3130,7 +3146,10 @@ bool ProjectCanvas::onKeyAtPointer(const ui::KeyEvent& e) {
   if ((e.mods & ui::mod::kChordMask) != ui::mod::kNone) return false;
   // IS.5: a track selected in the arrangement has flown the view to it, and the keys are still the arrangement's: Esc over the
   // circuit goes out again. (The focus stays: the next Delete is not the circuit's.)
-  if (e.key == ui::key::kEscape || e.key == kOutKey) return e.down && view_.wholeSong() && view_.canZoomOut() && onKey(e);
+  if (e.key == ui::key::kEscape || e.key == kOutKey) {
+    const bool asks = e.key == kOutKey && view_.songsAround() != nullptr && view_.songsAround()->asks();  // SS.1: Q past the song
+    return e.down && view_.wholeSong() && (view_.canZoomOut() || asks) && onKey(e);
+  }
   if (e.key != ui::key::kTab) return false;
   tree()->setFocus(this);
   pointer_ = tree()->pointerPos();
@@ -3138,6 +3157,7 @@ bool ProjectCanvas::onKeyAtPointer(const ui::KeyEvent& e) {
 }
 
 bool ProjectCanvas::onKey(const ui::KeyEvent& e) {
+  if (SpaceLayer* const space = view_.songsAround(); space != nullptr && drag_ == Drag::None && space->out()) return space->key(e);  // SS.1
   if (drag_ == Drag::MoveDevice && tree() != nullptr) updateDrop(last_, tree()->mods());  // CD.1: Ctrl pressed or released, the pointer still
   // SV.1b: in MIDI Map mode Delete removes the picked control's mapping, never a block, a note or a face's node.
   if (ViewContext& c = view_.context(); e.down && c.midiMapMode() && c.midiMapTarget() && !view_.embedded() &&
@@ -3300,7 +3320,7 @@ bool ProjectCanvas::onKey(const ui::KeyEvent& e) {
   }
   // NV.1: one layer out, whatever is selected (Esc lets go of that first); what is selected stays so.
   if (mods == ui::mod::kNone && e.key == kOutKey && drag_ == Drag::None && !sticky_ && view_.wholeSong()) {
-    if (e.down) (void)view_.zoomOut();
+    if (e.down) view_.goOneOut();
     return true;
   }
   // FD.12: Esc leaves the spread tool first, then the lane page.
@@ -3410,6 +3430,7 @@ void ProjectCanvas::endLift() {
 }
 
 void ProjectCanvas::onCaptureLost() {
+  if (view_.songsAround() != nullptr) view_.songsAround()->cancel();  // SS.1
   if (drag_ == Drag::Cut) {  // bug-wire-cut: as Esc — the cable back
     endCut(false);
     CircuitCanvas::onCaptureLost();
@@ -3439,6 +3460,7 @@ void ProjectCanvas::onCaptureLost() {
 }
 
 void ProjectCanvas::onInteractionCancelled() {
+  if (view_.songsAround() != nullptr) view_.songsAround()->cancel();  // SS.1
   step_ = {};  // NV.1
   if (drag_ == Drag::Cut) endCut(false);  // bug-wire-cut: Esc — the cut cable back exactly, nothing else changed
   Settle letGo = (drag_ == Drag::MoveDevice || drag_ == Drag::MoveTrack || drag_ == Drag::MoveMixer) && !copying_ ? heldNow() : Settle{};  // IS.7a
@@ -4167,7 +4189,38 @@ void ProjectCanvas::endCut(bool keep) {
   markDirty();
 }
 
+// SS.1: among the other songs this one is an island as small as they are: its ground, without the blocks and cables on it.
+// IS.9: a flight or a zoom across a large project (its faces too are made only where they are seen) passes dozens of displays nobody can read
+// yet. Curves not worked out so far wait until the zoom stands, then those in view come a portion a paint.
+void ProjectCanvas::paint(ui::PaintContext& ctx) {
+  if (SpaceLayer* const space = view_.songsAround(); space != nullptr && scene() != nullptr && space->alone()) {
+    const ui::IRect clip = ui::intersect(ctx.clip, rect());
+    if (clip.empty()) return;
+    ctx.dl.pushClip(rect().toRect());
+    ctx.dl.addRectFilled(clip.toRect(), ctx.res.theme->circuit.background);
+    space->paint(ctx);
+    ground_->paint(ctx);
+    space->paintOver(ctx);
+    ctx.dl.popClip();
+    return;
+  }
+  using Pace = GroupResponses::Pace;
+  GroupResponses& r = view_.context().groupResponses();
+  const bool moving = zooming() && sparse();
+  const uint64_t before = r.putOffs();
+  r.setPace(moving ? Pace::None : curvesLate_ ? Pace::Portion : Pace::All);
+  CircuitCanvas::paint(ctx);
+  r.setPace(Pace::All);
+  const bool late = r.putOffs() != before;
+  curvesLate_ = late || (moving && curvesLate_);
+  if (late && !moving) {  // (while it moves the settled frame paints again)
+    paintAgain_ = true;
+    requestFrame();
+  }
+}
+
 void ProjectCanvas::onFrame(double now) {
+  if (std::exchange(paintAgain_, false)) markDirty();
   CircuitCanvas::onFrame(now);
   stepSettle(now);  // IS.7a
   if (rename_.editing() && (renameTrack_.valid() ? view_.patch().bandOf(renameTrack_) : blockOf(renameDevice_)) == kNone) rename_.end(false);
@@ -4265,6 +4318,7 @@ void ProjectCanvas::hoverWarnMark(const ui::PointerEvent& e) {
 }
 
 ui::InfoText ProjectCanvas::info() const {
+  if (const SpaceLayer* const space = view_.songsAround(); space != nullptr && drag_ == Drag::None && space->out()) return space->info();  // SS.1
   if (drag_ == Drag::Cut)  // bug-wire-cut
     return {"Cut cable",
             "Click an input, a param pin or a control: the half from the old output connects there. Click an output: the half "

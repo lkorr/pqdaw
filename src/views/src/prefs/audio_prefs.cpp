@@ -13,6 +13,7 @@
 #include "pq/ui/theme.h"
 #include "pq/views/audio_clip/audio_clip_view.h"  // T6.8: kWarpModeNames
 #include "pq/views/browser/library.h"
+#include "pq/views/song_space.h"
 #include "pq/views/macro/macro_preset.h"  // T8.1: the MIDI tab's macro preset chooser
 #include "pq/views/shell/shell.h"
 #include "pq/views/view_context.h"
@@ -639,6 +640,27 @@ void PreferencesWindow::buildLibraryTab(Widget& body) {
                  TextTone::Secondary);
   }
 
+  if (ctx_->songSpace() != nullptr) {  // SS.1
+    section(page, "songs-section", "Songs Folder");
+    auto& r = page.add<Widget>("songs-row");
+    r.setLayout(LayoutKind::Row);
+    r.setHeight(Length::fixed(kRowHeight));
+    r.setGap(8);
+    browseSongs_ = &r.add<Button>("browse", "Browse\xE2\x80\xA6");
+    browseSongs_->setWidth(Length::fixed(88));
+    browseSongs_->setInfo("Songs Folder", "Its songs lie as islands around the open one in the circuit (Islands): Q past the Master. It is only read: no "
+                                          "file in it is moved or changed.");
+    browseSongs_->onClick = [this] {
+      if (FileDialogs* d = ctx_->fileDialogs())
+        d->chooseFolder([this, alive = std::weak_ptr<bool>(alive_)](std::string folder) {
+          if (folder.empty() || alive.expired()) return;
+          ctx_->songSpace()->setFolder(std::move(folder));
+          updateLibrary();
+        });
+    };
+    songsFolder_ = &r.add<Label>("path", "", FontRoleId::Small, TextTone::Primary);
+  }
+
   section(page, "places-section", "Places");
   {
     auto& list = page.add<FolderList>(lib);
@@ -685,6 +707,11 @@ void PreferencesWindow::updateLibrary() {
   if (userLibrary_->text() != path) userLibrary_->setText(path);
   const std::string samples = lib.samplesFolder().empty() ? std::string("No Samples Folder") : lib.samplesFolder();
   if (samplesFolder_->text() != samples) samplesFolder_->setText(samples);
+  if (songsFolder_ != nullptr) {
+    const std::string& set = ctx_->songSpace()->folder();
+    const std::string songs = set.empty() ? std::string("No Songs Folder") : set;
+    if (songsFolder_->text() != songs) songsFolder_->setText(songs);
+  }
   auto* list = static_cast<FolderList*>(folderList_);
   if (list->selected >= static_cast<int32_t>(lib.folders().size())) list->selected = -1;
   removeFolder_->setEnabled(list->selected >= 0);

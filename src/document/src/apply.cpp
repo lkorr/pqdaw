@@ -3362,7 +3362,7 @@ Snapshot finishCircuitPlaces(const Snapshot& s, ChangeSet& cs) {
 // picked, deleted by hand, gone with its source block — "on" becomes 1 while one reaches it, 0 when none does, in the
 // same command (one undo step). A command that changes none of them leaves it alone (the switch may still be turned off
 // by hand while a cable is there). Only after a command that touched wires; a project without pickers costs a pass over
-// its blocks' panels.
+// its blocks' panels, one with them two over its cables (IS.9: however many there are).
 Res finishSidechains(const Snapshot& before, Snapshot cur, ChangeSet& cs) {
   if (cs.wires.empty()) return cur;
   struct Picker {
@@ -3380,15 +3380,16 @@ Res finishSidechains(const Snapshot& before, Snapshot cur, ChangeSet& cs) {
             pickers.push_back({*in, *on});
         }
   });
-  for (const Picker& k : pickers) {
-    const std::vector<WireId> was = findDevice(*before, k.in.device).device != nullptr
-                                        ? ops::crossTrackWiresInto(*before, nullptr, k.in.device, k.in.name)
-                                        : std::vector<WireId>{};
-    const std::vector<WireId> now = ops::crossTrackWiresInto(*cur, nullptr, k.in.device, k.in.name);
-    if (was == now) continue;
+  if (pickers.empty()) return cur;
+  std::vector<ops::CableInput> inputs;
+  for (const Picker& k : pickers) inputs.push_back({k.in.device, k.in.name});
+  const auto was = ops::crossTrackWiresInto(*before, nullptr, inputs), now = ops::crossTrackWiresInto(*cur, nullptr, inputs);
+  for (size_t i = 0; i < pickers.size(); ++i) {
+    if (was[i] == now[i]) continue;
+    const Picker& k = pickers[i];
     const Device* d = findDevice(*cur, k.on.device).device;
     if (d == nullptr) continue;
-    const double want = now.empty() ? 0.0 : 1.0;
+    const double want = now[i].empty() ? 0.0 : 1.0;
     const DeviceValue* v = d->param(k.on.name);
     if (v != nullptr ? v->value == want : want == 0.0) continue;
     Res r = applyAny(cur, SetDeviceParam{k.on.device, k.on.name, want}, cs);

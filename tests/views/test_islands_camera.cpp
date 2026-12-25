@@ -9,6 +9,7 @@
 //     what has a fixed place does not lift
 
 #include "islands_ui.h"
+#include "pq/views/panel/group_responses.h"
 
 using namespace islands_ui;
 
@@ -1081,4 +1082,59 @@ TEST_CASE("islands edits (IS.5): a device from the browser dropped on a block's 
   CHECK(doc::findDevice(u.now(), u.newest()).track->id == u.keys);
   CHECK(u.seen(u.newest()));
   CHECK(checkAgainstGraph(u.pp(), u.now(), *u.view().lowered()) == "");
+}
+
+TEST_CASE("islands camera (IS.9): a flight works out no curve on the way, on arrival those in view, a portion a paint") {
+  Ui u;
+  for (const doc::TrackId t : {u.keys, u.pads, u.bass, u.drums})
+    for (const char* m : {"eq", "saturator", "compressor"}) (void)test_blocks::addModule(u.ctx.store(), t, m);
+  u.canvas().setEagerFaces(0, 0);  // (as in a large project: far out a panel asks for no curve)
+  u.open();
+  const auto far = [&] {
+    View v = u.canvas().view();
+    const double z = v.zoom;
+    v.zoom = 0.01, v.x -= 0.5 * 1000.0 * (1.0 / v.zoom - 1.0 / z), v.y -= 0.5 * 700.0 * (1.0 / v.zoom - 1.0 / z);
+    u.canvas().setView(v);
+    u.rest();
+  };
+  (void)u.add("atom:gain");  // (a structural edit: what was prepared before is gone)
+  far();
+  GroupResponses& r = u.ctx.groupResponses();
+  r.setPortion(0.0);  // one a paint
+  // Frame by frame to `t`: what was prepared after it stood.
+  const auto fly = [&](doc::TrackId t) {
+    const uint64_t before = r.preparations();
+    uint64_t last = before, paints = 0;
+    bool late = false;
+    REQUIRE(u.view().goToLevel(track(t)));
+    for (int i = 0; i < 400 && (i < 3 || u.d.tree().needsFrame() || u.canvas().zooming()); ++i) {
+      const uint64_t put = r.putOffs();
+      u.d.advance(1.0 / 144.0);
+      const uint64_t now = r.preparations();
+      if (u.view().animatingView()) CHECK(now == before);
+      CHECK(now - last <= 1);
+      paints += now != last ? 1 : 0;
+      late = r.putOffs() != put;
+      last = now;
+    }
+    CHECK(u.frames(track(t)));
+    CHECK_FALSE(late);  // all there
+    CHECK(paints == last - before);
+    return last - before;
+  };
+  const uint64_t keys = fly(u.keys);
+  CHECK(keys >= 3);
+  // Only what is in view: the others' come when they are.
+  far();
+  const uint64_t drums = fly(u.drums);
+  CHECK(drums >= 1);
+  // Known: nothing to do the second time.
+  far();
+  CHECK(fly(u.keys) == 0);
+  // A structural edit: asked for again.
+  far();
+  (void)u.add("atom:gain");
+  u.rest();
+  far();
+  CHECK(fly(u.keys) == keys);
 }

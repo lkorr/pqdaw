@@ -347,6 +347,90 @@ TEST_CASE("EQ.4 response: the drawn total is the chain's GroupResponse; a drag n
 // bug-mod-ghost (replaces TX.mod-bands' "the live ring moves the node and the curve"): the solid curve and node stay at
 // the knob; the SILHOUETTE (the display's ghost pass) is the same response at the modulated value, exactly the curve the
 // knob there would draw.
+TEST_CASE("IS.9 response: the document is read again after a change on the EQ's track or to its cables, not after one elsewhere") {
+  Alone a;
+  a.show();
+  doc::DocumentStore& st = a.st();
+  const doc::TrackId other = run(st, doc::ops::createTrack(*st.current(), st.ids(), doc::TrackKind::Audio, {}, "Other")).tracks.at(0);
+  const doc::DeviceId first = test_blocks::addModule(st, other, "eq"), second = test_blocks::addModule(st, other, "eq");
+  const doc::DeviceId away = eqOf(*a.ctx.doc(), first).bands[0].at(1).gain, own = a.info().bands[0].at(1).gain;
+  const auto turn = [&](doc::DeviceId d, double p) { REQUIRE(st.dispatch(doc::SetDeviceParam{d, std::string(doc::kValueParam), p}).ok()); };
+  // The searches for blocks that a paint makes in the document: reading an EQ makes 29, the panel's controls some after any change.
+  const auto paint = [&] {
+    const uint64_t before = doc::deviceSearches();
+    a.host->notifyChanged();
+    a.d->step();
+    return doc::deviceSearches() - before;
+  };
+  (void)paint();
+  const uint64_t still = paint();  // (nothing changed)
+  turn(away, 0.7);
+  const uint64_t elsewhere = paint();
+  turn(own, 0.8);
+  const uint64_t here = paint();
+  (void)run(st, doc::ops::deleteDevices(*st.current(), std::vector<doc::DeviceId>{second}));  // (its cables went)
+  const uint64_t others = paint();
+  REQUIRE(st.undo());
+  const uint64_t back = paint();
+  // A cable alone, from the other track into the EQ and out of it: its track is the same, what reaches it is not.
+  const auto cable = [&](doc::DeviceId from, doc::DeviceId to, std::string param) {
+    doc::Wire w;
+    w.from = from, w.to = to, w.param = std::move(param);
+    const doc::Track* same = doc::findTrackPtr(*st.current(), a.track);
+    (void)run(st, doc::ops::connect(*st.current(), st.ids(), std::move(w)));
+    REQUIRE(doc::findTrackPtr(*st.current(), a.track) == same);
+    return paint();
+  };
+  const uint64_t into = cable(first, a.group, ""), out = cable(a.group, second, "");
+  REQUIRE(st.undo());
+  const uint64_t gone = paint();
+  MESSAGE("searches: still " << still << ", elsewhere " << elsewhere << ", here " << here << ", cables elsewhere " << others << ", back " << back
+                             << ", into it " << into << ", out of it " << out << ", gone " << gone);
+  CHECK(still == 0);
+  CHECK(elsewhere + 20 < here);
+  for (const uint64_t n : {into, out, gone}) CHECK(elsewhere + 20 < n);
+  // (A structural edit has the panel's own searches too: what is left out is the EQ's reading.)
+  CHECK(others + 20 < into);
+  CHECK(back + 20 < into);
+  // … and what is shown is the document's: the own track's change is drawn.
+  const float x = panel::test::drawnDb(a.element("response"), 100.0f).value();
+  turn(own, 0.2);
+  (void)paint();
+  CHECK(std::fabs(panel::test::drawnDb(a.element("response"), 100.0f).value() - x) > 0.5f);
+}
+
+TEST_CASE("IS.9 response: put off, the display keeps the curve it had; nothing is prepared") {
+  Alone a;
+  a.show();
+  GroupResponses& gr = a.ctx.groupResponses();
+  const doc::DeviceId gain = a.info().bands[0].at(1).gain;
+  const auto turn = [&](double p) { REQUIRE(a.st().dispatch(doc::SetDeviceParam{gain, std::string(doc::kValueParam), p}).ok()); };
+  turn(0.9);
+  a.host->notifyChanged();
+  a.d->step();
+  std::vector<float> was;
+  for (float x = 20.0f; x < 300.0f; x += 20.0f) was.push_back(panel::test::drawnDb(a.element("response"), x).value());
+  const uint64_t made = gr.preparations();
+  (void)test_blocks::addModule(a.st(), a.track, "utility");  // (a structural revision)
+  turn(0.2);
+  gr.setPace(GroupResponses::Pace::None);
+  for (int i = 0; i < 3; ++i) {
+    a.host->notifyChanged();
+    a.d->step();
+  }
+  size_t k = 0;
+  for (float x = 20.0f; x < 300.0f; x += 20.0f) CHECK(panel::test::drawnDb(a.element("response"), x).value_or(-1000.0f) == was[k++]);
+  CHECK(gr.preparations() == made);
+  gr.setPace(GroupResponses::Pace::All);
+  a.host->notifyChanged();
+  a.d->step();
+  CHECK(gr.preparations() == made + 1);
+  bool moved = false;
+  k = 0;
+  for (float x = 20.0f; x < 300.0f; x += 20.0f) moved = moved || std::fabs(panel::test::drawnDb(a.element("response"), x).value() - was[k++]) > 1.0f;
+  CHECK(moved);
+}
+
 TEST_CASE("bug-mod-ghost response: a band whose Frequency an LFO cable drives keeps its curve at the knob; its silhouette "
           "is the response where the modulation has it (no lowering), exactly as the knob there would draw") {
   Alone a;
