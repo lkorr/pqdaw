@@ -1,8 +1,8 @@
 #pragma once
 
 // SV.1b: the type-in over a title, for a view that renames in place: a device frame's title bar (panel/block_frame.cpp,
-// Device view) and a block in the circuit (project_patch/canvas.cpp). Enter commits a text that is neither empty
-// nor the old one; Esc and a focus that goes elsewhere leave the name as it was.
+// Device view) and a block in the circuit (project_patch/canvas.cpp). Enter and a focus that goes elsewhere (a click
+// beside it) commit a text that is neither empty nor the old one, as every text field here; Esc leaves the name as it was.
 //
 // `host` owns the field as its child "rename" and calls place() from its arrange() and frame() from its onFrame(): the
 // field goes at the frame after it ended, because it ends inside its own callback. UI thread only.
@@ -31,7 +31,7 @@ public:
     field_->buffer().selectAll();
     field_->onCommit = [this](const std::string&) { end(true); };
     field_->onCancel = [this] { end(false); };
-    field_->onBlur = [this] { end(false); };
+    field_->onBlur = [this] { end(false); };  // (after onCommit when the text was changed)
     host.invalidateArrange();
     host.markDirty();
     if (ui::UiTree* t = host.tree()) {

@@ -1450,8 +1450,8 @@ public:
   // step, the copies selected (the clipboard untouched).
   bool duplicateSelection();
   bool saveGroupPreset(doc::DeviceId group);
-  // SV.1b: Ctrl+R, the block menu's Rename — a type-in over the block's title; Enter is one undo step
-  // (doc::ops::renameDevice), Esc or a click elsewhere leaves the name. The selection: exactly one block or opened group.
+  // SV.1b: Ctrl+R, the block menu's Rename — a type-in over the block's title; Enter or a click elsewhere is one undo
+  // step (doc::ops::renameDevice), Esc leaves the name. The selection: exactly one block or opened group.
   bool renameBlock(doc::DeviceId device);
   bool renameSelection();
   // An opened group's capsule (its contents placed inside) or a closed block (a miniature): view state of the session.

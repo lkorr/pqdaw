@@ -140,9 +140,14 @@ struct Blocks {
     REQUIRE(canvas().rect().contains(v));
     return v;
   }
-  Vec2 titleOf(doc::DeviceId group) const {  // an opened group's title strip
+  Vec2 titleOf(doc::DeviceId group) {  // an opened group's title strip, near enough to be hit (far out its edge resizes)
     const Node& n = node(group);
-    const Vec2 v = canvas().toDevice({n.x + 0.3f * n.w, n.y + 0.5f * metrics::kCapsuleTitle});
+    circuit::CircuitCanvas::View near;
+    near.zoom = 1.0, near.x = n.x - 40.0f, near.y = n.y - 60.0f;
+    canvas().setView(near);
+    d.tree().layoutNow();
+    d.step();
+    const Vec2 v = canvas().toDevice({n.x + std::min(0.3f * n.w, 200.0f), n.y + 0.5f * metrics::kCapsuleTitle});
     REQUIRE(canvas().rect().contains(v));
     return v;
   }
@@ -204,7 +209,7 @@ bool has(const std::vector<std::string>& v, std::string_view s) { return std::fi
 
 }  // namespace
 
-TEST_CASE("circuit block (SV.1b, real dispatch): Ctrl+R types its name in place; Enter is one undo step, Esc and a click elsewhere leave it") {
+TEST_CASE("circuit block (SV.1b, real dispatch): Ctrl+R types its name in place; Enter or a click elsewhere is one undo step, Esc leaves it") {
   Blocks u("rename");
   const std::string old = u.name(u.a);
   u.d.click(u.at(u.a));
@@ -247,14 +252,22 @@ TEST_CASE("circuit block (SV.1b, real dispatch): Ctrl+R types its name in place;
   CHECK(u.name(u.a) == "Warm");
   CHECK(u.history() == h + 1);
   CHECK(u.field() == nullptr);
-  // A click elsewhere.
+  // A click elsewhere takes the name, as in every text field; with nothing typed it changes nothing.
+  u.press("Ctrl+R");
+  REQUIRE(u.field() != nullptr);
+  u.d.click(u.at(u.b));
+  u.d.step();
+  CHECK(u.name(u.a) == "Warm");
+  CHECK(u.history() == h + 1);
+  CHECK(u.field() == nullptr);
+  u.d.click(u.at(u.a));
   u.press("Ctrl+R");
   REQUIRE(u.field() != nullptr);
   u.d.type("Cold");
   u.d.click(u.at(u.b));
   u.d.step();
-  CHECK(u.name(u.a) == "Warm");
-  CHECK(u.history() == h + 1);
+  CHECK(u.name(u.a) == "Cold");
+  CHECK(u.history() == h + 2);
   CHECK(u.field() == nullptr);
   // Two selected: nothing to rename.
   u.d.click(u.at(u.a));

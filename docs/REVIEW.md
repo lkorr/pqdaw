@@ -5400,7 +5400,7 @@ stripes), and the Display tab golden with the new rows. Not checked live.
 - Not tried in the live app.
 
 ## SV.1b 👁 The circuit's blocks have what the Device view's menu had (2026-12-24)
-- Right-click a block: Rename (or select it and press Ctrl+R) types over its title; Enter takes the name, Esc or a click elsewhere leaves it. Groups too.
+- Right-click a block: Rename (or select it and press Ctrl+R) types over its title; Enter or a click elsewhere takes the name, Esc leaves it. Groups too.
 - Save Preset, Save as Default Preset, Hot-Swap Presets, as before: the browser opens for the preset's name, or with the presets to pick from. A group of
   your own has Save as Group Preset instead.
 - A plugin's block: Parameters… lists all its parameters with a search; those you check show on the block. It is the only way to one the plugin's window

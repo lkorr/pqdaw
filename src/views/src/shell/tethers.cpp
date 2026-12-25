@@ -72,7 +72,8 @@ TetherLayer::TetherLayer(ViewContext& ctx) : Widget("tethers"), ctx_(ctx) {
   setHittable(false);
   docSub_ = ctx_.subscribe([this](const doc::StoreEvent&) { update(); });
   viewSub_ = ctx_.observe([this](uint32_t bits) {
-    if (bits & (view_change::kTimeWindow | view_change::kDetailClip | view_change::kLayout | view_change::kPrefs)) update();
+    // (kSelection: the circuit window's goes to the selected track; no layout pass comes with a click on a track)
+    if (bits & (view_change::kTimeWindow | view_change::kDetailClip | view_change::kSelection | view_change::kLayout | view_change::kPrefs)) update();
   });
 }
 
