@@ -293,7 +293,8 @@ TEST_CASE("group panels: a closed group with a panel is its panel in the circuit
   CHECK(n.w == doctest::Approx(480.0f));
   CHECK(n.h == doctest::Approx(220.0f + doc::kStripH));  // (BR21.B: the strip under it)
   panel::GroupPanelFace& f = u.face();
-  const size_t strip = f.indexOf(doc::kStripMixId) >= 0 ? 2 : 1;  // OS, and Mix where the group has a Mix block
+  // OS, Mix where the group has a Mix block, and the preset's name where it has a preset list (PS.1).
+  const size_t strip = 1 + (f.indexOf(doc::kStripMixId) >= 0 ? 1 : 0) + (f.indexOf(doc::kStripPresetId) >= 0 ? 1 : 0);
   CHECK(f.indexOf(doc::kStripOsId) >= 0);
   CHECK(f.elementCount() == doc::findDevice(*u.ctx.doc(), u.ids.group).device->panel->elements.size() + strip);
   // Every element removed (one step): the miniature again; undo: the panel again.
