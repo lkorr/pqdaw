@@ -115,14 +115,14 @@ struct Pools {
   static bool isGroup(const Device& d) noexcept { return isGroupDevice(d); }
 };
 
-const ClipSlot* clipOf(const Project& p, ClipRef r) {
+inline const ClipSlot* clipOf(const Project& p, ClipRef r) {
   const Track* t = findTrackPtr(p, r.track);
   if (t == nullptr) return nullptr;
   const int32_t i = findClipIndex(*t, r.clip);
   return i < 0 ? nullptr : &t->clips[static_cast<size_t>(i)];
 }
 
-std::vector<NoteKey> someNotes(Rng& rng, const NoteClip& c) {
+inline std::vector<NoteKey> someNotes(Rng& rng, const NoteClip& c) {
   std::vector<NoteKey> keys;
   for (const Note& n : c.notes)
     if (rng.chance(40)) keys.push_back(keyOf(n));
