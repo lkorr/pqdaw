@@ -22,9 +22,10 @@ namespace pq::doc {
 namespace {
 
 constexpr double kLn2 = std::numbers::ln2, kLn10 = std::numbers::ln10;
-constexpr size_t kMostNew = 6, kMostBells = BrushFitJob::kMostUnder + kMostNew;  // a multiple of 4
-constexpr size_t kMostBeside = 2;  // where the most there may be is about reached: what is still missing is no more than its rim
 constexpr double kMinQ = 0.1, kMaxQ = 40.0, kMaxDb = 24.0;
+// New ones: kForShape for its shape, and where it is louder than one can be, one more for each kMaxDb. (Together a multiple of 4.)
+constexpr size_t kForShape = 6, kMostNew = 18, kMostBells = BrushFitJob::kMostUnder + kMostNew;
+static_assert(kForShape + static_cast<size_t>(BrushMask::kMostDb / kMaxDb) <= kMostNew && kMostBells % 4 == 0);
 constexpr double kDbPerLn = 10.0 / kLn10;      // 10 · log10(x) = kDbPerLn · ln(x)
 constexpr double kPeakPerDb = kLn10 / 20.0;    // a bell's a = e^(kPeakPerDb · dB): |H|² = (y + a) / (y + 1 / a), a² at the peak
 constexpr double kMinRamp = 0.15;
@@ -399,12 +400,11 @@ public:
   struct Under {
     BrushUnder is;
     std::vector<double> x, v, g;  // at every slice; dB as painted now
-    bool alike = true;            // BrushBeside
     double peak = 0.0;            // dB, the most of them
   };
 
   // `erase`: BrushFitOptions::erase.
-  Canvas(const BrushMask& mask, const BrushWindow& window, std::vector<BrushUnder> under, BrushRest rest = {}, std::vector<BrushBeside> beside = {}, bool dynamic = false, double erase = 0.0) : mask_(mask), rest_(std::move(rest)), dynamic_(dynamic), over_(!under.empty()), erase_(erase), sign_(mask.brush().db < 0.0 ? -1.0 : 1.0), slices_(mask.slices()), rows_(mask.rows()), step_(mask.step()), rowStep_(mask.rowStep()) {
+  Canvas(const BrushMask& mask, const BrushWindow& window, std::vector<BrushUnder> under, BrushRest rest = {}, double erase = 0.0) : mask_(mask), rest_(std::move(rest)), over_(!under.empty()), erase_(erase), sign_(mask.brush().db < 0.0 ? -1.0 : 1.0), slices_(mask.slices()), rows_(mask.rows()), step_(mask.step()), rowStep_(mask.rowStep()) {
     peak_ = std::fabs(mask.most());
     half_ = mask.brush().halfWidthOct();
     if (mask.empty()) return;
@@ -418,12 +418,6 @@ public:
     }
     origin_ = mask.sliceTick(0);
     if (!rest_.empty() && !over_) over_ = rest_.within(mask.from(), mask.to());
-    // (Strokes beside it matter where all of it together could be more than there may be.)
-    double alike = peak_, all = peak_;
-    for (const BrushUnder& u : under) alike += loudest(u), all += loudest(u);
-    for (const BrushBeside& b : beside) (b.alike ? alike : all) += loudest(b.is), all += b.alike ? loudest(b.is) : 0.0;
-    if (!beside.empty() && (alike > kMaxDb || all > most())) over_ = true;
-    else beside.clear();
     if (!over_) return;
     window_ = window.steps > 0 ? window : brushWindow(mask);
     double apart = std::numeric_limits<double>::infinity(), narrow = erase_ > 0.0 ? apart : half_;
@@ -438,23 +432,20 @@ public:
       under_.push_back({std::move(u), {}, {}, {}});
     }
     if (erase_ > 0.0 && std::isfinite(narrow)) half_ = narrow;  // (the bells it makes are like those that are there)
-    for (BrushBeside& b : beside) beside_.push_back({std::move(b.is), {}, {}, {}, b.alike});
     const int finest = finestOf(window_.steps);
     while (finer_ < finest && apart < kPointsApart * step_ / finer_) finer_ *= 2;
     while (step_ > 0.0 && rowStep_ / (2 * rowsFiner_) >= kLeastRow && rowStep_ / rowsFiner_ > narrow / 4.0) rowsFiner_ *= 2;
     origin_ -= window_.before * step_;
     slices_ = window_.steps * finer_ + 1, rows_ = (rows_ - 1) * rowsFiner_ + 1;
     step_ /= finer_, rowStep_ /= rowsFiner_;
-    for (std::vector<Under>* each : {&under_, &beside_})
-      for (Under& u : *each) u.x.resize(z(slices_)), u.v.resize(z(slices_)), u.g.resize(z(slices_));
+    for (Under& u : under_) u.x.resize(z(slices_)), u.v.resize(z(slices_)), u.g.resize(z(slices_));
   }
   // The lanes of the others at every slice.
   bool read(const Turn& turn) {
-    while (!(under_.empty() && beside_.empty()) && read_ < slices_) {
+    while (!under_.empty() && read_ < slices_) {
       for (const int to = std::min(slices_, read_ + 32); read_ < to; ++read_) {
         const double tick = std::clamp(sliceTick(read_), static_cast<double>(window_.from), static_cast<double>(window_.to));
         for (Under& u : under_) u.peak = std::max(u.peak, std::fabs(readAt(u, read_, tick))), peak_ = std::max(peak_, u.peak);
-        for (Under& u : beside_) (void)readAt(u, read_, tick);
       }
       if (read_ < slices_ && turn.over()) return false;
     }
@@ -475,9 +466,6 @@ public:
   }
   double was(const Bell& b, int i) const noexcept { return b.under < 0 ? 0.0 : std::max(0.0, b.sign * under_[z(b.under)].g[z(i)]); }
   const std::vector<Under>& under() const noexcept { return under_; }
-  const std::vector<Under>& beside() const noexcept { return beside_; }  // (empty where they make no difference)
-  bool dynamic() const noexcept { return dynamic_; }
-  double most() const noexcept { return sign_ > 0.0 ? kMaxDb : kMostCutDb; }  // THE CEILING, as it is aimed at
   const BrushWindow& window() const noexcept { return window_; }
   const BrushMask& mask() const noexcept { return mask_; }
   double sign() const noexcept { return sign_; }
@@ -555,8 +543,8 @@ private:
 
   const BrushMask& mask_;
   BrushRest rest_;
-  std::vector<Under> under_, beside_;
-  bool dynamic_ = false, over_ = false;
+  std::vector<Under> under_;
+  bool over_ = false;
   double erase_ = 0.0, half_ = 0.1;
   BrushWindow window_;
   double sign_ = 1.0, peak_ = 0.0;
@@ -590,7 +578,6 @@ public:
     window_.resize(static_cast<size_t>(slices_));
     target_.resize(static_cast<size_t>(slices_) * static_cast<size_t>(pad_));
     if (canvas.over()) painted_.resize(2 * static_cast<size_t>((mask_.rows() + 7) & ~7));
-    if (!canvas.beside().empty()) beside_.resize(3 * static_cast<size_t>(pad_));
     if (canvas.rests()) kept_.resize(static_cast<size_t>(rows_)), own_.resize(static_cast<size_t>(rows_)), bell_.resize(static_cast<size_t>(pad_));
     if (canvas.erase() > 0.0) bell_.resize(static_cast<size_t>(pad_)), leaves_.resize(static_cast<size_t>(pad_));
   }
@@ -617,6 +604,11 @@ public:
   double brushQ() const noexcept { return canvas_.brushQ(); }
   double perRadius() const noexcept { return perRadius_; }
   double cell() const noexcept { return cell_; }  // what one place adds to Error::sum
+  // The most that is wanted anywhere, dB, up or down.
+  double most() const noexcept {
+    const auto [least, most] = std::minmax_element(target_.begin(), target_.end());
+    return target_.empty() ? 0.0 : static_cast<double>(std::max(-*least, *most));
+  }
   Rows window(int i) const noexcept { return window_[static_cast<size_t>(i)]; }  // where there is paint
   const float* target(int i) const noexcept { return &target_[static_cast<size_t>(i) * static_cast<size_t>(pad_)]; }
 
@@ -694,17 +686,9 @@ public:
       }
       return all;
     }
-    // What stays beside it: of its kind, and of the other one (THE CEILING).
-    float *const alike = beside_.data(), *const others = alike + pad_, *const was = others + pad_;
-    const bool any = !canvas_.beside().empty();
-    if (any) std::fill_n(alike, 2 * pad_, 0.0f);
-    for (const Canvas::Under& u : canvas_.beside())
-      if (const double g = u.g[static_cast<size_t>(n)]; g != 0.0) lay(u, g, u.alike ? alike : others);
-    if (any) std::fill_n(was, pad_, 0.0f);
     for (const Canvas::Under& u : canvas_.under())
       if (const double g = u.g[static_cast<size_t>(n)]; g != 0.0) {
         lay(u, g, out);
-        if (any) lay(u, g, was);
         if (rests) std::fill(bell_.begin(), bell_.end(), 0.0f), lay(u, g, bell_.data()), reaches(bell_.data(), std::max(u.peak, std::fabs(g)));
       }
     if (rests)
@@ -712,17 +696,6 @@ public:
         const float now = std::min(own_[r], 1.0f) * kept_[r];
         out[r] += now, kept_[r] -= now;
       }
-    const __m256 most = _mm256_set1_ps(static_cast<float>(kMaxDb)), least = _mm256_set1_ps(static_cast<float>(-kMaxDb));
-    const __m256 altogether = _mm256_set1_ps(static_cast<float>(canvas_.most())), none = _mm256_setzero_ps();
-    for (int r = 0; r < pad_; r += 8) {
-      __m256 hi = most;
-      if (any) {  // (Beyond it already: the paint adds nothing. What was there stays.)
-        const __m256 o = _mm256_loadu_ps(others + r), left = canvas_.dynamic() ? _mm256_max_ps(none, _mm256_sub_ps(altogether, o)) : _mm256_sub_ps(altogether, _mm256_max_ps(none, o));
-        const __m256 room = _mm256_sub_ps(_mm256_min_ps(most, left), _mm256_loadu_ps(alike + r));
-        hi = _mm256_min_ps(most, _mm256_max_ps(room, _mm256_loadu_ps(was + r)));
-      }
-      _mm256_storeu_ps(out + r, _mm256_max_ps(least, _mm256_min_ps(hi, _mm256_loadu_ps(out + r))));
-    }
     return all;
   }
 
@@ -768,7 +741,7 @@ private:
   static constexpr double kOwn = 0.1;        // of the most the paint, or a bell, gives: where it is (kept())
   std::vector<float> kept_, own_, bell_;     // … how much a row is that, 0 … 1; one bell
   std::vector<float> leaves_;                // … what an eraser leaves in each row
-  std::vector<float> painted_, beside_;  // the mask's rows at a slice, dB; what is beside it there: of its kind, of the other, and what it is fitted over
+  std::vector<float> painted_;               // the mask's rows at a slice, dB
   int stride_, rowStride_, slices_ = 0, rows_ = 0, pad_ = 0, read_ = 0;
   double rowStep_ = 0.0, db_ = 0.0, half_ = 0.0, perRadius_ = 0.0, cell_ = 0.0;
   std::vector<float> up_, down_;  // 2^±octave of each row
@@ -1306,8 +1279,8 @@ BrushMask::BrushMask(const EqBrush& brush) : brush_(brush) {
   step_ = std::max(1.0, brush_.radiusTicks * std::clamp(brush_.softness, 0.25, 1.0) / 16.0);
   rows_ = static_cast<int>(std::ceil(octaves() / std::clamp(brush_.area ? brush_.radiusOct * brush_.ramp() / 4.0 : brush_.halfWidthOct() / 4.0, 1.0 / 64.0, 0.1))) + 1;
   rowStep_ = octaves() / (rows_ - 1);
+  limit(kMostDb);
   q2_ = brush_.q() * brush_.q();
-  limit(kMaxDb);
   pad_ = (rows_ + 7) & ~7;
   y_.resize(2 * static_cast<size_t>(pad_));
 }
@@ -1510,7 +1483,7 @@ void BrushMask::column(double tick, std::span<float> out) const noexcept {
 
 BrushMask::Range BrushMask::takeChanged() noexcept { return std::exchange(changed_, Range{}); }
 
-void BrushMask::limit(double db) noexcept { limit_ = std::exp(2.0 * kPeakPerDb * std::clamp(db, 0.0, kMaxDb)); }
+void BrushMask::limit(double db) noexcept { limit_ = std::exp(2.0 * kPeakPerDb * std::clamp(db, 0.0, kMostDb)); }
 
 // ---- what fits left over ---------------------------------------------------------------------------------------------------------
 
@@ -1568,465 +1541,6 @@ double BrushFit::db(double tick, double hz) const noexcept {
   return sum;
 }
 
-// ---- the ceiling ------------------------------------------------------------------------------------------------------------
-
-namespace {
-
-// Moment by moment: where the tracks and those that stay are too much together, the place where it is the most, and there the least that has
-// to be taken off, from each bell as it adds to it; again until there is none. Where there is too much boost the boosts give way: a cut that
-// is fitted beside one, for its shape, does not become deeper by it. Only where none reaches (a cut over what somebody boosted beyond the
-// ceiling came out a little weaker than it was) the cut does.
-class Ceiling {
-public:
-  Ceiling(std::vector<BrushTrack*> tracks, std::vector<BrushBeside> stay, std::vector<BrushUnder> gone, bool dynamic, bool uncovers) : dynamic_(dynamic), uncovers_(uncovers), tracks_(std::move(tracks)), stay_(std::move(stay)), gone_(std::move(gone)) {
-    std::erase_if(tracks_, [](const BrushTrack* t) { return t->gain.size() < 2; });
-    if (tracks_.empty() && (uncovers_ || gone_.empty())) return;
-    read();
-    begin();
-    done_ = false;
-  }
-  // … and for `strongest`: bells as they are.
-  Ceiling(std::span<const BrushUnder> stroke, std::vector<BrushBeside> stay, bool dynamic) : dynamic_(dynamic), uncovers_(true), stay_(std::move(stay)), gone_(stroke.begin(), stroke.end()), scales_(true) {
-    for (const BrushUnder& u : gone_) own_.push_back(voiceOf(u));
-    voices();
-  }
-
-  bool step(const Turn& turn) {
-    while (!done_) {
-      if (at_ < ticks_.size()) {
-        stretch();
-        if (++at_ % 8 == 0 && turn.over()) return false;
-        continue;
-      }
-      // (A round more looks between the points there are now.)
-      if (!much_) {
-        done_ = true;
-        break;
-      }
-      lower();
-      lowered_ = true;
-      if (++round_ == kRounds) {
-        done_ = true;
-        break;
-      }
-      read();
-      begin();
-    }
-    return true;
-  }
-  bool lowered() const noexcept { return lowered_; }
-  double left() const noexcept { return left_; }  // dB beyond it that the tracks cannot take off
-
-  double strongest(double factor) {
-    const double sign = factor < 0.0 ? -1.0 : 1.0;
-    double most = std::fabs(factor);
-    least_ = sign > 0.0 ? std::min(1.0, most) : 0.0;  // (as strong as it is it may be)
-    begin();
-    for (; at_ < ticks_.size(); ++at_) {
-      by_ = sign * most;
-      const size_t before = seen_.size();
-      stretch();
-      for (size_t i = before; i < seen_.size(); ++i) most = std::min(most, seen_[i].most);
-    }
-    return sign * most;
-  }
-
-private:
-  static constexpr int kRounds = 6;
-  static constexpr double kAim = 0.4, kMuch = 0.25, kStill = 0.01;  // dB under the ceiling: where it is lowered to, and what is too much (between two
-                                                                    // of the places that are looked at it may be a little more); what was there already, about
-  static constexpr double kLeastInside = 0.02;                      // dB: a stroke goes on, and is not two
-  static constexpr double kSame = 0.15;                             // dB, of all bells together: two moments that are one
-  static constexpr double kNear = 1.0;                              // dB under the aim: where it is looked at closely
-  static constexpr double kWorth = 0.03;                            // dB of a bell: another round
-  static constexpr int kCoarse = 6, kFine = 24;                     // rows an octave
-  static constexpr double kFar = 0.02;                              // what a bell's dB are where it is no use to change it
-  static constexpr int kApart = 256;                                // moments looked at, of the whole stroke
-  static constexpr double kThin = 0.02 / (2.0 * kMaxDb);
-
-  struct Voice {  // a bell over the song, as positions
-    std::span<const Breakpoint> frequency, q, gain;
-    double frequency0 = 0.5, q0 = 0.5, gain0 = 0.5;
-    double from = 0.0, to = 0.0;
-    bool alike = true;
-    double db(double tick) const noexcept {
-      if (tick < from || tick > to) return 0.0;
-      const double g = evalAutomation(gain, tick, gain0);
-      return std::fabs(g - 0.5) <= kZeroPosition ? 0.0 : paintUnits(BandRole::Gain, g);
-    }
-  };
-  struct Tone {
-    double hz, q2, db;  // db > 0: the way that is looked at
-    size_t voice;
-    bool alike;
-  };
-  struct Moment {
-    Ticks tick;
-    double most;  // strongest(): the factor it allows
-    std::array<bool, 2> looked;
-  };
-  static Voice voiceOf(const BrushUnder& u, bool alike = true) {
-    const auto of = [](const BrushUnder::Control& c) { return c.lane ? std::span<const Breakpoint>(c.lane->points) : std::span<const Breakpoint>(); };
-    return {of(u.frequency), of(u.q), of(u.gain), u.frequency.position, u.q.position, u.gain.position, static_cast<double>(u.from), static_cast<double>(u.to), alike};
-  }
-  void read() {
-    own_.clear();
-    for (const BrushTrack* t : tracks_)
-      own_.push_back({t->frequency, t->q, t->gain, 0.5, 0.5, 0.5, static_cast<double>(t->gain.front().tick), static_cast<double>(t->gain.back().tick)});
-    voices();
-  }
-  void voices() {
-    stayed_.clear(), went_.clear();
-    for (const BrushBeside& b : stay_) stayed_.push_back(voiceOf(b.is, b.alike));
-    for (const BrushUnder& u : gone_) went_.push_back(voiceOf(u));
-  }
-  // The moments where a line has a corner, from the first of the tracks' to the last; and where those were that they are there instead of: one
-  // that held others down may have nothing in its place.
-  void begin() {
-    double from = std::numeric_limits<double>::infinity(), to = 0.0;
-    for (const Voice& v : own_) from = std::min(from, v.from), to = std::max(to, v.to);
-    if (!uncovers_)
-      for (const Voice& v : went_) from = std::min(from, v.from), to = std::max(to, v.to);
-    ticks_.clear(), seen_.clear(), factors_.clear();
-    at_ = 0, much_ = false;
-    if (!(to > from)) return;
-    const auto a = static_cast<Ticks>(from), b = static_cast<Ticks>(to);
-    const auto add = [&](Ticks t) {
-      if (t >= a && t <= b) ticks_.push_back(t);
-    };
-    add(a), add(b);
-    for (const std::vector<Voice>* all : {&own_, &stayed_, &went_})
-      for (const Voice& v : *all) {
-        add(static_cast<Ticks>(v.from)), add(static_cast<Ticks>(v.to));
-        const Ticks own = std::max(a, static_cast<Ticks>(v.from)), last = std::min(b, static_cast<Ticks>(v.to));
-        for (const std::span<const Breakpoint>& line : {v.frequency, v.q, v.gain}) {
-          const auto first = std::lower_bound(line.begin(), line.end(), own, [](const Breakpoint& p, Ticks t) { return p.tick < t; });
-          for (auto p = first; p != line.end() && p->tick <= last; ++p) {
-            add(p->tick);
-            if (p != line.begin() && (p - 1)->tick == p->tick) add(p->tick - 1);  // (a jump: both sides of it)
-          }
-        }
-      }
-    std::sort(ticks_.begin(), ticks_.end());
-    ticks_.erase(std::unique(ticks_.begin(), ticks_.end()), ticks_.end());
-    apart_ = std::max(1.0, (to - from) / kApart);
-    lookedAt_ = -1;
-    next_ = 0;
-  }
-  // From the corner before to this one. (A line goes one way between two of them: at most it does what it does at one of its ends.)
-  void stretch() {
-    const Ticks tick = ticks_[at_];
-    if (at_ > 0 && round_ > 0 && !changed(ticks_[at_ - 1], tick)) return;
-    levels(tick, now_);
-    if (at_ == 0) {
-      moment(tick, beyond(now_, now_), now_);
-      std::swap(was_, now_), wasAt_ = tick;
-      return;
-    }
-    const Ticks from = ticks_[at_ - 1];
-    if (wasAt_ != from) levels(from, was_);
-    const std::array<bool, 2> which = beyond(was_, now_);
-    if (which[0] || which[1]) {
-      const auto parts = std::clamp<Ticks>(std::llround(std::ceil(static_cast<double>(tick - from) / apart_)), round_ > 0 ? 2 : 1, kApart);
-      moment(from, which, was_);
-      for (Ticks i = 1; i < parts; ++i)
-        if (const Ticks t = from + (tick - from) * i / parts; t > from && t < tick) levels(t, then_), moment(t, which, then_);
-    }
-    moment(tick, which, now_);
-    std::swap(was_, now_), wasAt_ = tick;
-  }
-  void levels(Ticks tick, std::vector<double>& out) const {
-    out.clear();
-    for (const std::vector<Voice>* all : {&own_, &stayed_, &went_})
-      for (const Voice& v : *all) out.push_back(v.db(static_cast<double>(tick)));
-  }
-  // Whether the round before changed a line there.
-  bool changed(Ticks a, Ticks b) {
-    while (next_ < changed_.size() && changed_[next_].second <= a) ++next_;
-    return next_ < changed_.size() && changed_[next_].first < b;
-  }
-  // Whether all the peaks there are in one place could be too much: as boosts, as cuts.
-  std::array<bool, 2> beyond(const std::vector<double>& a, const std::vector<double>& b) const noexcept {
-    std::array<bool, 2> out{};
-    for (const int way : {0, 1}) {
-      double sum = 0.0;
-      bool own = false;
-      const size_t stay = own_.size(), went = stay + stayed_.size();
-      for (size_t i = 0; i < a.size(); ++i) {
-        const double by = (way == 0 ? 1.0 : -1.0) * (i < stay ? by_ : 1.0);
-        if (i < went) sum += std::max({0.0, by * a[i], by * b[i]});
-        own = own || ((i < stay || (i >= went && !uncovers_)) && (a[i] != 0.0 || b[i] != 0.0));
-      }
-      out[static_cast<size_t>(way)] = own && sum > (way == 0 ? kMostBoostDb : kMostCutDb) - kAim;
-    }
-    return out;
-  }
-  void moment(Ticks tick, const std::array<bool, 2>& which, const std::vector<double>& does) {
-    if (seen_.empty() || seen_.back().tick < tick) {
-      const Moment before = seen_.empty() ? Moment{} : seen_.back();
-      seen_.push_back({tick, std::numeric_limits<double>::infinity(), {}});
-      if (!scales_) factors_.resize(factors_.size() + own_.size(), 1.0f);
-      // Much the same as the one that was looked at last: what is right there is right here.
-      if ((which[0] || which[1]) && lookedAt_ >= 0 && static_cast<double>(tick - lookedAt_) < 0.5 * apart_ && before.looked == which) {
-        double off = 0.0;
-        for (size_t i = 0; i < does.size(); ++i) off += std::fabs(does[i] - looked_[i]);
-        if (off < kSame) {
-          seen_.back() = {tick, before.most, which};
-          if (!scales_) std::copy_n(factors_.end() - 2 * static_cast<std::ptrdiff_t>(own_.size()), own_.size(), factors_.end() - static_cast<std::ptrdiff_t>(own_.size()));
-          return;
-        }
-      }
-    }
-    for (const int way : {0, 1})
-      if (which[static_cast<size_t>(way)] && !std::exchange(seen_.back().looked[static_cast<size_t>(way)], true)) {
-        lookedAt_ = tick, looked_ = does;
-        look(way);
-      }
-  }
-  // `at`: where their dB are in looked_.
-  void tones(const std::vector<Voice>& voices, size_t at, double sign, std::vector<Tone>& out) const {
-    out.clear();
-    const auto tick = static_cast<double>(seen_.back().tick);
-    for (size_t i = 0; i < voices.size(); ++i)
-      if (const double db = sign * looked_[at + i]; db != 0.0) {
-        const Voice& v = voices[i];
-        const double q = std::clamp(paintUnits(BandRole::Q, evalAutomation(v.q, tick, v.q0)), kMinQ, kMaxQ);
-        out.push_back({std::max(1.0, paintUnits(BandRole::Frequency, evalAutomation(v.frequency, tick, v.frequency0))), q * q, db, i, v.alike});
-      }
-  }
-  // (No division: it is done for every bell in every row of every moment.)
-  static double yOf(const Tone& t, double perT, double hz, double perHz) noexcept {
-    const double s = hz * perT - t.hz * perHz;
-    return t.q2 * s * s;
-  }
-  // The last of seen_: by how much its tracks have to be less.
-  void look(int way) {
-    const double sign = way == 0 ? 1.0 : -1.0, ceiling = way == 0 ? kMostBoostDb : kMostCutDb;
-    tones(own_, 0, by_ < 0.0 ? -sign : sign, mine_);
-    tones(stayed_, own_.size(), sign, others_), tones(went_, own_.size() + stayed_.size(), sign, before_);
-    // Where to look: the middles of those that do it, half-way between neighbours, and evenly from the first to the last; and then closely where
-    // that is near it.
-    rows_.clear();
-    for (const std::vector<Tone>* all : {&mine_, &others_})
-      for (const Tone& t : *all)
-        if (t.db > 0.0) rows_.push_back(t.hz);
-    if (rows_.empty()) return;
-    std::sort(rows_.begin(), rows_.end());
-    const size_t middles = rows_.size();
-    const double low = 0.7 * rows_.front(), high = 1.4 * rows_[middles - 1];
-    for (size_t i = 0; i + 1 < middles; ++i) rows_.push_back(std::sqrt(rows_[i] * rows_[i + 1]));
-    for (int i = 0; low * std::exp2(static_cast<double>(i) / kCoarse) <= high; ++i) rows_.push_back(low * std::exp2(static_cast<double>(i) / kCoarse));
-    size_t R = rows_.size();
-    // What those of one kind do together there: ratios of power, one after the other.
-    const auto times = [&](const std::vector<Tone>& from, bool alike, std::vector<double>& to) {
-      for (const Tone& t : from) {
-        if (t.alike != alike) continue;
-        const double a = std::exp(kPeakPerDb * t.db), ia = 1.0 / a, per = 1.0 / t.hz;
-        for (size_t r = 0; r < R; ++r) {
-          const double y = yOf(t, per, rows_[r], perRow_[r]);
-          to[r] *= (y + a) / (y + ia);
-        }
-      }
-    };
-    // … and with the other kind, at the most there can be to hear.
-    const auto heard = [&](double alike, double other) { return dynamic_ ? other * std::max(1.0, alike) : alike * std::max(1.0, other); };
-    const auto K = mine_.size();
-    peaks_.resize(K);
-    const auto together = [&](double by) {
-      std::fill(does_.begin(), does_.end(), 1.0);
-      for (size_t k = 0; k < K; ++k) {
-        const double a = std::exp(kPeakPerDb * std::clamp(by * mine_[k].db, -kMaxDb, kMaxDb)), ia = 1.0 / a, *const y = &ys_[k * R];
-        peaks_[k] = a;
-        for (size_t r = 0; r < R; ++r) does_[r] *= (y[r] + a) / (y[r] + ia);
-      }
-      for (size_t r = 0; r < R; ++r) does_[r] = heard(does_[r] * stays_[r], rests_[r]);
-    };
-    const double all = scales_ ? std::fabs(by_) : 1.0;
-    const auto ratio = [](double db) { return std::exp(db / kDbPerLn); };
-    const double aim = ratio(ceiling - kAim), much = ratio(ceiling - kMuch), still = ratio(kStill);
-    const auto there = [&] {
-      R = rows_.size();
-      perRow_.resize(R);
-      for (size_t r = 0; r < R; ++r) perRow_[r] = 1.0 / rows_[r];
-      stays_.assign(R, 1.0), rests_.assign(R, 1.0), ys_.resize(K * R), does_.resize(R);
-      times(others_, true, stays_), times(others_, false, rests_);
-      for (size_t k = 0; k < K; ++k)
-        for (size_t r = 0, i = k * R; r < R; ++r) ys_[i + r] = yOf(mine_[k], 1.0 / mine_[k].hz, rows_[r], perRow_[r]);
-      together(all);
-    };
-    there();
-    const double nearly = ratio(ceiling - kAim - kNear);
-    size_t kept = 0;
-    fine_.clear();
-    for (size_t r = 0; r < R; ++r) {
-      if (!(does_[r] > nearly)) continue;
-      const int at = static_cast<int>(std::lround(kFine * std::log2(rows_[r] / low)));
-      for (int i = at - kFine / kCoarse; i <= at + kFine / kCoarse; ++i) fine_.push_back(i);
-      rows_[kept++] = rows_[r];
-    }
-    if (kept == 0) return;
-    rows_.resize(kept);
-    std::sort(fine_.begin(), fine_.end());
-    fine_.erase(std::unique(fine_.begin(), fine_.end()), fine_.end());
-    for (const int i : fine_) rows_.push_back(low * std::exp2(static_cast<double>(i) / kFine));
-    there();
-    if (std::all_of(does_.begin(), does_.end(), [&](double d) { return d <= aim; })) return;
-    had_.assign(R, 1.0);
-    times(before_, true, had_);
-    for (size_t r = 0; r < R; ++r) had_[r] = std::max(heard(had_[r] * stays_[r], rests_[r]), uncovers_ ? heard(stays_[r], rests_[r]) : 0.0);
-    const auto tooMuch = [&] {
-      for (size_t r = 0; r < R; ++r)
-        if (does_[r] > std::max(much, had_[r] * still)) return true;
-      return false;
-    };
-    if (scales_) {
-      if (!tooMuch()) return;
-      double lo = least_, hi = all;
-      for (int i = 0; i < 16; ++i) {
-        const double mid = 0.5 * (lo + hi);
-        together(mid);
-        (tooMuch() ? hi : lo) = mid;
-      }
-      seen_.back().most = std::min(seen_.back().most, lo);
-      return;
-    }
-    const bool isMuch = tooMuch();
-    const auto leaves = [&](bool some) {
-      for (size_t r = 0; some && r < R; ++r) left_ = std::max(left_, kDbPerLn * std::log(does_[r] / std::max(much, had_[r] * still)));
-    };
-    leaves(isMuch && round_ + 1 == kRounds);  // (what one place asks for another does not allow: it swings to and fro)
-    // What a dB of a bell is there. (At 0 dB it is at its end.)
-    const auto slopeOf = [&](size_t k, size_t r) {
-      const double a = peaks_[k], y = ys_[k * R + r];
-      return mine_[k].db != 0.0 ? 0.5 * (a / (y + a) + 1.0 / (a * y + 1.0)) : 0.0;
-    };
-    const auto reached = [&](size_t r, bool byBoost) {
-      for (size_t k = 0; k < K; ++k)
-        if ((mine_[k].db > 0.0 || !byBoost) && slopeOf(k, r) > kFar) return true;
-      return false;
-    };
-    float* const factor = factors_.data() + (factors_.size() - own_.size());
-    slope_.resize(K);
-    for (int n = 0; n < 60; ++n) {
-      double most = 1.0002;  // (a thousandth of a dB)
-      size_t at = R;
-      for (size_t r = 0; r < R; ++r)
-        if (const double e = does_[r] / std::max(aim, had_[r]); e > most && reached(r, false)) most = e, at = r;
-      if (at == R) break;
-      const bool boosts = reached(at, true);
-      double squares = 0.0;
-      for (size_t k = 0; k < K; ++k) slope_[k] = mine_[k].db > 0.0 || !boosts ? slopeOf(k, at) : 0.0, squares += slope_[k] * slope_[k];
-      const double less = kDbPerLn * std::log(most) / squares;
-      for (size_t k = 0; k < K; ++k) mine_[k].db = std::max(mine_[k].db > 0.0 ? 0.0 : -kMaxDb, mine_[k].db - less * slope_[k]);
-      together(1.0);
-    }
-    leaves(isMuch);
-    const auto tick = static_cast<double>(seen_.back().tick);
-    for (const Tone& t : mine_) {
-      const Voice& v = own_[t.voice];
-      const double was = sign * v.db(tick);
-      if (const BrushTrack& track = *tracks_[t.voice]; (track.before && tick == v.from) || (track.after && tick == v.to)) continue;  // (it goes on there as it is)
-      const double is = was > 0.0 ? std::max(std::min(was, kLeastInside), t.db) : t.db;
-      if (is != was) factor[t.voice] = static_cast<float>(is / was);
-      much_ = much_ || (isMuch && std::fabs(is - was) > kWorth);
-    }
-  }
-  // The gains as the factors say: the segments that have a moment in them where they are less.
-  void lower() {
-    changed_.clear();
-    for (size_t k = 0; k < tracks_.size(); ++k) {
-      const auto factor = [&](size_t m) { return static_cast<double>(factors_[m * own_.size() + k]); };
-      const std::vector<Breakpoint> old = tracks_[k]->gain;
-      std::vector<Breakpoint> out;
-      size_t m = 0;
-      // (Those of a jump have one moment.)
-      const auto by = [&](Ticks t) {
-        const auto it = std::lower_bound(seen_.begin(), seen_.end(), t, [](const Moment& x, Ticks y) { return x.tick < y; });
-        return it != seen_.end() && it->tick == t ? factor(static_cast<size_t>(it - seen_.begin())) : 1.0;
-      };
-      const auto less = [](double position, double f) { return static_cast<float>(std::clamp(0.5 + (position - 0.5) * f, 0.0, 1.0)); };
-      for (size_t j = 0; j < old.size(); ++j) {
-        Breakpoint p = old[j];
-        p.value = less(p.value, by(p.tick));
-        out.push_back(p);
-        if (j + 1 == old.size() || old[j + 1].tick <= p.tick) continue;
-        const Breakpoint& next = old[j + 1];
-        while (m < seen_.size() && seen_[m].tick < p.tick) ++m;
-        size_t end = m;
-        bool touched = false;
-        for (; end < seen_.size() && seen_[end].tick <= next.tick; ++end) touched = touched || factor(end) != 1.0;
-        if (!touched) continue;
-        changed_.push_back({p.tick, next.tick});
-        // (Part of a curved segment is one of the same kind.)
-        const auto curve = [&](Ticks a, Ticks b) { return static_cast<float>(static_cast<double>(old[j].curve) * static_cast<double>(b - a) / static_cast<double>(next.tick - old[j].tick)); };
-        const std::array<Breakpoint, 2> was{old[j], next};
-        line_.assign(1, p);
-        for (size_t i = m; i < end; ++i)
-          if (const Ticks t = seen_[i].tick; t > p.tick && t < next.tick) line_.push_back({t, less(evalAutomation(std::span<const Breakpoint>(was), static_cast<double>(t)), factor(i)), 0.0f, {}});
-        line_.push_back({next.tick, less(next.value, by(next.tick)), 0.0f, {}});
-        // Of these the fewest that still say so.
-        for (size_t a = 0; a + 1 < line_.size();) {
-          size_t b = a + 1;
-          for (; b + 1 < line_.size() && b - a < 24; ++b) {
-            const std::array<Breakpoint, 2> to{Breakpoint{line_[a].tick, line_[a].value, curve(line_[a].tick, line_[b + 1].tick), {}}, line_[b + 1]};
-            bool same = true;
-            for (size_t i = a + 1; same && i <= b; ++i) same = std::fabs(evalAutomation(std::span<const Breakpoint>(to), static_cast<double>(line_[i].tick)) - static_cast<double>(line_[i].value)) <= kThin;
-            if (!same) break;
-          }
-          out.back().curve = curve(line_[a].tick, line_[b].tick);
-          if (b + 1 < line_.size()) out.push_back(line_[b]);
-          a = b;
-        }
-      }
-      tracks_[k]->gain = std::move(out);
-    }
-    // (One after the other, for `changed`.)
-    std::sort(changed_.begin(), changed_.end());
-    size_t n = 0;
-    for (const auto& c : changed_)
-      if (n > 0 && c.first <= changed_[n - 1].second) changed_[n - 1].second = std::max(changed_[n - 1].second, c.second);
-      else changed_[n++] = c;
-    changed_.resize(n);
-  }
-
-  bool dynamic_ = false;
-  bool uncovers_ = false;  // the stroke is moved or changed as a whole: what the others do where it is not any more stays as it is
-  std::vector<BrushTrack*> tracks_;
-  std::vector<BrushBeside> stay_;
-  std::vector<BrushUnder> gone_;
-  std::vector<Voice> own_, stayed_, went_;
-  std::vector<Ticks> ticks_;  // the corners
-  size_t at_ = 0;             // … how far they are looked at
-  double apart_ = 1.0;
-  std::vector<double> was_, now_, then_, looked_;  // dB of the tracks, of those that stay and of those that went: at the corner before, at this one, at a moment, where it was looked last
-  Ticks wasAt_ = -1, lookedAt_ = -1;
-  std::vector<Moment> seen_;
-  std::vector<float> factors_;  // of each: every track's
-  std::vector<Breakpoint> line_;
-  std::vector<std::pair<Ticks, Ticks>> changed_;  // by the last lower(), in order
-  size_t next_ = 0;
-  std::vector<Tone> mine_, others_, before_;
-  std::vector<double> rows_, perRow_, stays_, rests_, had_, ys_, does_, peaks_, slope_;
-  std::vector<int> fine_;
-  bool scales_ = false;            // strongest() …
-  double by_ = 1.0, least_ = 0.0;  // … that many times the bells
-  int round_ = 0;
-  double left_ = 0.0;
-  bool much_ = false, lowered_ = false, done_ = true;
-};
-
-}  // namespace
-
-bool holdToCeiling(std::span<BrushTrack* const> tracks, std::span<const BrushBeside> stay, std::span<const BrushUnder> gone, bool dynamic) {
-  Ceiling c({tracks.begin(), tracks.end()}, {stay.begin(), stay.end()}, {gone.begin(), gone.end()}, dynamic, true);
-  (void)c.step({{}, true});
-  return c.lowered();
-}
-double strongest(std::span<const BrushUnder> stroke, std::span<const BrushBeside> stay, bool dynamic, double factor) {
-  if ((factor >= 0.0 && factor <= 1.0) || stroke.empty()) return factor;  // (no more than it was)
-  return Ceiling(stroke, {stay.begin(), stay.end()}, dynamic).strongest(factor);
-}
-
 // ---- the fit ----------------------------------------------------------------------------------------------------------------
 
 namespace {
@@ -2055,9 +1569,8 @@ std::vector<Breakpoint> sparse(std::span<const Breakpoint> s, double tolerance) 
 
 class BrushFitJob::Work {
 public:
-  Work(const BrushMask& mask, const BrushFitOptions& options, std::vector<BrushUnder> under, BrushRest rest, std::vector<BrushBeside> beside)
-      : mask_(mask), options_(options), under_(under), beside_(beside), canvas_(mask, options.window, std::move(under), std::move(rest), std::move(beside), options.dynamic, options.erase), most_(std::min<size_t>(options.maxBands, options.quick > 0 ? kQuickNew : kMostNew)) {
-    if (!canvas_.beside().empty()) most_ = std::min(most_, kMostBeside);
+  Work(const BrushMask& mask, const BrushFitOptions& options, std::vector<BrushUnder> under, BrushRest rest)
+      : mask_(mask), options_(options), canvas_(mask, options.window, std::move(under), std::move(rest), options.erase), goOn_(0) {
     out.boost = mask.brush().db > 0.0;
     if (mask.empty() || mask.brush().db == 0.0) return;
     out.window = canvas_.window();
@@ -2066,7 +1579,7 @@ public:
     // (Erasing paints nothing: where nothing was there is nothing after it.)
     if (options.erase > 0.0 && std::none_of(canvas_.under().begin(), canvas_.under().end(), [](const Canvas::Under& u) { return u.is.before || u.is.after; })) std::swap(from, to);
     for (const Canvas::Under& u : canvas_.under()) {
-      if (u.is.before || u.is.after) ++most_;
+      if (u.is.before || u.is.after) ++goOn_;
       else from = std::min(from, static_cast<double>(u.is.from)), to = std::max(to, static_cast<double>(u.is.to));
     }
     out.from = std::max<Ticks>(0, std::llround(from));
@@ -2084,11 +1597,11 @@ public:
   BrushFit out;
 
 private:
-  enum class Stage : uint8_t { Read, Seed, Free, Thin, Few, Close, Gains, Lanes, Hold, Rest, Done };
+  enum class Stage : uint8_t { Read, Seed, Free, Thin, Few, Close, Gains, Lanes, Rest, Done };
   static constexpr int kLong = 1500;  // slices
   static constexpr int kMend = 2;
   static constexpr size_t kQuickNew = 3;
-  static constexpr double kBandPrice = 0.3, kAllTheWhile = 1.0;  // of audible_; what is heard all the while, against the worst moment
+  static constexpr double kBandPrice = 0.3, kErasePrice = 0.5, kAllTheWhile = 1.0;  // of audible_ (an eraser is not to make an EQ heavier); what is heard all the while, against the worst moment
   static constexpr double kNear = 0.8;  // of the limit (between the moments and rows of the grid it is a little further off)
 
   // One stage, or as much of it as the turn allows (false: it goes on there).
@@ -2103,6 +1616,7 @@ private:
           grid_.emplace(canvas_, options_.quick > 0 ? std::max(usual, std::min(options_.quick, Canvas::kQuickest) * Canvas::coarse(n - 1)) : usual, 2);
         }
         if (!grid_->read(turn)) return false;
+        least_ = grid_->most() > kMaxDb ? static_cast<size_t>(std::ceil((grid_->most() - 1.0) / kMaxDb)) : 0;
         if (canvas_.over()) goOn();
         else another(1.0);
         break;
@@ -2164,12 +1678,6 @@ private:
         samples();
         break;
       case Stage::Lanes: lanePart(); break;
-      case Stage::Hold:
-        if (!ceiling_->step(turn)) return false;
-        out.overDb = ceiling_->left();
-        ceiling_.reset();
-        order();
-        break;
       case Stage::Rest: return leave(turn);
       case Stage::Done: break;
     }
@@ -2180,6 +1688,8 @@ private:
   // cut and a boost left of each other, when that is less; but not a trace.
   void measures() {
     peak_ = canvas_.peak();
+    const size_t loud = static_cast<size_t>(std::max(0.0, peak_ - 1.0) / kMaxDb);  // (a dB more than whole ones: they can be a little narrower)
+    most_ = goOn_ + std::min({size_t{options_.maxBands}, (options_.quick > 0 ? kQuickNew : kForShape) + loud, kMostNew});
     const double pass = canvas_.erase() > 0.0 ? kErased : std::fabs(mask_.brush().db), one = std::clamp(peak_, 0.25 * pass, pass);
     limit_ = std::max({options_.toleranceDb, options_.tolerance * one, kBeside * peak_});
     // (Of a weak stroke audibleDb may be all there is, and of a thin one its average over a third of an octave (hear) is small: no part
@@ -2276,10 +1786,11 @@ private:
   // A band is worth it when it takes away something one hears: kBandPrice of what may stay, at the worst moment or all the while (a limb of
   // the stroke that is there now, though it is still wrong where the two meet).
   void weighFree() {
-    const double cost = std::max(1.0, heard_ / audible_) + kAllTheWhile * often_ + kBandPrice * static_cast<double>(loose_.size());
-    if (!weighed_ || cost < freeCost_) free_ = loose_, freeCost_ = cost, freeError_ = solver_.error();
+    const double price = canvas_.erase() > 0.0 ? kErasePrice : kBandPrice, cost = std::max(1.0, heard_ / audible_) + kAllTheWhile * often_ + price * static_cast<double>(loose_.size());
+    // (So many that all of them together can be as loud as it is have to be there: what fewer make of it is broad and low.)
+    if (!weighed_ || cost < freeCost_ || free_.size() < std::min(least_, loose_.size())) free_ = loose_, freeCost_ = cost, freeError_ = solver_.error();
     weighed_ = true;
-    if (loose_.size() < most_ && 1.0 + kBandPrice * static_cast<double>(loose_.size() + 1) < freeCost_) return another(canvas_.over() ? way() : 1.0);
+    if (loose_.size() < most_ && (loose_.size() < least_ || 1.0 + price * static_cast<double>(loose_.size() + 1) < freeCost_)) return another(canvas_.over() ? way() : 1.0);
     loose_ = std::move(free_);
     if (loose_.empty()) return finish();  // (the paint took away what was there)
     looseError_ = freeError_;
@@ -2372,7 +1883,9 @@ private:
     gains_.assign(best_.size(), std::vector<double>(static_cast<size_t>(canvas_.slices()), 0.0));
     const auto pad = static_cast<size_t>(grid_->pad());
     paint_.resize(pad), miss_.resize(pad), slopes_.resize(pad * best_.size());
-    between_ = bellDb(1.0, canvas_.brushQ(), peak_, std::exp2(0.5 * grid_->rowStep())) / peak_;
+    // (Of one pass: they add up in dB, so many of them are as round at the top as one is. One bell as loud as all of them would be a needle.)
+    const double one = std::min(peak_, canvas_.over() ? kMaxDb : std::fabs(mask_.brush().db));
+    between_ = bellDb(1.0, canvas_.brushQ(), one, std::exp2(0.5 * grid_->rowStep())) / one;
     slice_ = 0;
     every_ = options_.quick > 0 ? every() : 1;
     stage_ = Stage::Gains;
@@ -2438,7 +1951,7 @@ private:
     const auto [least, most] = std::minmax_element(paint_.data() + w.lo, paint_.data() + w.hi);
     // (The top of a thin brush lies between two rows: `between_` of its dB is there at least.)
     const double over = std::clamp(kOver * peak_, kLeastOver, kMostOver);
-    const auto top = [&](double wanted) { return std::min(kMaxDb, std::max(0.0, wanted) / between_) + over; };
+    const auto top = [&](double wanted) { return std::max(0.0, wanted) / between_ + over; };
     const double up = top(static_cast<double>(*most)), down = top(-static_cast<double>(*least));
     double ups = 0.0, downs = 0.0;
     for (size_t k = 0; k < K; ++k) (best_[k].sign > 0.0 ? ups : downs) += g[k];
@@ -2573,13 +2086,7 @@ private:
     gain.insert(gain.end(), part.begin() + 1, part.end());
   }
   void finish() {
-    std::vector<BrushTrack*> tracks;
-    for (BrushTrack& t : out.tracks) tracks.push_back(&t);
-    ceiling_.emplace(std::move(tracks), std::move(beside_), std::move(under_), options_.dynamic, false);
-    stage_ = Stage::Hold;
-  }
-  void order() {
-    // (What the ceiling left nothing of is no band.)
+    // (One that was held down to nothing, capAt, is no band.)
     std::erase_if(out.tracks, [](const BrushTrack& t) {
       return !t.band.valid() && std::all_of(t.gain.begin(), t.gain.end(), [](const Breakpoint& p) { return std::fabs(paintUnits(BandRole::Gain, static_cast<double>(p.value))) < kNoBand; });
     });
@@ -2638,11 +2145,8 @@ private:
 
   const BrushMask& mask_;
   const BrushFitOptions options_;
-  std::vector<BrushUnder> under_;    // (Ceiling)
-  std::vector<BrushBeside> beside_;
-  std::optional<Ceiling> ceiling_;
   Canvas canvas_;
-  size_t most_;
+  size_t goOn_, most_ = 0, least_ = 0;  // bells: that are there already and go on; with the new ones; that it takes at least to be as loud
   double peak_ = 0.0, limit_ = 0.0, audible_ = 0.0, between_ = 1.0;
   std::shared_ptr<BrushRest::Patch> left_;
   int leaves_ = 1;  // slices of the canvas from one of its to the next
@@ -2669,8 +2173,8 @@ private:
   Stage stage_ = Stage::Done;
 };
 
-BrushFitJob::BrushFitJob(const BrushMask& mask, const BrushFitOptions& options, std::vector<BrushUnder> under, BrushRest rest, std::vector<BrushBeside> beside)
-    : work_(std::make_unique<Work>(mask, options, std::move(under), std::move(rest), std::move(beside))) {}
+BrushFitJob::BrushFitJob(const BrushMask& mask, const BrushFitOptions& options, std::vector<BrushUnder> under, BrushRest rest)
+    : work_(std::make_unique<Work>(mask, options, std::move(under), std::move(rest))) {}
 BrushFitJob::~BrushFitJob() = default;
 BrushFitJob::BrushFitJob(BrushFitJob&&) noexcept = default;
 BrushFitJob& BrushFitJob::operator=(BrushFitJob&&) noexcept = default;

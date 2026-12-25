@@ -13,7 +13,7 @@
 //               while it came nearer, all the way along the pointer's path. So one pass gives exactly the most any of its dabs
 //               gives, whatever the speed; each pass that comes back adds as much again; a click is one dab, standing still adds
 //               nothing. To have risen again it must have gone first, by more than EqBrush::back: a hand that trembles adds
-//               nothing, along the rim of a hard brush either. At most 24 dB. The way is followed exactly between two
+//               nothing, along the rim of a hard brush either. There is no most to it (kMostDb: numbers). The way is followed exactly between two
 //               pointer events (a dab wherever it crosses a cell of the grid), so a fast hand leaves no gaps. Only this area counts
 //               from here on, not how the pointer got there.
 //   the fit     (fitBrush) the bells whose sum comes closest to the mask, each with a frequency, a Q and a gain over time:
@@ -26,7 +26,7 @@
 //                    the gain is low they may be anywhere
 //                 4  those points and the gains together again
 //                 5  another band where most is missing, from 2 on (before 3), while it takes away what one hears: bands are what
-//                    is scarce (32 on an EQ, each costs CPU for the whole song), dB are not. Heard is an average over a third
+//                    is scarce (kMaxBandsPerChain on an EQ, each costs CPU for the whole song), dB are not. Heard is an average over a third
 //                    of an octave of more than BrushFitOptions::audibleDb
 //                 6  1 to 5 look at every second moment and row of the mask; now all of it, with a point more at the worst place
 //                    if that is still too far off, and at last the gains at every moment by themselves
@@ -85,6 +85,7 @@ class BrushMask {
 public:
   static constexpr double kLowHz = 20.0, kHighHz = 20000.0;
   static constexpr int kMaxSlices = 8192;  // a longer stroke halves its grid
+  static constexpr double kMostDb = 240.0;  // of one stroke in a place, however often it goes there: |H|² is a float
 
   explicit BrushMask(const EqBrush& brush);
   const EqBrush& brush() const noexcept { return brush_; }
@@ -113,7 +114,7 @@ public:
     double from = 0.0, to = 0.0;
   };
   Range takeChanged() noexcept;
-  // No more paint than this, dB, lies anywhere from now on: over it nothing changes. (An eraser: once nothing is left.) At first as much as a band has.
+  // No more paint than this, dB, lies anywhere from now on: over it nothing changes. (An eraser: once nothing is left.) At first kMostDb.
   void limit(double db) noexcept;
 
   // The grid: slice i at sliceTick(i), row r at rowOct(r) octaves above kLowHz.
@@ -220,46 +221,28 @@ struct BrushFit {
   std::shared_ptr<const BrushRest::Patch> rest = {};  // … and is not in the tracks
   double heardDb = 0.0;               // the most one hears of that: its average over a third of an octave, at the worst moment
   bool poor = false;                  // that is more than it is meant to be (BrushFitOptions): another way may be better (StrokeFitJob)
-  double overDb = 0.0;                // beyond THE CEILING, and beyond what was there: a cut it is there instead of held that down, and none of its bells does
   // The response at (tick, hz) as the lanes give it.
   double db(double tick, double hz) const noexcept;
 };
 struct BrushFitOptions {
-  uint32_t maxBands = 6;  // new ones (those that go on are there already)
+  uint32_t maxBands = 64;  // new ones there is room for (those that go on are there already). It takes six at most for a shape, and one more for each
+                           // 24 dB of what is louder than one can be.
   // How far off it may be: this share of the brush's dB, but not less than `audibleDb` over a third of an octave before another
   // band is spent on it, and not less than `toleranceDb` at the worst place before a band has more points.
   double tolerance = 0.15, audibleDb = 1.0, toleranceDb = 0.6;
   BrushWindow window;     // over others: from where to where (StrokesUnder::window); none: brushWindow(mask)
-  bool dynamic = false;   // the stroke is (THE CEILING: what is beside it counts otherwise)
   int quick = 0;          // 1: good enough, at once; 2 and 4: twice, four times as coarse, where several can't wait
   double erase = 0.0;     // VS.41: the mask is an eraser's of this strength (eq_eraser.h): wanted is what it leaves of what it is fitted over
 };
+// NO CEILING (VS.49). Strokes over each other add up without end, boosts and cuts: a resonance of +60 dB and a limiter behind it is something to
+// want. What bounds them is how many bands an EQ can have (kMaxBandsPerChain; one is 24 dB at most), and in one stroke BrushMask::kMostDb.
+
 // The fit a little at a time, for the UI thread. How the work is cut up makes no difference to the result. The mask outlives
 // this and stays as it is.
-// THE CEILING. All strokes of an EQ together never boost more than kMostBoostDb at any place, nor cut more than kMostCutDb, whatever is
-// painted, moved or made stronger, in whatever order: what a fit makes too much of is taken off before it is in the document. What counts:
-//   what one can hear        the static strokes, cuts and boosts, and the dynamic ones both at the most they do and at rest, whichever is more
-//                            (so a dynamic cut makes no room for a boost)
-//   what is there already    stays as it is. Somebody can turn a stroke up by hand beyond it, or take a cut away that lay over boosts: then
-//                            what is painted there adds nothing, and nothing gets louder than it was
-//   the user's own bands     do not count, nor does a stroke whose band was made something else than a bell
-inline constexpr double kMostBoostDb = 24.5, kMostCutDb = 36.0;  // (what is aimed at is 24, and a fit is a little off)
-struct BrushBeside {
-  BrushUnder is;
-  bool alike = true;  // static as the new stroke, or dynamic as it
-};
-// The gains of `tracks` (one stroke) lowered to that, where it needs it, each by its part in what is too much. `stay`: the strokes beside it;
-// `gone`: those that it is there instead of. False: there was nothing to do.
-bool holdToCeiling(std::span<BrushTrack* const> tracks, std::span<const BrushBeside> stay, std::span<const BrushUnder> gone, bool dynamic);
-// How many times stronger (at most `factor`; < 0: turned round) the stroke of these bells can be.
-double strongest(std::span<const BrushUnder> stroke, std::span<const BrushBeside> stay, bool dynamic, double factor);
-
 class BrushFitJob {
 public:
   static constexpr size_t kMostUnder = 6;  // bands it can be fitted over
-  // `beside`: strokes that are there and stay as they are, on their bands. Only how far it goes takes them into account: THE CEILING, and with
-  // those of its kind ±24 dB is all it aims at.
-  explicit BrushFitJob(const BrushMask& mask, const BrushFitOptions& options = {}, std::vector<BrushUnder> under = {}, BrushRest rest = {}, std::vector<BrushBeside> beside = {});
+  explicit BrushFitJob(const BrushMask& mask, const BrushFitOptions& options = {}, std::vector<BrushUnder> under = {}, BrushRest rest = {});
   ~BrushFitJob();
   BrushFitJob(BrushFitJob&&) noexcept;
   BrushFitJob& operator=(BrushFitJob&&) noexcept;

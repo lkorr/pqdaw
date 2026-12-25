@@ -43,9 +43,10 @@ const RowGrid& grid(double rate) {
   return *g;
 }
 
-// rows[r] *= |H(row r)|² of the design.
+// rows[r] *= |H(row r)|² of the design, within what a factor may be (row_gain.h).
 void times(const dsp::SvfParams& p, float* rows) noexcept {
   if (dsp::svfOpen(p.mode, p.cutoffHz)) return;
+  const __m256 least = _mm256_set1_ps(kLeastFactor), most = _mm256_set1_ps(kMostFactor);
   std::array<dsp::SvfSection, dsp::kSvfMaxStages> sections;
   const uint32_t n = dsp::svfDesign(p, sections.data());
   const RowGrid& g = grid(p.sampleRate);
@@ -57,7 +58,7 @@ void times(const dsp::SvfParams& p, float* rows) noexcept {
     const bool constant = q.e1 == 0.0 && q.e0 == 0.0;  // (H = n2)
     if (constant) {
       const __m256 k = _mm256_mul_ps(n2, n2);
-      for (uint32_t r = 0; r < kRows; r += 8) _mm256_store_ps(rows + r, _mm256_mul_ps(_mm256_load_ps(rows + r), k));
+      for (uint32_t r = 0; r < kRows; r += 8) _mm256_store_ps(rows + r, _mm256_min_ps(most, _mm256_max_ps(least, _mm256_mul_ps(_mm256_load_ps(rows + r), k))));
       continue;
     }
     for (uint32_t r = 0; r < kRows; r += 8) {
@@ -66,7 +67,7 @@ void times(const dsp::SvfParams& p, float* rows) noexcept {
       const __m256 a = _mm256_fmadd_ps(n2, vr, _mm256_fmadd_ps(n1, ur, n0)), b = _mm256_fmadd_ps(n2, vi, _mm256_mul_ps(n1, ui));
       const __m256 c = _mm256_add_ps(vr, _mm256_fmadd_ps(e1, ur, e0)), d = _mm256_fmadd_ps(e1, ui, vi);
       const __m256 up = _mm256_fmadd_ps(a, a, _mm256_mul_ps(b, b)), down = _mm256_fmadd_ps(c, c, _mm256_mul_ps(d, d));
-      _mm256_store_ps(rows + r, _mm256_mul_ps(_mm256_load_ps(rows + r), _mm256_div_ps(up, down)));
+      _mm256_store_ps(rows + r, _mm256_min_ps(most, _mm256_max_ps(least, _mm256_mul_ps(_mm256_load_ps(rows + r), _mm256_div_ps(up, down)))));
     }
   }
 }
@@ -90,9 +91,9 @@ void timesComplex(const dsp::SvfParams& p, float* re, float* im) noexcept {
   }
 }
 
-struct Moment {
-  double hz = 0.0, q = 0.0, db = 0.0;
-  bool open = false;  // VS.42: a High Pass or a Low Pass where it takes nothing away (dsp::svfOpen)
+struct Moment {  // (Without values at first: over() has room for kMaxBandsPerChain × kMostMoments of them, and fills in those of the bands there are.)
+  double hz, q, db;
+  bool open;  // VS.42: a High Pass or a Low Pass where it takes nothing away (dsp::svfOpen)
   friend bool operator==(const Moment&, const Moment&) noexcept = default;
 };
 Moment momentOf(const doc::PaintBand& b, double tick) noexcept {
@@ -280,7 +281,7 @@ EqShape::EqShape(doc::PaintEq eq, double sampleRate) : eq_(std::move(eq)), rate_
 void EqShape::mixed(const float* wet, float* out) const noexcept {
   for (uint32_t r = 0; r < kRows; ++r) {
     const float re = 1.0f + mix_ * (wet[r] - 1.0f), im = mix_ * wet[kRows + r];
-    out[r] = re * re + im * im;
+    out[r] = std::min(kMostFactor, re * re + im * im);  // (that also where it is no number any more)
   }
 }
 

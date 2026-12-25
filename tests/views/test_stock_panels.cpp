@@ -226,7 +226,7 @@ TEST_CASE("EQ.3 doc target: run() dispatches an op as one undo step (a refusal i
   const size_t full = st.history().cursor();
   CHECK_FALSE(target.run([&](const doc::Project& p, doc::IdSource& ids) { return doc::ops::addBand(p, ids, eq, 0, 4, 500.0, 0.0); }));
   CHECK(st.history().cursor() == full);
-  CHECK(ctx.status().find("32") != std::string::npos);
+  CHECK(ctx.status().find(std::to_string(doc::kMaxBandsPerChain)) != std::string::npos);
   // The panel binds only blocks of the EQ.
   CHECK(doc::bindingsProblem(doc::findTrackPtr(*ctx.doc(), t)->devices, eq, *doc::findDevice(*ctx.doc(), eq).device->panel) == "");
 }

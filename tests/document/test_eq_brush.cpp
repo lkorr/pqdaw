@@ -271,7 +271,7 @@ TEST_CASE("VS.5 eq brush: what the EQ plays is what was painted, whatever the sh
       {"tiny dab", with([](EqBrush& b) { b.radiusOct = 0.1, b.radiusTicks = kBeat / 16, b.db = -12.0; }), one(5000.0), 0.05, 0.02, 1},
       {"at 20 Hz", with([](EqBrush& b) { b.db = 6.0; }), one(20.0), 0.06, 0.03, 1},
       {"at 20 kHz", with([](EqBrush& b) { b.db = -12.0; }), one(20000.0), 0.09, 0.05, 1},  // (the matched bell near Nyquist is not quite the analog one)
-      {"scrub, erased", with([](EqBrush& b) { b.db = -24.0; }), way(scrub()), 0.17, 0.05, 3},  // (all its passes together stop at 24 dB: flat on top, as no bell is)
+      {"scrub, erased", with([](EqBrush& b) { b.db = -24.0; }), way(scrub()), 0.17, 0.05, 12},  // (all its passes together stop at 240 dB, VS.49: flat on top, as no bell is. Ten bands for as much alone)
       {"rubbed", kSoft, way({{0.0, 370.0}, {0.3, 970.0}, {0.6, 370.0}, {0.9, 970.0}, {1.2, 370.0}, {1.5, 970.0}, {1.8, 370.0}, {2.1, 970.0}}), 0.22, 0.09, 1},
       {"diagonal, erased", with([](EqBrush& b) { b.db = -24.0; }), way({{0.0, 200.0}, {10.0, 4000.0}}), 0.08, 0.03, 1},
       {"steep diagonal", kSoft, way({{0.0, 100.0}, {1.5, 6000.0}}), 0.25, 0.08, 1},
@@ -529,7 +529,7 @@ TEST_CASE("VS.5 eq strokes: more at once than the EQ has bands is refused and ch
   const auto e = ops::paintStroke(d.doc(), d.store.ids(), d.track, fitBrush(m));
   REQUIRE_FALSE(e.ok());
   CHECK(e.error().message == noStrokeRoom(d.eq(), static_cast<Ticks>(kAt), static_cast<Ticks>(kAt + kBeat)));
-  CHECK(e.error().message.find("32 bands") != std::string::npos);
+  CHECK(e.error().message.find(std::to_string(kMaxBandsPerChain) + " bands") != std::string::npos);
   CHECK(strokeRoom(d.eq(), static_cast<Ticks>(kAt), static_cast<Ticks>(kAt + kBeat)) == 0);
   CHECK(strokeRoom(d.eq(), static_cast<Ticks>(kAt + 7.0 * kBeat), static_cast<Ticks>(kAt + 9.0 * kBeat)) == 1);
   d.paint(kSoft, {{8.0, 5000.0}});  // beside it: its band
@@ -1015,7 +1015,10 @@ TEST_CASE("VS.5 eq brush: where bells overlap a stroke is never much louder than
     double most = 0.0;
     for (int s = 0; s < mask.slices(); ++s)
       for (int o = 0; o < 240; ++o) most = std::max(most, std::copysign(1.0, db) * f.db(mask.sliceTick(s), 20.0 * std::exp2(o * 9.97 / 240.0)));
-    CHECK(most < std::fabs(mask.most()) + 1.0);  // (a scribble crosses itself: VS.16)
+    // (A scribble crosses itself, VS.16, and has no ceiling, VS.49. mask.most() is its loudest row; the top itself lies between two of them, where a
+    // pass is as much louder as its bell is from half a row away, and so are all of them together: 1 dB of 24, 9 of 240. The fit has its 1 dB, as ever.)
+    const double rows = std::fabs(mask.most()), between = rows * (std::fabs(db) / bellDb(1.0, mask.brush().q(), std::fabs(db), std::exp2(0.5 * mask.rowStep())) - 1.0);
+    CHECK(most < rows + 1.0 + (rows > 30.0 ? between : 0.0));
   }
 }
 

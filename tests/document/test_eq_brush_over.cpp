@@ -1,6 +1,6 @@
 // VS.16 (pq/document/eq_brush.h "the mask", "over others"; edit_eq_brush.h OVER OTHERS): the brush builds up.
 //   one stroke      a pass gives exactly the brush's dB at its centre, whatever the speed; to and fro adds each time; standing still and a
-//                   hand that trembles add nothing; a click is one dab; never beyond ±24 dB; the parts are what the brush gives
+//                   hand that trembles add nothing; a click is one dab; the parts are what the brush gives
 //   over strokes    what is there and the new paint are one stroke: 20 passes of 0.5 dB are 10 dB, the shape too; random strokes against
 //                   their exact sum on a fine grid; a boost takes a cut back, and at 0 dB everywhere the bands go
 //   what is touched only the new stroke's time, and a bounded way beyond: the points outside are the same, and a chain of strokes over a whole song
@@ -8,12 +8,12 @@
 //   never           into a band that the user made something else of, one with a sidechain, one of the other kind; nor what somebody set by
 //                   hand on the panel or in a lane: not one of its points is written anew
 //   dynamic         the threshold stays that of the first pass
-//   bands           after 100 strokes in one place, and after 100 over a song; 32 taken: a stroke over one that is there still adds to it
+//   bands           after 100 strokes in one place, and after 100 over a song; all taken: a stroke over one that is there still adds to it
 //   copies          of a stroke (Duplicate, copy and paste, the sides of an EQ) are the brush's too: painting on one adds to it
 //   too much        together the bells never do more than a dB beyond the most that was painted at that moment, after twenty passes too
-//   the ceiling     (eq_brush.h) however it is painted, moved, made stronger: all strokes together boost at most 24.5 dB and cut at most 36
-//                   anywhere. A case for each rule: rubbed on and on; static and dynamic; a stroke's strength; moved onto another; set by hand;
-//                   the user's own bands; and sixty edits at random
+//   no ceiling      (VS.49; before it all strokes together ended at +24.5 and -36 dB, and one that would have gone further was made weaker or
+//                   refused) n passes of x dB are n times x dB: as strokes of their own, rubbed on and on, static and dynamic ones together; a
+//                   stroke is as strong as it is set, and stays so where it is moved onto another; and sixty edits at random, each does what it says
 //   at once         what can't wait takes some ms, however much was painted, and is not far off
 // Every step is undone and redone exactly, saved and loaded.
 #include <doctest/doctest.h>
@@ -149,7 +149,7 @@ public:
     for (size_t i = 0; i < db_.size(); ++i)
       for (int r = 0; r < kRows; ++r) {
         double& x = db_[i][static_cast<size_t>(r)];
-        x = std::clamp(x + m.db(tick(i), hzOf(r)), -24.0, 24.0);
+        x += m.db(tick(i), hzOf(r));
       }
   }
   void add(const Song& s) {
@@ -162,6 +162,13 @@ public:
     double worst = 0.0, heard = 0.0, typical = 0.0;  // dB: anywhere; on average over a third of an octave where that is most; the painted area
     double beyond = 0.0;                             // … and the most of a moment beyond the most that was painted there
   };
+  double most() const {
+    double out = 0.0;
+    for (const std::array<double, kRows>& rows : db_)
+      for (const double x : rows)
+        if (std::fabs(x) > std::fabs(out)) out = x;
+    return out;
+  }
   Off off(const Song& s) const {
     Off out;
     double sum = 0.0;
@@ -234,12 +241,16 @@ TEST_CASE("VS.16 eq brush: to and fro within a stroke adds each time; a hand tha
     CAPTURE(softness);
     BrushMask m(b);
     m.moveTo(kAt - 3.0 * kBeat, 500.0);
-    for (int pass = 1; pass <= 40; ++pass) {
+    for (int pass = 1; pass <= 40; ++pass) {  // (VS.49: it ended at the 24th, as one band does)
       m.moveTo(kAt + (pass % 2 == 1 ? 3.0 : -3.0) * kBeat, 500.0);
-      if (pass <= 20) CHECK(m.db(kAt, 500.0) == doctest::Approx(-pass).epsilon(0.015));  // (between two rows of its grid: a little is missing)
-      CHECK(m.most() >= -24.0 - 1e-6);
+      CHECK(m.db(kAt, 500.0) == doctest::Approx(-pass).epsilon(0.015));  // (between two rows of its grid: a little is missing)
     }
-    CHECK(m.db(kAt, 500.0) == doctest::Approx(-24.0).epsilon(2e-3));  // (the EQ's end)
+    // One stroke ends somewhere: far beyond what an EQ is for, where its power is still a number.
+    BrushMask far({kBeat, 0.5, softness, 24.0});
+    far.moveTo(kAt - 3.0 * kBeat, 500.0);
+    for (int pass = 1; pass <= 30; ++pass) far.moveTo(kAt + (pass % 2 == 1 ? 3.0 : -3.0) * kBeat, 500.0);
+    CHECK(far.db(kAt, 500.0) == doctest::Approx(BrushMask::kMostDb).epsilon(2e-3));
+    CHECK(far.most() <= BrushMask::kMostDb + 1e-3);
     // Up and down: away is where the brush gives little; its skirts are wide, so a little of the next pass is there already.
     BrushMask v(b);
     v.moveTo(kAt, 500.0 * std::exp2(-2.0));
@@ -495,7 +506,7 @@ TEST_CASE("VS.16 eq brush: in a loop shorter than the brush a place that lies un
   }
 }
 
-// ---- the ceiling ------------------------------------------------------------------------------------------------------------
+// ---- no ceiling ------------------------------------------------------------------------------------------------------------
 
 namespace {
 
@@ -563,9 +574,77 @@ void byHand(Song& s, const PaintedStroke& stroke, double db) {
 
 }  // namespace
 
-TEST_CASE("VS.16 ceiling: rubbed again and again in about one place, it is never more than 24.5 dB, nor a cut deeper than 36") {
-  // Fourteen times to and fro over some beats with the first brush, each time a little elsewhere: some ten times what there may be. Where it is
-  // all there already one fit of all that lies there is seldom good, and what goes on top has only so much room left.
+TEST_CASE("VS.49 no ceiling: n strokes of x dB over each other are n times x dB at their middle, whatever x is") {
+  for (const double db : {15.0, 24.0, -24.0, 6.0})
+    for (const double glide : {0.0, 1.5}) {  // octaves, over the stroke
+      CAPTURE(db);
+      CAPTURE(glide);
+      Song s;
+      s.thorough = false;
+      const auto hz = [&](double beat) { return 700.0 * std::exp2(glide * (beat - 2.0) / 8.0); };
+      for (int n = 1; n <= 8; ++n) {
+        CAPTURE(n);
+        s.paint(maskOf({kBeat, 0.6, 1.0, db}, {{2.0, hz(2.0)}, {10.0, hz(10.0)}}));
+        for (const double beat : {4.0, 6.0, 8.0}) CHECK(s.db(kAt + beat * kBeat, hz(beat)) == doctest::Approx(n * db).epsilon(0.05));
+      }
+      MESSAGE("8 strokes of " << db << " dB, " << glide << " octaves: " << s.db(kAt + 6.0 * kBeat, hz(6.0)) << " dB, " << s.bands() << " bands, " << s.longest << " ms");
+      CHECK(s.bands() <= 16);
+    }
+}
+
+TEST_CASE("VS.49 no ceiling: n passes within one stroke are n times x dB at their middle too, up to 240 dB either way") {
+  // The middle of one of the mask's rows: half-way between two of them the sharp top of a 24 dB pass is 0.9 dB less, and that is no matter of n.
+  const BrushMask grid = maskOf({kBeat, 0.6, 1.0, 24.0}, {{2.0, 700.0}, {10.0, 700.0}});
+  const double hz = BrushMask::kLowHz * std::exp2(grid.rowOct(static_cast<int>(std::lround(std::log2(700.0 / BrushMask::kLowHz) / grid.rowStep()))));
+  for (const double db : {24.0, -24.0, 7.0})
+    for (const int passes : {1, 2, 3, 4, 6, 8, 9, 10}) {
+      CAPTURE(db);
+      CAPTURE(passes);
+      for (const double wobble : {0.0, 0.01, 0.05}) {  // octaves: along one line; as a hand does it, never quite the same way
+        CAPTURE(wobble);
+        Song s;
+        s.thorough = false;
+        std::vector<std::pair<double, double>> way{{2.0, hz}};
+        for (int n = 0; n < passes; ++n) way.push_back({n % 2 == 0 ? 10.0 : 2.0, hz * std::exp2(wobble * (n % 3))});
+        const BrushMask m = maskOf({kBeat, 0.6, 1.0, db}, way);
+        Exact is(0.0, 12.0, 60);
+        is.add(m);
+        s.paint(m);
+        const Exact::Off off = is.off(s);
+        const double at = kAt + 6.0 * kBeat, most = std::fabs(is.most());
+        MESSAGE(passes << " passes of " << db << " dB, wobble " << wobble << ": " << is.most() << " painted, off by " << off.heard << " heard, " << off.worst << " worst, " << off.typical << " typical; " << s.bands()
+                       << " bands, " << s.longest << " ms");
+        if (wobble == 0.0) {
+          CHECK(m.db(at, hz) == doctest::Approx(passes * db).epsilon(0.002));
+          CHECK(s.db(at, hz) == doctest::Approx(passes * db).epsilon(0.03));
+        }
+        CHECK(s.db(at, hz) == doctest::Approx(m.db(at, hz)).epsilon(0.03));  // (as many bands as it takes to be so loud: with 5 of 24 dB 143 were 120)
+        // Above 100 dB one short moment where the passes turn is further off than that: 11 dB at 144, 16 at 192, 18 at 239, up to 8.3 % of what was
+        // painted. (Nobody hears 176 dB from 192. At the middle it is right.)
+        CHECK(off.heard <= std::max(1.0, (most > 100.0 ? 0.1 : 0.06) * most));
+        CHECK(off.typical <= std::max(0.5, 0.05 * most));
+      }
+    }
+}
+
+TEST_CASE("VS.49 a stroke of 0.1 dB, the weakest that the brush has, is painted, whatever its size; less than 0.05 dB is nothing") {
+  for (const double db : {0.1, 0.04})
+    for (const double softness : {0.0, 0.6, 1.0})
+      for (const double oct : {0.04, 0.5, 5.0})
+        for (const double beats : {0.05, 1.0})
+          for (const bool click : {true, false}) {
+            CAPTURE(db);
+            CAPTURE(softness);
+            CAPTURE(oct);
+            CAPTURE(beats);
+            CAPTURE(click);
+            const std::vector<std::pair<double, double>> way = click ? std::vector<std::pair<double, double>>{{4.0, 1000.0}} : std::vector<std::pair<double, double>>{{4.0, 1000.0}, {8.0, 700.0}};
+            CHECK(fitBrush(maskOf({beats * kBeat, oct, softness, db}, way)).tracks.empty() == (db < 0.05));
+          }
+}
+
+TEST_CASE("VS.49 no ceiling: rubbed again and again in about one place, it is all that was painted") {
+  // Fourteen times to and fro over some beats with the first brush, each time a little elsewhere.
   for (const double db : {1.0, 2.0, -2.0})
     for (const uint32_t seed : {1u, 6u}) {
       CAPTURE(db);
@@ -574,7 +653,7 @@ TEST_CASE("VS.16 ceiling: rubbed again and again in about one place, it is never
       const auto any = [&](double a, double b) { return a + (b - a) * (static_cast<double>(rng()) / 4294967295.0); };
       Song s;
       s.thorough = false;
-      double up = 0.0, down = 0.0;
+      Exact exact(1.0, 12.0, 120);
       for (int k = 0; k < 14; ++k) {
         std::vector<std::pair<double, double>> way;
         const double beat = any(3.0, 5.0), oct = any(-0.4, 0.4), beats = any(2.0, 5.0);
@@ -582,48 +661,38 @@ TEST_CASE("VS.16 ceiling: rubbed again and again in about one place, it is never
           const double at = beat + (i % 2 == 0 ? 0.0 : beats) + any(-0.2, 0.2);
           way.push_back({at, 700.0 * std::exp2(oct + any(-0.15, 0.15))});
         }
-        s.paint(maskOf({28.0 / 60.0 * kBeat, 28.0 / 60.0, 1.0, db}, way));
-        const Loud l = loudOf(s);
-        up = std::max(up, l.up), down = std::max(down, l.down);
+        const BrushMask m = maskOf({28.0 / 60.0 * kBeat, 28.0 / 60.0, 1.0, db}, way);
+        exact.add(m), s.paint(m);
       }
-      MESSAGE(db << " dB a pass, " << seed << ": at most +" << up << " and -" << down << " dB, " << s.bands() << " bands, " << s.longest << " ms");
-      CHECK((db > 0.0 ? up : down) > 22.0);
-      CHECK(up <= kMostBoostDb);
-      CHECK(down <= kMostCutDb);
-      CHECK((db > 0.0 ? down : up) < 1.5);
-      CHECK(s.bands() <= 20);
+      const Loud l = loudOf(s);
+      const Exact::Off off = exact.off(s);
+      const double painted = exact.most();
+      MESSAGE(db << " dB a pass, " << seed << ": " << painted << " dB painted, at most +" << l.up << " and -" << l.down << " dB; heard " << off.heard << " dB off, typically " << off.typical
+                 << ", beyond " << off.beyond << "; " << s.bands() << " bands, " << s.longest << " ms");
+      CHECK(std::fabs(painted) > 30.0);
+      CHECK((db > 0.0 ? l.up : l.down) == doctest::Approx(std::fabs(painted)).epsilon(0.05));
+      CHECK(off.typical < 0.03 * std::fabs(painted));
+      CHECK((db > 0.0 ? l.down : l.up) < 1.5);
+      CHECK(s.bands() <= 28);
     }
 }
 
-TEST_CASE("VS.16 ceiling: static and dynamic strokes count together, a dynamic one at the most it does; a cut makes no room") {
+TEST_CASE("VS.49 no ceiling: static and dynamic strokes over each other are each as they were painted") {
   for (const bool dynamicFirst : {false, true}) {
     CAPTURE(dynamicFirst);
     Song s;
     s.paint(line(18.0, 2.0, 6.0, 800.0), dynamicFirst);
     s.paint(line(18.0, 4.0, 8.0, 800.0), !dynamicFirst);
-    const Loud l = loudOf(s);
-    CHECK(l.up <= kMostBoostDb);
-    CHECK(l.up > 23.0);
-    CHECK(s.db(kAt + 3.0 * kBeat, 800.0) == doctest::Approx(18.0).epsilon(0.03));   // what was there first …
-    // … and what is beside it are as they were painted. (0.64 dB less: fitted with two bells at the most, as THE CEILING holds its middle down. It was 0.5
-    // as long as this test handed the dynamic stroke what the static one had left over, which the tool never does.)
-    CHECK(s.db(kAt + 11.0 * kBeat, 800.0) == doctest::Approx(18.0).epsilon(0.05));
-    CHECK(s.db(kAt + 6.0 * kBeat, 800.0) == doctest::Approx(24.0).epsilon(0.03));
+    CHECK(s.db(kAt + 3.0 * kBeat, 800.0) == doctest::Approx(18.0).epsilon(0.03));
+    CHECK(s.db(kAt + 11.0 * kBeat, 800.0) == doctest::Approx(18.0).epsilon(0.03));
+    CHECK(s.db(kAt + 6.0 * kBeat, 800.0) == doctest::Approx(36.0).epsilon(0.03));  // (it was 24, and the second one weaker beside it too)
   }
-  // A dynamic cut does nothing while it is quiet there: what lies over it is no louder for it.
-  Song s;
-  s.paint(line(-15.0, 2.0, 6.0, 800.0), true);
-  for (int i = 0; i < 4; ++i) s.paint(line(12.0, 2.0, 6.0, 800.0));
-  CHECK(loudOf(s).up <= kMostBoostDb);
-  CHECK(loudOf(s).up > 23.0);
-  // Cuts of both kinds: deeper than 24 dB, but not without end.
   Song c;
   for (int i = 0; i < 3; ++i) c.paint(line(-20.0, 2.0, 6.0, 800.0)), c.paint(line(-20.0, 2.0, 6.0, 800.0), true);
-  CHECK(loudOf(c).down <= kMostCutDb);
-  CHECK(loudOf(c).down > 34.0);
+  CHECK(loudOf(c).down == doctest::Approx(120.0).epsilon(0.03));
 }
 
-TEST_CASE("VS.16 ceiling: a stroke gets as strong as there is room for") {
+TEST_CASE("VS.49 no ceiling: a stroke gets as strong as it is set, whatever lies there") {
   Song s;
   s.paint(line(14.0, 2.0, 6.0, 800.0));
   s.paint(line(3.0, 3.0, 4.0, 900.0), true);
@@ -632,46 +701,28 @@ TEST_CASE("VS.16 ceiling: a stroke gets as strong as there is room for") {
       if (k.threshold()) return k;
     return PaintedStroke{};
   };
-  s.step(ops::setStrokeDb(s.doc(), s.store.ids(), s.track, dynamic(), 6.0));
-  CHECK(dynamic().db() == doctest::Approx(6.0).epsilon(0.01));  // (there is room)
   const std::array<double, kRows> was = s.db(kAt + 2.0 * kBeat);
-  s.step(ops::setStrokeDb(s.doc(), s.store.ids(), s.track, dynamic(), 24.0));
-  const double got = dynamic().db();
-  CHECK(got > 9.0);
-  CHECK(got < 14.0);
-  CHECK(loudOf(s).up <= kMostBoostDb);
-  CHECK(loudOf(s).up > 24.0);
-  CHECK(s.db(kAt + 2.0 * kBeat) == was);  // (the other one is as it was)
-  s.step(ops::setStrokeDb(s.doc(), s.store.ids(), s.track, dynamic(), 24.0));
-  CHECK(dynamic().db() == doctest::Approx(got).epsilon(0.01));
-  s.step(ops::setStrokeDb(s.doc(), s.store.ids(), s.track, dynamic(), -24.0));  // (nothing cuts there)
-  CHECK(dynamic().db() == doctest::Approx(-24.0).epsilon(0.001));
-  s.step(ops::setStrokeDb(s.doc(), s.store.ids(), s.track, dynamic(), 24.0));  // turned round
-  CHECK(dynamic().db() == doctest::Approx(got).epsilon(0.01));
+  for (const double db : {6.0, 24.0, -24.0, 24.0}) {
+    CAPTURE(db);
+    s.step(ops::setStrokeDb(s.doc(), s.store.ids(), s.track, dynamic(), db));
+    CHECK(dynamic().db() == doctest::Approx(db).epsilon(0.001));
+    CHECK(s.db(kAt + 2.0 * kBeat) == was);  // (the other one is as it was)
+  }
 }
 
-TEST_CASE("VS.16 ceiling: a stroke that is moved onto another is weaker there, in the same undo step, and as it was elsewhere") {
+TEST_CASE("VS.49 no ceiling: a stroke that is moved onto another is there what it was elsewhere") {
   Song s;
   s.paint(line(16.0, 2.0, 4.0, 800.0));
   s.paint(line(16.0, 20.0, 12.0, 800.0));
   REQUIRE(s.strokes().size() == 2);
-  const PaintedStroke moved = s.strokes()[1];
-  bool weaker = true;
-  s.step(ops::moveStroke(s.doc(), s.store.ids(), s.track, moved, static_cast<Ticks>(-4.0 * kBeat), 0.0, &weaker));
-  CHECK_FALSE(weaker);  // (there is nobody)
-  CHECK(s.strokes()[1].db() == doctest::Approx(moved.db()).epsilon(1e-6));
-  s.step(ops::moveStroke(s.doc(), s.store.ids(), s.track, s.strokes()[1], static_cast<Ticks>(-12.0 * kBeat), 0.0, &weaker));  // (step: one undo step)
-  CHECK(weaker);
-  const Loud l = loudOf(s);
-  CHECK(l.up <= kMostBoostDb);
-  CHECK(l.up > 24.0);
+  s.step(ops::moveStroke(s.doc(), s.store.ids(), s.track, s.strokes()[1], static_cast<Ticks>(-16.0 * kBeat), 0.0));  // (step: one undo step)
   const std::vector<PaintedStroke> now = s.strokes();
   REQUIRE(now.size() == 2);  // (one piece)
   const PaintedStroke& first = now[0].to < now[1].to ? now[0] : now[1];
   const PaintedStroke& second = now[0].to < now[1].to ? now[1] : now[0];
-  CHECK(strokeDb(*s.eq(), first, kAt + 5.0 * kBeat, 800.0) == doctest::Approx(16.0).epsilon(0.02));    // the one that was there: as it was
-  CHECK(strokeDb(*s.eq(), second, kAt + 5.0 * kBeat, 800.0) == doctest::Approx(8.4).epsilon(0.05));
-  CHECK(strokeDb(*s.eq(), second, kAt + 13.0 * kBeat, 800.0) == doctest::Approx(16.0).epsilon(0.02));  // beside it: as it was
+  CHECK(strokeDb(*s.eq(), first, kAt + 5.0 * kBeat, 800.0) == doctest::Approx(16.0).epsilon(0.02));
+  CHECK(strokeDb(*s.eq(), second, kAt + 5.0 * kBeat, 800.0) == doctest::Approx(16.0).epsilon(0.02));
+  CHECK(strokeDb(*s.eq(), second, kAt + 13.0 * kBeat, 800.0) == doctest::Approx(16.0).epsilon(0.02));
   // It is still a stroke of the brush: painting on it adds to it.
   const size_t strokes = s.strokes().size();
   s.paint(line(-6.0, 11.0, 4.0, 800.0));
@@ -679,14 +730,12 @@ TEST_CASE("VS.16 ceiling: a stroke that is moved onto another is weaker there, i
   CHECK(s.db(kAt + 13.0 * kBeat, 800.0) == doctest::Approx(10.0).epsilon(0.08));
 }
 
-TEST_CASE("VS.16 ceiling: a stroke that was set by hand stays as it is, beyond it as well: what is painted over it adds nothing then") {
+TEST_CASE("VS.49 no ceiling: a stroke that was set by hand stays as it is, and what is painted over it adds to it") {
   Song s;
   s.paint(line(6.0, 2.0, 8.0, 800.0));
   s.paint(line(6.0, 2.0, 8.0, 800.0), true);
   byHand(s, s.strokes()[0], 23.0), byHand(s, s.strokes()[1], 20.0);
   const PaintEq was = *s.eq();
-  const Loud before = loudOf(was);
-  REQUIRE(before.up > 30.0);
   const auto lanes = [&](const PaintEq& eq) {
     std::vector<std::vector<Breakpoint>> out;
     for (const PaintBand& b : was.bands)
@@ -694,17 +743,18 @@ TEST_CASE("VS.16 ceiling: a stroke that was set by hand stays as it is, beyond i
         if (now.id == b.id) out.push_back(now.gain.lane->points);
     return out;
   };
-  for (const double db : {4.0, 12.0}) {
-    s.paint(line(db, 1.0, 12.0, 700.0));
+  const double tick = kAt + 6.0 * kBeat, before = s.db(tick, 800.0);
+  double sum = 0.0;
+  for (const double db : {4.0, 12.0, -10.0}) {
+    s.paint(line(db, 1.0, 12.0, 800.0));
+    sum += db;
     CHECK(lanes(*s.eq()) == lanes(was));
-    CHECK(loudOf(s).up <= before.up + 0.1);
+    CHECK(s.db(tick, 800.0) == doctest::Approx(before + sum).epsilon(0.03));
+    CHECK(s.db(kAt + 11.5 * kBeat, 800.0) == doctest::Approx(sum).epsilon(0.05));
   }
-  CHECK(s.db(kAt + 12.5 * kBeat, 700.0) == doctest::Approx(16.0).epsilon(0.05));  // (where they are not it is painted)
-  s.paint(line(-10.0, 2.0, 8.0, 800.0));  // a cut takes it down
-  CHECK(s.db(before.tick, 800.0) < before.up - 8.0);
 }
 
-TEST_CASE("VS.16 ceiling: the user's own bands do not count") {
+TEST_CASE("VS.49 no ceiling: over the user's own bands as beside them") {
   Song s;
   s.paint(line(20.0, 2.0, 6.0, 800.0));
   ops::PaintBandEdit own;
@@ -712,28 +762,25 @@ TEST_CASE("VS.16 ceiling: the user's own bands do not count") {
   s.step(ops::paintBands(s.doc(), s.store.ids(), s.track, std::array{own}, "a line"));
   s.paint(line(20.0, 14.0, 6.0, 800.0));
   CHECK(s.db(kAt + 17.0 * kBeat, 800.0) == doctest::Approx(35.0).epsilon(0.02));
-  s.paint(line(4.0, 2.0, 6.0, 800.0));
-  CHECK(s.db(kAt + 5.0 * kBeat, 800.0) == doctest::Approx(39.0).epsilon(0.02));
+  s.paint(line(20.0, 2.0, 6.0, 800.0));
+  CHECK(s.db(kAt + 5.0 * kBeat, 800.0) == doctest::Approx(55.0).epsilon(0.02));
 }
 
-TEST_CASE("VS.16 ceiling: edits at random, boosts above all: never beyond it" * doctest::test_suite("slow")) {
+TEST_CASE("VS.49 no ceiling: edits at random, boosts above all: each does what it says" * doctest::test_suite("slow")) {
   for (const uint32_t seed : {1u, 2u}) {
     CAPTURE(seed);
     std::mt19937 rng(seed);
     const auto any = [&](double a, double b) { return a + (b - a) * (static_cast<double>(rng()) / 4294967295.0); };
     Song s;
     s.thorough = false;
-    double up = 0.0, down = 0.0, allowed = kMostBoostDb, allowedCut = kMostCutDb, fitted = 0.0, atOnce = 0.0;
-    int painted = 0, moved = 0, turned = 0, hands = 0, weaker = 0;
-    Loud was;
+    double up = 0.0, down = 0.0, fitted = 0.0, atOnce = 0.0, worst = 0.0, typical = 0.0;
+    int painted = 0, moved = 0, turned = 0, hands = 0, refused = 0;
     for (int k = 0; k < 60; ++k) {
       CAPTURE(k);
       const std::vector<PaintedStroke> strokes = s.strokes();
       const double what = any(0.0, 1.0);
-      auto t0 = std::chrono::steady_clock::now();
-      bool hand = false;
-      Loud others;
       const bool paints = strokes.empty() || what < 0.6;
+      const auto t0 = std::chrono::steady_clock::now();
       if (paints) {
         const double radius = any(0.15, 1.5);
         std::vector<std::pair<double, double>> way{{any(0.0, 16.0), 100.0 * std::exp2(any(0.0, 6.0))}};
@@ -742,44 +789,52 @@ TEST_CASE("VS.16 ceiling: edits at random, boosts above all: never beyond it" * 
         const double db = (any(0.0, 1.0) < 0.8 ? 1.0 : -1.0) * any(0.5, 12.0);
         const bool dynamic = any(0.0, 1.0) < 0.3;
         const BrushMask m = maskOf({radius * kBeat, radius * any(0.5, 1.5), any(0.0, 1.0), db}, way);
-        if (StrokeFitJob(s.doc(), s.eq(), m, dynamic).room()) s.paint(m, dynamic), ++painted;
+        if (!StrokeFitJob(s.doc(), s.eq(), m, dynamic).room()) {
+          ++refused;
+          continue;
+        }
+        const double from = (m.from() - kAt) / kBeat, to = (m.to() - kAt) / kBeat;
+        Exact exact(from, to, 60);
+        exact.add(s), exact.add(m);
+        const auto begun = std::chrono::steady_clock::now();
+        s.paint(m, dynamic), ++painted;
+        fitted = std::max(fitted, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - begun).count());
+        const Exact::Off off = exact.off(s);
+        worst = std::max(worst, off.heard / std::max(3.0, std::fabs(m.most()))), typical = std::max(typical, off.typical / std::max(3.0, std::fabs(m.most())));
+        CHECK(off.typical < 0.35 * std::max(3.0, std::fabs(m.most())));
       } else {
-        const PaintedStroke& one = strokes[static_cast<size_t>(any(0.0, 0.999) * static_cast<double>(strokes.size()))];
+        const PaintedStroke one = strokes[static_cast<size_t>(any(0.0, 0.999) * static_cast<double>(strokes.size()))];
         if (one.endless) continue;
-        // (What the others do without it: a cut that is moved away or made less uncovers it, and that stays as it is.)
-        const auto without = ops::deleteStroke(s.doc(), s.store.ids(), s.track, one);
-        REQUIRE(without.ok());
-        const Snapshot before = s.store.current();
-        s.step(without);
-        others = loudOf(s);
-        while (s.store.current() != before) REQUIRE(s.store.undo());
-        t0 = std::chrono::steady_clock::now();
         if (what < 0.75) {
-          bool less = false;
-          const auto e = ops::moveStroke(s.doc(), s.store.ids(), s.track, one, static_cast<Ticks>(any(-8.0, 8.0) * kBeat), any(-1.5, 1.5), &less);
-          if (e.ok()) s.step(e), ++moved, weaker += less ? 1 : 0;
+          const Ticks by = std::max<Ticks>(static_cast<Ticks>(any(-8.0, 8.0) * kBeat), -one.from);
+          const auto e = ops::moveStroke(s.doc(), s.store.ids(), s.track, one, by, any(-1.5, 1.5));
+          if (!e.ok()) {
+            ++refused;
+            continue;
+          }
+          s.step(e), ++moved;
+          const std::vector<PaintedStroke> now = s.strokes();
+          CHECK(std::any_of(now.begin(), now.end(), [&](const PaintedStroke& x) { return x.from <= one.from + by && x.to >= one.to + by && std::fabs(x.db()) >= std::fabs(one.db()) - 0.02; }));
         } else if (what < 0.9) {
-          s.step(ops::setStrokeDb(s.doc(), s.store.ids(), s.track, one, (one.db() > 0.0) == (any(0.0, 1.0) < 0.9) ? 24.0 : -24.0)), ++turned;
+          const double to = (one.db() > 0.0) == (any(0.0, 1.0) < 0.9) ? 24.0 : -24.0;
+          s.step(ops::setStrokeDb(s.doc(), s.store.ids(), s.track, one, to)), ++turned;
+          const std::vector<PaintedStroke> now = s.strokes();
+          CHECK(std::any_of(now.begin(), now.end(), [&](const PaintedStroke& x) { return x.from == one.from && x.to == one.to && std::fabs(x.db() - to) < 0.02; }));
         } else {
           byHand(s, one, any(-20.0, 24.0)), ++hands;
-          hand = true;
         }
+        atOnce = std::max(atOnce, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
       }
-      double& dearest = paints ? fitted : atOnce;  // (a fit is found a little at a time)
-      dearest = std::max(dearest, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
       const Loud l = loudOf(s);
-      allowed = std::max(allowed, hand ? l.up : others.up), allowedCut = std::max(allowedCut, hand ? l.down : others.down);  // (somebody may)
-      if (!hand) {
-        CHECK(l.up <= std::max(kMostBoostDb, std::max(was.up, others.up) + 0.1));  // (beyond it already, by hand: nothing gets louder)
-        CHECK(l.down <= std::max(kMostCutDb, std::max(was.down, others.down) + 0.1));
-      }
+      REQUIRE(std::isfinite(l.up));
+      REQUIRE(std::isfinite(l.down));
       up = std::max(up, l.up), down = std::max(down, l.down);
-      was = l;
     }
-    MESSAGE(seed << ": " << painted << " painted, " << moved << " moved (" << weaker << " weaker), " << turned << " made stronger, " << hands << " by hand; at most +" << up << " dB (by hand "
-                 << allowed << "), -" << down << " dB, " << s.bands() << " bands, " << s.points() << " points; the longest fit " << fitted << " ms, the dearest of the other edits " << atOnce << " ms");
-    CHECK(up <= allowed + 0.1);
-    CHECK(down <= allowedCut + 0.1);
+    MESSAGE(seed << ": " << painted << " painted, " << moved << " moved, " << turned << " made stronger, " << hands << " by hand, " << refused << " refused; at most +" << up << " dB, -" << down << " dB, "
+                 << s.bands() << " bands, " << s.points() << " points; off by at most " << worst << " of a pass heard, " << typical << " typically; the longest fit " << fitted
+                 << " ms, the dearest of the other edits " << atOnce << " ms");
+    CHECK(refused == 0);
+    CHECK(up > 40.0);
   }
 }
 
@@ -1102,25 +1157,23 @@ TEST_CASE("VS.16 eq strokes: made as weak as can be, a stroke of several bells i
   CHECK(s.bands() == 0);
 }
 
-TEST_CASE("VS.16 ceiling: a cut turned round where there is no room for a boost goes, its band with it") {
+TEST_CASE("VS.49 no ceiling: a cut turned round is a boost, however much lies there") {
   Song s;
   s.paint(line(6.0, 2.0, 8.0, 800.0));
   s.paint(line(6.0, 2.0, 8.0, 800.0), true);
   byHand(s, s.strokes()[0], 23.0), byHand(s, s.strokes()[1], 20.0);  // (43 dB: the next one is a stroke of its own)
   const size_t strokes = s.strokes().size(), bands = s.bands();
   s.paint(line(-6.0, 3.0, 4.0, 800.0));
-  const auto cut = [&] {
-    std::optional<PaintedStroke> out;
-    for (const PaintedStroke& k : s.strokes())
-      if (k.db() < 0.0) out = k;
-    return out;
-  };
-  REQUIRE(cut().has_value());
   REQUIRE(s.strokes().size() == strokes + 1);
   REQUIRE(s.bands() == bands + 1);
-  s.step(ops::setStrokeDb(s.doc(), s.store.ids(), s.track, *cut(), 6.0));
-  CHECK(s.strokes().size() == strokes);
-  CHECK(s.bands() == bands);
+  const std::vector<PaintedStroke> all = s.strokes();
+  const auto cut = std::find_if(all.begin(), all.end(), [](const PaintedStroke& k) { return k.db() < 0.0; });
+  REQUIRE(cut != all.end());
+  const double tick = kAt + 5.0 * kBeat, was = s.db(tick, 800.0);
+  s.step(ops::setStrokeDb(s.doc(), s.store.ids(), s.track, *cut, 6.0));
+  CHECK(s.strokes().size() == strokes + 1);
+  CHECK(s.bands() == bands + 1);
+  CHECK(s.db(tick, 800.0) == doctest::Approx(was + 12.0).epsilon(0.02));
 }
 
 TEST_CASE("VS.16 eq strokes: each pass of a dynamic one adds to the most it does; its threshold stays that of the first") {
@@ -1234,6 +1287,40 @@ TEST_CASE("VS.16 eq strokes: with all bands taken a stroke still adds to the one
   CHECK(s.bands() == kMaxBandsPerChain);
   CHECK(s.db(kAt + 3.0 * kBeat, 500.0) == doctest::Approx(lined - 6.0).epsilon(0.05));
   CHECK(s.db(kAt + 0.2 * kBeat, 500.0) == doctest::Approx(lined - 4.0).epsilon(0.06));
+}
+
+TEST_CASE("VS.49 full: with all bands in use at one moment a stroke is not refused: two of the others become one to make room") {
+  Song s;
+  s.thorough = false;
+  const auto hzAt = [](size_t i) { return 40.0 * std::exp2(8.4 * static_cast<double>(i) / (kMaxBandsPerChain - 1)); };
+  for (size_t i = 0; i < kMaxBandsPerChain; ++i) s.paint(maskOf({0.5 * kBeat, 0.02, 0.6, 2.0}, {{0.0, hzAt(i)}, {4.0, hzAt(i)}}, 2));
+  REQUIRE(s.bands() == kMaxBandsPerChain);
+  const Ticks from = static_cast<Ticks>(kAt), to = static_cast<Ticks>(kAt + 4.0 * kBeat);
+  REQUIRE(strokeRoom(s.eq(), from, to) == 0);
+  s.thorough = true;
+  // One after the other, above the others and among them.
+  for (const double hz : {16000.0, 900.0, 60.0}) {
+    CAPTURE(hz);
+    const BrushMask m = maskOf({0.5 * kBeat, 0.1, 0.6, 12.0}, {{1.0, hz}, {3.0, hz}});
+    Exact is(-1.0, 5.0, 40);
+    is.add(s), is.add(m);
+    const double was = s.db(kAt + 2.0 * kBeat, hz);
+    s.paint(m);
+    const Exact::Off off = is.off(s);
+    MESSAGE(hz << " Hz: " << s.db(kAt + 2.0 * kBeat, hz) - was << " dB more there, off by " << off.heard << " heard, " << off.worst << " worst; " << s.bands() << " bands, " << s.longest << " ms");
+    CHECK(s.bands() <= kMaxBandsPerChain);
+    CHECK(s.db(kAt + 2.0 * kBeat, hz) - was == doctest::Approx(12.0).epsilon(0.1));
+    CHECK(off.heard < 1.5);
+  }
+  // (It says so. Later in the song the bands are free, and a dynamic one shares with none of these.)
+  const BrushMask there = maskOf({0.5 * kBeat, 0.1, 0.6, 6.0}, {{1.0, 18000.0}, {3.0, 18000.0}}), later = maskOf({0.5 * kBeat, 0.1, 0.6, 6.0}, {{20.0, 18000.0}, {22.0, 18000.0}});
+  for (const BrushMask* m : {&there, &later}) {
+    StrokeFitJob job(s.doc(), s.eq(), *m);
+    REQUIRE(job.room());
+    REQUIRE(job.step(std::numeric_limits<double>::infinity()));
+    CHECK(job.folded() == (m == &there));
+  }
+  CHECK_FALSE(StrokeFitJob(s.doc(), s.eq(), there, true).room());
 }
 
 TEST_CASE("VS.16 eq brush: found a little at a time over other strokes it is the same as at once") {

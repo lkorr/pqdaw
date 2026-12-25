@@ -680,6 +680,7 @@ PaintEq readEq(const Cables& c, const Device& eq, DeviceId chain) {
   for (PaintBand& b : out.bands) b.moved = !b.known, b.known = b.known && !b.dynamic;
   out.painted = (eq.name.empty() || eq.name == s.name) && (made != nullptr ? made->value != 0.0
                                                     : !out.bands.empty() && std::all_of(out.bands.begin(), out.bands.end(), [](const PaintBand& b) { return b.strokes; }));
+  out.drawn = made != nullptr || std::any_of(out.bands.begin(), out.bands.end(), [](const PaintBand& b) { return b.strokes; });
   follow(c, eq, out);
   return out;
 }
@@ -705,12 +706,14 @@ const Device* endLimiter(const Cables& c, const MainPath& path) {
 }
 
 const PaintEq* chosen(const std::vector<PaintEq>& all, const PaintTarget& target) noexcept {
-  const PaintEq* own = nullptr;
+  const PaintEq *last = nullptr, *drawn = nullptr;
   for (const PaintEq& e : all) {
     if (target.eq.valid() && e.id == target.eq) return &e;
-    if (!e.nested && e.active && e.known && (e.place == EqPlace::Clear || e.limited)) own = &e;
+    if (e.nested || !e.active || !e.known) continue;
+    if (e.place == EqPlace::Clear || e.limited) last = &e;
+    if (e.drawn && e.place != EqPlace::Beside) drawn = &e;
   }
-  return target.fresh ? nullptr : own;
+  return target.fresh ? nullptr : drawn != nullptr ? drawn : last;
 }
 
 std::vector<PaintEq> eqsOf(const Cables& cables);
@@ -730,7 +733,7 @@ std::string mergeProblem(const Cables& c, const PaintEq& into, const PaintEq& fr
   if (into.oversample != from.oversample) return "They are not oversampled alike.";
   if (!from.outputKnown || (!into.outputKnown && from.outputDb != 0.0)) return "The Output of one of the two is automated.";
   if (std::fabs(db) > 24.0) return "Their Outputs add up to more than 24 dB.";
-  if (bands > kMaxBandsPerChain) return "Together they have more than 32 bands.";
+  if (bands > kMaxBandsPerChain) return "Together they have more than " + std::to_string(kMaxBandsPerChain) + " bands.";
   for (const PaintBand& b : from.bands)
     if (b.active && b.dynamic) return "A dynamic band of this one answers to what comes out of the other one.";
   // The way from the one to the other: only what lets an EQ pass, and nobody else who hears it there.
@@ -810,8 +813,8 @@ std::vector<PaintEq> eqsOf(const Cables& cables) {
     placed.emplace_back(at >= 0 ? at : INT32_MAX, readEq(cables, *eq, chain));
   }
   std::stable_sort(placed.begin(), placed.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
-  // The master's before its limiter: what is between lets them pass.
-  if (const Device* limiter = t->kind == TrackKind::Master ? endLimiter(cables, path) : nullptr)
+  // Before the limiter that ends the chain: what is between lets them pass.
+  if (const Device* limiter = endLimiter(cables, path))
     for (int32_t i = path.indexOf(limiter->id) - 1; i >= 0; --i) {
       const Device& d = *path.blocks[static_cast<size_t>(i)];
       const auto e = std::find_if(placed.begin(), placed.end(), [&](const auto& x) { return x.second.id == d.id; });
@@ -1034,7 +1037,7 @@ namespace {
 // limiter) goes into it, it goes there.
 Status placeLast(Steps& k, IdSource& ids, TrackId track, DeviceId eq) {
   const Track* t = findTrackPtr(k.doc(), track);
-  const Device* before = t->kind == TrackKind::Master ? endLimiter(Cables(k.doc(), *t), mainPath(k.doc(), *t)) : nullptr;
+  const Device* before = endLimiter(Cables(k.doc(), *t), mainPath(k.doc(), *t));
   const DeviceId limiter = before != nullptr ? before->id : DeviceId{};
   std::vector<Wire> into;
   for (const Wire& w : wiresOf(k.doc()))

@@ -91,7 +91,7 @@ struct Strokes {
     return db;
   }
   // What comes out from beat 0 on while `sound` (its value in a frame of the device's time) goes in.
-  std::vector<float> heard(const std::function<double(int64_t)>& sound, double beats, double first = 1.0, double second = 1.0, int at = 0, bool jit = false) const {
+  std::vector<float> heard(const std::function<double(int64_t)>& sound, double beats, double first = 1.0, double second = 1.0, int at = 0, bool jit = false, uint64_t* noNumber = nullptr) const {
     app::LinkConfig c;
     c.compileThread = false, c.jit = jit, c.sleepAfterMs = 0.0f;
     auto made = app::ProjectLink::create(c, store.current());
@@ -121,6 +121,7 @@ struct Strokes {
     run(100, false);
     link->play(start);
     run(static_cast<int>(beats * kBeatFrames / kBlock) + 2, true);
+    if (noNumber != nullptr) *noNumber = link->engine().nonFiniteBlocks();
     return out;
   }
   // A tone's level in a recording, dB, every kHop frames; `as`: with the window of a tone at that many Hz.
@@ -168,6 +169,99 @@ TEST_CASE("VS.5 playback: a soft dab and a diagonal are heard as their lanes say
     CHECK(worst < 0.5);
     CHECK(step < 0.1);
   }
+}
+
+// VS.49: boosts have no end; who wants one puts a limiter behind them, and goes on painting.
+TEST_CASE("VS.49 playback: painted, a Limiter added, painted again: one EQ in front of the Limiter, and what is heard ends at its ceiling") {
+  const auto beat = static_cast<double>(kPpq);
+  Strokes s;
+  const EqBrush loud{0.5 * beat, 0.3, 1.0, 24.0};
+  const std::vector<std::pair<double, double>> way{{3.0, 1000.0}, {6.0, 1000.0}};
+  s.paint(loud, way);
+  const DeviceId eq = s.eq().id, limiter = test_blocks::addModule(s.store, s.track, "limiter");
+  for (int more = 0; more < 4; ++more) s.paint(loud, way);
+  CHECK(s.eq().id == eq);
+  CHECK(paintEqs(*s.store.current(), s.track).size() == 1);
+  const Track* t = findTrackPtr(*s.store.current(), s.track);
+  const MainPath path = mainPath(*s.store.current(), *t);
+  REQUIRE(path.complete);
+  REQUIRE(path.blocks.size() >= 2);
+  CHECK(path.blocks.back()->id == limiter);
+  CHECK(path.blocks[path.blocks.size() - 2]->id == eq);
+  const auto tone = [](int64_t f) { return 0.05 * std::sin(2.0 * std::numbers::pi * 1000.0 / kSr * static_cast<double>(f)); };
+  const auto peak = [](const std::vector<float>& x, double from, double to) {
+    float most = 0.0f;
+    for (size_t i = static_cast<size_t>(from * kBeatFrames); i < std::min(x.size(), static_cast<size_t>(to * kBeatFrames)); ++i) most = std::max(most, std::fabs(x[i]));
+    return 20.0 * std::log10(static_cast<double>(most) + 1e-12);
+  };
+  uint64_t noNumber = 0;
+  const std::vector<float> with = s.heard(tone, 9.0, 1.0, 1.0, 0, false, &noNumber);
+  constexpr double kCeiling = -0.3;  // (as it comes)
+  CHECK(noNumber == 0);
+  CHECK(peak(with, 0.0, 9.0) <= kCeiling + 0.05);
+  CHECK(peak(with, 4.0, 5.5) > kCeiling - 1.0);
+  CHECK(peak(with, 1.0, 2.0) == doctest::Approx(-26.0).epsilon(0.01));
+  // Without it: all that was painted, +120 dB.
+  s.dispatch(SetDeviceActive{limiter, false});
+  const std::vector<float> alone = s.heard(tone, 9.0, 1.0, 1.0, 0, false, &noNumber);
+  CHECK(noNumber == 0);
+  CHECK(peak(alone, 4.0, 5.5) == doctest::Approx(94.0).epsilon(0.02));
+  CHECK(peak(alone, 8.0, 9.0) == doctest::Approx(-26.0).epsilon(0.02));
+}
+
+TEST_CASE("VS.49 playback: strokes as thin as they get, on top of each other and wildly up and down: always a number, and silent again after them") {
+  const auto beat = static_cast<double>(kPpq);
+  Strokes s;
+  // 24 dB each, a hundredth of an octave wide, over eight octaves in a tenth of a beat and back.
+  for (int k = 0; k < 8; ++k) {
+    std::vector<std::pair<double, double>> way;
+    for (int i = 0; i < 9; ++i) way.push_back({3.0 + 0.1 * i, i % 2 == 0 ? 60.0 : 15000.0});
+    s.paint(EqBrush{0.05 * beat, 0.01, 0.3, 24.0}, way);
+  }
+  std::mt19937 rng(7);
+  std::vector<float> noise(4096);
+  for (float& x : noise) x = 0.1f * (static_cast<float>(rng()) / 2147483648.0f - 1.0f);
+  uint64_t noNumber = 0;
+  // (Noise goes in until the strokes are over.)
+  const std::vector<float> out = s.heard([&](int64_t f) { return f < 100 * int64_t{kBlock} + static_cast<int64_t>(4.5 * kBeatFrames) ? static_cast<double>(noise[static_cast<size_t>(f) & 4095u]) : 0.0; }, 8.0, 1.0, 1.0, 0, false, &noNumber);
+  // (Eight times 24 dB in a stroke, eight strokes: hundreds of dB, and all of them are wanted. What rings in one of the bands is still there when the
+  // next one comes by, so it is louder than the lanes say for any one moment, 473 dB and not 391; but not than all the bands together can be.)
+  double q = 0.0, most = 0.0, left = 0.0, loudest = 0.0;
+  const PaintEq eq = s.eq();
+  for (double at = 2.9; at < 4.0; at += 0.01)
+    for (const PaintBand& b : eq.bands) q = std::max(q, b.q.at(at * beat)), loudest = std::max(loudest, Strokes::should(eq, at, b.frequency.at(at * beat)));
+  for (const float x : out) most = std::max(most, std::fabs(static_cast<double>(x)));
+  for (size_t i = static_cast<size_t>(6.0 * kBeatFrames); i < out.size(); ++i) left = std::max(left, std::fabs(static_cast<double>(out[i])));
+  MESSAGE(eq.bands.size() << " bands, Q up to " << q << ": at most " << 20.0 * std::log10(most) << " dBFS (the lanes: " << loudest << " dB), " << 20.0 * std::log10(left + 1e-30) << " dBFS a beat and a half after them");
+  CHECK(noNumber == 0);
+  CHECK(20.0 * std::log10(most) > loudest - 20.0);
+  CHECK(20.0 * std::log10(most) < 24.0 * static_cast<double>(eq.bands.size()));
+  CHECK(left < 1e-4);
+}
+
+TEST_CASE("VS.49 playback: an EQ with all its 128 bands painted plays; a hundred of them at one place, louder than a float can be, and the sound is back after them") {
+  // (A band's controls take six of a track's constants. There was room for 768, and the whole project was silent with more.)
+  const auto beat = static_cast<double>(kPpq);
+  {
+    Strokes s;
+    for (int i = 0; i < 128; ++i) {
+      const double hz = 1000.0 * std::exp2(8.4 * (i - 70) / 127.0);
+      s.paint(EqBrush{0.5 * beat, 0.03, 0.3, i % 2 == 0 ? -12.0 : 12.0}, {{3.0, hz}, {6.0, hz}});
+    }
+    REQUIRE(s.eq().bands.size() == 128);
+    const std::vector<double> is = s.level(1000.0, 8.0);
+    const PaintEq eq = s.eq();
+    CHECK(is[static_cast<size_t>(4.5 * kBeatFrames) / kHop] < -8.0);
+    for (const double at : {1.5, 4.0, 4.5, 5.0, 7.5}) CHECK(is[static_cast<size_t>(at * kBeatFrames) / kHop] == doctest::Approx(Strokes::should(eq, at, 1000.0)).epsilon(0.01).scale(10.0));
+  }
+  Strokes s;
+  for (int i = 0; i < 40 && (i == 0 || s.eq().bands.size() < 100); ++i) s.paint(EqBrush{0.5 * beat, 0.5, 0.3, 24.0}, {{2.0, 1000.0}, {6.0, 1000.0}, {2.0, 1000.0}, {6.0, 1000.0}, {2.0, 1000.0}});
+  REQUIRE(s.eq().bands.size() >= 100);
+  CHECK(Strokes::should(s.eq(), 4.0, 1000.0) > 2000.0);  // (a float ends at 770)
+  const std::vector<float> out = s.heard([](int64_t f) { return 0.25 * std::sin(2.0 * std::numbers::pi * 1000.0 / kSr * static_cast<double>(f)); }, 9.0);
+  CHECK(std::all_of(out.begin(), out.end(), [](float x) { return std::isfinite(x); }));
+  const std::vector<double> db = s.levels(out, 1000.0);
+  CHECK(db[static_cast<size_t>(8.5 * kBeatFrames) / kHop] == doctest::Approx(db[static_cast<size_t>(1.0 * kBeatFrames) / kHop]).epsilon(0.01));
 }
 
 TEST_CASE("VS.5 playback: from one hard stroke to the next the bell is not heard on its way") {
@@ -370,8 +464,10 @@ TEST_CASE("VS.20 playback: a scribble is heard no louder than it was painted") {
   // (4.5 dB before the bells had a limit; 0.5 now)
   CHECK(scribble(48, 12.0, 30.0, 100, 185.0, 21.0).beyond < 1.0);
   // A thin brush and big jumps: 10 dB before there was one. Its bells pass each other within 20 ms: with ramps of that length up to 3.8 dB came
-  // through that no lane said; since the engine follows a lane from call to call (VS.47) it is 0.9.
-  CHECK(scribble(3, 4.0, 9.0, 160, 1947.0, 18.0).beyond < 1.5);
+  // through that no lane said; since the engine follows a lane from call to call (VS.47) it is 0.9 of 24 dB. Without a ceiling (VS.49) the same
+  // scribble is 55 dB loud, and 1.52 beyond: 6 % is what a fit may be off anywhere (test_eq_brush_over.cpp).
+  const Heard thin = scribble(3, 4.0, 9.0, 160, 1947.0, 18.0);
+  CHECK(thin.beyond < std::max(1.5, 0.06 * thin.most));
 }
 
 TEST_CASE("VS.20 playback: strokes on an EQ that is then switched to L/R or M/S are heard on both sides, as they were painted") {
@@ -621,24 +717,27 @@ TEST_CASE("VS.5 playback perf: a long scribble while it plays: how long until it
   CHECK(p.worstUs < 2000.0);
 }
 
-TEST_CASE("VS.5 playback perf: 32 bands with lanes, outside the strokes and inside" * doctest::test_suite("perf")) {
+TEST_CASE("VS.5 playback perf: 1 to 128 bands with lanes, outside the strokes and inside" * doctest::test_suite("perf")) {
   const auto beat = static_cast<double>(kPpq);
   struct Kind {
     const char* name;
     int bands;
     bool glide;
   };
+  double built = 0.0;  // ms, until the compiled one plays
   // (Of one track of many, on the audio thread: the cheapest of 40 stretches of a quarter of a beat each, in % of a core.)
   const auto cost = [&](const Kind& k) {
     Strokes s;
     for (int i = 0; i < k.bands; ++i) {
-      const double hz = 40.0 * std::exp2(8.6 * i / 31.0);
-      const EqBrush b{beat, 0.12, 0.3, i % 2 ? -6.0 : 6.0};
+      const double hz = 40.0 * std::exp2(8.6 * i / std::max(31.0, k.bands - 1.0));
+      const EqBrush b{beat, std::min(0.12, 3.7 / std::max(k.bands, 1)), 0.3, i % 2 ? -6.0 : 6.0};
       if (k.glide) s.paint(b, {{16.0, hz}, {31.0, hz * 1.12}});
       else s.paint(b, {{16.0, hz}, {31.0, hz}});
     }
     if (k.bands > 0) REQUIRE(s.eq().bands.size() == static_cast<size_t>(k.bands));
+    const auto t = std::chrono::steady_clock::now();
     Playing p(s, 1000.0, false);
+    built = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t).count();
     std::pair<double, double> out{1e9, 1e9};
     const auto measure = [&](double from, double& best) {
       p.link->locate(static_cast<Ticks>(from * beat));
@@ -654,10 +753,12 @@ TEST_CASE("VS.5 playback perf: 32 bands with lanes, outside the strokes and insi
     return out;
   };
   const std::pair<double, double> none = cost({"no EQ", 0, false});
-  for (const Kind& k : {Kind{"1 band, still", 1, false}, Kind{"1 band, gliding", 1, true}, Kind{"32 bands, still", 32, false}, Kind{"32 bands, gliding", 32, true}}) {
+  for (const Kind& k : {Kind{"1 band, still", 1, false}, Kind{"1 band, gliding", 1, true}, Kind{"8 bands, gliding", 8, true}, Kind{"32 bands, still", 32, false}, Kind{"32 bands, gliding", 32, true},
+                       Kind{"64 bands, gliding", 64, true}, Kind{"128 bands, gliding", 128, true}}) {
     const auto [outside, inside] = cost(k);
-    MESSAGE(std::string(k.name) << ": " << outside - none.first << " % of a core outside the strokes, " << inside - none.second << " % inside (the track alone " << none.first << " %)");
-    CHECK(outside - none.first < 1.5);  // (2026-12-23: 0.7 and 4.7 with 32 bands)
-    CHECK(inside - none.second < 9.0);
+    MESSAGE(std::string(k.name) << ": " << outside - none.first << " % of a core outside the strokes, " << inside - none.second << " % inside (the track alone " << none.first << " %); it plays after " << built << " ms");
+    const double much = std::max(1.0, k.bands / 32.0);  // (it goes with the bands there are)
+    CHECK(outside - none.first < 1.5 * much);  // (2026-12-23: 0.7 and 4.7 with 32 bands)
+    CHECK(inside - none.second < 9.0 * much);
   }
 }

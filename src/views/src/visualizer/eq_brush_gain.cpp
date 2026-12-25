@@ -15,6 +15,11 @@
 namespace pq::views::visualizer {
 
 namespace {
+// 10^(dB / 10), within what a factor may be (row_gain.h).
+__forceinline __m256 factorOf(__m256 db) noexcept {
+  const __m256 most = _mm256_set1_ps(kMostFactorDb), least = _mm256_set1_ps(-kMostFactorDb);
+  return fastExp2(_mm256_mul_ps(_mm256_set1_ps(0.332192809f), _mm256_min_ps(most, _mm256_max_ps(least, db))));  // log2(10) / 10
+}
 
 constexpr uint32_t kColumnCells = 40;  // a moment of the mask over all rows, in composeColumn's cells
 constexpr uint32_t kErasedCells = 90;   // … of a band that is erased
@@ -85,7 +90,7 @@ uint32_t BrushGain::over(double tick0, double tick1, float* out) const noexcept 
   }
   const auto n = static_cast<uint32_t>(std::clamp(std::ceil(width / std::max(step, static_cast<double>(dsp::PrintStore::kColumnTicks))), 1.0, 8.0));
   alignas(32) std::array<float, kRows> db, more;
-  const __m256 toExp = _mm256_set1_ps(0.332192809f), per = _mm256_set1_ps(1.0f / static_cast<float>(n));  // log2(10) / 10
+  const __m256 per = _mm256_set1_ps(1.0f / static_cast<float>(n));
   for (uint32_t i = 0; i < n; ++i) {
     bool any = false;
     for (const Paint& p : paint_) {
@@ -95,7 +100,7 @@ uint32_t BrushGain::over(double tick0, double tick1, float* out) const noexcept 
         for (uint32_t r = 0; r < kRows; r += 8) _mm256_store_ps(db.data() + r, _mm256_add_ps(_mm256_load_ps(db.data() + r), _mm256_load_ps(more.data() + r)));
     }
     for (uint32_t r = 0; r < kRows; r += 8) {
-      const __m256 p = _mm256_mul_ps(per, fastExp2(_mm256_mul_ps(toExp, _mm256_load_ps(db.data() + r))));
+      const __m256 p = _mm256_mul_ps(per, factorOf(_mm256_load_ps(db.data() + r)));
       _mm256_store_ps(out + r, i == 0 ? p : _mm256_add_ps(p, _mm256_load_ps(out + r)));
     }
   }
@@ -192,7 +197,7 @@ uint32_t ErasedGain::over(double tick0, double tick1, float* out) const noexcept
   std::fill_n(out, kRows, 1.0f);
   if (is_ == nullptr || !is_->eq().active || !acts().overlaps(tick0, tick1)) return 2;
   const double width = tick1 - tick0;
-  const __m256 toExp = _mm256_set1_ps(0.332192809f), one = _mm256_set1_ps(1.0f);
+  const __m256 one = _mm256_set1_ps(1.0f);
   uint32_t cells = 0;
   if (const double grid = erasedGrid(*eraser_.stroke, width); grid > 0.0) {
     const double at = 0.5 * (tick0 + tick1) / grid, first = std::floor(at) * grid;
@@ -204,7 +209,7 @@ uint32_t ErasedGain::over(double tick0, double tick1, float* out) const noexcept
     const __m256 share = _mm256_set1_ps(static_cast<float>(at - std::floor(at)));
     for (uint32_t r = 0; r < kRows; r += 8) {
       const __m256 from = _mm256_load_ps(a.db.data() + r);
-      _mm256_store_ps(out + r, fastExp2(_mm256_mul_ps(toExp, _mm256_fmadd_ps(_mm256_sub_ps(_mm256_load_ps(b.db.data() + r), from), share, from))));
+      _mm256_store_ps(out + r, factorOf(_mm256_fmadd_ps(_mm256_sub_ps(_mm256_load_ps(b.db.data() + r), from), share, from)));
     }
     return cells + kBetweenCells;
   }
@@ -215,7 +220,7 @@ uint32_t ErasedGain::over(double tick0, double tick1, float* out) const noexcept
     cells += look(tick0 + (i + 0.5) * width / n, now);
     if (!now.any) continue;  // (1 of the n is 1 already)
     for (uint32_t r = 0; r < kRows; r += 8)
-      _mm256_store_ps(out + r, _mm256_fmadd_ps(per, _mm256_sub_ps(fastExp2(_mm256_mul_ps(toExp, _mm256_load_ps(now.db.data() + r))), one), _mm256_load_ps(out + r)));
+      _mm256_store_ps(out + r, _mm256_fmadd_ps(per, _mm256_sub_ps(factorOf(_mm256_load_ps(now.db.data() + r)), one), _mm256_load_ps(out + r)));
   }
   return cells;
 }

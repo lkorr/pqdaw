@@ -29,7 +29,7 @@ const float* gainTable(bool dimmed) {
 }
 
 // out[r] *= dim, and what it lies between then, in steps of 0.5 dB.
-void bounds(float dim, float* out, int8_t& lo, int8_t& hi) noexcept {
+void bounds(float dim, float* out, int16_t& lo, int16_t& hi) noexcept {
   const __m256 k = _mm256_set1_ps(dim);
   __m256 most = _mm256_setzero_ps(), few = _mm256_set1_ps(1e30f);
   for (uint32_t r = 0; r < kRows; r += 8) {
@@ -39,9 +39,9 @@ void bounds(float dim, float* out, int8_t& lo, int8_t& hi) noexcept {
   }
   alignas(32) float a[8], b[8];
   _mm256_store_ps(a, few), _mm256_store_ps(b, most);
-  const auto steps = [](float power) { return 20.0f * std::log10(std::max(power, 1e-12f)); };  // (10 a decade, 2 a dB)
-  lo = static_cast<int8_t>(std::clamp(std::floor(steps(*std::min_element(a, a + 8))), -127.0f, 127.0f));
-  hi = static_cast<int8_t>(std::clamp(std::ceil(steps(*std::max_element(b, b + 8))), -127.0f, 127.0f));
+  const auto steps = [](float power) { return 20.0f * std::log10(std::max(power, 1e-13f)); };  // (10 a decade, 2 a dB)
+  lo = static_cast<int16_t>(std::clamp(std::floor(steps(*std::min_element(a, a + 8))), -255.0f, 255.0f));
+  hi = static_cast<int16_t>(std::clamp(std::ceil(steps(*std::max_element(b, b + 8))), -255.0f, 255.0f));
 }
 
 }  // namespace
@@ -71,7 +71,7 @@ void PrintPicture::makeColours(Shown& s) const {
     }
   const bool quieter = s.source.dimmed && !summed();
   s.gain = gainTable(quieter);
-  s.lo = s.hi = quieter ? static_cast<int8_t>(2.0f * kDimGainDb) : int8_t{0};
+  s.lo = s.hi = quieter ? static_cast<int16_t>(2.0f * kDimGainDb) : int16_t{0};
   if (s.source.over.flat() == 1.0f || summed()) {  // (a sum's parts: SumMixer::Part::over)
     s.table = {};
     return;

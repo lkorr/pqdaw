@@ -366,6 +366,9 @@ inline constexpr uint32_t kEntityNodeSlots = 16;  // k < 16 per (role, entity)
 inline constexpr uint32_t kWireNodeSlots = 48;    // NodeRole::Wire: k < 48
 inline constexpr uint32_t kTapNodeBase = 0xC1000000u;  // NodeRole::Tap: from here up, no other role
 inline constexpr uint32_t kTapNodeSlots = 32;
+// Constants and other nodes without a state take the ids the fixed ones leave (lower.cpp kLiteralPool), and from here up when those are spent: a
+// track with 128 painted EQ bands has 1300 (VS.49; it was an error before, and the project silent).
+inline constexpr uint32_t kMorePoolBase = 0xFFF00000u;
 // The NodeId (raw) of node k of `entity` in `role`, or 0 when it does not fit its range (entity ids above ≈ 67 million:
 // lower() then fails with an error).
 uint32_t nodeIdFor(NodeRole role, uint32_t entity, uint32_t k) noexcept;
@@ -807,9 +810,8 @@ struct WireState {
 // switched-off block, one lowered in another track's patch (an instrument group's remote run), lanes at or above N; a
 // block with neither lowers to the IR it always did. Cost: per such block one add per term and one clip on N lanes at
 // param rate (a spread: one lerp and N param loads more), plus its curve atom at param rate; nothing per sample. Node
-// ids come from the track's literal pool (kEntityNodeBase − 256 = 768 per track): offsets take up to N + 3 per control,
-// a spread 4 more (5 alone), beside the site's own few; a track runs out near 30 controls with
-// offsets on all 16 lanes, about 70 with a spread only (the lowering then fails with the literal-pool error).
+// ids come from the track's literal pool (768 per track, then on from kMorePoolBase): offsets take up to N + 3 per control,
+// a spread 4 more (5 alone), beside the site's own few.
 // ---- Cut wires (WI.2; docs/plans/RB.md D1) --------------------------------------------------------------------------
 // A wire whose signal the compiler refused (type inference blamed it: graph::TypeBlame, engine::UnitTypeFailure) is CUT
 // by the playback link: compile state, not document state. A cut wire (LowerOptions::cutWires) is lowered as if it were
@@ -830,9 +832,9 @@ struct WireEnd {
   uint32_t entity = 0;
 };
 // The (entity, slot) a NodeId of a lowered patch decodes to (nodeIdFor's inverse; slot < 48: for a wire entity its
-// NodeRole::Wire k, for a device 32 + k); false for the fixed nodes below kEntityNodeBase.
+// NodeRole::Wire k, for a device 32 + k); false for the fixed nodes below kEntityNodeBase and for what is pooled.
 inline bool nodeEntity(uint32_t id, uint32_t& entity, uint32_t& slot) noexcept {
-  if (id < kEntityNodeBase) return false;
+  if (id < kEntityNodeBase || id >= kMorePoolBase) return false;
   if (id >= kTapNodeBase) {  // (NodeRole::Tap: the slots it stands in for)
     entity = (id - kTapNodeBase) / kTapNodeSlots;
     slot = (id - kTapNodeBase) % kTapNodeSlots;

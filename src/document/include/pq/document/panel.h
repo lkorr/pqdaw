@@ -137,7 +137,7 @@ struct PanelElement {
 };
 
 inline constexpr uint32_t kMaxPanelElements = 4096;
-inline constexpr float kMaxPanelSize = 8192.0f;
+inline constexpr float kMaxPanelSize = 16384.0f;  // (an EQ with all its bands, each of them dynamic, is 16000 wide)
 
 struct Panel {
   float width = 0.0f, height = 0.0f;

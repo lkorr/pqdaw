@@ -84,7 +84,7 @@ struct PrintLayer {
   const uint8_t* levels = nullptr;  // PrintStore bytes, kRows of them (never null: kNoLevels)
   const float* gain = nullptr;      // power factors, kRows
   const float* colour = nullptr;    // red, green, blue, 0 for each group of 8 rows; 0 … 255 at full brightness
-  int8_t gainLo = 0, gainHi = 0;    // what `gain` lies between, in steps of 0.5 dB (decides what is left out), ±127 at most
+  int16_t gainLo = 0, gainHi = 0;   // what `gain` lies between, in steps of 0.5 dB (decides what is left out), ±255 at most: all of a level's
 };
 extern const uint8_t kNoLevels[kRows];
 

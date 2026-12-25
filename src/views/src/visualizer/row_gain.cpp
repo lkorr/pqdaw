@@ -15,14 +15,16 @@ namespace pq::views::visualizer {
 namespace {
 
 constexpr float kLeast = 1e-9f;  // (a cut's stop band divides by this at most)
+constexpr float kMost = kMostFactor * kMostFactor;  // (a number, also times the loudest sound there is a level for)
 
 void times(float* out, const float* by) noexcept {
-  for (uint32_t r = 0; r < kRows; r += 8) _mm256_store_ps(out + r, _mm256_mul_ps(_mm256_load_ps(out + r), _mm256_load_ps(by + r)));
+  const __m256 most = _mm256_set1_ps(kMost);
+  for (uint32_t r = 0; r < kRows; r += 8) _mm256_store_ps(out + r, _mm256_min_ps(most, _mm256_mul_ps(_mm256_load_ps(out + r), _mm256_load_ps(by + r))));
 }
 void divide(float* out, const float* by) noexcept {
-  const __m256 least = _mm256_set1_ps(kLeast);
+  const __m256 least = _mm256_set1_ps(kLeast), most = _mm256_set1_ps(kMost);
   for (uint32_t r = 0; r < kRows; r += 8)
-    _mm256_store_ps(out + r, _mm256_div_ps(_mm256_load_ps(out + r), _mm256_max_ps(_mm256_load_ps(by + r), least)));
+    _mm256_store_ps(out + r, _mm256_min_ps(most, _mm256_div_ps(_mm256_load_ps(out + r), _mm256_max_ps(_mm256_load_ps(by + r), least))));
 }
 
 class Product final : public RowGain {

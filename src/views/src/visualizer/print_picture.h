@@ -289,14 +289,14 @@ private:
     alignas(32) std::array<float, 2 * 4 * kRowGroups> colour{};  // PrintLayer::colour, current and outdated
     alignas(32) std::array<float, 2 * 4 * kRowGroups> blend{};   // the same as SumMixer mixes them
     const float* gain = nullptr;  // the same for all rows: dimmed, and Source::over as it is for the middle
-    int8_t lo = 0, hi = 0;        // of 0.5 dB: what it lies between
+    int16_t lo = 0, hi = 0;       // of 0.5 dB: what it lies between
     AlignedBuffer<float> table;   // `gain`, where it is not one of the two that most have
     // VS.4: now / then, one per `then` met.
     struct Ratio {
       const RowGain* then = nullptr;
       std::unique_ptr<AlignedBuffer<float>> table;  // null: it moves. With `sides`, Source::over and the dimming, all for the middle
       doc::SideGains sides;                         // the edits of its mixer
-      int8_t lo = 0, hi = 0;
+      int16_t lo = 0, hi = 0;
       uint64_t lost = 0;  // GainRatio's
     };
     std::vector<Ratio> ratios;

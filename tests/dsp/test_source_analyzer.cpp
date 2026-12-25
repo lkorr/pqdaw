@@ -259,6 +259,20 @@ TEST_CASE("source analyser: chunking changes nothing; sound after silence reads 
   CHECK(cols[70].width[static_cast<size_t>(sourceRowOf(1000.0f)) / 4] < 0.01f);
 }
 
+TEST_CASE("source analyser: sound far over 0 dBFS is as loud as it gets, not silence (VS.49)") {
+  pq::DenormalGuard dg;
+  SourceKernel k(48000.0);
+  for (const double amplitude : {1e3, 1e6, 1e20}) {
+    CAPTURE(amplitude);
+    Stereo x(48000);
+    addSine(x, 48000.0, 1000.0, amplitude, amplitude);
+    const auto cols = columns(k, x);
+    for (const SourceColumn& c : cols) CHECK(std::isfinite(total(c)));
+    CHECK(db(total(cols[70])) > 59.0);
+    CHECK(cols[70].width[static_cast<size_t>(sourceRowOf(1000.0f)) / 4] < 0.01f);
+  }
+}
+
 TEST_CASE("source analyser: an attack lands in its own column; newest() is the same picture, half the delay earlier") {
   pq::DenormalGuard dg;
   SourceKernel k(48000.0);

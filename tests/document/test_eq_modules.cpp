@@ -225,14 +225,14 @@ TEST_CASE("EQ.3 EQ: the default (4 bands in A in frequency order, B empty) and e
   d.lowered();
 }
 
-TEST_CASE("EQ.3 EQ: a chain holds at most 32 bands (the 33rd is refused)") {
+TEST_CASE("EQ.3 EQ: a chain holds at most kMaxBandsPerChain bands, one more is refused") {
   Doc d;
   const DeviceId eq = d.eq();
-  for (uint32_t i = 4; i < kMaxBandsPerChain; ++i) d.edit(ops::addBand(d.doc(), d.store.ids(), eq, 0, 4, 50.0 + 400.0 * i, 0.0));
+  for (uint32_t i = 4; i < kMaxBandsPerChain; ++i) d.edit(ops::addBand(d.doc(), d.store.ids(), eq, 0, 4, 50.0 + 150.0 * i, 0.0));
   CHECK(d.info(eq).bands[0].size() == kMaxBandsPerChain);
   const auto refused = ops::addBand(d.doc(), d.store.ids(), eq, 0, 4, 1000.0, 0.0);
   REQUIRE_FALSE(refused.ok());
-  CHECK(refused.error().message.find("32") != std::string::npos);
+  CHECK(refused.error().message.find(std::to_string(kMaxBandsPerChain)) != std::string::npos);
   // (frequency order held throughout)
   const std::vector<double> f = d.freqs(d.info(eq).bands[0]);
   for (size_t i = 1; i < f.size(); ++i) CHECK(f[i - 1] <= f[i]);

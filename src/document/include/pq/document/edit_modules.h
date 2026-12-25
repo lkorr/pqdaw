@@ -17,7 +17,7 @@ namespace pq::doc::ops {
 // Bands are found by role (modules.h eqInfo / bandInfo). Type, Stages and Mode are structural (one recompile), as a
 // knob on those blocks is.
 // A band (eqBandBlocks: `type` a dsp::SvfMode index 0 … 7, Q √½, one stage) into chain `chain` (0 = A, 1 = B) of EQ
-// `eq`, placed in the series by frequency (before the first band above `freqHz`). Refused past kMaxBandsPerChain (32).
+// `eq`, placed in the series by frequency (before the first band above `freqHz`). Refused past kMaxBandsPerChain.
 // Edit::devices: the band's group first.
 EditResult addBand(const Project& p, IdSource& ids, DeviceId eq, uint32_t chain, uint32_t type, double freqHz, double gainDb);
 // The band and what is inside it; its chain closes over it. Removing the soloed band restores the others.

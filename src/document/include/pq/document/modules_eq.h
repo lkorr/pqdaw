@@ -77,7 +77,9 @@ constexpr bool strokeMarkSetting(std::string_view name) noexcept { return name.s
 inline constexpr const char* kBandTypeItems = "Low Pass|High Pass|Band Pass|Notch|Bell|Low Shelf|High Shelf|All Pass";
 inline constexpr const char* kEqModeItems = "Stereo|L/R|M/S";
 inline constexpr const char* kOversampleItems = "1×|2×|4×|8×";  // TX.group-oversample: a group's `oversample` (model.h)
-inline constexpr uint32_t kMaxBandsPerChain = 32;
+// (VS.49: 128, it was 32. Strokes that overlap in time need bands of their own, and one who paints is not to run out of them. A band costs
+// CPU while it does something, next to nothing at 0 dB. Nothing but this bounds how many there are.)
+inline constexpr uint32_t kMaxBandsPerChain = 128;
 inline constexpr double kBandMaxHz = 20000.0, kBandAxisHz = 10.0;  // the Frequency curve: f = 10 · (2001^t − 1)
 // EqMode: module_enums.h.
 BandRole bandRole(const Device& d) noexcept;

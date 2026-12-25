@@ -8,7 +8,7 @@
 //   as strokes   moved, its slope and strength changed, taken away, found by its line; all bands go with the last one
 //   the eraser   (VS.41) goes over the line of a Low, High or Band Pass and leaves it as it is; a shelf that was drawn it takes as it takes a bell
 //   the preview  tryPath() says what paintPath() writes: a hundred random lines, kinds, slopes over each other
-//   no room      32 bands: refused, said why, nothing changed
+//   no room      every band taken: refused, said why, nothing changed
 #include <doctest/doctest.h>
 
 #include <algorithm>
@@ -543,7 +543,7 @@ TEST_CASE("VS.42 all bands are taken: refused, and it says so") {
   const EqPath path = pathOf(kBand, {{0.0, 500.0}, {2.0, 500.0}});
   const ops::EditResult r = ops::paintPath(s.doc(), s.store.ids(), s.track, path);
   REQUIRE_FALSE(r.ok());
-  CHECK(r.error().message.find("32 bands") != std::string::npos);
+  CHECK(r.error().message.find(std::to_string(kMaxBandsPerChain) + " bands") != std::string::npos);
   const PathTry t = tryPath(paintEq(s.doc(), s.track), path);
   CHECK_FALSE(t.eq.has_value());
   CHECK(t.why == r.error().message);

@@ -10,7 +10,7 @@
 //                         20 ms down from 20 kHz (kernels_ramp.cpp, VS.47) and is done before the line moves on
 //   Low, High Shelf       the Frequency lane is the line, the Gain 0 dB outside and the strength in it, with the same short way in and out
 //   Band Pass             a High Pass and a Low Pass `width` octaves apart, written from the same tick to the same: read as one stroke. (The
-//                         EQ's own Band Pass has no place where it is open. Two of the EQ's 32 bands.) Its middle stays at 0 dB however near
+//                         EQ's own Band Pass has no place where it is open. Two of the EQ's bands.) Its middle stays at 0 dB however near
 //                         they are to each other: their Q makes up for it
 //
 // AGAIN. At a moment there is one filter of a kind: where a line is drawn, the one there of the same kind is no more, and what is left of

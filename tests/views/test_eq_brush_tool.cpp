@@ -29,6 +29,7 @@
 #include <limits>
 #include <memory>
 #include <random>
+#include <span>
 #include <utility>
 #include <string>
 #include <string_view>
@@ -139,6 +140,11 @@ struct Stage {
     PaintSettings s = w->tools().settings();
     s.strength = strength, s.size = size, s.softness = softness, s.boost = boost;
     w->tools().setSettings(s);
+  }
+  // What the box at the pointer says.
+  bool told(std::string_view text) const {
+    const std::span<const PointerLine> lines = w->print().pointerLines();
+    return std::any_of(lines.begin(), lines.end(), [&](const PointerLine& l) { return l.text.find(text) != std::string::npos; });
   }
   // To and fro over the picture: some work for the fit.
   void scribble(double beat, double beats, int ways = 12, bool letGo = true) {
@@ -847,6 +853,113 @@ TEST_CASE("VS.5 brush tool: strokes that wait for a new EQ make one between them
   CHECK(std::count_if(last->bands.begin(), last->bands.end(), [](const doc::PaintBand& b) { return !b.strokes; }) == 1);
 }
 
+TEST_CASE("VS.49 brush tool: with all bands taken by strokes the next one is painted all the same, and the box at the pointer says what made room") {
+  Stage s;
+  s.settings(9.0, 30.0, 1.0);
+  for (size_t i = 0; i < doc::kMaxBandsPerChain; ++i) {
+    doc::BrushMask m(doc::EqBrush{kBeat, 0.02, 0.6, 2.0});
+    m.moveTo(4.0 * kBeat, 40.0 * std::exp2(8.0 * static_cast<double>(i) / (doc::kMaxBandsPerChain - 1)));
+    const auto made = doc::ops::paintStroke(*s.ctx.doc(), s.ctx.store().ids(), s.a, doc::fitBrush(m));
+    REQUIRE(made.ok());
+    REQUIRE(s.ctx.store().dispatch(made->command).ok());
+  }
+  s.d.advance(0.1);
+  const auto bands = [&] { return doc::paintEq(*s.ctx.doc(), s.a)->bands.size(); };
+  REQUIRE(bands() == doc::kMaxBandsPerChain);
+  const size_t steps = s.steps();
+  s.d.click(s.at(4, 15000));
+  CHECK(s.steps() == steps + 1);
+  CHECK(bands() <= doc::kMaxBandsPerChain);
+  CHECK(s.told("two became one"));
+  CHECK(s.ctx.status().find("to make room") != std::string::npos);
+  REQUIRE(s.ctx.store().undo());
+  CHECK(bands() == doc::kMaxBandsPerChain);
+}
+
+TEST_CASE("VS.49 brush tool: what is said of a stroke that waited never stands at the pointer of the next one, nor on another track") {
+  Stage s;
+  s.settings(9.0, 30.0, 1.0);
+  std::vector<doc::ops::PaintBandEdit> lines(doc::kMaxBandsPerChain - 1);
+  for (size_t i = 0; i < lines.size(); ++i) lines[i].hz = 100.0 * static_cast<double>(i + 1), lines[i].gainDb = -1.0;
+  const auto made = doc::ops::paintBands(*s.ctx.doc(), s.ctx.store().ids(), s.a, lines, "EQ Lines");
+  REQUIRE(made.ok());
+  REQUIRE(s.ctx.store().dispatch(made->command).ok());
+  REQUIRE(s.ctx.store().dispatch(doc::SetTrackFrozen{s.b, true}).ok());
+  s.d.advance(0.1);
+  const std::string taken = "All " + std::to_string(doc::kMaxBandsPerChain) + " bands";
+  s.brush().turnMs = 0.0;
+  // The first one takes the last band, the second is of the other kind: refused when its turn comes. It had room when it was painted.
+  const auto two = [&] {
+    if (s.w->tools().settings().dynamic) s.d.click(Stage::centre(s.w->tools().find("static")->rect()));
+    s.d.drag(s.at(2, 1000), s.at(6, 1000), 8);
+    s.d.click(Stage::centre(s.w->tools().find("dynamic")->rect()));
+    s.d.drag(s.at(2, 3000), s.at(6, 3000), 8);
+    REQUIRE(s.brush().waiting() == 2);
+    s.ctx.setStatus("");
+  };
+  // While a third one is painted …
+  two();
+  s.d.down(s.at(12, 1000));
+  s.d.move(s.at(13, 1000));
+  s.frames(0);
+  REQUIRE(s.brush().painting());
+  CHECK(s.ctx.status().find(taken) != std::string::npos);
+  CHECK_FALSE(s.told(taken));
+  s.d.up(s.at(13, 1000));
+  CHECK_FALSE(s.told(taken));
+  s.frames(0);
+  CHECK_FALSE(s.told(taken));
+  CHECK(s.strokes().size() == 2);  // (the first and the third)
+  while (!s.strokes().empty()) REQUIRE(s.ctx.store().undo());
+  // … when that one is painted already and waits behind it …
+  two();
+  s.d.click(Stage::centre(s.w->tools().find("static")->rect()));
+  s.d.drag(s.at(12, 1000), s.at(13, 1000), 8);
+  REQUIRE(s.brush().waiting() == 3);
+  s.frames(0);
+  CHECK(s.ctx.status().find(taken) != std::string::npos);
+  CHECK_FALSE(s.told(taken));
+  CHECK(s.strokes().size() == 2);
+  while (!s.strokes().empty()) REQUIRE(s.ctx.store().undo());
+  // … while one is pressed in vain, on another track: that one's own word stays …
+  two();
+  s.w->drawOn(s.b, {});  // (the legend would find them done)
+  s.w->tools().setMode(PlotMode::EqBrush);
+  REQUIRE(s.brush().target().track == s.b);
+  REQUIRE(s.brush().waiting() == 2);
+  s.d.down(s.at(12, 1000));
+  CHECK(s.told("This track is frozen"));
+  s.frames(0);
+  CHECK(s.ctx.status().find(taken) != std::string::npos);
+  CHECK(s.told("This track is frozen"));
+  CHECK_FALSE(s.told(taken));
+  s.d.up(s.at(12, 1000));
+  s.d.click(Stage::centre(s.w->legend().itemRect(0)));
+  REQUIRE(s.brush().target().track == s.a);
+  while (!s.strokes().empty()) REQUIRE(s.ctx.store().undo());
+  // … and nobody at anything else: there it is said.
+  two();
+  s.frames(0);
+  CHECK(s.told(taken));
+  while (!s.strokes().empty()) REQUIRE(s.ctx.store().undo());
+
+  // An eraser over nothing comes in with the press of the next one: that one took something.
+  s.brush().turnMs = std::numeric_limits<double>::infinity();
+  s.d.click(Stage::centre(s.w->tools().find("static")->rect()));
+  s.d.drag(s.at(2, 1000), s.at(6, 1000), 8);
+  REQUIRE(s.strokes().size() == 1);
+  s.brush().turnMs = 0.0;
+  s.d.click(Stage::centre(s.w->tools().find("erase")->rect()));
+  s.d.drag(s.at(11, 200), s.at(14, 200), 8);
+  REQUIRE(s.brush().waiting() == 1);
+  s.d.down(s.at(3, 1000));
+  CHECK(s.brush().waiting() == 0);
+  CHECK(s.ctx.status().find("nothing that was painted is under it") != std::string::npos);
+  s.d.move(s.at(5, 1000));
+  s.d.up(s.at(5, 1000));
+  CHECK_FALSE(s.told("Nothing is painted here"));
+}
+
 TEST_CASE("VS.5 brush tool: with all bands taken a press says so; with one free a stroke makes do with it") {
   Stage s;
   s.settings(9.0, 30.0, 1.0);
@@ -868,11 +981,20 @@ TEST_CASE("VS.5 brush tool: with all bands taken a press says so; with one free 
   CHECK(s.strokes()[0].parts.size() == 1);
   // Now none is free here, and what is there is of the other kind: nothing is painted, a line says why. Further on there is one.
   s.d.click(Stage::centre(s.w->tools().find("dynamic")->rect()));
+  const std::string taken = "All " + std::to_string(doc::kMaxBandsPerChain) + " bands";
   s.d.down(s.at(4, 1000));
   CHECK_FALSE(s.brush().painting());
   CHECK(s.brush().preview() == nullptr);
-  CHECK(s.ctx.status().find("32 bands") != std::string::npos);
-  s.d.up(s.at(4, 1000));
+  CHECK(s.ctx.status().find(taken) != std::string::npos);
+  CHECK(s.told(taken));  // (VS.49: at the pointer too, as long as the button is down and after it …)
+  s.d.move(s.at(5, 1000));
+  CHECK(s.told(taken));
+  s.d.up(s.at(5, 1000));
+  CHECK(s.told(taken));
+  s.d.move(s.at(5.1, 1000));
+  CHECK(s.told(taken));
+  s.d.move(s.at(8, 1000));  // … until it is elsewhere
+  CHECK_FALSE(s.told(taken));
   s.d.click(Stage::centre(s.w->tools().find("static")->rect()));
   CHECK(s.steps() == steps);
   // Its own kind can be added to (VS.16), a place beside it can't: said when it is let go.
@@ -887,7 +1009,12 @@ TEST_CASE("VS.5 brush tool: with all bands taken a press says so; with one free 
   s.ctx.setStatus("");
   s.d.click(s.at(at, hz < 1000.0 ? 12000.0 : 40.0));
   CHECK(s.steps() == steps);
-  CHECK(s.ctx.status().find("32 bands") != std::string::npos);
+  CHECK(s.ctx.status().find(taken) != std::string::npos);
+  CHECK(s.told(taken));
+  s.d.click(s.at(at, hz));  // (another press: it is about that one)
+  CHECK_FALSE(s.told(taken));
+  REQUIRE(s.ctx.store().undo());
+  CHECK(s.steps() == steps);
   s.d.click(s.at(12, 1000));
   CHECK(s.steps() == ++steps);
   CHECK(s.strokes().size() == 2);
@@ -1270,72 +1397,93 @@ TEST_CASE("VS.16 brush tool: a thin brush in a hand that trembles gives one pass
   }
 }
 
-TEST_CASE("VS.16 brush tool: at the ceiling the slider says how strong the stroke is, and the status line that a moved one is weaker") {
+// (Until VS.49 all strokes together ended at 24 dB: the second one was weaker, the slider stopped, and from there on painting did nothing.)
+TEST_CASE("VS.49 brush tool: strokes over each other add up without end; a moved one is as strong as it was, the selected one as strong as the slider says") {
   Stage s;
   ToolStrip& strip = s.w->tools();
+  s.settings(24.0, 28.0, 1.0, true);
+  const auto sum = [&](double beat) {
+    const doc::PaintEq eq = *doc::paintEq(*s.ctx.doc(), s.a);
+    double db = 0.0;
+    for (const doc::PaintedStroke& k : s.strokes()) db += doc::strokeDb(eq, k, beat * kBeat, 1000.0);
+    return db;
+  };
+  for (int pass = 1; pass <= 4; ++pass) {
+    const size_t steps = s.steps();
+    s.d.drag(s.at(1, 1000), s.at(5, 1000), 12);
+    CHECK(s.steps() == steps + 1);
+    CHECK(sum(3.0) == doctest::Approx(24.0 * pass).epsilon(0.04));
+  }
+  for (int pass = 0; pass < 4; ++pass) REQUIRE(s.ctx.store().undo());
+  // Moved onto another.
   s.settings(16.0, 28.0, 1.0, true);
   s.d.drag(s.at(1, 1000), s.at(5, 1000), 12);
   s.d.drag(s.at(9, 1000), s.at(13, 1000), 12);
   REQUIRE(s.strokes().size() == 2);
-  // The second one onto the first. Where both begin and end together they are one stroke, and that is selected.
-  s.d.drag(s.at(11, 1000), s.at(3, 1000), 8, mod::kCtrl);
-  REQUIRE(s.strokes().size() == 1);
-  CHECK(s.brush().selected() != nullptr);
-  REQUIRE(s.ctx.store().undo());
-  REQUIRE(s.strokes().size() == 2);
   const size_t steps = s.steps();
   s.d.drag(s.at(11, 1000), s.at(3.1, 1000), 8, mod::kCtrl);
   CHECK(s.steps() == steps + 1);
-  CHECK(s.ctx.status().find("weaker") != std::string::npos);
-  const auto loudest = [&] {
-    const doc::PaintEq eq = *doc::paintEq(*s.ctx.doc(), s.a);
-    double most = 0.0;
-    for (double beat = 0.0; beat < 16.0; beat += 0.05) {
-      double sum = 0.0;
-      for (const doc::PaintedStroke& k : s.strokes()) sum += doc::strokeDb(eq, k, beat * kBeat, 1000.0);
-      most = std::max(most, sum);
-    }
-    return most;
-  };
-  CHECK(loudest() <= doc::kMostBoostDb);
-  CHECK(loudest() > 23.0);
-  // It is selected: the slider is all of its dB, and stops where there is no more room.
+  CHECK(sum(3.0) == doctest::Approx(32.0).epsilon(0.04));
+  // It is selected: the slider is all of its dB.
   auto* whole = dynamic_cast<Fader*>(strip.find("strength"));
   REQUIRE(whole != nullptr);
   REQUIRE(s.brush().selected() != nullptr);
   const doc::DeviceId band = s.brush().selected()->parts.front().band;
   const Vec2 thumb = Stage::centre(whole->thumbRect());
   s.d.drag(thumb, {thumb.x + 300.0f, thumb.y}, 4);
-  CHECK(loudest() <= doc::kMostBoostDb);
   double is = 0.0;
   for (const doc::PaintedStroke& k : s.strokes())
     if (k.parts.front().band == band) is = k.db();
-  CHECK(is < 16.0);  // (it was painted with 16, and the slider was pulled to 24)
+  CHECK(is == doctest::Approx(24.0).epsilon(0.001));
   CHECK(strip.settings().strength == doctest::Approx(is).epsilon(0.01));
-  CHECK(whole->value() == doctest::Approx(is).epsilon(0.02));
+  CHECK(sum(3.0) == doctest::Approx(40.0).epsilon(0.04));
   CHECK(s.steps() == steps + 2);
 }
 
-TEST_CASE("VS.16 brush tool: where the strokes do as much as they may, painting changes nothing, and the status line says why") {
+TEST_CASE("VS.49 brush tool: over a band that somebody made steeper on the EQ's panel it paints as anywhere else") {
   Stage s;
   s.settings(16.0, 28.0, 1.0, true);
   s.d.drag(s.at(1, 1000), s.at(9, 1000), 12);
   REQUIRE(s.strokes().size() == 1);
-  // Somebody made it twice as steep on the EQ's panel: it is his now, and beyond what the brush may.
   const auto stages = doc::ops::setBandStages(*s.ctx.doc(), s.strokes()[0].parts[0].band, 2);
   REQUIRE(stages.ok());
   REQUIRE(s.ctx.store().dispatch(stages->command).ok());
-  const doc::PaintEq was = *doc::paintEq(*s.ctx.doc(), s.a);
   const size_t steps = s.steps();
-  s.settings(1.0, 10.0, 1.0, true);
   s.d.drag(s.at(3, 1000), s.at(6, 1000), 12);
-  CHECK(s.steps() == steps);
-  CHECK(*doc::paintEq(*s.ctx.doc(), s.a) == was);
-  CHECK(s.ctx.status().find("as much as they may") != std::string::npos);
-  // (Beside it there is room.)
-  s.d.drag(s.at(3, 100), s.at(6, 100), 12);
   CHECK(s.steps() == steps + 1);
-  CHECK(s.strokes().size() == 2);
+  const doc::PaintEq eq = *doc::paintEq(*s.ctx.doc(), s.a);
+  double most = 0.0;
+  for (const doc::PaintBand& b : eq.bands)
+    if (b.stages == 1) most = std::max(most, b.gain.at(4.5 * kBeat));
+  CHECK(most == doctest::Approx(16.0).epsilon(0.04));  // (a stroke of its own: his is as he set it)
+}
+
+TEST_CASE("VS.49 brush tool: whatever comes to nothing says why at the pointer: a frozen track, nothing to erase; the weakest stroke does not") {
+  Stage s;
+  s.settings(6.0, 28.0, 1.0);
+  REQUIRE(s.ctx.store().dispatch(doc::SetTrackFrozen{s.a, true}).ok());
+  s.d.down(s.at(3, 1000));
+  CHECK(s.told("This track is frozen"));
+  CHECK(s.ctx.status().find("unfreeze it first") != std::string::npos);
+  s.d.up(s.at(3, 1000));
+  REQUIRE(s.ctx.store().undo());
+  s.settings(0.1, 28.0, 1.0);
+  size_t steps = s.steps();
+  s.d.click(s.at(6, 1000));
+  CHECK(s.steps() == steps + 1);  // (the weakest that the strip has is painted: what comes to nothing is less than 0.05 dB)
+  CHECK_FALSE(s.told("Too weak"));
+  REQUIRE(s.ctx.store().undo());
+  s.settings(6.0, 28.0, 1.0);
+  s.d.drag(s.at(1, 1000), s.at(3, 1000), 8);
+  CHECK_FALSE(s.told("Too weak"));
+  steps = s.steps();
+  s.d.click(Stage::centre(s.w->tools().find("erase")->rect()));
+  s.d.drag(s.at(9, 200), s.at(12, 200), 8);
+  CHECK(s.steps() == steps);
+  CHECK(s.told("Nothing is painted here"));
+  // Esc puts it away.
+  s.d.press({key::kEscape, mod::kNone});
+  CHECK(s.strokes().size() == 1);
 }
 
 TEST_CASE("VS.16 brush tool: the strip's strength is one pass's, a selected stroke's all of it; it is there again the next time") {

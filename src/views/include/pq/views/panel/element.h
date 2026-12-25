@@ -196,7 +196,7 @@ public:
   // ---- EQ.3: a STRUCTURAL EDIT an element asks for (the EQ's band ops: doc::ops::addBand, setEqMode …) ----
   // `build` makes it from the document as it is now and the store's id source; the target dispatches it through its
   // host's history (one undo step). False — with a notice saying why — when the builder refuses (its message: "A chain
-  // holds at most 32 bands"), the store refuses, or there is no document; an empty edit is true and records nothing.
+  // holds at most 128 bands"), the store refuses, or there is no document; an empty edit is true and records nothing.
   using EditBuilder = std::function<doc::ops::EditResult(const doc::Project&, doc::IdSource&)>;
   virtual bool run(const EditBuilder& /*build*/) { return false; }
   // ---- DY.2: what an element reads of the whole project (the `cablesource` element: the tracks, the wires) ----

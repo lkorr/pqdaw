@@ -1,6 +1,7 @@
 // VS.4 / VS.4b / VS.5 (docs/plans/VS.md; pq/document/paint_eq.h): the EQ the Visualizer paints on.
-//   which       the chosen one; else the last of the chain that is exact, also the user's own; else a new one at the end (after a
-//               limiter, after chains side by side), on a track, a group and the master: there before a limiter that ends it
+//   which       the chosen one; else the last that was drawn on, whatever comes after it (VS.49); else the last of the chain that is exact, also
+//               the user's own; else a new one at the end (after chains side by side), before a limiter that ends it: on a track, a group and
+//               the master
 //   where       what follows it: gains, filters and EQs leave it exact, what answers to a level makes it an estimate
 //   ops         lines and strokes: one undo step each, undone exactly, saved and loaded; refusals change nothing
 //   lanes       a stroke's points as they were given, what was outside it kept; a new lane holds the knob outside
@@ -90,8 +91,8 @@ Breakpoint at(Ticks tick, BandRole role, double units, float curve = 0.0f) {
 
 TEST_CASE("VS.4 paint EQ: the first line adds it, last in the chain and without bands of its own; later ones use it") {
   Doc d;
-  const DeviceId limiter = test_blocks::addModule(d.store, d.track, "limiter");
-  const DeviceId users = test_blocks::addModule(d.store, d.track, "eq", 0);  // before the limiter: not the end of the chain
+  const DeviceId squash = test_blocks::addModule(d.store, d.track, "compressor");
+  const DeviceId users = test_blocks::addModule(d.store, d.track, "eq", 0);  // before the compressor: not the end of the chain
   const Snapshot before = d.store.current();
   CHECK_FALSE(paintEqOf(d.doc(), d.track).valid());
   CHECK(paintRefusal(d.doc(), d.track).empty());
@@ -113,7 +114,7 @@ TEST_CASE("VS.4 paint EQ: the first line adds it, last in the chain and without 
   REQUIRE(path.complete);
   REQUIRE(path.blocks.size() == 3);
   CHECK(path.blocks[0]->id == users);
-  CHECK(path.blocks[1]->id == limiter);
+  CHECK(path.blocks[1]->id == squash);
   CHECK(path.blocks[2]->id == e.id);
   // The user's EQ is what it was: the same objects.
   for (const DevicePtr& x : findTrackPtr(*before, d.track)->devices)
@@ -131,7 +132,7 @@ TEST_CASE("VS.4 paint EQ: the first line adds it, last in the chain and without 
   REQUIRE(all.size() == 2);
   CHECK(all[0].id == users);
   CHECK(all[0].place == EqPlace::Under);
-  CHECK(all[0].next == limiter);
+  CHECK(all[0].next == squash);
   CHECK(all[0].known);
   CHECK(all[0].bands.size() == 4);
   CHECK(all[1] == d.eq());
@@ -266,11 +267,14 @@ TEST_CASE("VS.4b paint EQ: inside a group: listed where the group is, exact when
   CHECK(paintEq(d.doc(), {d.track, eq})->place == EqPlace::Beside);
 }
 
-TEST_CASE("VS.4b paint EQ: the master's: at the end, but before a limiter that ends the chain") {
+// VS.49: a boost has no end, so the limiter that is to catch it comes after it: on a track as on the master.
+TEST_CASE("VS.4b paint EQ: at the end, but before a limiter that ends the chain: the master's, a track's") {
+  for (const bool ofTrack : {false, true}) {
+  CAPTURE(ofTrack);
   Doc d;
   REQUIRE(d.doc().master);
-  const TrackId master = d.doc().master->id;
-  const auto path = [&] { return mainPath(d.doc(), *d.doc().master); };
+  const TrackId master = ofTrack ? d.track : d.doc().master->id;
+  const auto path = [&] { return mainPath(d.doc(), ofTrack ? d.t() : *d.doc().master); };
   CHECK(paintRefusal(d.doc(), master).empty());
   CHECK(paintEqs(d.doc(), master).empty());
   const DeviceId glue = test_blocks::addModule(d.store, master, "compressor");
@@ -304,9 +308,34 @@ TEST_CASE("VS.4b paint EQ: the master's: at the end, but before a limiter that e
   CHECK(paintEq(d.doc(), master)->exact());
   REQUIRE(d.store.undo());
   (void)test_blocks::addModule(d.store, master, "utility");
-  CHECK_FALSE(paintEqOf(d.doc(), master).valid());
-  const DeviceId behind = d.line(master, 3000.0, -2.0);
+  CHECK(paintEqOf(d.doc(), master) == made);  // (VS.49: it was drawn on. Before that a new one was made behind it all)
+  CHECK(d.line(master, 300.0, 2.0) == made);
+  CHECK(paintEq(d.doc(), master)->place == EqPlace::Under);
+  CHECK_FALSE(paintEq(d.doc(), master)->limited);
+  const DeviceId behind = d.line({master, {}, true}, 3000.0, -2.0);  // (one more is asked for: after a limiter that does not end the chain)
+  CHECK(behind != made);
   CHECK(path().blocks.back()->id == behind);
+  CHECK(paintEqOf(d.doc(), master) == behind);
+  }
+}
+
+TEST_CASE("VS.49 paint EQ: the one that was drawn on stays the one, whatever is put behind it; not one that nobody drew on, nor one that is off") {
+  for (const std::string_view key : {"limiter", "compressor", "saturator", "reverb", "eq"}) {
+    CAPTURE(key);
+    Doc d;
+    const DeviceId line = d.line(1000.0, 12.0);
+    const DeviceId mine = d.eq().id, behind = test_blocks::addModule(d.store, d.track, std::string(key));
+    REQUIRE(mainPath(d.doc(), d.t()).blocks.back()->id == behind);
+    CHECK(paintEqOf(d.doc(), d.track) == mine);
+    const DeviceId more = d.line(1000.0, 9.0);
+    REQUIRE(d.eq().id == mine);
+    CHECK(d.eq().bands.size() == 2);
+    CHECK(std::any_of(d.eq().bands.begin(), d.eq().bands.end(), [&](const PaintBand& b) { return b.id == line; }));
+    CHECK(std::any_of(d.eq().bands.begin(), d.eq().bands.end(), [&](const PaintBand& b) { return b.id == more; }));
+    CHECK(mainPath(d.doc(), d.t()).blocks.back()->id == behind);
+    REQUIRE(d.store.dispatch(SetDeviceActive{mine, false}).ok());
+    CHECK(paintEqOf(d.doc(), d.track) == (key == "eq" ? behind : DeviceId{}));
+  }
 }
 
 TEST_CASE("VS.4 paint EQ: a band is moved, widened, deepened and removed; the EQ stays") {
@@ -376,7 +405,7 @@ TEST_CASE("VS.4 paint EQ: chains side by side all go through it; an empty track'
   CHECK(group.eq().exact());
 }
 
-TEST_CASE("VS.4 paint EQ: refusals: a frozen track, no instrument, the 33rd band, a band that is not its") {
+TEST_CASE("VS.4 paint EQ: refusals: a frozen track, no instrument, a band too many, a band that is not its") {
   Doc midi(TrackKind::Midi);
   CHECK(paintRefusal(midi.doc(), midi.track).empty());  // (a new MIDI track has the default instrument)
   (void)midi.line(300.0, -3.0);
@@ -390,14 +419,14 @@ TEST_CASE("VS.4 paint EQ: refusals: a frozen track, no instrument, the 33rd band
   CHECK_FALSE(ops::ensurePaintEq(bare.doc(), bare.store.ids(), bare.track).ok());
 
   Doc d;
-  std::vector<ops::PaintBandEdit> many(33);
-  for (size_t i = 0; i < many.size(); ++i) many[i].hz = 40.0 * std::pow(1.2, static_cast<double>(i)), many[i].gainDb = -1.0;
+  std::vector<ops::PaintBandEdit> many(kMaxBandsPerChain + 1);
+  for (size_t i = 0; i < many.size(); ++i) many[i].hz = 40.0 * std::exp2(8.0 * static_cast<double>(i) / static_cast<double>(many.size())), many[i].gainDb = -1.0;
   const auto refused = ops::paintBands(d.doc(), d.store.ids(), d.track, many, "EQ Lines");
   REQUIRE_FALSE(refused.ok());
-  CHECK(refused.error().message.find("32") != std::string::npos);
-  const auto made = d.step(ops::paintBands(d.doc(), d.store.ids(), d.track, std::span(many).first(32), "EQ Lines"));
-  CHECK(made.devices.size() == 33);
-  CHECK(d.eq().bands.size() == 32);
+  CHECK(refused.error().message.find(std::to_string(kMaxBandsPerChain)) != std::string::npos);
+  const auto made = d.step(ops::paintBands(d.doc(), d.store.ids(), d.track, std::span(many).first(kMaxBandsPerChain), "EQ Lines"));
+  CHECK(made.devices.size() == kMaxBandsPerChain + 1);
+  CHECK(d.eq().bands.size() == kMaxBandsPerChain);
   CHECK(d.eq().exact());
   CHECK_FALSE(ops::paintBands(d.doc(), d.store.ids(), d.track, std::span(many).first(1), "EQ Line").ok());
 
@@ -420,9 +449,9 @@ TEST_CASE("VS.4 paint EQ: moved, buried, taken off the path, deleted") {
   const DeviceId a = d.line(1000.0, -6.0);
   const DeviceId eq = d.eq().id;
   const DeviceId after = test_blocks::addModule(d.store, d.track, "limiter");
-  // A limiter comes after it now: who has it in hand goes on with it, who has not gets a new one.
+  // A limiter comes after it now: it goes on with it, whoever has it in hand (VS.49: who had not got a new one, after the limiter).
   CHECK(paintEq(d.doc(), {d.track, eq})->place == EqPlace::Under);
-  CHECK_FALSE(paintEqOf(d.doc(), d.track).valid());
+  CHECK(paintEqOf(d.doc(), d.track) == eq);
   CHECK(d.line({d.track, eq}, 300.0, 2.0) == eq);
   const DeviceId both[] = {eq, after};
   d.step(ops::groupDevices(d.doc(), d.store.ids(), both));

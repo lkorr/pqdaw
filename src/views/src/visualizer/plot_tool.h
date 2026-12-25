@@ -157,6 +157,8 @@ public:
 
   // Set by the pane: this part of the picture is to be drawn again (device px; empty: all of it).
   std::function<void(const ui::IRect&)> damage;
+  // … told() or says() has something else to say, though the pointer has not moved.
+  std::function<void()> wordChanged;
   // Set by the window: preview() is another one.
   std::function<void()> previewChanged;
 };

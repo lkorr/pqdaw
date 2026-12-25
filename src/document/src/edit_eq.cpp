@@ -211,7 +211,7 @@ EditResult addBand(const Project& p, IdSource& ids, DeviceId eq, uint32_t chain,
   if (chain > 1) return invalid("an EQ has chains A and B");
   if (type > 7) return invalid("a band's type is 0 … 7");
   if (!std::isfinite(freqHz) || !std::isfinite(gainDb)) return invalid("a band's frequency and gain are finite");
-  if (e->bands[chain].size() >= kMaxBandsPerChain) return invalid("A chain holds at most 32 bands");
+  if (e->bands[chain].size() >= kMaxBandsPerChain) return invalid("A chain holds at most " + std::to_string(kMaxBandsPerChain) + " bands");
   const Track* track = findDevice(p, eq).track;
   Edit out = makeEdit("Add Band");
   Steps k(p);
@@ -317,7 +317,7 @@ Result<DeviceId> detail::copyBand(Steps& k, IdSource& ids, DeviceId band) {
   const Result<std::pair<EqInfo, uint32_t>> at = bandAt(k.doc(), band);
   if (!at) return at.error();
   const auto& [e, c] = *at;
-  if (e.bands[c].size() >= kMaxBandsPerChain) return invalid("A chain holds at most 32 bands");
+  if (e.bands[c].size() >= kMaxBandsPerChain) return invalid("A chain holds at most " + std::to_string(kMaxBandsPerChain) + " bands");
   const Result<DeviceId> copy = bandAgain(k, k.doc(), ids, e, band, e.chain[c], false, true);
   if (!copy) return copy.error();
   std::vector<DeviceId> order = groupsOf(e.bands[c]);
@@ -330,7 +330,7 @@ Result<DeviceId> detail::copyBand(Steps& k, IdSource& ids, DeviceId band) {
 Status detail::moveBands(Steps& k, IdSource& ids, DeviceId into, DeviceId from) {
   const std::optional<EqInfo> a = eqInfo(k.doc(), into), b = eqInfo(k.doc(), from);
   if (!a || !b) return notFound("EQ not found");
-  if (a->bands[0].size() + b->bands[0].size() > kMaxBandsPerChain) return invalid("A chain holds at most 32 bands");
+  if (a->bands[0].size() + b->bands[0].size() > kMaxBandsPerChain) return invalid("A chain holds at most " + std::to_string(kMaxBandsPerChain) + " bands");
   const auto output = [&](const EqInfo& e) {
     const Device* d = findDevice(k.doc(), e.output).device;
     return d != nullptr ? valueBlockUnits(*d) : 0.0;
@@ -424,7 +424,7 @@ EditResult detail::withStrokes(const Project& p, IdSource& ids, DeviceId eq, Edi
   for (uint32_t c = 0; c < (has != EqMode::Stereo ? 2u : 1u); ++c) {
     const std::vector<DeviceId>& from = painted[of[c]];
     if (from.empty()) continue;
-    if (now->bands[c].size() + from.size() > kMaxBandsPerChain) return invalid("Hot-Swap: with the painted strokes this EQ would have more than 32 bands");
+    if (now->bands[c].size() + from.size() > kMaxBandsPerChain) return invalid("Hot-Swap: with the painted strokes this EQ would have more than " + std::to_string(kMaxBandsPerChain) + " bands");
     std::vector<DeviceId> order = groupsOf(now->bands[c]);
     std::vector<BandInfo> back;
     for (const DeviceId band : from) {

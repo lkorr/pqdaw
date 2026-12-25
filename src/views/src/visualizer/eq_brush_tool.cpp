@@ -113,17 +113,35 @@ void EqBrushTool::documentChanged() {
   redraw();
 }
 
-bool EqBrushTool::dispatch(const doc::ops::EditResult& r, const char* label, uint64_t late) {
-  const auto refuse = [&](const std::string& why) {
-    ctx_.setStatus(std::string(label) + ": " + why);
-    return false;
-  };
-  if (!r.ok()) return refuse(r.error().message);
+// VS.49: at the pointer what the first sentence says, or `word`: the status line is far from where one paints.
+void EqBrushTool::refuse(std::string_view label, const std::string& why, std::string_view word, const Waiting* waited) {
+  ctx_.setStatus(std::string(label) + ": " + why);
+  // (It does not wait any more. Those that do were painted after it, and the pointer is where the last of them ended.)
+  if (waited != nullptr && (state_ != State::Idle || vain_ || !waiting_.empty() || !word_.empty() || waited->target.track != target_.track)) return;
+  word_ = word.empty() ? why.substr(0, why.find_first_of(".:")) : std::string(word);
+  wordAt_ = pointer_;
+  if (wordChanged) wordChanged();
+}
+
+void EqBrushTool::hush() {
+  if (word_.empty()) return;
+  word_.clear();
+  if (wordChanged) wordChanged();
+}
+
+const doc::Project& EqBrushTool::settled() {
+  const doc::Snapshot& all = ctx_.settledDoc();
+  hush();  // (said of one of them)
+  return *all;
+}
+
+bool EqBrushTool::dispatch(const doc::ops::EditResult& r, const char* label, const Waiting* waited) {
+  if (!r.ok()) return refuse(label, r.error().message, {}, waited), false;
   if (r->empty()) return true;
   const bool had = target_.eq.valid() && doc::findDevice(*ctx_.doc(), target_.eq).device != nullptr;
   const ViewContext::NoTouch still(ctx_);  // (a new band's knobs, while automation is recorded: no lanes but the stroke's)
   own_ = true;
-  const Status st = late != 0 ? ctx_.store().dispatchLate(r->command, late) : ctx_.store().dispatch(r->command);
+  const Status st = waited != nullptr ? ctx_.store().dispatchLate(r->command, waited->place) : ctx_.store().dispatch(r->command);
   if (st.ok()) {
     // VS.46: what is in hand was put into the EQ before it.
     if (had && !r->devices.empty() && doc::findDevice(*ctx_.doc(), target_.eq).device == nullptr) {
@@ -133,7 +151,8 @@ bool EqBrushTool::dispatch(const doc::ops::EditResult& r, const char* label, uin
     documentChanged();  // (the window tells it too; not everybody has a window)
   }
   own_ = false;
-  return st.ok() || refuse(st.error().message);
+  if (!st.ok()) refuse(label, st.error().message, {}, waited);
+  return st.ok();
 }
 
 // VS.24: who paints a stroke, or moves or changes one, is to hear it: where a control of a painted band was moved by hand (in the circuit,
@@ -311,12 +330,6 @@ void EqBrushTool::settingsTurned(ToolStrip::Phase p) {
   if (!opened("EQ Stroke Strength")) return;
   if (strength) {
     if (dispatch(doc::ops::setStrokeDb(*ctx_.doc(), ctx_.store().ids(), target_, *selected_, db), "EQ Stroke Strength")) letStrokesOn(target_);
-    // (With what lies there it may not be as strong as that (eq_brush.h THE CEILING): the strip says how strong it is.)
-    if (const double is = selected_ ? std::fabs(selected_->db()) : 0.0; is >= PaintSettings::kMinDb && is < now.strength - 0.05) {
-      PaintSettings to = now;
-      to.strength = is;
-      strip_.setSettings(to);
-    }
     return;
   }
   const doc::PaintedStroke was = *selected_;
@@ -385,7 +398,7 @@ bool EqBrushTool::clicked() {
   if (aLine) {
     doc::ops::PaintBandEdit gone;
     gone.band = line, gone.remove = true;
-    (void)dispatch(doc::ops::paintBands(*ctx_.settledDoc(), ctx_.store().ids(), target_, std::span(&gone, 1), "Remove EQ Line"), "Remove EQ Line");
+    (void)dispatch(doc::ops::paintBands(settled(), ctx_.store().ids(), target_, std::span(&gone, 1), "Remove EQ Line"), "Remove EQ Line");
   } else {
     remove(*s);
   }
@@ -421,12 +434,12 @@ void EqBrushTool::resize(double size, double softness, const PlotMap& map) {
 // ---- a line (VS.42) ------------------------------------------------------------------------------------------------------------
 
 bool EqBrushTool::beginPath(const PointerEvent& e, const PlotMap& map) {
-  finish();  // (its line goes over the strokes that are there: all of them)
+  finish(), hush();  // (its line goes over the strokes that are there: all of them)
   // Before anything is drawn in vain: is there room for it here?
   const PaintSettings& s = strip_.settings();
   const double at = std::max(0.0, map.tickAt(e.pos.x)), hz = std::clamp(static_cast<double>(map.hzAt(e.pos.y)), doc::kPathLowHz, doc::kPathHighHz);
   if (const doc::PathTry would = doc::tryPath(eq_, pathWith(s, {{{at, hz}, {at + static_cast<double>(2 * doc::kPathLeast), hz}}})); !would.why.empty()) {
-    ctx_.setStatus("EQ Brush: " + would.why);
+    refuse(kLabel, would.why);
     return false;
   }
   hover_.reset();
@@ -440,7 +453,8 @@ bool EqBrushTool::beginPath(const PointerEvent& e, const PlotMap& map) {
 void EqBrushTool::showPath() {
   due_ = false;
   doc::PathTry would = doc::tryPath(eq_, pathWith(strip_.settings(), pen_.pieces()));
-  if (!would.why.empty()) ctx_.setStatus("EQ Brush: " + would.why);
+  if (!would.why.empty()) refuse(kLabel, would.why);
+  else hush();
   will_ = std::move(would.eq);
   show(will_ ? std::make_shared<const GainInstead>(shapeOf(will_, ctx_.sampleRate()), is_) : nullptr);
   redraw();
@@ -450,10 +464,10 @@ void EqBrushTool::finishPath() {
   will_.reset(), is_.reset();
   due_ = false;
   const std::string label = "Draw " + shapeName(strip_.settings().shape);
-  const doc::ops::EditResult r = doc::ops::paintPath(*ctx_.settledDoc(), ctx_.store().ids(), target_, pathWith(strip_.settings(), pen_.pieces()));
+  const doc::ops::EditResult r = doc::ops::paintPath(settled(), ctx_.store().ids(), target_, pathWith(strip_.settings(), pen_.pieces()));
   if (dispatch(r, label.c_str())) {
     if (r->empty()) {
-      ctx_.setStatus(label + ": hold the button and draw along the song. The line is where the filter is at each moment.");
+      refuse(label, "hold the button and draw along the song. The line is where the filter is at each moment.", "Hold the button and draw along the song");
     } else {
       doc::PaintTarget t = target_;
       if (!r->devices.empty()) took(r->devices.front(), t);
@@ -564,9 +578,11 @@ bool EqBrushTool::start(Waiting& w, int quick) {
   w.job.emplace(*w.in, eq, mask, w.stroke->dynamic, w.rest[w.stroke->dynamic ? 1 : 0], quick);
   if (w.job->room()) return true;
   const doc::BrushWindow over = doc::brushWindow(mask);
-  ctx_.setStatus("EQ Brush: " + doc::noStrokeRoom(eq, over.from, over.to, w.stroke->dynamic));
+  const std::string why = doc::noStrokeRoom(eq, over.from, over.to, w.stroke->dynamic);
+  const Waiting gone = std::move(w);
   waiting_.erase(waiting_.begin());
   showPaint();
+  refuse(kLabel, why, {}, &gone);  // (last: the box at the pointer is read anew, and is without its paint by now)
   redraw();
   return false;
 }
@@ -616,13 +632,14 @@ void EqBrushTool::land() {
   breath_ = 1.0f;
   if (w.erase) {
     const doc::ops::EditResult r = doc::ops::eraseStrokes(*ctx_.doc(), ctx_.store().ids(), w.target, w.erase->take());
-    if (dispatch(r, kEraser, w.place)) {
+    if (dispatch(r, kEraser, &w)) {
       if (r->empty()) {
         // (VS.42: a High, Low or Band Pass has no strength of which it could take a share.)
         const bool filter = w.target.track == target_.track && eq_ && std::any_of(strokes_.begin(), strokes_.end(), [&](const doc::PaintedStroke& s) {
           return static_cast<double>(s.from) < w.stroke->mask.to() && (s.endless || static_cast<double>(s.to) > w.stroke->mask.from()) && !doc::bandTypeHasGain(doc::strokeType(*eq_, s));
         });
-        ctx_.setStatus(std::string(kEraser) + (filter ? ": no cut or boost is under it. A filter that was drawn goes as a whole, with a click." : ": nothing that was painted is under it."));
+        refuse(kEraser, filter ? "no cut or boost is under it. A filter that was drawn goes as a whole, with a click." : "nothing that was painted is under it.",
+               filter ? "A click takes a filter as a whole" : "Nothing is painted here", &w);
       }
       else letStrokesOn(w.target);
     }
@@ -637,8 +654,12 @@ void EqBrushTool::land() {
     thresholds = thresholdsOf(home ? doc::PaintTarget{w.target.track, home->eq.id, w.target.fresh} : w.target, fit);
   }
   const doc::ops::EditResult r = doc::ops::paintStroke(*ctx_.doc(), ctx_.store().ids(), w.target, fit, thresholds, w.job->under());
-  if (dispatch(r, kLabel, w.place)) {
-    if (r->empty()) ctx_.setStatus(std::string(kLabel) + ": the strokes there do as much as they may already. All strokes of an EQ together boost at most 24 dB and cut at most 36 dB.");
+  if (dispatch(r, kLabel, &w)) {
+    if (w.job->folded() && !r->empty()) {
+      const std::string all = "all " + std::to_string(doc::kMaxBandsPerChain) + " bands of this EQ are in use here", off = std::to_string(static_cast<int>(std::ceil(fit.heardDb)));
+      refuse(kLabel, all + ": to make room two that are much alike became one. What is heard is up to " + off + " dB from what was painted.", "All " + std::to_string(doc::kMaxBandsPerChain) + " bands in use: two became one", &w);
+    }
+    if (r->empty()) refuse(kLabel, "that stroke does next to nothing. Set more dB per pass or a larger brush, or go over it more often.", "Too weak to hear: nothing is painted", &w);
     if (!r->devices.empty() && r->devices.front().valid()) w.on = eqOf({w.target.track, r->devices.front()});
     else w.on = eqOf(w.target);
     if (w.on) {
@@ -717,9 +738,10 @@ void EqBrushTool::moveTo(const PointerEvent& e, const PlotMap& map) {
 void EqBrushTool::showMove() {
   const doc::ops::EditResult r = doc::ops::moveStroke(*ctx_.doc(), ctx_.store().ids(), target_, *selected_, movedBy_, movedOct_);
   if (!r.ok()) {
-    ctx_.setStatus("Move EQ Stroke: " + r.error().message);
+    refuse("Move EQ Stroke", r.error().message);
     return;
   }
+  hush();
   will_ = eq_;
   if (!r->empty()) {
     doc::ChangeSet changes;
@@ -738,12 +760,9 @@ void EqBrushTool::finishMove() {
   will_.reset();
   is_.reset();
   if (by != 0 || oct != 0.0) {
-    bool weaker = false;
-    const bool done = dispatch(doc::ops::moveStroke(*ctx_.settledDoc(), ctx_.store().ids(), target_, was, by, oct, &weaker), "Move EQ Stroke");
-    if (done) {
+    if (dispatch(doc::ops::moveStroke(settled(), ctx_.store().ids(), target_, was, by, oct), "Move EQ Stroke")) {
       selectNear(was, by, oct, was.threshold().has_value());  // (the one that ends up nearest to where it was put)
       letStrokesOn(target_);
-      if (weaker) ctx_.setStatus("Move EQ Stroke: it is weaker where it lies over others now. All strokes of an EQ together boost at most 24 dB and cut at most 36 dB.");
     }
   }
   showPaint();
@@ -751,7 +770,7 @@ void EqBrushTool::finishMove() {
 }
 
 void EqBrushTool::remove(doc::PaintedStroke s) {  // (a copy: the list is read again on the way)
-  (void)dispatch(doc::ops::deleteStroke(*ctx_.settledDoc(), ctx_.store().ids(), target_, s), "Delete EQ Stroke");
+  (void)dispatch(doc::ops::deleteStroke(settled(), ctx_.store().ids(), target_, s), "Delete EQ Stroke");
 }
 
 // ---- the pointer -------------------------------------------------------------------------------------------------------------
@@ -762,9 +781,13 @@ bool EqBrushTool::pointer(const PointerEvent& e, const PlotMap& picture) {
   const bool wasSelecting = selecting();
   ctrl_ = (e.mods & mod::kCtrl) != 0;
   if (state_ == State::Idle && wasSelecting != selecting()) redraw();
+  pointer_ = e.pos;
+  if (vain_) wordAt_ = e.pos;  // (it goes along until the button is up)
+  else if (state_ == State::Idle && wordAt_ && std::hypot(e.pos.x - wordAt_->x, e.pos.y - wordAt_->y) > kWordReach * map.scale) hush();
   switch (e.type) {
     case PointerType::Down: {
-      if (state_ != State::Idle) return true;  // (another button during a gesture)
+      if (state_ != State::Idle || vain_) return true;  // (another button during a gesture)
+      hush();
       if (e.button == PointerButton::Right) {
         const doc::PaintedStroke* s = strokeUnder(e.pos, map);
         if (s == nullptr) return false;
@@ -791,8 +814,8 @@ bool EqBrushTool::pointer(const PointerEvent& e, const PlotMap& picture) {
         return true;
       }
       if (std::string why = doc::paintRefusal(*ctx_.doc(), target_); !why.empty()) {
-        ctx_.setStatus(std::string(erasing() ? kEraser : kLabel) + ": " + why);
-        return true;
+        refuse(erasing() ? kEraser : kLabel, why);
+        return vain_ = true;
       }
       select(nullptr);  // (the strength is a pass's again, and what was in hand)
       const bool erase = erasing();
@@ -801,14 +824,14 @@ bool EqBrushTool::pointer(const PointerEvent& e, const PlotMap& picture) {
         clickLine_ = lit.line != nullptr ? lit.line->id : doc::DeviceId{};
         clickStroke_ = lit.stroke != nullptr ? std::optional(*lit.stroke) : std::nullopt;
       }
-      if (draws()) return beginPath(e, map), true;
-      if (erase || std::any_of(waiting_.begin(), waiting_.end(), [](const Waiting& w) { return w.stroke->erases > 0.0; })) finish();
+      if (draws()) return vain_ = !beginPath(e, map), true;
+      if (erase || std::any_of(waiting_.begin(), waiting_.end(), [](const Waiting& w) { return w.stroke->erases > 0.0; })) finish(), hush();
       const doc::EqBrush brush = brushAt(map);
       const double at = std::max(0.0, map.tickAt(e.pos.x));
       const Ticks from = std::max<Ticks>(0, std::llround(at - brush.radiusTicks)), to = std::llround(at + brush.radiusTicks);
       if (const bool dynamic = strip_.settings().dynamic; !erase && doc::strokeRoom(eq_, from, to, dynamic) == 0 && !doc::strokesToAddTo(*ctx_.doc(), *eq_, from, to, dynamic)) {
-        ctx_.setStatus("EQ Brush: " + doc::noStrokeRoom(eq_, from, to, dynamic));  // (before anything is painted in vain)
-        return true;
+        refuse(kLabel, doc::noStrokeRoom(eq_, from, to, dynamic));  // (before anything is painted in vain)
+        return vain_ = true;
       }
       stroke_ = std::make_shared<GrowingStroke>(brush);
       stroke_->dynamic = !erase && strip_.settings().dynamic;
@@ -857,6 +880,7 @@ bool EqBrushTool::pointer(const PointerEvent& e, const PlotMap& picture) {
       }
       return true;
     case PointerType::Up:
+      if (e.button == PointerButton::Left) vain_ = false;
       if (state_ == State::Idle) return false;
       if (e.button != PointerButton::Left) return true;
       switch (std::exchange(state_, State::Idle)) {
@@ -899,6 +923,8 @@ bool EqBrushTool::pointer(const PointerEvent& e, const PlotMap& picture) {
 void EqBrushTool::leave() {
   ctrl_ = false;
   gone_ = state_ == State::Painting;
+  pointer_.reset();
+  if (state_ == State::Idle && !vain_) hush();
   if (state_ == State::Drawing) pen_.away();
   if (!ring_ && !hover_ && !overLine_.valid()) return;
   ring_.reset();
@@ -917,6 +943,8 @@ bool EqBrushTool::cancel() {
   due_ = false;
   movedBy_ = 0;
   movedOct_ = 0.0;
+  vain_ = false;
+  hush();
   end(false);
   showPaint();
   if (any) redraw();
@@ -994,7 +1022,11 @@ void EqBrushTool::tint(PaintContext& ctx, const PlotMap& map, double from, doubl
 // paints, always one line, that goes up with every pass.
 void EqBrushTool::told(Vec2 p, const PlotMap& picture, std::vector<std::string>& lines) const {
   if (!target_.track.valid() || picture.rect.empty()) return;
-  if (state_ == State::Drawing) return lines.push_back(pathText(strip_.settings(), pen_.hz()));
+  if (state_ == State::Drawing) lines.push_back(pathText(strip_.settings(), pen_.hz()));
+  if (vain_ || state_ == State::Drawing || state_ == State::Moving) {
+    if (!word_.empty()) lines.push_back(word_);
+    return;
+  }
   const PlotMap map = inLanes(picture);
   const double tick = map.tickAt(p.x), hz = static_cast<double>(map.hzAt(p.y));
   double now = 0.0, most = 0.0;  // all the time; of the dynamic ones the most
@@ -1033,11 +1065,14 @@ void EqBrushTool::told(Vec2 p, const PlotMap& picture, std::vector<std::string>&
     std::snprintf(text, sizeof text, "%s%s%.1f dB%s", dynamic ? "up to " : "", none ? "" : db < 0.0 ? "\xE2\x88\x92" : "+", std::fabs(db), painting ? "" : " painted");
     lines.emplace_back(text);
   }
+  if (painting && std::fabs(stroke_->mask.db(tick, hz)) >= doc::BrushMask::kMostDb - 0.05) lines.emplace_back("One stroke holds no more: let go and go over it again");
 }
 
 // Else what is lit looks as when Ctrl selects it.
 PlotTool::Word EqBrushTool::says(Vec2 p, const PlotMap& picture) const {
-  if (state_ != State::Idle || !erasing() || picture.rect.empty()) return {};
+  if (state_ != State::Idle || picture.rect.empty()) return {};
+  if (!word_.empty() && wordAt_) return {word_, rgba(255, 190, 90)};
+  if (!erasing()) return {};
   const Lit lit = litAt(p, inLanes(picture));
   if (lit.line == nullptr && lit.stroke == nullptr) return {};
   return {lit.line != nullptr ? "Click: removes this line" : "Click: removes this stroke", withAlpha(kErase, 235)};

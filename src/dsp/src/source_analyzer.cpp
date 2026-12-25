@@ -61,14 +61,16 @@ bool audible(const float* x, uint32_t n, __m256 limit) noexcept {
   return _mm256_movemask_ps(_mm256_cmp_ps(m, limit, _CMP_GT_OQ)) != 0;
 }
 
-// L, R → pairs. What is not a sample (NaN, infinite, over 80 dBFS) becomes 0: it would stay in the width's averages.
+// L, R → pairs. What is no number (NaN, infinite) becomes 0: it would stay in the width's averages. What is over 80 dBFS is that loud
+// (VS.49: a boost has no end; it was 0 too, and the loudest sound there is was printed as silence).
 void interleave(const float* l, const float* r, uint32_t n, float* out) noexcept {
-  constexpr float kSane = 1e4f;
-  const __m256 sane = _mm256_set1_ps(kSane), sign = _mm256_set1_ps(-0.0f);
+  static constexpr float kSane = 1e4f;
+  const __m256 most = _mm256_set1_ps(kSane), least = _mm256_set1_ps(-kSane), zero = _mm256_setzero_ps();
   auto load = [&](const float* x) noexcept {
-    const __m256 v = _mm256_loadu_ps(x);
-    return _mm256_and_ps(v, _mm256_cmp_ps(_mm256_andnot_ps(sign, v), sane, _CMP_LT_OQ));
+    const __m256 v = _mm256_loadu_ps(x);  // (v − v is 0 where v is a number)
+    return _mm256_and_ps(_mm256_min_ps(most, _mm256_max_ps(least, v)), _mm256_cmp_ps(_mm256_sub_ps(v, v), zero, _CMP_EQ_OQ));
   };
+  auto one = [](float v) noexcept { return v - v == 0.0f ? std::clamp(v, -kSane, kSane) : 0.0f; };
   uint32_t i = 0;
   for (; i + 8 <= n; i += 8) {
     const __m256 a = load(l + i), b = load(r + i);
@@ -77,8 +79,8 @@ void interleave(const float* l, const float* r, uint32_t n, float* out) noexcept
     _mm256_storeu_ps(out + 2 * i + 8, _mm256_permute2f128_ps(lo, hi, 0x31));
   }
   for (; i < n; ++i) {
-    out[2 * i] = std::fabs(l[i]) < kSane ? l[i] : 0.0f;
-    out[2 * i + 1] = std::fabs(r[i]) < kSane ? r[i] : 0.0f;
+    out[2 * i] = one(l[i]);
+    out[2 * i + 1] = one(r[i]);
   }
 }
 

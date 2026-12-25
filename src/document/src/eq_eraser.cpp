@@ -147,11 +147,13 @@ double eraseBell(std::span<float> db, std::span<const float> leaves) noexcept {
     return 0.0;
   }
   // (a fifth of its dB over the core it is only what the eraser does there that counts)
-  const __m256 toOwn = _mm256_set1_ps(5.0f), rest = _mm256_set1_ps(whole);
+  // (A bell of which only little is left goes with the last of it, its flank too that the eraser did not touch: else that would be there until the
+  // moment when nothing is left, and gone at once.)
+  const __m256 toOwn = _mm256_set1_ps(5.0f), rest = _mm256_set1_ps(whole), goes = _mm256_set1_ps(std::min(1.0f, whole / static_cast<float>(kSome)));
   for (size_t r = 0; r < db.size(); r += 8) {
     const __m256 v = _mm256_loadu_ps(db.data() + r), share = _mm256_mul_ps(per, _mm256_and_ps(magnitude, v));
     const __m256 own = _mm256_min_ps(one, _mm256_max_ps(zero, _mm256_mul_ps(toOwn, _mm256_sub_ps(share, core))));
-    _mm256_storeu_ps(db.data() + r, _mm256_mul_ps(v, _mm256_min_ps(_mm256_loadu_ps(leaves.data() + r), _mm256_fmadd_ps(own, _mm256_sub_ps(one, rest), rest))));
+    _mm256_storeu_ps(db.data() + r, _mm256_mul_ps(v, _mm256_min_ps(_mm256_loadu_ps(leaves.data() + r), _mm256_mul_ps(goes, _mm256_fmadd_ps(own, _mm256_sub_ps(one, rest), rest)))));
   }
   return static_cast<double>(whole);
 }
@@ -402,8 +404,8 @@ private:
         for (const StrokesErased::Again& a : out_.again)
           room -= std::min(room, std::min(kMaxBandsPerChain - static_cast<uint32_t>(std::min<size_t>(eq_->bands.size(), kMaxBandsPerChain)),
                                           static_cast<uint32_t>(std::count_if(a.fit.tracks.begin(), a.fit.tracks.end(), [](const BrushTrack& t) { return !t.band.valid(); }))));
-        options.maxBands = std::min({options.maxBands, room, static_cast<uint32_t>(under_.bells.size() + 1)});
-        options.window = under_.window, options.dynamic = dynamic, options.quick = quick_, options.erase = strength_;
+        options.maxBands = std::min(room, static_cast<uint32_t>(under_.bells.size() + 1));
+        options.window = under_.window, options.quick = quick_, options.erase = strength_;
         job_.emplace(mask_, options, under_.bells);
       }
       const double ms = turn.all ? std::numeric_limits<double>::infinity() : std::chrono::duration<double, std::milli>(turn.until - std::chrono::steady_clock::now()).count();

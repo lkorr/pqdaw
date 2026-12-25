@@ -9,10 +9,12 @@
 //
 //   which one      PaintTarget: the EQ that was chosen (the one the Visualizer was opened from, a pick in its menu, the one that
 //                  was drawn on before); without one, the last EQ of the chain that is switched on, exact() (below) and at its
-//                  end; without such a one the first line makes a new EQ there.
-//   at the end     a new one: after everything else of the chain, a limiter included: into the mixer. So only the fader comes after
-//                  it, and a boost can go over the ceiling of a limiter before it. All that reaches the mixer goes through it, also
-//                  chains side by side.
+//                  end; without such a one the first line makes a new EQ there. VS.49: one that was drawn on (PaintEq::drawn) stays the one
+//                  that is drawn on, whatever is put behind it: a limiter, a compressor, a distortion (the picture of an edit is an estimate
+//                  then until it is played).
+//   at the end     a new one: after everything else of the chain, into the mixer: only the fader comes after it, and all that reaches
+//                  the mixer goes through it, also chains side by side. But before a limiter that ends the chain (the Limiter, a plugin
+//                  called one), on a track, a group and the master alike: who boosts without an end wants it to be what comes last.
 //   what follows   VS.46: one that something was put behind since is still the one, where an EQ before that does what it would do behind
 //                  it (EqPlace::Clear): gains, balance, a Stereo Imager, filters, other EQs; not a compressor, a distortion, a reverb, a
 //                  delay, a chorus or a tremolo. By the atoms the sound runs through (graph/linear_rule.h) and by what moves them, not
@@ -33,15 +35,13 @@
 //   one of two     VS.46: EQs that painting made and that could change places are put into the first of them by the next line or stroke
 //                  (gatherPaintEqs): the same bands, with their automation and cables, one after the other. One that the user made, or
 //                  gave a name, or asked for as one more (PaintTarget::fresh), never by itself: eqMerge, ops::mergeEqs.
-//                  The MASTER's end is before a limiter that ends its chain (the Limiter, a plugin called one): after it a boost
-//                  would clip.
 //   what it does   to a print, and what it would do now, is known band by band: a band with a cable into it or with other
 //                  automation than its three controls' is not (PaintBand::known), nor an Output or a Mix that something moves,
 //                  nor a DYNAMIC band (VS.11: modules_eq.h): what that one does depends on what it hears;
 //                  the others still are. What follows the EQ has to answer to no level (EqPlace::Clear): then a print is made the
 //                  sound of now by its response. Under a compressor that is an estimate, beside another path nothing can be told.
 //   lanes          that are overridden by hand play the knob: playKnobs.
-//   32 bands       kMaxBandsPerChain of the EQ: one more is refused with its message, nothing changes.
+//   128 bands      kMaxBandsPerChain of the EQ: one more is refused with its message, nothing changes.
 //   frozen tracks  their edits are refused (model.h "FROZEN"); paintRefusal says so before the user tries.
 // Positions are knob positions (0 … 1), what a lane's points hold: the frequency's follow the display's axis, Q's are
 // octaves, the gain's are dB (all straight lines between two points there); paintPosition / paintUnits convert.
@@ -129,8 +129,9 @@ struct PaintEq {
   bool outputKnown = true, mixKnown = true;  // no: a lane or a cable moves it
   uint32_t oversample = 1;
   std::vector<PaintBand> bands;  // in series
-  bool limited = false;          // the master's: nothing between it and the limiter that ends the chain but what lets it pass
+  bool limited = false;          // nothing between it and the limiter that ends the chain but what lets it pass
   bool painted = false;          // VS.46: painting made it (kEqPaintedSetting; of an older song: the brush made all of its bands), and it has no name
+  bool drawn = false;            // VS.49: painting made it, or the brush made some of its bands
   // Whether there is nothing in it but its bands, Output and Mix.
   bool known = true;
   bool told() const noexcept;    // all of what it does is known
@@ -229,7 +230,7 @@ std::optional<GatheredEqs> gatherPaintEqs(const Project& p, IdSource& ids, const
 // left out). Edit::devices: it. The edit is empty when it is there already.
 EditResult ensurePaintEq(const Project& p, IdSource& ids, const PaintTarget& target);
 // All of `edits` on that EQ, which is made when missing (not for removals alone), as ONE undo step called `label`. Refused as a
-// whole when one of it is (paintRefusal, a 33rd band, a band that is not that EQ's).
+// whole when one of it is (paintRefusal, a band too many, a band that is not that EQ's).
 // A new band releases the solo of another one: it would not be heard.
 // Edit::devices: the EQ, then the band of each edit, in order.
 // While a gesture goes on: dispatch what makes a band once, then edit that band: knobs and lane points that change cost no

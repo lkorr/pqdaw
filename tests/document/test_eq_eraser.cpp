@@ -8,7 +8,7 @@
 //   whoever        cuts, boosts, dynamic ones, one with a sidechain, one set by hand (and it stays by hand), one without an end; not a line, nor
 //                  another band of the user's
 //   lighter        erasing at random never leaves more bands than the EQ has, and all of it gone over there is nothing left: no band, no lane
-//   all bands      32 taken: it erases as it does otherwise
+//   many bands     32 strokes over each other: it erases as it does otherwise
 // Every step is undone and redone exactly, saved and loaded.
 #include <doctest/doctest.h>
 
@@ -17,6 +17,7 @@
 #include <chrono>
 #include <cmath>
 #include <limits>
+#include <numeric>
 #include <optional>
 #include <random>
 #include <string>
@@ -150,6 +151,13 @@ public:
     }
   }
   double beat(size_t i) const { return from_ + (to_ - from_) * static_cast<double>(i) / static_cast<double>(db_.size() - 1); }
+  // dB, the most that is wanted anywhere.
+  double most() const {
+    double out = 0.0;
+    for (const Rows& rows : db_)
+      for (const double db : rows) out = std::max(out, std::fabs(db));
+    return out;
+  }
   // dB: on average over a third of an octave, where that is most.
   double heard(const Song& s) const {
     double out = 0.0;
@@ -396,7 +404,7 @@ TEST_CASE("VS.41 eraser: one set by hand, one with a sidechain, one without an e
   }
 }
 
-TEST_CASE("VS.41 eraser: with all 32 bands taken it erases as it does otherwise") {
+TEST_CASE("VS.41 eraser: under 32 strokes that lie over each other it erases as it does otherwise") {
   Song s;
   for (int i = 0; i < 32; ++i) s.paint(brush(i % 3 == 0 ? 4.0 : -4.0, 0.12), {{0.0 + 0.1 * i, 40.0 * std::exp2(i * 0.27)}, {6.0 + 0.1 * i, 40.0 * std::exp2(i * 0.27)}});
   MESSAGE(s.bands() << " bands, " << s.lanes() << " lanes, " << s.points() << " points");
@@ -443,6 +451,46 @@ TEST_CASE("VS.41 eraser: a static and a dynamic stroke under it, and room for on
   CHECK(std::fabs(of(true)) < 0.6 * std::fabs(was[1]));
 }
 
+TEST_CASE("VS.49 eraser: the flank of a bell goes with the last of its middle, not all at once, and on a finer grid it is the same") {
+  // The eraser's edge comes down from above over a bell of 12 dB at 1 kHz, a 96th of an octave at a time. What is left, on average over a third of
+  // an octave, where that changes most from one step to the next; and against the same with twice the rows.
+  constexpr double kHz = 1000.0, kDb = 12.0;
+  const auto left = [&](double q, double edge, size_t rows) {
+    std::vector<float> bell(rows), leaves(rows), out(static_cast<size_t>(kRows) - 8);
+    const double per = 240.0 / static_cast<double>(rows) / 24.0;  // octaves above 20 Hz
+    for (size_t r = 0; r < rows; ++r) {
+      const double oct = static_cast<double>(r) * per;
+      bell[r] = static_cast<float>(bellDb(kHz, q, kDb, 20.0 * std::exp2(oct)));
+      leaves[r] = static_cast<float>(std::clamp((edge - oct) / 0.2, 0.0, 1.0));
+    }
+    eraseBell(bell, leaves);
+    const size_t third = rows / 30, every = rows / 240;
+    for (size_t k = 0; k < out.size(); ++k) out[k] = static_cast<float>(std::accumulate(bell.begin() + static_cast<std::ptrdiff_t>(k * every), bell.begin() + static_cast<std::ptrdiff_t>(k * every + third), 0.0) / static_cast<double>(third));
+    return out;
+  };
+  const auto apart = [](const std::vector<float>& a, const std::vector<float>& b) {
+    double most = 0.0;
+    for (size_t i = 0; i < a.size(); ++i) most = std::max(most, std::fabs(static_cast<double>(a[i] - b[i])));
+    return most;
+  };
+  for (const double q : {0.7, 1.4, 4.0}) {
+    CAPTURE(q);
+    double jump = 0.0, finer = 0.0;
+    std::vector<float> before = left(q, 10.0, 240);
+    CHECK(*std::max_element(before.begin(), before.end()) > 0.75 * kDb);
+    for (int step = 1; step <= 960; ++step) {
+      const double edge = 10.0 - step / 96.0;
+      std::vector<float> now = left(q, edge, 240);
+      jump = std::max(jump, apart(now, before)), finer = std::max(finer, apart(now, left(q, edge, 480)));
+      before = std::move(now);
+    }
+    CHECK(*std::max_element(before.begin(), before.end()) == doctest::Approx(0.0));
+    MESSAGE("Q " << q << ": at most " << jump << " dB from one step to the next, " << finer << " dB on a finer grid");
+    CHECK(jump < 1.5);
+    CHECK(finer < 1.0);
+  }
+}
+
 TEST_CASE("VS.41 eraser: over a scribble at random: what is left is what is wanted, and all of it gone over nothing is left") {
   double worst = 0.0, longest = 0.0;
   size_t had = 0, has = 0;  // points
@@ -461,8 +509,11 @@ TEST_CASE("VS.41 eraser: over a scribble at random: what is left is what is want
       const double hz = 80.0 * std::exp2(any(0.0, 7.0)), at = any(0.0, 12.0);
       const BrushMask m = maskOf(eraser(any(0.4, 1.0), any(0.5, 1.5)), {{at, hz}, {at + any(1.0, 6.0), hz * std::exp2(any(-1.0, 1.0))}});
       const Wanted wanted(s, m, 1.0, -2.0, 21.0, 200);
-      s.erase(m);
-      off = std::max(off, wanted.heard(s));
+      const size_t before = s.bands();
+      const StrokesErased what = s.erase(m);
+      const double is = wanted.heard(s);
+      MESSAGE("  " << wanted.most() << " dB wanted, off by " << is << "; " << before << " bands, then " << s.bands() << ", fitted " << what.again.size() << " times");
+      off = std::max(off, is);
     }
     MESSAGE("seed " << seed << ": " << bands << " bands and " << points << " points, then " << s.bands() << " and " << s.points() << "; off by " << off << " dB, the longest " << s.longest << " ms");
     CHECK(s.bands() <= kMaxBandsPerChain);

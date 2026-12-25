@@ -227,11 +227,11 @@ TEST_CASE("VS.46 one EQ: what is late lets it pass where all of the sound is as 
       }
       CHECK(path() == std::vector<DeviceId>{eqId, rack});
     }
-    // Whether it is painted through, and an EQ behind it could be put into the one before it.
+    // Whether an EQ behind it could be put into the one before it. That one is painted on either way (VS.49).
     bool passes() {
       const bool clear = eq(eqId).place == EqPlace::Clear;
       CHECK(eq(eqId).exact() == clear);
-      CHECK((home(track) == eqId) == clear);
+      CHECK(home(track) == eqId);
       const DeviceId behind = add("eq");
       const EqMerge m = eqMerge(doc(), behind);
       CHECK(m.into == eqId);
@@ -312,11 +312,14 @@ TEST_CASE("VS.46 one EQ: painting goes on in the EQ before an imager; there is n
   CHECK(d.dab(d.track, 3.0, 2000.0) == a);
   CHECK(d.line(d.track, 90.0, 2.0) == a);
   CHECK(d.path() == std::vector<DeviceId>{a, imager});
-  // Behind a compressor it can not be the same: a new one there, as ever.
+  // Nor is there with a compressor behind them (VS.49): the one that was painted on is the one. A new one is there when it is asked for, and goes on
+  // being the one.
   const DeviceId comp = d.add("compressor");
-  const DeviceId b = d.dab(d.track, 5.0, 900.0);
+  CHECK(d.dab(d.track, 5.0, 900.0) == a);
+  CHECK(d.path() == std::vector<DeviceId>{a, imager, comp});
+  const DeviceId b = d.dab({d.track, {}, true}, 7.0, 900.0);
   CHECK(d.path() == std::vector<DeviceId>{a, imager, comp, b});
-  CHECK(d.dab(d.track, 7.0, 900.0) == b);
+  CHECK(d.dab(d.track, 9.0, 900.0) == b);
 
   // The master's, before the limiter that ends it.
   Doc m;
@@ -477,8 +480,8 @@ TEST_CASE("VS.46 one EQ: three, with one of the user's between them") {
   CHECK(d.path() == std::vector<DeviceId>{a, d.path()[1], mine});
   CHECK(bandsOf(d.eq(mine)) == theirs);  // (nobody touched it)
   CHECK(findDevice(d.doc(), b).device == nullptr);
-  // From now on what comes last is the user's own again, as before: it is the one at the end.
-  CHECK(paintEqOf(d.doc(), d.track) == mine);
+  // … and it stays the one, though the user's own comes last (VS.49).
+  CHECK(paintEqOf(d.doc(), d.track) == a);
 }
 
 TEST_CASE("VS.46 one EQ: what painting leaves apart") {
@@ -531,7 +534,7 @@ TEST_CASE("VS.46 one EQ: what painting leaves apart") {
   SUBCASE("together they have too many bands") {
     Doc d;
     const auto [a, b] = d.apart("stereo_imager");
-    for (int i = 0; i < 20; ++i) {
+    for (uint32_t i = 0; i < kMaxBandsPerChain / 2; ++i) {
       for (const DeviceId e : {a, b}) {
         const auto x = ops::addBand(d.doc(), d.store.ids(), e, 0, 4, 100.0 + 50.0 * i, -1.0);
         d.set(x->command);
@@ -546,7 +549,7 @@ TEST_CASE("VS.46 one EQ: what painting leaves apart") {
 TEST_CASE("VS.46 one EQ: with no room for what is new they stay apart, and it is painted all the same") {
   Doc d;
   const auto [a, b] = d.apart("stereo_imager");
-  for (int i = 0; i < 30; ++i) {
+  for (uint32_t i = 0; i < kMaxBandsPerChain - 2; ++i) {
     const auto x = ops::addBand(d.doc(), d.store.ids(), a, 0, 4, 100.0 + 50.0 * i, -1.0);
     d.set(x->command);
     d.set(SetDeviceSetting{x->devices.front(), std::string(kBandStrokesSetting), 1.0});

@@ -636,22 +636,20 @@ TEST_CASE("VS.4 lines: the strip's controls set the next line and change the sel
   CHECK(std::fabs(width->value() - narrow) < 0.02);
 }
 
-TEST_CASE("VS.4 lines: a 33rd line is refused with a message, and nothing is left open") {
+TEST_CASE("VS.4 lines: a line too many is refused with a message, and nothing is left open") {
   Stage s;
   s.press("eq-line");
-  for (int i = 0; i < 32; ++i) {
-    doc::ops::PaintBandEdit e;
-    e.hz = 20.0 + i, e.gainDb = -1.0;
-    const auto r = doc::ops::paintBands(*s.ctx.doc(), s.ctx.store().ids(), s.a, std::span(&e, 1), "EQ");
-    REQUIRE(r.ok());
-    REQUIRE(s.ctx.store().dispatch(r->command).ok());
-  }
+  std::vector<doc::ops::PaintBandEdit> all(doc::kMaxBandsPerChain);
+  for (size_t i = 0; i < all.size(); ++i) all[i].hz = 20.0 + static_cast<double>(i), all[i].gainDb = -1.0;
+  const auto r = doc::ops::paintBands(*s.ctx.doc(), s.ctx.store().ids(), s.a, all, "EQ");
+  REQUIRE(r.ok());
+  REQUIRE(s.ctx.store().dispatch(r->command).ok());
   const size_t before = s.steps();
   s.d.click(s.at(5000.0));
-  CHECK(s.bands().size() == 32);
+  CHECK(s.bands().size() == doc::kMaxBandsPerChain);
   CHECK(s.steps() == before);
   CHECK_FALSE(s.ctx.store().inGesture());
-  CHECK(s.ctx.status().find("32") != std::string::npos);
+  CHECK(s.ctx.status().find(std::to_string(doc::kMaxBandsPerChain) + " bands") != std::string::npos);
 }
 
 // ---- costs -------------------------------------------------------------------------------------------------------------------

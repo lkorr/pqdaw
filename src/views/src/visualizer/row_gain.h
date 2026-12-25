@@ -31,6 +31,10 @@ struct TickSpan {
   TickSpan operator&(const TickSpan& o) const noexcept { return {std::max(from, o.from), std::min(to, o.to)}; }
 };
 
+// VS.49: what one EQ or stroke makes of a power, ±180 dB at the most. Boosts and cuts add up without end, and with a factor that is no number any
+// more (or 0) the next one, or a division by it, would be none either.
+inline constexpr float kMostFactor = 1e18f, kLeastFactor = 1e-18f, kMostFactorDb = 180.0f;
+
 class RowGain;
 using RowGainPtr = std::shared_ptr<const RowGain>;  // null: nothing is done
 

@@ -475,11 +475,14 @@ void PrintPane::hold(PlotTool*& place, PlotTool* tool) {
     if (holder_ == was) (void)cancelGesture();
     if (place != was) return;  // (what it had begun went back, the window heard of it and has put the right one in already)
     place->leave();
-    place->damage = nullptr;
+    place->damage = nullptr, place->wordChanged = nullptr;
   }
   place = tool;
   if (&place == &tool_ && tool != nullptr && highlight_ != nullptr) highlight_->leave();  // (its ring: another one is in hand)
-  if (tool != nullptr) tool->damage = [this](const IRect& part) { damagePlot(part); }, tool->marks = marks_, tool->middles = middles_;
+  if (tool != nullptr) {
+    tool->damage = [this](const IRect& part) { damagePlot(part); }, tool->marks = marks_, tool->middles = middles_;
+    tool->wordChanged = [this] { turn_->on() ? turn_->wake() : readPointer(); };
+  }
   plot_->markDirty();
   if (turn_->on()) turn_->markDirty();
 }

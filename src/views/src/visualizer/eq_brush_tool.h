@@ -28,6 +28,8 @@
 //   while it plays   (VS.23) the picture runs on under the hand: a stroke is painted over what passes there, also while the pointer is
 //                    still. Where the song jumps under it the brush is lifted: nothing is painted between the two places
 //   Esc              the stroke or the move in progress: as if it had not begun; else nothing is selected any more
+//   in vain          (VS.49) where nothing comes of a press or a stroke (a frozen track, no band is free, nothing to erase, too weak) the box at
+//                    the pointer says why in a few words, the status line at length
 //
 // Drawn: a ring as large as the brush (blue, amber, the eraser's white) and, inside, where it is half as strong; the paint as a tint (also where no sound was
 // printed yet), blue where it takes away and amber where it adds. Of the strokes that are there only the one that is pointed at,
@@ -82,6 +84,7 @@ namespace pq::views::visualizer {
 class EqBrushTool final : public PlotTool, private doc::LateEdits {
 public:
   static constexpr float kSlop = 4.0f;             // logical px a press on a stroke, or the eraser's, moves before it is a drag
+  static constexpr float kWordReach = 60.0f;       // … the pointer goes from where it was told why nothing was painted, and that is there no more
   static constexpr float kGrab = 6.0f;             // … around a line within which the eraser's click means it
   static constexpr double kSizePerNotch = 0.25;    // octaves of the size itself: four notches double it
   static constexpr double kSoftPerPx = 1.0 / 120.0;  // Alt + drag
@@ -153,6 +156,7 @@ public:
   void told(ui::Vec2 p, const PlotMap& map, std::vector<std::string>& lines) const override;
   Word says(ui::Vec2 p, const PlotMap& map) const override;
   std::optional<float> tells(const PlotMap& map) const override {
+    if (!word_.empty() && (vain_ || state_ == State::Moving)) return 18.0f * map.scale;
     if (state_ == State::Drawing) return 18.0f * map.scale;
     return state_ == State::Painting ? std::optional(static_cast<float>(strip_.settings().size) * map.scale) : std::nullopt;
   }
@@ -246,7 +250,13 @@ private:
   void selectNear(const doc::PaintedStroke& was, Ticks by, double octaves, bool dynamic);
   std::vector<double> thresholdsOf(const doc::PaintTarget& t, const doc::BrushFit& fit) const;
   void show(RowGainPtr p);
-  bool dispatch(const doc::ops::EditResult& r, const char* label, uint64_t late = 0);  // `late`: a stroke's place
+  bool dispatch(const doc::ops::EditResult& r, const char* label, const Waiting* waited = nullptr);  // `waited`: that stroke's
+  // Nothing comes of it: why, in the status line and in short at the pointer, until that goes elsewhere or presses again.
+  // `waited`: it is about that stroke. Where the pointer has been at something else since (another stroke, a press in vain, another track) the
+  // status line alone says it: at the pointer it would be taken for that.
+  void refuse(std::string_view label, const std::string& why, std::string_view word = {}, const Waiting* waited = nullptr);
+  void hush();
+  const doc::Project& settled();  // the document with all strokes that waited, for an edit of its own
   void remove(doc::PaintedStroke s);
   // doc::LateEdits: the strokes that wait
   static constexpr const char *kLabel = "EQ Brush", *kEraser = "EQ Eraser";
@@ -280,6 +290,9 @@ private:
 
   State state_ = State::Idle;
   std::optional<ui::Vec2> ring_;           // where the ring is drawn
+  std::optional<ui::Vec2> pointer_, wordAt_;  // where the pointer is, over the picture; where it was at refuse()
+  std::string word_;
+  bool vain_ = false;                      // the button is down and nothing comes of it
   ui::PointerEvent press_;
   std::shared_ptr<GrowingStroke> stroke_;  // Painting
   uint32_t run_ = 0;                       // … PlotMap::run

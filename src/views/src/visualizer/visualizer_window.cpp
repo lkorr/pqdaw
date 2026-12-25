@@ -670,7 +670,7 @@ void VisualizerWindow::openEqMenu(Vec2 at) {
   MenuItem fresh = MenuItem::item("New EQ at the end", [pick, to = doc::PaintTarget{now.track, {}, true}] { pick(to); });
   fresh.checked = !current.valid();
   fresh.enabled = doc::paintRefusal(*p, doc::PaintTarget{now.track, {}, true}).empty();
-  fresh.info = "It is made with the first line, after everything else on the track; on the master before a limiter that ends it.";
+  fresh.info = "It is made with the first line, after everything else on the track, but before a limiter that ends it.";
   items.push_back(std::move(fresh));
   (void)openContextMenu(*this, at, std::move(items));
 }

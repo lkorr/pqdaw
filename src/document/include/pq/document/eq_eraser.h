@@ -8,6 +8,7 @@
 //   of what     A bell has skirts far beyond where it was painted. What the eraser does to its middle (where at least kErasedCore of its
 //               dB are) they do too, so they are gone with it; and what the eraser goes over is gone, a skirt of something else as well
 //               (eraseBell). So erasing at 1 kHz leaves alone what stands at 500 Hz, and what that does at 1 kHz goes.
+//               A bell of which less than a third is left goes as a whole, by degrees, its untouched flank too (VS.49: no jump at the end).
 //   how it is   less    Each bell's gain, moment by moment, by the part of its middle that is left. Its frequency, its Q and the points outside
 //               written        stay as they are. This is exact where the eraser is as wide as the bell, or wider: most often.
 //               again   Where only a part of a bell's width was gone over (its upper half, a hole in a wide one) one can hear the

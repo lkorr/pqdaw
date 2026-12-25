@@ -1204,7 +1204,7 @@ enum Fixed : uint32_t {
   kTrackInSlot = 129, kAudioInRec,  // RT.2: track.in's slot; `export rec` (an Audio In cable's signal, for the recorder)
   kPathAlign = 136,  // VS.15: the path's end, aligned with the other ways into the mixer
   kMeter = 131, kMeterL, kMeterR, kMeterPack, kMeterGain,  // BR.K: `export meter` (the output stage before its gate)
-  kLiteralPool = 256,  // T4.1: device setting literals take ids kLiteralPool … kEntityNodeBase − 1 (per track)
+  kLiteralPool = 256,  // T4.1: device setting literals take ids kLiteralPool … kEntityNodeBase − 1 (per track), then those from kMorePoolBase on
 };
 // Per entity (nodeIdFor): a tuning node's nodes, a send's nodes.
 enum TuningK : uint32_t { kTRef, kTPer, kTGen, kTSt, kTNode, kTTable, kTIndex };
@@ -1240,29 +1240,16 @@ public:
     consts_.emplace_back(id, port);
     return port;
   }
-  // A constant whose node has an id of its own (AQ.8: a driven control's ring slot; the literal pool below is finite).
+  // A constant whose node has an id of its own (AQ.8: a driven control's ring slot).
   PortRef own(double v, uint32_t id) { return PortRef{take(p_.addConst(graph::Constant::real(v)), id), 0}; }
   // A literal of a device setting (T4.1): its own node, its id from the track's constant pool (stateless: the id
   // only has to be unique in the patch).
-  PortRef literal(double v) {
-    if (nextLiteral_ >= kEntityNodeBase) {
-      failed_ = true;
-      overflow_ = true;
-      return PortRef{take(p_.addConst(graph::Constant::real(v)), 0), 0};
-    }
-    return PortRef{take(p_.addConst(graph::Constant::real(v)), nextLiteral_++), 0};
-  }
+  PortRef literal(double v) { return PortRef{take(p_.addConst(graph::Constant::real(v)), pooledId()), 0}; }
   bool literalOverflow() const noexcept { return overflow_; }
   // FD.5: a stateless structural atom (`channel`, `pack`) with `inputs` inputs, its id from the same pool (the id only
   // has to be unique in the patch); its inputs are connected by the caller.
   NodeIndex pooled(std::string_view name, uint16_t inputs) {
-    const NodeIndex n = p_.addAtom(graph::atomId(name), inputs);
-    if (nextLiteral_ >= kEntityNodeBase) {
-      failed_ = true;
-      overflow_ = true;
-      return take(n, 0);
-    }
-    return take(n, nextLiteral_++);
+    return take(p_.addAtom(graph::atomId(name), inputs), pooledId());
   }
   PortRef param(const std::string& name, double def, double lo, double hi, uint32_t id) {
     graph::ParamDecl d;
@@ -1282,9 +1269,10 @@ public:
     return PortRef{take(p_.addParam(name, std::move(decl)), id), 0};
   }
   // FD.11: an id from the literal pool for a stateless node (unique in the patch is enough); 0 (a failed lowering) when
-  // the pool is spent.
+  // the pool is spent: after 768 it goes on from kMorePoolBase, with a million more (VS.49).
   uint32_t pooledId() {
-    if (nextLiteral_ >= kEntityNodeBase) {
+    if (nextLiteral_ == kEntityNodeBase) nextLiteral_ = kMorePoolBase;
+    if (nextLiteral_ == 0xFFFFFFFFu) {
       failed_ = true;
       overflow_ = true;
       return 0;
@@ -1302,13 +1290,7 @@ public:
   }
   // FD.10: a lane override's root param, its id from the literal pool (stateless: unique in the patch is enough).
   PortRef pooledParam(const std::string& name, graph::ParamDecl decl) {
-    const NodeIndex n = p_.addParam(name, std::move(decl));
-    if (nextLiteral_ >= kEntityNodeBase) {
-      failed_ = true;
-      overflow_ = true;
-      return PortRef{take(n, 0), 0};
-    }
-    return PortRef{take(n, nextLiteral_++), 0};
+    return PortRef{take(p_.addParam(name, std::move(decl)), pooledId()), 0};
   }
   void output(const std::string& name, graph::PortType type, PortRef value, uint32_t id) {
     const NodeIndex n = take(p_.addOutput(name, type), id);
@@ -4514,7 +4496,7 @@ void lowerSites(Build& b, uint32_t node, uint32_t track, const WirePlan& wp, std
   // GU.f4 (lower.h "Structural value blocks"): an undriven stepped (or constant) value block choosing a branch is its value's literal
   // (the float the runtime param would hold), so the optimiser folds the choice.
   if (b.pl != nullptr && !b.pl->literal.empty()) {
-    std::vector<std::pair<double, PortRef>> made;  // one literal node per value (the per-track literal pool is finite)
+    std::vector<std::pair<double, PortRef>> made;  // one literal node per value
     for (uint32_t k = 0; k < td.size(); ++k) {
       const LDev& d = td[k];
       if (d.callee == nullptr || d.remote || d.bypass || b.calls[k] == graph::kNone || !b.pl->isLiteral(d.device->id)) continue;
@@ -4807,7 +4789,7 @@ void assignOversampleRegions(graph::Patch& p, const TrackDevs& devs, const WireP
     const graph::NodeKind kind = p.node(n).kind;
     if (kind != graph::NodeKind::Atom && kind != graph::NodeKind::Const && kind != graph::NodeKind::Subcircuit) continue;
     const uint32_t id = p.node(n).id.value;
-    if (id < kEntityNodeBase) continue;
+    if (id < kEntityNodeBase || id >= kMorePoolBase) continue;
     const uint32_t rel = id - kEntityNodeBase, q = rel / kEntityNodeSlots, k = rel % kEntityNodeSlots;
     const uint32_t entity = q / 3, role = q % 3;
     uint32_t g = 0;
@@ -5087,8 +5069,7 @@ Result<graph::Patch> buildPatch(const Plan& pl, uint32_t index, const LowerOptio
   finishLaneAnalysers(b);  // BR25.A3: those that hear lanes show them merged
   finishMasks(b);  // FD.5: the masked modules' passing lanes
   if (ir.literalOverflow())
-    return Error{ErrorCode::Overflow, "lower: track " + std::to_string(n.track->id.value) + ": more than " +
-                                          std::to_string(kEntityNodeBase - kLiteralPool) + " device settings", {}};
+    return Error{ErrorCode::Overflow, "lower: track " + std::to_string(n.track->id.value) + ": more than a million constants", {}};
   if (const std::string wrong = ir.finish(); !wrong.empty())
     return Error{ErrorCode::Overflow, "lower: track " + std::to_string(n.track->id.value) + ": " + wrong, {}};
   if (os != nullptr) assignOversampleRegions(ir.patch(), devs, wp, *os, lib);  // TX.group-oversample
@@ -5256,7 +5237,7 @@ struct Hasher {
 uint32_t nodeIdFor(NodeRole role, uint32_t entity, uint32_t k) noexcept {
   if (role == NodeRole::Tap) {
     const uint64_t id = kTapNodeBase + static_cast<uint64_t>(entity) * kTapNodeSlots + k;
-    return id <= 0xFFFFFFFFull && k < kTapNodeSlots ? static_cast<uint32_t>(id) : 0u;
+    return id < kMorePoolBase && k < kTapNodeSlots ? static_cast<uint32_t>(id) : 0u;
   }
   uint32_t r = static_cast<uint32_t>(role);
   if (role == NodeRole::Wire) {  // a wire id is no other entity's id: its slots span the three role spaces
