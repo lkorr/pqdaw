@@ -590,9 +590,17 @@ private:
 
 namespace {
 
-// Units a pixel of dragging adds to a place or a size in the inspector: a number of its own, because the fields' range ends at
-// doc::kMaxPanelSize, and they get no coarser when a panel may be larger (VS.49).
-constexpr double kPlacePerPixel = 10.24;
+// A number field of the inspector, and how fast it drags: one step a pixel (a field without a step: one unit), but a range shorter than
+// kShortDrag of them takes kShortDrag pixels. So a wide range is no coarser for being wide: a place on a panel, a plot's +-1e6, a number
+// that has no range. Shift is finer, as in every DragBox.
+constexpr double kShortDrag = 300.0;
+ui::ValueSpec numberField(double min, double max, double def, double step, int decimals) {
+  ui::ValueSpec spec;
+  spec.min = min, spec.max = max, spec.def = def, spec.step = step, spec.decimals = decimals;
+  spec.dragPixels = std::max(kShortDrag, (max - min) / (step > 0.0 ? step : 1.0));
+  return spec;
+}
+
 constexpr std::string_view kTokens[] = {"value", "signal", "track", "handle", "ink", "frame", "tick", "hover",
                                         "glow", "body", "hub", "driven", "selected", "instrument"};
 
@@ -829,14 +837,8 @@ private:
   // A number row whose drag previews and commits once (the panel's or an element's geometry).
   void geometryRow(std::string name, std::string label, double value, std::function<void(doc::Panel&, double)> set) {
     ui::Widget& r = row(*this, "row:" + name, std::move(label));
-    ui::ValueSpec spec;
-    spec.min = name.starts_with("panel") || name == "w" || name == "h" ? 1.0 : 0.0;
-    spec.max = doc::kMaxPanelSize;
-    spec.def = value;
-    spec.step = 1.0;
-    spec.dragPixels = (spec.max - spec.min) / kPlacePerPixel;
-    spec.decimals = 0;
-    auto& box = r.add<ui::DragBox>(name, spec);
+    const double least = name.starts_with("panel") || name == "w" || name == "h" ? 1.0 : 0.0;
+    auto& box = r.add<ui::DragBox>(name, numberField(least, doc::kMaxPanelSize, value, 1.0, 0));
     box.setValue(value);
     hookBox(box, [set](doc::Panel& q, double v) { set(q, v); }, "Panel Element Place");
   }
@@ -922,14 +924,8 @@ private:
       const std::string name = "style:" + field;
       switch (s.type) {
         case StyleSpec::Type::Number: {
-          ui::ValueSpec spec;
-          spec.min = s.min < s.max ? s.min : -10000.0;
-          spec.max = s.min < s.max ? s.max : 10000.0;
-          spec.def = s.number;
-          spec.step = 0.0;
-          spec.decimals = 1;
-          spec.dragPixels = 300.0;
-          auto& box = r.add<ui::DragBox>(name, spec);
+          const bool ranged = s.min < s.max;
+          auto& box = r.add<ui::DragBox>(name, numberField(ranged ? s.min : -10000.0, ranged ? s.max : 10000.0, s.number, 0.0, 1));
           box.setValue(e.number(s.name, s.number));
           const std::vector<uint32_t> ids = win_.selection_;
           hookBox(box, [ids, field](doc::Panel& q, double v) {

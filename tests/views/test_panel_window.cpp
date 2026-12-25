@@ -650,6 +650,75 @@ TEST_CASE("panel window: the inspector — the binding from its menu (a submenu 
   }
 }
 
+TEST_CASE("panel window: how fast the inspector's numbers drag: a unit a pixel for places, sizes, numbers without a range and wide "
+          "ranges, 300 px for a short range; Shift: a tenth") {
+  WinUi u;
+  doc::Panel p;
+  p.width = 300.0f, p.height = 200.0f;
+  doc::PanelElement arc;  // has numbers of every kind
+  arc.id = 1;
+  arc.kind = "arc";
+  arc.x = 40.0f, arc.y = 20.0f, arc.w = 120.0f, arc.h = 120.0f;
+  p.elements.push_back(arc);
+  auto e = doc::ops::setGroupPanel(*u.ctx.doc(), u.ids.group, std::make_shared<doc::Panel>(p));
+  REQUIRE(e.ok());
+  REQUIRE(u.ctx.store().dispatch(e->command).ok());
+  panel::PanelWindow& w = u.open(1000.0f, 30.0f, 540.0f, 700.0f);
+  REQUIRE_FALSE(w.editMode());
+  u.d.click(u.button("mode"));  // (wider by the inspector: it has to be on the screen)
+  u.d.step();
+  REQUIRE(w.editMode());
+  // Drags a field up by `px`: one undo step.
+  auto drag = [&](const std::string& row, const std::string& field, float px, Mods m = mod::kNone) {
+    const Widget* scroll = w.find("inspector-scroll");
+    REQUIRE(scroll != nullptr);
+    const Vec2 at = mid(u.inspectorRow(row, field)->rect());
+    for (const IRect& r : {scroll->rect(), u.view().rect()})
+      REQUIRE_MESSAGE(r.contains(at), field << " is out of sight");
+    const size_t h0 = u.history();
+    u.d.drag(at, {at.x, at.y - px}, 5, m);
+    u.d.step();
+    u.d.step();
+    CHECK(u.history() == h0 + 1);
+  };
+  auto style = [&](const std::string& field, float px, Mods m = mod::kNone) { drag("row:style:" + field, "style:" + field, px, m); };
+  auto el = [&]() -> const doc::PanelElement& { return *u.panel()->find(1); };
+  // Nothing selected: the panel's own size.
+  drag("row:panel-w", "panel-w", 30.0f);
+  CHECK(u.panel()->width == 330.0f);
+  u.d.click(u.atId(1));
+  u.d.step();
+  u.d.step();
+  REQUIRE(w.selection() == std::vector<uint32_t>{1});
+  drag("row:x", "x", 30.0f);
+  CHECK(el().x == 70.0f);
+  drag("row:x", "x", 30.0f, mod::kShift);
+  CHECK(el().x == 73.0f);
+  drag("row:y", "y", 10.0f);
+  CHECK(el().y == 30.0f);
+  drag("row:w", "w", -20.0f);
+  CHECK(el().w == 100.0f);
+  drag("row:h", "h", 10.0f);
+  CHECK(el().h == 130.0f);
+  // Without a range.
+  style("cx", 30.0f);
+  CHECK(el().number("cx", 60.0) == doctest::Approx(90.0));
+  style("cx", 30.0f, mod::kShift);
+  CHECK(el().number("cx", 60.0) == doctest::Approx(93.0));
+  // -720 to 720, and 2 to 1024: wide, so no coarser.
+  style("start", 30.0f);
+  CHECK(el().number("start", 150.0) == doctest::Approx(180.0));
+  style("radius", 25.0f);
+  CHECK(el().number("radius", 39.0) == doctest::Approx(64.0));
+  // 0.5 to 32, and 0 to 1: 300 px from end to end.
+  style("track", 40.0f);
+  CHECK(el().number("track", 7.0) == doctest::Approx(7.0 + 31.5 * 40.0 / 300.0));
+  style("origin", 60.0f);
+  CHECK(el().number("origin", 0.0) == doctest::Approx(0.2));
+  style("origin", 60.0f, mod::kShift);
+  CHECK(el().number("origin", 0.0) == doctest::Approx(0.22));
+}
+
 TEST_CASE("panel window: play mode — a mod source dragged onto a knob makes the real cable (one undo step) and the knob "
           "shows its modulation ring; link lines from the elements to their controls in the circuit (the hovered "
           "element, every one while the panel is active)") {
@@ -943,9 +1012,7 @@ TEST_CASE("FX.1 panel editor: Ctrl+C / Ctrl+V in a panel and into another group'
   u.d.step();
   CHECK(u.history() == h0 + 1);
   CHECK(u.panel()->find(a)->w == u.panel()->find(b)->w);
-  CHECK(u.panel()->find(a)->w > 48.0f);
-  // 30 px are 307 units, whatever the largest panel is (VS.49 doubled it, and with it what a pixel of dragging did).
-  CHECK(u.panel()->find(a)->w == doctest::Approx(48.0f + 307.0f).epsilon(0.005));
+  CHECK(u.panel()->find(a)->w == 48.0f + 30.0f);  // a unit a pixel
   // a and the pasted toggle: different kinds — the inspector offers the style fields both have (colour), not the knob's
   // own (pointer).
   u.d.click(u.atId(a));
