@@ -100,6 +100,14 @@ public:
       if (b != pp.master && c_.bandCarried(b) == (layer == 1)) paintIsland(ctx, b);
   }
   void paintPinned(ui::PaintContext&) override {}
+  void paintLights(ui::PaintContext& ctx) override {
+    const ProjectPatch& pp = view_.patch();
+    refresh();
+    ctx.dl.setBlend(ui::BlendMode::Additive);
+    for (uint32_t b = 0; b < pp.bands.size() && b < pp.islands.size(); ++b)
+      if (const float l = c_.lightOf(b); l > 0.0f) paintLight(ctx, b, l);
+    ctx.dl.setBlend(ui::BlendMode::Alpha);
+  }
   void paintGroups(ui::PaintContext& ctx) override {
     refresh();
     const ProjectPatch& pp = view_.patch();
@@ -371,6 +379,72 @@ private:
     }
   }
 
+  // PL.1: an island that sounds: its line brighter with a glow to both sides of it; the ground of a track (not of what holds tracks:
+  // those say it themselves) lighter too as long as it is small, where it is the larger mark. Close up the line alone does it.
+  void paintLight(ui::PaintContext& ctx, uint32_t r, float l) {
+    const Island& is = island(r);
+    if (is.outline.empty()) return;
+    const ProjectPatch& pp = view_.patch();
+    const float s = deviceScale(), us = ctx.scale.factor;
+    const Rect clip = ctx.clip.toRect(), bounds = boundsOf(is);
+    const float high = std::min(bounds.x1 - bounds.x0, bounds.y1 - bounds.y0) / us;
+    const float reach = std::clamp(0.30f * high, 5.0f, 16.0f) * us * (0.7f + 0.3f * l), room = reach + lineRoom(us);
+    if (bounds.x1 + room < clip.x0 || bounds.x0 - room > clip.x1 || bounds.y1 + room < clip.y0 || bounds.y0 - room > clip.y1) return;
+    const Shown& sh = shownOf(r);
+    const std::span<const Point2> line = std::span<const Point2>(sh.points).subspan(sh.starts[0], sh.starts[1] - sh.starts[0]);
+    if (line.size() < 4) return;
+    const bool holds = is.look == Island::Look::Group || is.look == Island::Look::Master;
+    const float much = l * (r == pp.master ? 0.55f : 1.0f);
+    const Look look = lookOf(*ctx.res.theme, r);
+    const Rgba col = ui::lerp(look.line, ui::rgba(255, 255, 255), 0.12f + 0.25f * l);
+    const Rect o = deviceRect(0.0f, 0.0f, 0.0f, 0.0f), hole = holeOf(ctx, is);
+    pts_.resize(line.size());
+    for (size_t i = 0; i < pts_.size(); ++i) pts_[i] = {o.x0 + line[i].x * s, o.y0 + line[i].y * s};
+    if (const float fill = holds ? 0.0f : 0.20f * much * std::clamp(1.0f - (high - 60.0f) / 240.0f, 0.0f, 1.0f); fill > 0.004f)
+      paintFill(ctx.dl, sh.fill[0], {o.x0, o.y0}, s, clip, ui::mulAlpha(col, fill));
+    if (!touches(pts_, clip, room)) return;
+    paintGlow(ctx.dl, pts_, clip, reach, ui::mulAlpha(col, 0.42f * much));
+    paintLine(ctx.dl, pts_, clip, room, hole, ui::mulAlpha(col, 0.75f * much), std::max(1.0f, 0.6f * us) * (1.0f + 0.8f * l));
+  }
+  // A band of light along the closed line `l`, `reach` to either side, falling off to nothing.
+  void paintGlow(ui::DrawList& dl, std::span<const Vec2> l, const Rect& clip, float reach, Rgba col) {
+    static constexpr std::array<std::pair<float, float>, 5> kAcross{{{-1.0f, 0.0f}, {-0.38f, 0.30f}, {0.0f, 1.0f}, {0.38f, 0.30f}, {1.0f, 0.0f}}};
+    const size_t n = l.size() - 1;  // (its last point is its first)
+    side_.resize(n);
+    for (size_t i = 0; i < n; ++i) {
+      const Vec2 a = l[(i + n - 1) % n], p = l[i], b = l[(i + 1) % n];
+      Vec2 u{p.x - a.x, p.y - a.y}, v{b.x - p.x, b.y - p.y};
+      const float lu = std::max(1e-4f, std::hypot(u.x, u.y)), lv = std::max(1e-4f, std::hypot(v.x, v.y));
+      Vec2 m{-(u.y / lu + v.y / lv), u.x / lu + v.x / lv};  // both edges' normals: along the corner's middle
+      const float lm = std::hypot(m.x, m.y);
+      const float k = lm > 1e-3f ? std::min(1.6f, 2.0f / lm) / lm : 0.0f;  // (as far out as the edges are, a sharp corner cut short)
+      const float turn = std::atan2(u.x * v.y - u.y * v.x, u.x * v.x + u.y * v.y), radius = std::min(lu, lv) / std::max(1e-4f, std::fabs(turn));
+      side_[i] = {{m.x * k, m.y * k}, turn > 0.0f ? radius : 1e9f, turn < 0.0f ? radius : 1e9f};
+    }
+    // Beyond the middle of a bend the band would cross itself and be there twice.
+    const auto within = [&](size_t i, float d) {
+      const Side &a = side_[(i + n - 1) % n], &p = side_[i], &b = side_[(i + 1) % n];
+      const float most = d > 0.0f ? std::min({a.left, p.left, b.left}) : std::min({a.right, p.right, b.right});
+      return d * std::min(1.0f, most / reach);
+    };
+    const Vec2 uv = dl.whiteUv();
+    std::array<Rgba, kAcross.size()> c;
+    for (size_t k = 0; k < c.size(); ++k) c[k] = ui::mulAlpha(col, kAcross[k].second);
+    for (size_t i = 0; i < n; ++i) {
+      const size_t j = (i + 1) % n;
+      if (!near(l[i], l[j], clip, 2.0f * reach)) continue;
+      const ui::DrawList::PrimSpan p = dl.primReserveSpan(static_cast<uint32_t>(6 * (kAcross.size() - 1)), static_cast<uint32_t>(2 * kAcross.size()));
+      for (uint32_t k = 0; k < kAcross.size(); ++k) {
+        const float d = reach * kAcross[k].first, di = within(i, d), dj = within(j, d);
+        p.v[2 * k] = {{l[i].x + side_[i].v.x * di, l[i].y + side_[i].v.y * di}, uv, c[k]};
+        p.v[2 * k + 1] = {{l[j].x + side_[j].v.x * dj, l[j].y + side_[j].v.y * dj}, uv, c[k]};
+      }
+      uint32_t* ix = p.i;
+      for (uint32_t k = 0; k + 1 < kAcross.size(); ++k)
+        for (const uint32_t t : {0u, 1u, 3u, 0u, 3u, 2u}) *ix++ = p.base + 2 * k + t;
+    }
+  }
+
   static bool near(Vec2 a, Vec2 b, const Rect& c, float room) noexcept {
     return std::max(a.x, b.x) >= c.x0 - room && std::min(a.x, b.x) <= c.x1 + room && std::max(a.y, b.y) >= c.y0 - room &&
            std::min(a.y, b.y) <= c.y1 + room;
@@ -570,6 +644,11 @@ private:
   LiveIslands live_;
   bool held_ = false, stale_ = false;  // something is held on its ground; it was moved since live_ was made
   std::vector<Vec2> pts_, piece_;
+  struct Side {
+    Vec2 v;                 // from the point to the line's left, as long as the edges need for a distance of 1
+    float left, right;      // how far the light may go there: a bend's own radius on its inner side
+  };
+  std::vector<Side> side_;  // PL.1: scratch, one for each point of a line
   std::vector<std::pair<uint32_t, uint32_t>> todo_;
   std::vector<uint8_t> keep_;
 };

@@ -3961,3 +3961,12 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Perf / CPU-efficiency check: nothing runs at rest; a move of the pointer onto another island paints that island and the one before.
 - Live (release): 23-track song: Ctrl+W, Shift+F without a click, group, track, Q, Q, Shift+F; big set: into a group: about a second of standstill on the first way in (TASKS).
 - Notes: keys chosen by me: Shift+F (F11 stays the app's own), Q. Classic has no levels, so clicks there do what they did.
+
+## 2026-12-25 11:55 · PL.1, IS.14 · task/IS.8d-marks
+- Did: in Islands every track and group that sounds glows in its colour, brighter with its level, with a pulse for what stands above its own mean (project_patch/island_light.cpp). Drawn as lights: a draw list over the finished picture (`FrameDesc::lights`, `Widget::paintLights`, `UiTree::lightsChanged`), so nothing under it is painted again; windows and menus over the circuit hide it.
+- Verified: `check`, no warnings, in parts at the same time: views 2869 + 41 slow, app 124 + 1 slow, ui 300 + 3 slow: green, but for the EQ brush's "never waits long" (test_eq_brush_tool.cpp:1930), a time measured under full load: 49/49 of that file alone. After the change of the default layout below: app 124 again. No golden moved.
+- New tests: tests/views/test_island_light.cpp, two cases in tests/ui/test_partial_redraw.cpp (the light is never in the kept picture).
+- Perf / CPU-efficiency check: 23-track song playing, circuit over the whole window, release, twice in turn: process 74.0 / 74.4 % of a core before, 60.3 / 67.6 % after (the difference is noise, others were compiling); a frame's list 5.4 to 6.4 ms before, 5.1 to 5.2 after. Most of that is the cables' pulse, which repaints 1.2 million pixels: PL.2. Stopped: no timer.
+- Live (release, on the null device, nothing heard): the 23-track song from bar 9: the seven tracks that sound, their groups, the return and the Master glow, the silent ones not.
+- Notes: Classic has no glow; it shows only the selected tracks.
+- IS.14: settings without a layout open the circuit as Islands (`loadViewPrefs`); a `ViewPrefs` made in code still has the strips. The user is "99% sure" that only Islands stays: Free / Columns / Cards dropped.

@@ -59,6 +59,8 @@ public:
   // tables have their size.
   virtual void updateGrow() = 0;
   virtual void clearGrow();
+  // PL.1: the light of what sounds (ProjectCanvas::lightOf), over the finished picture (ui::Widget::paintLights: ctx.clip is a part of the canvas).
+  virtual void paintLights(ui::PaintContext&) {}
   bool growing() const noexcept { return growing_; }
   virtual const Island& islandNow(uint32_t region) const { return view_.patch().islands[region]; }  // IS.7b: as drawn
   WorldRect bandNow(uint32_t band) const noexcept;

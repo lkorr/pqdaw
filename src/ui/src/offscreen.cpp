@@ -77,8 +77,35 @@ OffscreenTarget::~OffscreenTarget() {
     if (f) vkDestroyFence(dev, f, nullptr);
   if (pool_) vkDestroyCommandPool(dev, pool_, nullptr);
   if (readback_) vmaDestroyBuffer(gpu_->allocator(), readback_, readbackAlloc_);
+  if (litView_) vkDestroyImageView(dev, litView_, nullptr);
+  if (lit_) vmaDestroyImage(gpu_->allocator(), lit_, litAlloc_);
   if (view_) vkDestroyImageView(dev, view_, nullptr);
   if (image_) vmaDestroyImage(gpu_->allocator(), image_, imageAlloc_);
+}
+
+Status OffscreenTarget::makeLit() {
+  if (litView_) return Ok{};
+  VkImageCreateInfo ici{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+  ici.imageType = VK_IMAGE_TYPE_2D;
+  ici.format = kFormat;
+  ici.extent = {width_, height_, 1};
+  ici.mipLevels = 1;
+  ici.arrayLayers = 1;
+  ici.samples = VK_SAMPLE_COUNT_1_BIT;
+  ici.tiling = VK_IMAGE_TILING_OPTIMAL;
+  ici.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+  VmaAllocationCreateInfo aci{};
+  aci.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
+  if (VkResult e = vmaCreateImage(gpu_->allocator(), &ici, &aci, &lit_, &litAlloc_, nullptr); e != VK_SUCCESS)
+    return vkError("vmaCreateImage(offscreen lights)", e);
+  VkImageViewCreateInfo vci{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+  vci.image = lit_;
+  vci.viewType = VK_IMAGE_VIEW_TYPE_2D;
+  vci.format = kFormat;
+  vci.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+  if (VkResult e = vkCreateImageView(gpu_->device(), &vci, nullptr, &litView_); e != VK_SUCCESS)
+    return vkError("vkCreateImageView(offscreen lights)", e);
+  return Ok{};
 }
 
 Status OffscreenTarget::draw(Renderer& renderer, const DrawList& dl, Rgba clear) {
@@ -134,6 +161,11 @@ Status OffscreenTarget::submit(Renderer& renderer, const FrameDesc& frame) {
   for (const DrawLayer& l : frame.layers)
     if (!l.list || l.list->targetWidth() != width_ || l.list->targetHeight() != height_)
       return Error{ErrorCode::InvalidArgument, "draw list target size does not match offscreen target", {}};
+  if (frame.lit()) {
+    if (frame.lights->targetWidth() != width_ || frame.lights->targetHeight() != height_)
+      return Error{ErrorCode::InvalidArgument, "the lights' target size does not match offscreen target", {}};
+    if (Status s = makeLit(); !s) return s;
+  }
   const bool partial = !frame.full;
   if (partial && !drawn_) return Error{ErrorCode::InvalidArgument, "partial offscreen frame before a full one", {}};
   // Render area of a partial frame: the bounding box of its damage inside the target (nothing → no pass).
@@ -158,7 +190,7 @@ Status OffscreenTarget::submit(Renderer& renderer, const FrameDesc& frame) {
     pending_[slot] = false;
     if (r != VK_SUCCESS) return vkError("offscreen frame wait", r);
   }
-  if (Status s = renderer.upload(slot, frame.layers); !s) return s;
+  if (Status s = renderer.upload(slot, frame); !s) return s;
 
   VkCommandBuffer cb = cmd_[slot];
   vkResetCommandBuffer(cb, 0);
@@ -210,6 +242,53 @@ Status OffscreenTarget::submit(Renderer& renderer, const FrameDesc& frame) {
     b.newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
     vkCmdPipelineBarrier2(cb, &di);
   }
+  if (frame.lit()) {  // PL.1: as Swapchain::endFrame: a copy, the lights on that
+    VkImageMemoryBarrier2 b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
+    b.srcStageMask = VK_PIPELINE_STAGE_2_COPY_BIT | VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;  // the frame before with lights, its readback
+    b.srcAccessMask = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
+    b.dstStageMask = VK_PIPELINE_STAGE_2_COPY_BIT;
+    b.dstAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+    b.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    b.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+    b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    b.image = lit_;
+    b.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+    VkDependencyInfo di{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+    di.imageMemoryBarrierCount = 1;
+    di.pImageMemoryBarriers = &b;
+    vkCmdPipelineBarrier2(cb, &di);
+    VkImageCopy region{};
+    region.srcSubresource = region.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    region.extent = {width_, height_, 1};
+    vkCmdCopyImage(cb, image_, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, lit_, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
+    b.srcStageMask = VK_PIPELINE_STAGE_2_COPY_BIT;
+    b.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+    b.dstStageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
+    b.dstAccessMask = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT;
+    b.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+    b.newLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+    vkCmdPipelineBarrier2(cb, &di);
+    VkRenderingAttachmentInfo att{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
+    att.imageView = litView_;
+    att.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+    att.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+    att.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+    VkRenderingInfo ri{VK_STRUCTURE_TYPE_RENDERING_INFO};
+    ri.renderArea = {{0, 0}, {width_, height_}};
+    ri.layerCount = 1;
+    ri.colorAttachmentCount = 1;
+    ri.pColorAttachments = &att;
+    vkCmdBeginRendering(cb, &ri);
+    renderer.recordLights(cb, slot, frame);
+    vkCmdEndRendering(cb);
+    b.srcStageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
+    b.srcAccessMask = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
+    b.dstStageMask = VK_PIPELINE_STAGE_2_COPY_BIT;
+    b.dstAccessMask = VK_ACCESS_2_TRANSFER_READ_BIT;
+    b.oldLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+    b.newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+    vkCmdPipelineBarrier2(cb, &di);
+  }
   if (profiler_) {
     profiler_->drawn(cb, slot);
     profiler_->end(cb, slot);
@@ -227,13 +306,14 @@ Status OffscreenTarget::submit(Renderer& renderer, const FrameDesc& frame) {
   lastSlot_ = slot;
   slot_ = (slot + 1) % framesInFlight_;
   drawn_ = true;
+  lastLit_ = frame.lit();
   return Ok{};
 }
 
 Result<Image> OffscreenTarget::read() {
   if (!drawn_) return Error{ErrorCode::InvalidArgument, "OffscreenTarget::read before draw", {}};
   if (Status s = finish(); !s) return std::move(s).error();
-  const VkImage image = image_;
+  const VkImage image = lastLit_ ? lit_ : image_;
   const VkBuffer buffer = readback_;
   const uint32_t w = width_, h = height_;
   Status s = gpu_->submitAndWait([&](VkCommandBuffer cb) {

@@ -92,6 +92,8 @@ public:
     }
   }
   // Whole-target damage (resize, expose, theme change).
+  // PL.1: a frame with nothing painted again: what is drawn over the finished picture changed (UiTree::lightsChanged).
+  void request() noexcept { any_ = true; }
   void addAll() noexcept {
     any_ = true;
     full_ = true;

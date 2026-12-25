@@ -272,7 +272,14 @@ Result<Image> TestDriver::render() {
   tree_.paint(dl_, res_, now_);
   auto target = OffscreenTarget::create(*gpu_->ctx, tree_.width(), tree_.height());
   if (!target) return std::move(target).error();
-  if (Status s = (*target)->draw(*gpu_->renderer, dl_, kSceneClearColor); !s) return std::move(s).error();
+  const DrawLayer layer{&dl_, kTransientLayer, 0};
+  FrameDesc frame;
+  frame.layers = std::span<const DrawLayer>(&layer, 1);
+  frame.clear = kSceneClearColor;
+  DrawList lights;  // PL.1
+  lights.reset(tree_.width(), tree_.height());
+  if (tree_.paintLights(lights, res_, now_)) frame.lights = &lights;
+  if (Status s = (*target)->draw(*gpu_->renderer, frame); !s) return std::move(s).error();
   auto img = (*target)->read();
   if (img && gpu_->ctx->validationErrorCount() != 0)
     return Error{ErrorCode::Device, std::to_string(gpu_->ctx->validationErrorCount()) + " Vulkan validation error(s)", {}};

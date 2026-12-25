@@ -18,11 +18,16 @@ Pictures: `build/drafts/circuit-mockups/20-I1-Song.png` (whole song), `23-I4-Zoo
 | IS.8d | marks seen from afar (Classic too): dead ends, notes refused, refused cables, plugins that are not there, frozen blocks | done |
 | IS.8c | groups opened in any order: nothing on another, the signal left to right (Classic too) | done |
 | NV.1 | a click goes one island in, a double click all the way, Q one out (user, 2026-12-25); NV.2: `Shift+F` = the window as large as the app | done |
+| PL.1 | tracks and groups that sound glow with their level, also with the whole song in view (user, 2026-12-25) | done, Islands only |
 | IS.9, IS.10 | stacked modules, lanes switched on | |
-| IS.11 – IS.13 | Free, Columns, Cards | |
-| IS.14, IS.15 | Islands as the default and the strips deleted: only after the user's yes | |
+| IS.11 – IS.13 | Free, Columns, Cards | dropped (user, 2026-12-25: "99% sure" that only Islands stays) |
+| IS.14 | Islands as the app's default; Classic stays in the switch, nothing is refined there | done |
+| IS.15 | the strips deleted: only after the user has worked with Islands and says so | |
+| IS.16 | other shapes: Master and the groups' cables not always at the right, an order by name, a shuffle (user, 2026-12-25) | variants being drawn |
 
 ## Decided by the user
+0. 2026-12-25: "99% sure we're just going to commit to only doing the islands look for the circuit view. So don't stress about refining details on the other views". So 1 is
+   history: no Free, Columns or Cards; Classic is not refined, Islands is the default.
 1. The Circuit window has four layouts to switch between, "users can just choose which one they like most":
    Free (B1; one track) which becomes Columns (B2, a console) when several tracks are selected; Cards (B3, track cards left);
    Islands (B4).

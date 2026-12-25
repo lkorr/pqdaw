@@ -108,6 +108,7 @@ struct WindowApp {
   std::unique_ptr<Renderer> renderer;
   SceneTextures textures;
   DrawList dl;
+  DrawList lights;  // PL.1: drawn over the finished picture (FrameDesc::lights)
   Damage damage;
   FramePacer pacer;
   std::string scene;
@@ -293,6 +294,7 @@ struct WindowApp {
       return;
     }
     for (const ClipRect& r : ui->damage().rects()) damage.addPixels(r);
+    damage.request();  // (PL.1: also with nothing to paint: its lights moved)
   }
 
   // Re-reads the scale; on a change re-resolves the font roles (new sizes are created here, on the event,
@@ -524,6 +526,10 @@ struct WindowApp {
       frame.full = full;
       frame.damage = std::span<const ClipRect>(rects, full ? 0 : nRects);
       frame.clear = kSceneClearColor;
+      if (ui) {  // PL.1
+        lights.reset(W, H);
+        if (ui->paintLights(lights, res, t)) frame.lights = &lights;
+      }
       const auto f2 = Clock::now();
       if (framesPresented == 0) markStartupPhase("first frame: layout + paint");
       Status ended = swapchain->endFrame(*renderer, frame);

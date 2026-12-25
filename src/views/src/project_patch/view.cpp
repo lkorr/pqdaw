@@ -2148,6 +2148,7 @@ void ProjectPatchView::refreshTransport() {
   if (on && ph.playing) {
     wakeFaces();  // TMM.5: voices start with the transport (cheap while a face timer already runs: nothing)
     canvas_->wakeCables();  // TX.cables: the glow polls while the sources are live (nothing while it already does)
+    canvas_->wakeLights();  // PL.1: … and the islands' levels
     if (!playhead_ || *playhead_ != ph.tick) {
       if (playhead_) damageLaneColumn(*playhead_);
       playhead_ = ph.tick;
@@ -2493,7 +2494,7 @@ void ProjectPatchView::rebindFaces() {
 
 void ProjectPatchView::wakeFaces() {
   if (shown() && !canvas_->animatingFaces()) canvas_->wakeFaces();
-  if (shown()) canvas_->wakeCables();  // TX.cables: a source may have become live
+  if (shown()) canvas_->wakeCables(), canvas_->wakeLights();  // TX.cables, PL.1: a source may have become live
 }
 
 // ---- TX.cables: the glow ------------------------------------------------------------------------------------------

@@ -34,6 +34,7 @@ set(PQ_VIEWS_PROJECT_PATCH_SOURCES
   src/project_patch/island_drag.cpp  # IS.7a: drags where the layout has the places: onto another island, a copy, a track
   src/project_patch/island_places.cpp  # IS.7b: … and on its own ground: places by hand, Reset Layout, the picture at an undo
   src/project_patch/step_in.cpp  # NV.1: a click on another track's island goes there, a double click all the way
+  src/project_patch/island_light.cpp  # PL.1: what sounds glows with its level
   src/project_patch/warnings.cpp  # IS.8d: the marks of what is wrong with a block, and the snowflake, at every zoom
   src/project_patch/island_live.cpp  # IS.7b: the lines around what is held, as they will be
   src/project_patch/series_drop.cpp  # CD.1: blocks dropped on a block or a cable go into the signal path there

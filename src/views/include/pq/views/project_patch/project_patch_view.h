@@ -257,6 +257,15 @@ public:
   explicit ProjectCanvas(ProjectPatchView& view);
   ~ProjectCanvas() override;
   void damageReadout();  // BR.U: the hovered wire's readout repaints (its box as last painted)
+
+  // ---- PL.1 (island_light.cpp): the tracks and groups that sound glow with their level, at every zoom -----------------------------
+  void wakeLights();  // something may sound: the levels are read on the readout grid until all is silent (nothing while they are)
+  // How bright the island of `band` is now: 0 silent, from kLightLeast on it sounds, its beats go up to 1.
+  float lightOf(uint32_t band) const noexcept { return band < lightShown_.size() ? lightShown_[band] : 0.0f; }
+  bool lightsPolling() const noexcept { return lightTimer_ != 0; }
+  static constexpr float kLightLeast = 0.25f;
+  void paintLights(ui::PaintContext& ctx) override;
+  void onTimer(uint32_t id) override;
   using circuit::CircuitCanvas::faceDepthAt;  // MD.4: (tests) a face's range ring under a device point
   using circuit::CircuitCanvas::faceParamAt;
   using CircuitCanvas::panBy;
@@ -645,6 +654,17 @@ private:
   bool stepPointer(const ui::PointerEvent& e);
   void hoverStep(const StepIn& s);
   ui::InfoText stepInfo() const;
+  void pollLights();  // PL.1
+  uint32_t lightTimer_ = 0;
+  bool lightWasLive_ = false;
+  double lightLast_ = -1.0;
+  std::vector<doc::TrackId> lightIds_;
+  std::vector<ui::MeterLevels> lightLevels_;
+  struct Light {
+    float level = 0.0f, mean = 0.0f;  // of the meter, 0 .. 1: as it falls; what it was lately (a beat is what stands above that)
+  };
+  std::vector<Light> light_;
+  std::vector<float> lightShown_;  // per band
   StepIn step_, stepped_, hoverStep_;  // the press; the click before (for a double click's second); under the pointer
   ui::Vec2 stepPress_{};
   // IS.7a (island_drag.cpp).

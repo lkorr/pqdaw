@@ -79,6 +79,12 @@ private:
   uint32_t slotStalls_ = 0;
   uint32_t lastSlot_ = 0;
   bool drawn_ = false;
+  // PL.1: a frame with lights: a copy of the picture with them over it, which read() gives (a swapchain image's part). Made when first asked for.
+  Status makeLit();
+  VkImage lit_ = VK_NULL_HANDLE;
+  VmaAllocation_T* litAlloc_ = nullptr;
+  VkImageView litView_ = VK_NULL_HANDLE;
+  bool lastLit_ = false;
   std::unique_ptr<GpuProfiler> profiler_;
 };
 
