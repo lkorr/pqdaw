@@ -179,6 +179,7 @@ ProjectPatchView::ProjectPatchView(ViewContext& ctx) : Widget("project-patch"), 
       if (shown()) sync();
     }
     if (bits & view_change::kResponses) {  // EQ.4b: the response displays on its panels draw the new structure
+      canvas_->readWarnings();  // IS.8d: and after a plugin was loaded, or was not found
       canvas_->markDirty();
       for (panel::PanelWindow* w : windows_) w->markDirty();
     }

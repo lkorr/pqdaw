@@ -98,6 +98,7 @@ inline ui::IRect toIRect(const ui::Rect& r) noexcept {
   return {x0, y0, static_cast<int32_t>(std::ceil(r.x1)) - x0, static_cast<int32_t>(std::ceil(r.y1)) - y0};
 }
 
+inline bool shownNode(const Node& n) noexcept { return n.kind != NodeKind::Lane && !n.folded && !n.rootHost; }  // (MX.18: a rooted model's root module)
 inline bool overlaps(const ui::Rect& r, const ui::IRect& clip) noexcept {
   return r.x1 >= static_cast<float>(clip.x) && r.x0 <= static_cast<float>(clip.right()) && r.y1 >= static_cast<float>(clip.y) &&
          r.y0 <= static_cast<float>(clip.bottom());

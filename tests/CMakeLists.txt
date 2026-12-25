@@ -478,6 +478,7 @@ pq_add_test(pq_tests_views PERF  # T4.13: the project patch view's wall-clock ch
     views/test_islands_camera.cpp  # IS.5: the whole song in the circuit window by its events: opening, going about, Zoom out, the layout switch, edits
     views/test_islands_group.cpp  # IS.8: an opened group there: its strip, its buttons by its name, names typed over
     views/test_box_names.cpp  # IS.8b: gain, tanh … keep their name at every zoom
+    views/test_warn_marks.cpp  # IS.8d: what is wrong with a block is marked at every zoom
     views/test_group_orders.cpp  # IS.8c: groups opened and closed in any order: nothing on another, the signal left to right
     views/test_islands_drag.cpp  # IS.7a: drags in it that change the circuit: onto a cable, a block, another island, a copy, a track
     views/test_islands_places.cpp  # IS.7b: blocks, mixers and tracks put by hand, Reset Layout, undo and its picture, a double click into a group

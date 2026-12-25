@@ -282,17 +282,20 @@ public:
   // The status message a wire dropped at `pos` would be refused with (nullptr: it would be made, or nothing happens).
   const char* wireRefusal(ui::Vec2 pos) const;
   // BR21.D: the WARNING MARKS — the "!" drawn beside a port: a group's dead end (Port::deadEnd) or an input a note-less
-  // In cable reaches (Port::notesRefused), in the warning colour at the near level; an input a refused cable ends on
-  // (Port::refused), in the error colour from the middle level up. Each says its reason in a tooltip popped ABOVE it
+  // In cable reaches (Port::notesRefused), in the warning colour; an input a refused cable ends on (Port::refused) and a
+  // plugin that is not there (ViewContext::pluginProblem; plays wrong: the warning colour), in the error colour. IS.8d (warnings.cpp): at every zoom, further
+  // out smaller (`small`: drawn as a shape). Each says its reason in a tooltip popped ABOVE it
   // while the pointer rests on it (no delay: OverlayLayer::showTooltipAbove), hidden when it leaves or on a press. The
   // marks' boxes (device px) are worked out by one function for the paint and the hover.
   struct WarnMark {
-    enum class Kind : uint8_t { DeadEnd, NotesRefused, Refused };
+    enum class Kind : uint8_t { DeadEnd, NotesRefused, Refused, Plugin, PluginWarning };
     ui::IRect box;
     uint32_t node = 0, port = 0;
     bool input = true;
     Kind kind = Kind::DeadEnd;
+    bool small = false;
   };
+  void readWarnings();  // which blocks have one: the model is another, or a plugin was loaded
   void warnMarks(std::vector<WarnMark>& out, float us) const;
   // The reason of the mark under device point `pos` ("" none) and its box.
   std::string warnTextAt(ui::Vec2 pos, ui::IRect* box = nullptr) const;
@@ -717,6 +720,9 @@ private:
   // BR21.D: the warning mark's tooltip (its text while shown) and the hover that keeps it.
   std::string warnTip_;
   mutable std::vector<WarnMark> warnScratch_;  // (warnMarks' list: reused, no allocation per paint / move)
+  std::vector<uint32_t> warnPorts_, frozenBlocks_;  // readWarnings
+  std::vector<std::pair<uint32_t, WarnMark::Kind>> warnPlugins_;
+  void paintWarnings(ui::PaintContext& ctx, const ui::IRect& clip) const;
   void hoverWarnMark(const ui::PointerEvent& e);
   void hideWarnTip();
   // SV.2 (chain_buttons.cpp): a rack's chain — its M or S under a device point (node kNone: none), whether that is drawn now

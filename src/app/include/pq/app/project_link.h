@@ -1115,8 +1115,8 @@ public:
   // plugins heard the live master's (system-wide) table, not the render's. Export Audio says so.
   bool mtsTuningMoved() const noexcept { return mtsMoved_; }
   uint64_t mtsPublishes() const noexcept { return mtsPublishes_; }
-  // What the device's line says about plugin `d` in MtsEsp mode ("" nothing).
-  std::string mtsProblem(doc::DeviceId d);
+  // What the device's line says about plugin `d` in MtsEsp mode ("" nothing); `wrong`: it does play wrong, not only may.
+  std::string mtsProblem(doc::DeviceId d, bool* wrong = nullptr);
   // SW.B4 (UI thread; the idle poll calls it, tests may): when engine::Engine::nonFiniteBlocks() rose, the status line
   // names the tracks whose output went non-finite (their meter buses' BusLevel::nonFinite rose; a track before the
   // master) and that the device got silence there, and that Reset State on the block that blew up clears it. At most

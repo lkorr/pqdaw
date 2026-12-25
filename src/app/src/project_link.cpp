@@ -858,7 +858,7 @@ void ProjectLink::attach(views::ViewContext& ctx) {
         plugins_->seedStates(PluginStates{{d, std::move(blob)}});
       });
   // VP.4b: a missing plugin's frame says so (the Device view's red title).
-  ctx.setPluginProblem([this](doc::DeviceId d) -> std::string {
+  ctx.setPluginProblem([this](doc::DeviceId d) -> views::ViewContext::PluginTrouble {
     const PluginPool* pool = plugins_.get();
     if (pool == nullptr) return {};
     for (const doc::DeviceId m : pool->missing())
@@ -869,7 +869,10 @@ void ProjectLink::attach(views::ViewContext& ctx) {
         return "Not installed or did not load" + (path.empty() ? std::string() : " (" + path + ")") +
                ": bypassed. Install it, then Rescan in Preferences > Plugins";
       }
-    return mtsProblem(d);  // VP.11: an MtsEsp plugin's line (master off, its channel table, notes off the table)
+    bool wrong = false;
+    std::string line = mtsProblem(d, &wrong);  // VP.11: an MtsEsp plugin's line (master off, its channel table, notes off the table)
+    using Kind = views::ViewContext::PluginTrouble::Kind;
+    return {std::move(line), wrong ? Kind::Warning : Kind::Note};
   });
   // EQ.4b: the response displays read this link's lowerings (ViewContext::setLowering) instead of lowering themselves.
   ctx.setLoweringProvided(true);

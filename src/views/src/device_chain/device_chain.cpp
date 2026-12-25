@@ -561,11 +561,11 @@ public:
   // frame: the playback link makes the instance in its own listener of the same edit, maybe after this view's.
   void refreshProblem() {
     if (!plugin_ || panel_ == nullptr) return;
-    panel_->setError(ctx_.pluginProblem(id_));
+    panel_->setError(ctx_.pluginProblem(id_).text);
     requestFrame();
   }
   void onFrame(double) override {
-    if (plugin_ && panel_ != nullptr) panel_->setError(ctx_.pluginProblem(id_));
+    if (plugin_ && panel_ != nullptr) panel_->setError(ctx_.pluginProblem(id_).text);
   }
 
   bool keeps(const doc::Device& d) const override {

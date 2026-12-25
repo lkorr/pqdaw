@@ -42,6 +42,7 @@ void ProjectLink::setMtsMaster(MtsEspMaster* master) {  // UI thread
 
 void ProjectLink::mtsMasterChanged() {  // UI thread
   if (current_) publishMtsTables(*current_, false);
+  if (ctx_ != nullptr) ctx_->responsesArrived();  // IS.8d: what the views say of the plugins that follow it (mtsProblem)
 }
 
 uint8_t ProjectLink::mtsChannelOf(doc::DeviceId d) const {
@@ -49,15 +50,18 @@ uint8_t ProjectLink::mtsChannelOf(doc::DeviceId d) const {
   return it != mtsDevices_.end() ? it->second.first : uint8_t{0};
 }
 
-std::string ProjectLink::mtsProblem(doc::DeviceId d) {  // UI thread
+std::string ProjectLink::mtsProblem(doc::DeviceId d, bool* wrong) {  // UI thread
   const auto it = mtsDevices_.find(d.value);
   if (it == mtsDevices_.end()) return {};
   std::string m;
-  auto add = [&](std::string s) { m += (m.empty() ? "" : " \xC2\xB7 ") + std::move(s); };
+  auto add = [&](std::string s, bool sure = true) {
+    m += (m.empty() ? "" : " \xC2\xB7 ") + std::move(s);
+    if (sure && wrong != nullptr) *wrong = true;
+  };
   if (mtsMaster_ == nullptr || !mtsMaster_->registered())
     add("MTS-ESP master is off (Preferences \xE2\x86\x92 MIDI): the plugin keeps its own tuning");
   if (it->second.second) add("more than 15 MTS-ESP tunings: plays the default table");
-  else if (it->second.first != 0) add("this plugin may follow the default tuning (if it ignores MIDI channel tables)");
+  else if (it->second.first != 0) add("this plugin may follow the default tuning (if it ignores MIDI channel tables)", false);
   if (plugins_)
     if (plugins::HostedPlugin* h = plugins_->find(d); h != nullptr && h->offTableNotes() > 0)
       add(std::to_string(h->offTableNotes()) + " notes off the MTS-ESP table played at its pitch");

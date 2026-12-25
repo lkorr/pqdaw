@@ -15,6 +15,7 @@ Pictures: `build/drafts/circuit-mockups/20-I1-Song.png` (whole song), `23-I4-Zoo
 | IS.7a | drags that change the circuit, blocks and tracks | done |
 | IS.7b | saved places, undo, Reset Layout; tracks by their node, several at once; double click into a group | done; not: drags inside a device group as undo steps, opened groups in the file |
 | IS.8 | an opened group's strip, buttons and name on its island | done |
+| IS.8d | marks seen from afar (Classic too): dead ends, notes refused, refused cables, plugins that are not there, frozen blocks | done |
 | IS.8c | groups opened in any order: nothing on another, the signal left to right (Classic too) | done |
 | IS.9, IS.10 | stacked modules, lanes switched on | |
 | IS.11 – IS.13 | Free, Columns, Cards | |

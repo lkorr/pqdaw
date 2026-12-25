@@ -1652,6 +1652,8 @@ Lanes: w2 = Math (pqdaw-w2), w3 = everything else (pqdaw-w3). Ticket 2026-11-28_
 - [x] IS.8b 👁 Plain boxes (gain, tanh, frac) keep their name at every zoom, Classic too
 - [x] IS.8c 👁 Groups opened and closed in any order: no block, island, strip or name on another, the signal left to right inside; the row of the track stays where it is on the screen (Classic too)
 - [ ] IS.8c leftover: in an Operator with much opened long cables from its input cross names (43 of 196 steps); cables of other tracks are not avoided; Classic does not keep the signal's order after moves by hand
+- [x] IS.8d 👁 Marks that can be seen from afar, Islands and Classic: dead ends, refused notes, refused cables, plugins that are missing (red) or play the wrong tuning (amber), frozen blocks
+- [ ] IS.8d leftover: a missing plugin inside a closed group shows only when the group is opened; the mark for notes off the table appears at the next change of the model, not at once
 - [ ] Classic: the module after an instrument's group stands 12 units (`kPushGap`) from its frame, so the cable makes a loop over its corner; seen with nothing opened inside, before IS.8c too
 - [ ] Tests: the four plugin window cases (test_plugin_editors.cpp: VP.6, VP.6b, VP.6c, PB.5) are red while the screen is switched off, green after waking it (2026-12-25, twice): have them say so
 - [ ] Found beside IS.5: the Tab menu with a library of 120,000 samples opens in 22 to 39 ms, its perf case (AQ.13, test_node_menu_samples.cpp) allows 16; the same on 72bb823dd, so not from the islands. In no tier, seen by hand

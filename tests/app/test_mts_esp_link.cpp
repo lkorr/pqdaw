@@ -373,12 +373,16 @@ TEST_CASE("VP.11 MTS-ESP: a plugin on a track in another tuning gets its own cha
   CHECK(live.link->mtsTablesPublished() == 2);
   CHECK(live.link->mtsChannelOf(synthLead) == 1);
   CHECK(live.link->mtsChannelOf(synthBass) == 0);
-  CHECK(live.link->mtsProblem(synthLead).find("master is off") != std::string::npos);
+  bool wrong = false;  // (IS.8d: the circuit marks what is wrong, not what may be)
+  CHECK(live.link->mtsProblem(synthLead, &wrong).find("master is off") != std::string::npos);
+  CHECK(wrong);
   app::MtsEspMaster master(fakePath().wstring());
   REQUIRE(master.enable(live.link->mtsOutput()).registered);
   live.link->setMtsMaster(&master);
   CHECK(live.link->mtsProblem(synthBass).empty());
-  CHECK(live.link->mtsProblem(synthLead).find("may follow the default tuning") != std::string::npos);
+  wrong = false;
+  CHECK(live.link->mtsProblem(synthLead, &wrong).find("may follow the default tuning") != std::string::npos);
+  CHECK_FALSE(wrong);
   REQUIRE(live.link->pluginPool()->find(synthLead) != nullptr);
   CHECK(live.link->pluginPool()->find(synthLead)->mtsChannel() == 1);
   live.link->play(0);

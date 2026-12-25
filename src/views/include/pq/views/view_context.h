@@ -624,9 +624,16 @@ public:
     return pluginStateCapture_ ? pluginStateCapture_() : std::vector<std::pair<doc::DeviceId, std::vector<uint8_t>>>{};
   }
   // VP.4b: what is wrong with plugin device `d`'s instance ("" nothing; a missing plugin: the Device view's red title).
-  using PluginProblem = std::function<std::string(doc::DeviceId)>;
+  // IS.8d: the circuit marks what is wrong, not what may be (Note). A text alone: the plugin is not there.
+  struct PluginTrouble {
+    enum class Kind : uint8_t { None, Note, Warning, Missing };
+    PluginTrouble(std::string t = {}, Kind k = Kind::Missing) : text(std::move(t)), kind(text.empty() ? Kind::None : k) {}
+    std::string text;
+    Kind kind;
+  };
+  using PluginProblem = std::function<PluginTrouble(doc::DeviceId)>;
   void setPluginProblem(PluginProblem p) { pluginProblem_ = std::move(p); }
-  std::string pluginProblem(doc::DeviceId d) const { return pluginProblem_ ? pluginProblem_(d) : std::string(); }
+  PluginTrouble pluginProblem(doc::DeviceId d) const { return pluginProblem_ ? pluginProblem_(d) : PluginTrouble{}; }
   // VP.4b: a recovered autosave's folder (its plugins/ holds the states the recovered document names); "" otherwise.
   const std::string& pluginStateFallbackDir() const noexcept { return pluginStateFallback_; }
   // VP.4: the scanned plugins the Device view's + menu offers (the app's background scan; VP.7 adds the browser).
