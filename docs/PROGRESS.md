@@ -3917,3 +3917,11 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Repaired after the live try: a track dropped above another one stood out of view (`reveal(TrackId)`); the bar that marks its place was never drawn (`paintDrop` was called for blocks alone).
 - Perf / CPU-efficiency check: big imported set, Islands: a drag step onto a new cable 24.9 -> 0.68 s, the release 13.5 -> 1.46 s (Classic had the same); over open ground at most 14 ms. Nothing runs at rest.
 - Notes: Classic changes in one thing: a cable takes a drop right up to the next block's port. Not played, not heard.
+
+## 2026-12-25 07:55 · IS.8 + IS.8b + title bar · task/IS.8-strip
+- Did: an opened group has its Mix / oversampling strip, its buttons (panel window, bypass, close) and its name on its island; a double click on a name renames the group or the track (IS.8). Plain boxes (gain, tanh, frac) keep their name at every zoom, in Classic too (IS.8b). A floating window's title bar is painted again when the focus comes in or goes (`Widget::onFocusWithin`): a context menu left a lighter rectangle in it.
+- Verified: `check`: IS.8 views, app, document default + slow 6/6; with the other two ui, views, app default + slow: green but for the ten goldens below and four plugin window cases (VP.6, VP.6b, VP.6c, PB.5), red with the screen switched off, 28/28 of that file after waking it. After re-recording, the 64 cases of the circuit files green.
+- Goldens: circuit-svf, circuit-editor (+ -error, -probe, -cost), circuit-inactive-shown / -hidden, circuit-tooltip, series-drop-block / -cable: all 42 places that differ are names in boxes.
+- Perf / CPU-efficiency check: the box names are listed once a scene and drawn for blocks in view only, not measured; the title damages its own strip only, on a change of the focus.
+- Live (release, the 23-track song): strip, buttons, renaming, Open Group on Envelope and Phase Accumulator, the title bar after a menu, names in small boxes.
+- Notes: known, being worked on: islands of several opened groups can overlap; opening a group can push the row out of the window at the top. Not played, not heard.
