@@ -61,6 +61,7 @@ struct Ui {
     doc::DocumentStore& st = ctx.store();
     track = run(doc::ops::createTrack(*st.current(), st.ids(), doc::TrackKind::Midi, {}, "Keys")).tracks[0];
     if (!module.empty()) group = test_blocks::addModule(st, track, module);
+    ctx.setShelved(kNothingShelved);  // SV.1: the shared code is reached through the Device view
     auto s = Shell::create(d.tree(), ctx);
     REQUIRE_MESSAGE(s.ok(), (s.ok() ? "" : s.error().message));
     shell = std::move(*s);

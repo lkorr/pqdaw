@@ -57,6 +57,7 @@ struct Ui {
     inst = doc::mainPath(*st.current(), track()).blocks.at(0)->id;
     util = test_blocks::addModule(st, keys, "utility");
     sat = test_blocks::addModule(st, keys, "saturator");
+    ctx.setShelved(kNothingShelved);  // SV.1: the shared code is reached through the Device view
     auto s = Shell::create(d.tree(), ctx);
     REQUIRE_MESSAGE(s.ok(), (s.ok() ? "" : s.error().message));
     shell = std::move(*s);
@@ -118,7 +119,7 @@ using Ids = std::vector<doc::DeviceId>;
 
 }  // namespace
 
-TEST_CASE("device keys: the selection scrolls into view") {
+TEST_CASE("device keys: the selection scrolls into view" * doctest::test_suite("shelved")) {
   Ui u;
   DeviceChainView& v = u.view();
   // (BR.H: 10, not 6 — the instrument group's panel shows its modules closed now, as the circuit does: narrower)

@@ -138,7 +138,8 @@ DetailView::DetailView(ViewContext& ctx) : Widget("detail"), ctx_(ctx) {
 }
 
 void DetailView::refresh() {
-  // PR.1: a note clip in Floating mode is edited in its window; the detail view keeps the device chain.
+  // PR.1: a note clip in Floating mode is edited in its window; the detail view keeps the device chain (SV.1: while the
+  // Device view is shelved its slot is empty and says so, and the mode is never Device).
   const bool clipMode = ctx_.detailMode() == DetailMode::Clip && !ctx_.clipFloats(ctx_.detailClip());
   clip_->setVisible(clipMode);
   device_->setVisible(!clipMode);
@@ -179,10 +180,13 @@ StatusBar::StatusBar(ViewContext& ctx) : Widget("status-bar"), ctx_(ctx) {
     return &t;
   };
   clipSel_ = selector("view-clip", "Clip", DetailMode::Clip);
-  clipSel_->setInfo("Clip View Selector", "Shows the clip view in the detail view (Shift+Tab switches clip / device; "
-                                          "Shift+D hides or shows the detail view).");
+  clipSel_->setInfo("Clip View Selector", ctx.shelved().deviceView
+                                              ? "Shows the clip view at the bottom (Shift+D hides or shows it)."
+                                              : "Shows the clip view in the detail view (Shift+Tab switches clip / device; "
+                                                "Shift+D hides or shows the detail view).");
   deviceSel_ = selector("view-device", "Device", DetailMode::Device);
   deviceSel_->setInfo("Device View Selector", "Shows the device view in the detail view (Shift+Tab switches clip / device).");
+  deviceSel_->setVisible(!ctx.shelved().deviceView);  // SV.1 (pq/views/shelved.h)
   sub_ = ctx_.observe([this](uint32_t what) {
     if (what & view_change::kStatus) statusFresh_ = true;
     if ((what & view_change::kInfo) && observing_) showInfo(infoFor(observing_->hovered()));

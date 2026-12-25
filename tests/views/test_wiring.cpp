@@ -89,6 +89,7 @@ struct Ui {
     lfoB = test_blocks::addModule(st, keys, "lfo", doc::ops::kOffPath);
     util = test_blocks::addModule(st, keys, "utility");
     inst = doc::mainPath(*st.current(), *doc::findTrackPtr(*st.current(), keys)).blocks.at(0)->id;
+    ctx.setShelved(kNothingShelved);  // SV.1: the shared code is reached through the Device view
     auto s = Shell::create(d.tree(), ctx);
     REQUIRE_MESSAGE(s.ok(), (s.ok() ? "" : s.error().message));
     shell = std::move(*s);
@@ -229,7 +230,7 @@ TEST_CASE("wiring: a drag from a jack onto a knob is one undo step and draws a c
   CHECK(newWires(u, before).empty());
 }
 
-TEST_CASE("wiring (BR.J): a free-rack cable's end is where its orbiting port is now, with no layout after the drop") {
+TEST_CASE("wiring (BR.J): a free-rack cable's end is where its orbiting port is now, with no layout after the drop" * doctest::test_suite("shelved")) {
   // Q?-BR.I-b: the new wire turns the LFO's orbiting output toward its cable (the rack's scene is rebuilt, the port
   // slides over frames); nothing lays out then — the rack's canvas tells the cable layer that its pins moved.
   Ui u;
@@ -311,7 +312,7 @@ TEST_CASE("wiring (WI.3): a cable whose declared type clashes is refused at the 
   CHECK(newWires(u, before).size() == 1);
 }
 
-TEST_CASE("wiring: a cable to another track: hovering its row shows its chain, the drop wires across tracks") {
+TEST_CASE("wiring: a cable to another track: hovering its row shows its chain, the drop wires across tracks" * doctest::test_suite("shelved")) {
   Ui u;
   ArrangementView* arr = dynamic_cast<ArrangementView*>(u.shell->slot(ShellSlot::TrackArea).find("arrangement"));
   REQUIRE(arr != nullptr);
@@ -348,7 +349,7 @@ TEST_CASE("wiring: a cable to another track: hovering its row shows its chain, t
   CHECK(c->a.x == static_cast<float>(arr->lanesViewport().right()));
 }
 
-TEST_CASE("wiring: hovering the row of one of several selected tracks shows its chain and leaves them selected") {
+TEST_CASE("wiring: hovering the row of one of several selected tracks shows its chain and leaves them selected" * doctest::test_suite("shelved")) {
   for (const bool selected : {true, false}) {
     CAPTURE(selected);
     Ui u;
@@ -383,7 +384,7 @@ TEST_CASE("wiring: hovering the row of one of several selected tracks shows its 
   }
 }
 
-TEST_CASE("wiring: cables follow scrolling in the same frame and damage only themselves") {
+TEST_CASE("wiring: cables follow scrolling in the same frame and damage only themselves" * doctest::test_suite("shelved")) {
   Ui u;
   const doc::WireVec before = all_free::drawnWires(*u.ctx.doc());
   const std::string vp(doc::kValueParam);
@@ -523,7 +524,7 @@ TEST_CASE("wiring (audit ux-12): Esc in the middle of a badge's drag puts the de
   CHECK(u.history() == h0);
 }
 
-TEST_CASE("wiring: show / fade / hide (hidden: no cables, no work); the rings show the range and the sweeps") {
+TEST_CASE("wiring: show / fade / hide (hidden: no cables, no work); the rings show the range and the sweeps" * doctest::test_suite("shelved")) {
   Ui u;
   // GU.11: the rings are a leaf's (a native engine's face knob in the chain): a Wavetable after the Utility.
   const doc::DeviceId wt = [&] {
@@ -656,7 +657,7 @@ TEST_CASE("wiring (GU.1): on every preset a knob's travel is the lowering's; the
   }
 }
 
-TEST_CASE("wiring cursors (T4.16c): jacks Crosshair; a dragged cable Crosshair over a knob, NotAllowed over nothing; badges ↕ and lit") {
+TEST_CASE("wiring cursors (T4.16c): jacks Crosshair; a dragged cable Crosshair over a knob, NotAllowed over nothing; badges ↕ and lit" * doctest::test_suite("shelved")) {
   Ui u;
   auto at = [&](Vec2 p) {
     u.d.move(p);
@@ -697,7 +698,7 @@ TEST_CASE("wiring cursors (T4.16c): jacks Crosshair; a dragged cable Crosshair o
   CHECK_FALSE(u.layer().hoveredWire().valid());
 }
 
-TEST_CASE("render: device-wiring matches the golden image") {
+TEST_CASE("render: device-wiring matches the golden image" * doctest::test_suite("shelved")) {
   uint32_t w = 0, h = 0;
   viewSceneDefaultSize("device-wiring", w, h);
   GpuOptions o;

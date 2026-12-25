@@ -11,6 +11,7 @@
 //   T4.2  circuit::installCircuitViewer(shell); → shell.overlay() (the circuit viewer), the view.openPatch action
 //   T4.1  installDeviceChain(shell);   → ShellSlot::DeviceDetail (the Device view), the device.* actions
 //   T4.7  installWiring(shell);        → ShellSlot::Cables (the cables over the UI), view.cycleCables, wire.delete
+//         both only while the Device view is not SHELVED (SV.1, pq/views/shelved.h); else installWithoutDeviceView
 //   T4.13 installProjectPatch(shell);  → ShellSlot::Patch (the project patch view), view.togglePatch
 //   T5.10 installBrowser(shell);       → ShellSlot::Browser (the browser panel), browser.search
 //   VS.1  installVisualizer(shell);    → shell.overlay() (the Visualizer window), view.toggleVisualizer
@@ -49,8 +50,12 @@ void installDefaultContent(Shell& shell) {
   installExportAudio(shell);  // EX.2
   installTuningsPanel(shell);
   circuit::installCircuitViewer(shell);
-  installDeviceChain(shell);          // the selected track's chain
-  installWiring(shell);               // the cables between its jacks and knobs
+  if (shell.context().shelved().deviceView) {  // SV.1
+    installWithoutDeviceView(shell);
+  } else {
+    installDeviceChain(shell);        // the selected track's chain
+    installWiring(shell);             // the cables between its jacks and knobs
+  }
   installProjectPatch(shell);         // after the mixer: each one's toggle hides the other
   installBrowser(shell);
   installMidiMapList(shell);  // MM.1

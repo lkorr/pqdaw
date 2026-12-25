@@ -291,7 +291,7 @@ private:
 };
 
 // Status line (bottom): the context's status text, the project name (with "*" when unsaved) and Live's clip /
-// device view selectors. FD.13: its left end is also the INFO LINE (Ableton's): the name and one-line description of
+// device view selectors (SV.1: no Device one while that view is shelved). FD.13: its left end is also the INFO LINE (Ableton's): the name and one-line description of
 // whatever is under the pointer (ui::infoFor(tree.hovered()): a widget's setInfo / info(), a canvas's hovered part),
 // cleared when the pointer leaves it; a status message set since the pointer last moved onto something wins until then.
 // Only while the detail view is hidden: shown, the info view beside it (bottom left too) says the same in full.

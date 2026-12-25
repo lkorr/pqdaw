@@ -5387,3 +5387,25 @@ stripes), and the Display tab golden with the new rows. Not checked live.
 - **Highlight from right to left**: the start marker goes to the left edge, whichever way the highlight was made.
 - **A new groove** starts on a MOS whose large and small steps are the same length (7 steps: 4 large, 3 small), never on Even.
 - Not tried in the live app.
+
+## SV.1 👁 The Device view and the mixer view are switched off (2026-12-24)
+- The status bar has only Clip. Shift+Tab, Shift+X and Ctrl+Alt+M do nothing now, and View has no "Arrangement / Mixer", "Clip / Device View" or
+  "Cables". Volumes are in the track headers and under the Visualizer, devices in the circuit view (Ctrl+W).
+- If your circuit was set to open "In device", it opens in its floating window. "In track" opens the selected track's instrument, or its first device
+  with a circuit; on a return or the master it shows the project's circuit instead, and the same key closes it.
+- Create > Insert Instrument Rack / Audio Effect Rack / Arpeggiator put it at the end of the selected track's chain.
+- Only the Device view had these, so they are gone until it is back: a rack's chain list with its zones, a rack's Map mode for its macros and their
+  variations, the arrow keys from device to device. What such a rack holds is in the circuit as blocks and cables (TASKS SV.2).
+- Both come back with one word each in `src/views/include/pq/views/shelved.h`.
+- Not tried in the live app.
+
+## SV.1b 👁 The circuit's blocks have what the Device view's menu had (2026-12-24)
+- Right-click a block: Rename (or select it and press Ctrl+R) types over its title; Enter takes the name, Esc or a click elsewhere leaves it. Groups too.
+- Save Preset, Save as Default Preset, Hot-Swap Presets, as before: the browser opens for the preset's name, or with the presets to pick from. A group of
+  your own has Save as Group Preset instead.
+- A plugin's block: Parameters… lists all its parameters with a search; those you check show on the block. It is the only way to one the plugin's window
+  does not show, or when it has no window. Configure works as before.
+- MIDI Map mode: click a control and press Delete, and its mapping goes (Delete took the selected block until now). Right-click and the × in the list work as
+  before.
+- To judge: a closed stock module shows its panel and no name, so after a rename you see the new name only when it is opened. Should the name stand on it?
+- Not tried in the live app.

@@ -65,7 +65,7 @@ constexpr Line kLines[] = {
     {"In track", "Only the selected device's circuit, under its track's row in the arrangement; several can be open"},
     {"Track Circuit", "Opens the selected track's devices as one circuit"},
     {"Full Screen", "Makes the window cover the whole display, without a title bar; again (F11) goes back to the window"},
-    {"Detail View", "Shows or hides the clip / device view at the bottom"},
+    {"Detail View", "Shows or hides the clip view at the bottom"},
     {"Clip / Device View", "Switches the detail view between the clip and the track's devices"},
     {"Clip Editor Window", "The floating sample window or piano roll: open, it stays up; closed, it stays closed until this or a double-click on a clip"},
     {"Browser", "Shows or hides the browser on the left"},
@@ -184,6 +184,7 @@ constexpr Line kLines[] = {
     {"Equations\xE2\x80\xA6", "Opens the Math module's equations to type in"},
     {"Bus", "Picks the bus this block's output goes to"},
     {"Editor", "Where the plugin's own editor shows: off, in a window, or inside the block"},
+    {"Parameters\xE2\x80\xA6", "A searchable list of the plugin's parameters: those checked show on its block"},
     {"Always in a Window (this plugin)", "Opens this plugin's editor in a window every time"},
     // ---- the project patch: mixer, cables ----
     {"Expand Mixer", "Shows the mixer's sends and its other controls"},

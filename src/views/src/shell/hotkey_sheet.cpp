@@ -5,6 +5,7 @@
 #include "hotkey_sheet.h"
 
 #include <algorithm>
+#include <vector>
 
 #include "pq/ui/overlay.h"
 #include "pq/views/shell/shell.h"
@@ -134,6 +135,9 @@ constexpr HelpEntry kDevices[] = {
     {"{device.toggleActive}", "Switch on / off", ""},
     {"{device.rename}", "Rename", ""},
     {"{device.group} / {device.ungroup}", "Group / ungroup", ""},
+};
+
+constexpr HelpEntry kMidiMap[] = {
     {"{mapping.toggleMidiMap}", "MIDI map", "Works everywhere."},
     {"{mapping.cancel}", "Leave MIDI map or learn", ""},
 };
@@ -147,18 +151,34 @@ constexpr HelpSection kSections[] = {
     {"Tracks", "", kTracks},
     {"Grid and drawing", "", kGrid},
     {"Piano roll", "The most used ones. The ? button in the piano roll explains all of them, and its mouse gestures.", kRoll},
+    {"MIDI map", "", kMidiMap},
     {"Devices", "While the Device view has the focus.", kDevices},
+};
+
+// SV.1 (pq/views/shelved.h): the table without what a shelved view's keys did.
+struct Sheet {
+  std::vector<HelpEntry> windows;
+  std::vector<HelpSection> sections;
+  roll::HelpDoc doc;
+
+  explicit Sheet(const ShelvedViews& s) {
+    for (const HelpEntry& e : kWindows)
+      if (!opensShelvedView(s, e.gesture.substr(1, e.gesture.size() - 2))) windows.push_back(e);  // (these name one action each)
+    for (const HelpSection& sec : kSections)
+      if (!s.deviceView || sec.entries.data() != kDevices) sections.push_back(sec);
+    sections[0].entries = windows;
+    doc = {"hotkeys", "Hotkeys", "Close the sheet (Esc in it closes it too)",
+           "The app's keys, as they are bound now. Click a section on the left to jump to it; the mouse wheel scrolls. The app "
+           "works as usual while it is open. Drag the title to move it, an edge or corner to resize it.",
+           sections};
+  }
 };
 
 }  // namespace
 
-const roll::HelpDoc& hotkeySheetDoc() noexcept {
-  static constexpr roll::HelpDoc kDoc{
-      "hotkeys", "Hotkeys", "Close the sheet (Esc in it closes it too)",
-      "The app's keys, as they are bound now. Click a section on the left to jump to it; the mouse wheel scrolls. The app "
-      "works as usual while it is open. Drag the title to move it, an edge or corner to resize it.",
-      kSections};
-  return kDoc;
+const roll::HelpDoc& hotkeySheetDoc(const ShelvedViews& s) {
+  static const Sheet kSheets[4] = {Sheet({false, false}), Sheet({false, true}), Sheet({true, false}), Sheet({true, true})};
+  return kSheets[(s.deviceView ? 2 : 0) + (s.mixerView ? 1 : 0)].doc;
 }
 
 void toggleHotkeySheet(ui::Widget& from, ViewContext& ctx) {
@@ -173,7 +193,7 @@ void toggleHotkeySheet(ui::Widget& from, ViewContext& ctx) {
     v.x = std::max(0.0f, 0.5f * (w - v.w));
     v.y = std::max(0.0f, 0.5f * (h - v.h));
   }
-  (void)roll::toggleRollHelp(from, ctx, from.rect(), {}, hotkeySheetDoc(), v);
+  (void)roll::toggleRollHelp(from, ctx, from.rect(), {}, hotkeySheetDoc(ctx.shelved()), v);
 }
 
 }  // namespace pq::views::shell

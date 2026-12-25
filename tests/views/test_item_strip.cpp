@@ -393,6 +393,7 @@ TEST_CASE("VS.45: in the Device view the frame follows the fold, and the column 
   const doc::BandInfo b = doc::eqInfo(*st.current(), eq)->bands[0].at(9);
   const doc::DeviceId lfo = test_blocks::addModule(st, track, "lfo", doc::ops::kOffPath);
   run(st, doc::ops::connectDepthWire(*st.current(), st.ids(), lfo, std::string(doc::kMainPort), b.q, vp, 0.25));
+  ctx.setShelved(kNothingShelved);  // SV.1: the shared code is reached through the Device view
   auto s = Shell::create(d.tree(), ctx);
   REQUIRE_MESSAGE(s.ok(), (s.ok() ? "" : s.error().message));
   const std::unique_ptr<Shell> shell = std::move(*s);
@@ -502,6 +503,7 @@ TEST_CASE("VS.45: Fold Bands in a block's menu folds every selected EQ, of an ol
     addBands(st, e, 12);
     makeOld(st, e);
   }
+  ctx.setShelved(kNothingShelved);  // SV.1: the shared code is reached through the Device view
   auto s = Shell::create(d.tree(), ctx);
   REQUIRE_MESSAGE(s.ok(), (s.ok() ? "" : s.error().message));
   const std::unique_ptr<Shell> shell = std::move(*s);

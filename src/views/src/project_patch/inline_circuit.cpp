@@ -9,6 +9,7 @@
 #include "../arrangement/internal.h"
 #include "../common/paint.h"
 #include "pq/document/instrument_groups.h"
+#include "pq/document/main_path.h"
 #include "pq/document/racks.h"
 #include "pq/ui/controls.h"
 #include "pq/ui/theme.h"
@@ -183,15 +184,15 @@ Cursor RowCircuits::cursorAt(Vec2 p) const { return dragging_ || onHandle(p) ? C
 // --- InlineCircuits ----------------------------------------------------------------------------------------------------
 
 InlineCircuits::InlineCircuits(Shell& shell, ProjectPatchView& main)
-    : shell_(shell), ctx_(shell.context()), main_(main), mode_(shell.context().viewPrefs().circuitMode) {
+    : shell_(shell), ctx_(shell.context()), main_(main), mode_(shell.context().circuitMode()) {
   storeSub_ = ctx_.subscribe([this](const doc::StoreEvent& e) {
     if (rows_.empty() && (chain() == nullptr || !chain()->circuitShown())) return;
     if (e.kind != doc::StoreEventKind::Reset && (e.changes.paramOnly() || e.changes.flags == doc::kChangeSequence)) return;
     onStore();
   });
   viewSub_ = ctx_.observe([this](uint32_t bits) {
-    if ((bits & view_change::kPrefs) == 0 || ctx_.viewPrefs().circuitMode == mode_) return;
-    mode_ = ctx_.viewPrefs().circuitMode;
+    if ((bits & view_change::kPrefs) == 0 || ctx_.circuitMode() == mode_) return;
+    mode_ = ctx_.circuitMode();
     closeAll();
     if (active() && main_.shown()) main_.setShown(false, false);  // the project's circuit gives way to the built-in one
   });
@@ -230,11 +231,17 @@ doc::DeviceId InlineCircuits::target() const {
   if (const UiTree* t = main_.tree())
     for (const Widget* w = t->focus(); w != nullptr; w = w->parent())
       if (const auto* v = dynamic_cast<const ProjectPatchView*>(w); v != nullptr && v->scope().valid() && isOpen(v->scope())) return v->scope();
-  const DeviceChainView* c = chain();
-  if (c == nullptr) return {};
-  if (!c->selection().empty()) return c->selection().back();
+  std::vector<doc::DeviceId> order;
+  if (const DeviceChainView* c = chain()) {
+    if (!c->selection().empty()) return c->selection().back();
+    order = c->shownOrder();
+  } else {  // SV.1: no Device view: the main path of the track it would show
+    const doc::Track* t = doc::findTrackPtr(*ctx_.doc(), ctx_.selectedTrack().valid() ? ctx_.selectedTrack() : ctx_.detailClip().track);
+    if (t == nullptr) return {};
+    for (const doc::Device* d : doc::mainPath(*ctx_.doc(), *t).blocks) order.push_back(d->id);
+  }
   doc::DeviceId first;
-  for (const doc::DeviceId id : c->shownOrder()) {
+  for (const doc::DeviceId id : order) {
     const doc::Device* d = ctx_.findDevice(id).device;
     if (d == nullptr || !doc::isGroupDevice(*d)) continue;
     if (ctx_.isInstrumentGroup(id)) return id;
@@ -256,7 +263,18 @@ void InlineCircuits::toggle() {
     else (void)openIn(d);
     return;
   }
+  // SV.1: without the Device view a return's or the master's circuit is shown in place (openIn): the key hides it again.
+  if (chain() == nullptr && main_.shown()) return main_.setShown(false);
   (void)openIn(d);
+}
+
+int32_t InlineCircuits::rowIndex(doc::TrackId track) const {
+  const ArrangementView* arr = arrangement();
+  if (mode_ != CircuitMode::TrackRow || arr == nullptr) return -1;
+  const auto rows = arr->rows();
+  for (size_t i = 0; i < rows.size(); ++i)
+    if (rows[i].id == track) return static_cast<int32_t>(i);
+  return -1;
 }
 
 bool InlineCircuits::open(doc::TrackId track, doc::DeviceId device) {
@@ -286,12 +304,7 @@ bool InlineCircuits::openIn(doc::DeviceId device) {
   const doc::TrackId track = l.track->id;
   ArrangementView* arr = arrangement();
   ProjectPatchView* view = nullptr;
-  int32_t row = -1;
-  if (mode_ == CircuitMode::TrackRow && arr != nullptr) {
-    const auto rows = arr->rows();
-    for (size_t i = 0; i < rows.size(); ++i)
-      if (rows[i].id == track) row = static_cast<int32_t>(i);
-  }
+  const int32_t row = rowIndex(track);
   if (row >= 0) {
     if (!shownInTree(*arr)) {
       if (main_.shown()) main_.setShown(false, false);
@@ -316,7 +329,7 @@ bool InlineCircuits::openIn(doc::DeviceId device) {
     }
   } else {
     DeviceChainView* c = chain();
-    if (c == nullptr) return false;
+    if (c == nullptr) return main_.openCircuit(track, device);  // SV.1: no frame to open it in: the project's circuit, on it
     ctx_.setDetailVisible(true);
     ctx_.setDetailMode(DetailMode::Device);
     shell_.tree().layoutNow();  // (its width decides the circuit's size and place)

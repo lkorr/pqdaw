@@ -80,6 +80,7 @@ struct DeviceUi : Doc {
   DeviceUi() {
     ctx.setDeviceLibrary(&library());
     build(ctx.store());
+    ctx.setShelved(kNothingShelved);  // SV.1: the shared code is reached through the Device view
     auto s = Shell::create(d.tree(), ctx);
     REQUIRE_MESSAGE(s.ok(), (s.ok() ? "" : s.error().message));
     shell = std::move(*s);
@@ -155,7 +156,7 @@ using Ids = std::vector<doc::DeviceId>;
 
 }  // namespace
 
-TEST_CASE("all-free (Device view): the list is the main path in signal order; a block off it is in the free rack only") {
+TEST_CASE("all-free (Device view): the list is the main path in signal order; a block off it is in the free rack only" * doctest::test_suite("shelved")) {
   DeviceUi u;
   CHECK(u.onPath() == Ids{u.synth, u.util, u.sat});
   CHECK(u.listed() == Ids{u.synth, u.util, u.sat});
@@ -178,7 +179,7 @@ TEST_CASE("all-free (Device view): the list is the main path in signal order; a 
   CHECK(all_free::offPath(*u.ctx.doc(), eq));
 }
 
-TEST_CASE("all-free (Device view): a title bar dragged elsewhere rewires — dissolve at the old place, splice at the new") {
+TEST_CASE("all-free (Device view): a title bar dragged elsewhere rewires — dissolve at the old place, splice at the new" * doctest::test_suite("shelved")) {
   DeviceUi u;
   const size_t h0 = u.history();
   // The Saturator's title bar onto the Utility's left half: it goes between the synth and the Utility.
@@ -210,7 +211,7 @@ TEST_CASE("all-free (Device view): a title bar dragged elsewhere rewires — dis
   CHECK(u.listed() == Ids{u.synth, u.util, u.sat});
 }
 
-TEST_CASE("all-free (Device view): Delete dissolves — the block and its wires go, its neighbours are joined") {
+TEST_CASE("all-free (Device view): Delete dissolves — the block and its wires go, its neighbours are joined" * doctest::test_suite("shelved")) {
   DeviceUi u;
   u.d.click(u.title(u.util));
   REQUIRE(u.chain().selection().size() == 1);
@@ -231,7 +232,7 @@ TEST_CASE("all-free (Device view): Delete dissolves — the block and its wires 
 }
 
 TEST_CASE("all-free (Device view): a block dragged from the free rack onto the list is spliced in; back onto the rack, "
-          "taken off") {
+          "taken off" * doctest::test_suite("shelved")) {
   DeviceUi u;
   // (GU.11: the LFO module's only output is its main port; the wire it keeps is one into its Rate, from the notes.)
   const doc::WireId rateWire = [&] {
@@ -268,7 +269,7 @@ TEST_CASE("all-free (Device view): a block dragged from the free rack onto the l
   CHECK(doc::findWire(*u.ctx.doc(), rateWire) != nullptr);  // a block taken off keeps its other wires
 }
 
-TEST_CASE("all-free (Device view): a broken path lists what is still on it; the rest is in the free rack") {
+TEST_CASE("all-free (Device view): a broken path lists what is still on it; the rest is in the free rack" * doctest::test_suite("shelved")) {
   DeviceUi u;
   auto drop = [&](doc::WireId w) {
     REQUIRE(u.ctx.store().dispatch(doc::ops::deleteWires(*u.ctx.doc(), std::vector<doc::WireId>{w})->command).ok());
@@ -514,7 +515,7 @@ TEST_CASE("all-free (project patch): the block menu's Take Off Path and Delete (
 
 // Golden device-path-broken (view_scenes.cpp): the free-rack project with the cable into Lead's last block deleted — the
 // list shows the path up to the break, the free rack the blocks off it (the Utility among them).
-TEST_CASE("render: device-path-broken matches the golden image") {
+TEST_CASE("render: device-path-broken matches the golden image" * doctest::test_suite("shelved")) {
   uint32_t w = 0, h = 0;
   viewSceneDefaultSize("device-path-broken", w, h);
   GpuOptions o;

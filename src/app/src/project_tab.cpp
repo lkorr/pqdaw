@@ -204,7 +204,7 @@ void ProjectTab::attachLink(bool projectLoaded, bool firstTab, double startMs) {
   if (projectLoaded)
     std::printf("pqdaw: project sequences and params to the engine in %.1f ms (units compile on the worker)\n",
                 msSinceMainEntry() - startMs);
-  if (views::MixerView* mixer = views::findMixer(*shell_)) mixer->setMeterSource(lk);
+  views::setMeterSource(*vc, lk);
   // M6 review L13: takes an earlier (crashed) run left behind; TB.5: asked once, at the start.
   if (firstTab) (void)views::offerRecordingRecovery(*shell_);
   // AS.1: the autosave goes into this project's session folder (the parent of the untitled recordings folders).

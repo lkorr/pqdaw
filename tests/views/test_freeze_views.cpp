@@ -454,11 +454,12 @@ void checkGolden(const char* scene, const char* fixture, const doc::DeviceLibrar
 
 }  // namespace
 
-TEST_CASE("freeze UI: the Device view veils a frozen track's blocks; a click explains; a kept block is marked running") {
+TEST_CASE("freeze UI: the Device view veils a frozen track's blocks; a click explains; a kept block is marked running" * doctest::test_suite("shelved")) {
   FakeTransport port;
   ViewContext ctx{port};
   ctx.setDeviceLibrary(&library());
   TestDriver d{2200, 800};
+  ctx.setShelved(kNothingShelved);
   auto built = buildViewScene("device-frozen", d.tree(), ctx);
   REQUIRE_MESSAGE(built.ok(), (built.ok() ? "" : built.error().message));
   std::unique_ptr<Shell> shell = std::move(*built);
@@ -504,4 +505,4 @@ TEST_CASE("freeze UI: the Device view veils a frozen track's blocks; a click exp
 
 TEST_CASE("render: tracks-frozen over tests/views/fixtures/mixer matches the golden image") { checkGolden("tracks-frozen", "mixer"); }
 
-TEST_CASE("render: device-frozen matches the golden image") { checkGolden("device-frozen", nullptr, &library()); }
+TEST_CASE("render: device-frozen matches the golden image" * doctest::test_suite("shelved")) { checkGolden("device-frozen", nullptr, &library()); }

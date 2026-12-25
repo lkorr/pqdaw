@@ -1054,11 +1054,7 @@ bool FrameBase::onPointer(const ui::PointerEvent& e) {
         items.push_back(ui::MenuItem::item("Take Off Path", [v, id] { (void)v->takeIntoRack(id); }));
       // T5.11: the user library.
       items.push_back(ui::MenuItem::sep());
-      items.push_back(ui::MenuItem::item("Save Preset", [v, id] { v->savePreset(id, false); }));
-      if (hasDefaultPreset(ctx_, id))
-        items.push_back(ui::MenuItem::item("Save as Default Preset", [v, id] { v->savePreset(id, true); }));
-      if (!isRack() && !presetItemOf(ctx_, id).empty())  // (AQ.7: a rack or a user's own group has none to swap in)
-        items.push_back(ui::MenuItem::item("Hot-Swap Presets\xE2\x80\xA6", [v, id] { v->hotSwap(id); }));
+      appendPresetItems(items, ctx_, id);
       items.push_back(ui::MenuItem::sep());
       // AP.7: a note device (the Arpeggiator): its notes into the track's clips, the device off (one undo step).
       if (loc.device != nullptr && loc.track != nullptr && doc::isNoteDevice(*loc.device) && loc.device->active) {
@@ -1612,35 +1608,9 @@ bool DeviceChainView::addDevice(const doc::DeviceInfo& info) {
 
 // ---- T5.11: the user library ------------------------------------------------------------------------------------------
 
-bool DeviceChainView::savePreset(doc::DeviceId device, bool asDefault) {
-  std::string also;
-  auto r = saveDevicePreset(ctx_, device, asDefault, &also);
-  if (!r) {
-    ctx_.setStatus((asDefault ? "Save as Default Preset: " : "Save Preset: ") + r.error().message);
-    return false;
-  }
-  ctx_.setStatus((asDefault ? "Default preset saved: " : "Preset saved: ") + *r + (also.empty() ? "" : ". " + also));
-  return true;
-}
+bool DeviceChainView::savePreset(doc::DeviceId device, bool asDefault) { return savePresetWithStatus(ctx_, device, asDefault); }
 
-bool DeviceChainView::hotSwap(doc::DeviceId device) {
-  const doc::Device* d = ctx_.findDevice(device).device;
-  if (d == nullptr) return false;
-  HotSwapTarget t;
-  t.kind = HotSwapTarget::Kind::Device;
-  t.device = device;
-  t.patch = presetItemOf(ctx_, device);
-  if (t.patch.empty() || t.patch == doc::kAudioEffectRack || t.patch == doc::kInstrumentRack) {
-    ctx_.setStatus("Hot-Swap: a group of your own and a rack have no presets to swap in place");
-    return false;
-  }
-  t.label = doc::isGroupDevice(*d) ? deviceDisplayName(ctx_, t.patch) : deviceDisplayName(ctx_, *d);
-  if (!ctx_.library().requestHotSwap(t)) {
-    ctx_.setStatus("Hot-Swap needs the browser");
-    return false;
-  }
-  return true;
-}
+bool DeviceChainView::hotSwap(doc::DeviceId device) { return hotSwapPresets(ctx_, device); }
 
 ui::DropFeedback DeviceChainView::dragOver(const ui::DragPayload& p, ui::Vec2, ui::Mods) {
   if ((p.kind != ui::DragKind::BrowserItems && p.kind != ui::DragKind::Files) || p.paths.empty() || !track_.valid())

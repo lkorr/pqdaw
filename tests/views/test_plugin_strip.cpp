@@ -21,6 +21,7 @@
 #include "pq/ui/overlay.h"
 #include "pq/views/arrangement/arrangement.h"
 #include "pq/views/arrangement/automation.h"
+#include "pq/views/device_chain/plugin_param_picker.h"
 #include "pq/views/plugin_editors.h"
 #include "pq/views/browser/demo_index.h"
 #include "pq/document/edit_devices.h"
@@ -293,6 +294,71 @@ TEST_CASE("PB.7 strip: right-click → Remove from Strip un-configures a row (on
   REQUIRE(r.paramAt(k) == doc::pluginParamName(shown[1]));
   r.menuItem(k, "Add to Strip");
   CHECK(r.device().configured == std::vector<uint32_t>{1, shown[1]});
+}
+
+TEST_CASE("SV.1b strip: the block menu's Parameters lists every param by name; a click puts it in the strip, another takes it out") {
+  Rig r;
+  r.zoom(1.0);
+  const Vec2 title = r.u.at(r.fx, {40.0f, 10.0f});
+  r.menuItem(title, "Parameters\xE2\x80\xA6");
+  const auto picker = [&] { return dynamic_cast<PluginParamPicker*>(r.u.shell->overlay().top()); };
+  REQUIRE(picker() != nullptr);
+  CHECK(picker()->list() == PluginParamList::Strip);
+  CHECK(picker()->shown() == std::vector<uint32_t>{1, 2, 3});
+  // Typed: the field has the focus.
+  r.u.d.type("feed");
+  settle(r.u);
+  REQUIRE(picker()->shown() == std::vector<uint32_t>{3});
+  const auto click = [&](size_t i) {
+    const IRect q = picker()->rowRect(i);
+    r.u.d.click({static_cast<float>(q.x) + 0.5f * static_cast<float>(q.w), static_cast<float>(q.y) + 0.5f * static_cast<float>(q.h)});
+    settle(r.u);
+  };
+  const size_t h = r.u.history();
+  click(0);
+  CHECK(r.u.history() == h + 1);
+  CHECK(r.device().configured == std::vector<uint32_t>{3});
+  CHECK(r.strip() == std::vector<uint32_t>{3});
+  CHECK(r.device().param(doc::pluginParamName(3)) == nullptr);  // shown, its value untouched
+  CHECK(picker()->exposed(3));
+  CHECK(picker()->footerText() == "1 of 3 shown");
+  click(0);
+  CHECK(r.u.history() == h + 2);
+  CHECK(r.device().configured.empty());
+  CHECK_FALSE(picker()->exposed(3));
+  // One that a mapping keeps there stays, and says so.
+  REQUIRE(r.u.ctx.store().dispatch(doc::SetControlMapping{doc::controlMappingFor(doc::ParamRef::device(r.fx, doc::pluginParamName(3)), doc::pluginParamName(3), "Ctl", 1,
+                                                                                 doc::ControlSourceKind::Cc, 21)}).ok());
+  settle(r.u);
+  CHECK(picker()->exposed(3));
+  click(0);
+  CHECK(picker()->exposed(3));
+  CHECK(r.u.ctx.status().find("stays: it is automated, wired or mapped") != std::string::npos);
+}
+
+TEST_CASE("SV.1b plugin face: every param the user chose has its knob, past the face's usual eight") {
+  Rig r;
+  doc::Device d = r.device();
+  auto ref = std::make_shared<doc::PluginRef>(*d.plugin);
+  const doc::PluginParamRef like = ref->params.front();
+  ref->params.clear();
+  for (uint32_t id = 1; id <= 12; ++id) {
+    doc::PluginParamRef p = like;
+    p.id = id;
+    ref->params.push_back(p);
+  }
+  d.plugin = ref;
+  size_t more = 0;
+  CHECK(project_patch::pluginFaceParams(d, {}, &more).size() == m::kPluginFaceKnobs);
+  CHECK(more == 4);
+  // Strip params nobody chose (automated ones): the usual eight.
+  std::vector<uint32_t> strip{12, 11, 10, 9, 8, 7, 6, 5, 4, 3};
+  CHECK(project_patch::pluginFaceParams(d, strip, &more) == std::vector<uint32_t>(strip.begin(), strip.begin() + 8));
+  CHECK(more == 4);
+  d.configured = strip;
+  CHECK(project_patch::pluginFaceParams(d, strip, &more) == strip);
+  CHECK(more == 2);
+  CHECK(project_patch::pluginFaceSize(d, strip).y > project_patch::pluginFaceSize(r.device(), {}).y);
 }
 
 // BR.S (audit finding 2, "missing: Configure-while-pressed"): the node editor is ONE face whatever its sizes. With

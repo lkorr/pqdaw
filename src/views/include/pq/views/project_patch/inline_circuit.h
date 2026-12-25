@@ -8,10 +8,14 @@
 //                grows for it.
 //   TrackRow     under its track's row in the arrangement (ArrangementView::setRowPanel), across the lanes; several
 //                devices of one track share the row side by side; its bottom edge drags its height. A return's or the
-//                master's device (pinned rows, no room under them) opens in its frame instead.
+//                master's device (pinned rows, no room under them) opens in its frame instead (SV.1: in place, in the
+//                project's circuit, while the Device view is shelved).
 //
-// The device is the one whose circuit has the keyboard, else the last one selected in the Device view, else the track's
-// instrument, else its first group. The key again on an open one closes it; several can be open. An open circuit closes
+// SV.1: the Device view is SHELVED (pq/views/shelved.h), so DeviceStrip is not offered and counts as Floating
+// (ViewContext::circuitMode).
+//
+// The device is the one whose circuit has the keyboard, else the last one selected in the Device view (while there is one),
+// else the track's instrument, else its first group. The key again on an open one closes it; several can be open. An open circuit closes
 // with its device, and all of them when the mode changes.
 //
 // CPU: nothing runs while idle; the views follow the document and the context as any embedded one. UI thread only.
@@ -88,6 +92,7 @@ private:
   bool openIn(doc::DeviceId device);
   void onStore();
   RowCircuits* rowOf(doc::TrackId track) const noexcept;
+  int32_t rowIndex(doc::TrackId track) const;  // its row in the arrangement (−1: none, or not the mode for it)
   ArrangementView* arrangement() const;
   DeviceChainView* chain() const;
   void retire(std::unique_ptr<ui::Widget> w);

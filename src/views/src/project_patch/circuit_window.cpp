@@ -73,9 +73,9 @@ void CircuitWindow::arrangeBody(LayoutPass& pass, const IRect& body) {
 
 CircuitWindows::CircuitWindows(Shell& shell, ProjectPatchView& view)
     : tree_(shell.tree()), overlay_(shell.overlay()), ctx_(shell.context()), view_(view), trackArea_(shell.slot(ShellSlot::TrackArea)) {
-  floating_ = ctx_.viewPrefs().circuitMode == CircuitMode::Floating;
+  floating_ = ctx_.circuitMode() == CircuitMode::Floating;
   view_.setHome(&shell.slot(ShellSlot::Patch));
-  view_.floats = [c = &ctx_] { return c->viewPrefs().circuitMode == CircuitMode::Floating; };
+  view_.floats = [c = &ctx_] { return c->circuitMode() == CircuitMode::Floating; };
   // (The slot holds the view and this: with the tree the view goes first, so ~CircuitWindows must not reach for it, and
   // what the view keeps of this asks alive_.)
   view_.placeFloating = [this, life = std::weak_ptr<bool>(alive_)](bool on) {
@@ -168,7 +168,7 @@ void CircuitWindows::onClosed() {
 
 void CircuitWindows::onView(uint32_t bits) {
   if (bits & view_change::kPrefs) {
-    const bool f = ctx_.viewPrefs().circuitMode == CircuitMode::Floating;
+    const bool f = ctx_.circuitMode() == CircuitMode::Floating;
     if (f != floating_) {
       floating_ = f;
       if (!f && window_ != nullptr) {

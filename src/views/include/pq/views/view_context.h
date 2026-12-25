@@ -51,6 +51,7 @@
 #include "pq/views/clipboards.h"
 #include "pq/views/computer_keyboard.h"
 #include "pq/views/export/export_port.h"
+#include "pq/views/shelved.h"
 #include "pq/views/track_renders.h"
 #include "pq/views/transport_port.h"
 
@@ -86,6 +87,7 @@ class TonePort;          // pq/views/tone_port.h (VZ.3)
 class VisualizerPort;    // pq/views/visualizer_port.h (VS.2)
 class ViewSteps;         // pq/views/view_steps.h (VS.32)
 class ClipView;          // pq/views/piano_roll/clip_view.h (PR.1: the clip views the pianoroll actions act on)
+class MixerController;   // pq/views/mixer/mixer.h
 struct TransformMemory;  // pq/views/transform_menu.h (TF.1)
 namespace devices {
 class AnalysisHub;  // pq/views/devices/analysis.h (TX.spectrum)
@@ -1377,6 +1379,12 @@ public:
   bool pluginConfiguring(doc::DeviceId device) const noexcept;
   void setPluginConfiguring(doc::DeviceId device, bool on);
 
+  // --- the mixer (pq/views/mixer/mixer.h) ---
+  // SV.1: the controller every strip of the shell's mixer shares, wherever the strip is (track headers, mixer view, the
+  // Visualizer). installMixer sets it; the shell's widgets own it. Null without a shell with a mixer.
+  std::shared_ptr<MixerController> mixer() const noexcept { return mixer_.lock(); }
+  void setMixer(const std::shared_ptr<MixerController>& m) noexcept { mixer_ = m; }
+
   // --- layout state ---
   bool detailVisible() const noexcept { return detailVisible_; }
   // FS.1: whether the window is full screen: the app reports what the window did; the View menu's check mark reads it.
@@ -1384,9 +1392,18 @@ public:
   void setFullscreen(bool on) noexcept { fullscreen_ = on; }
   void setDetailVisible(bool v);
   DetailMode detailMode() const noexcept { return detailMode_; }
-  void setDetailMode(DetailMode m);
-  // Shift+Tab: switch clip ↔ device (and show the detail view if hidden).
+  void setDetailMode(DetailMode m);  // (Device does nothing while the Device view is shelved)
+  // Shift+Tab: switch clip ↔ device (and show the detail view if hidden). Nothing while the Device view is shelved.
   void toggleClipDevice();
+  // SV.1 (pq/views/shelved.h): the views that are switched off. Set before Shell::create (tests, picture scenes): the
+  // shell installs its views, menus and keys by it.
+  const ShelvedViews& shelved() const noexcept { return shelved_; }
+  void setShelved(const ShelvedViews& s) noexcept { shelved_ = s; }
+  // ViewPrefs::circuitMode as it applies: "In device" needs the Device view; while that is shelved the circuit floats (the
+  // setting stays as the user left it).
+  CircuitMode circuitMode() const noexcept {
+    return shelved_.deviceView && viewPrefs_.circuitMode == CircuitMode::DeviceStrip ? CircuitMode::Floating : viewPrefs_.circuitMode;
+  }
   bool browserVisible() const noexcept { return browserVisible_; }
   void setBrowserVisible(bool v);
   // The Tunings panel (T3.19, SPEC §3.2; View > Tunings): hidden at start. Notifies kLayout.
@@ -1538,7 +1555,8 @@ public:
       "pianoroll.transform", "pianoroll.transformRepeat"};
   // View actions of the MOS wheel (T3.14): installMosWheel sets the handler (Ctrl+Shift+W, Q15).
   static constexpr std::string_view kMosWheelActions[] = {"tuning.openMosWheel"};
-  // T3.10: the mixer view's toggle (Ctrl+Alt+M), forwarded the same way (installMixer sets the handler).
+  // T3.10: the mixer view's toggle (Ctrl+Alt+M), forwarded the same way (installMixer sets the handler; none while the view
+  // is shelved).
   static constexpr std::string_view kMixerActions[] = {"view.toggleMixer"};
   // T3.18: the preferences window (Ctrl+, as in Live), forwarded the same way (installPreferences sets the handler).
   static constexpr std::string_view kPrefsActions[] = {"app.preferences"};
@@ -1557,7 +1575,8 @@ public:
   static constexpr std::string_view kTuningsActions[] = {"tuning.newMain"};
   // T4.2: View > Open Patch in Circuit View… (installCircuitViewer sets the handler: file dialog → circuit viewer).
   static constexpr std::string_view kCircuitActions[] = {"view.openPatch"};
-  // T4.1: the Device view's edits (installDeviceChain sets the handlers; scope "devices").
+  // T4.1: the Device view's edits (installDeviceChain sets the handlers; scope "devices"). SV.1: while it is shelved only the
+  // three add… have one (installWithoutDeviceView).
   // T4.8: device.group (Ctrl+G: the selection into a rack). T4.16c: the arrow keys (select / extend / move, chains).
   static constexpr std::string_view kDeviceChainActions[] = {
       "device.delete",     "device.copy",       "device.cut",         "device.paste",      "device.duplicate",
@@ -1732,6 +1751,8 @@ private:
   // KB.1: keyboardLayout's cache (the definition its tuning was built from, its degrees per equave).
   std::optional<doc::TuningDef> keyboardDef_;
   int64_t keyboardDegrees_ = 0;
+  ShelvedViews shelved_;  // SV.1
+  std::weak_ptr<MixerController> mixer_;
   DetailMode detailMode_ = DetailMode::Clip;
   bool browserVisible_ = false;
   bool tuningsVisible_ = false;

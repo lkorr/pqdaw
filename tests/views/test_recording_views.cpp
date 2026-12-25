@@ -50,6 +50,7 @@ struct Fixture {
     REQUIRE(t.ok());
     REQUIRE(ctx.store().dispatch(t->command).ok());
     audio = t->tracks.at(0);
+    ctx.setShelved(kNothingShelved);  // SV.1: the mixer view's strips are used here
     auto s = Shell::create(d.tree(), ctx);
     REQUIRE_MESSAGE(s.ok(), (s.ok() ? "" : s.error().message));
     shell = std::move(*s);

@@ -49,6 +49,7 @@ int run(int trackCount, bool all) {
   UiTree tree;
   tree.setViewport(w, h, UiScale(1.0f));
   tree.setResources(&res);
+  ctx.setShelved(kNothingShelved);  // SV.1: the mixer view is measured too
   auto shell = Shell::create(tree, ctx);
   if (!shell) return 1;
   auto* arr = dynamic_cast<ArrangementView*>(tree.find("main/body/top/track-area/arrangement"));

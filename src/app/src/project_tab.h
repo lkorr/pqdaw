@@ -150,7 +150,7 @@ private:
   // TMM.5: the meta faces' voice readers over the link's taps (after link_; before the views that bind them).
   std::unique_ptr<FaceVoiceHub> faceVoices_;
   views::project_patch::ProjectPatchView* faceView_ = nullptr;  // the view whose faces it feeds (owned by shell_)
-  views::DeviceChainView* faceChain_ = nullptr;  // TMM.10: the Device view (chain meta devices' faces; owned by shell_)
+  views::DeviceChainView* faceChain_ = nullptr;  // TMM.10: the Device view (chain meta devices' faces; owned by shell_; null while it is shelved, SV.1)
   std::unique_ptr<PreviewService> browserPreview_;  // T5.10: the browser's preview (the output's cue source)
   std::unique_ptr<VisualizerService> visualizer_;   // VS.1: the Visualizer's sources (goes before the link)
   std::unique_ptr<views::ViewContext> ctx_;

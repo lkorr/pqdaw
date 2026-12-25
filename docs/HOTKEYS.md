@@ -2,7 +2,7 @@
 
 The default keymap is data: [`assets/keymaps/ableton.json`](../assets/keymaps/ableton.json) (format in `src/ui/include/pq/ui/keymap_file.h`). It copies Ableton Live 12's shortcuts (SPEC §6.1) onto pqdaw action ids. A binding is either `implemented` (its action must be registered when the keymap is applied, or loading fails) or `deferred:M<n>` (the chord is reserved for the milestone that implements it and does nothing until then). `tests/ui/test_controls.cpp` checks that every chord parses, that no chord is bound twice in one scope, that every implemented action resolves, and that every binding is listed below.
 
-Scopes: `global` (always active, consulted last), `arrangement` (focus inside the arrangement view), `pianoroll` (focus inside the clip view's note editor), `devices` (focus inside the Device view, T4.1). A focused text field takes printable keys first (Q27), so `B` while renaming types a "b". Chords match the layout key (Q27). Windows key names; on macOS Ctrl would read Cmd.
+Scopes: `global` (always active, consulted last), `arrangement` (focus inside the arrangement view), `pianoroll` (focus inside the clip view's note editor), `devices` (focus inside the Device view, T4.1; shelved since SV.1, so no `devices` key does anything: the circuit view has its own copy, paste, delete …). A focused text field takes printable keys first (Q27), so `B` while renaming types a "b". Chords match the layout key (Q27). Windows key names; on macOS Ctrl would read Cmd.
 
 The "Live 12 manual section" column names the subsection of the Live Reference Manual's *Live Keyboard Shortcuts* chapter that lists the shortcut. The subsection names follow that chapter's layout as of Live 11/12 and were written from memory: check them against the installed Live 12 manual (QUESTIONS.md, Q48).
 
@@ -26,7 +26,7 @@ The "Live 12 manual section" column names the subsection of the Live Reference M
 | `file.collectAllAndSave` | — | global | Accessing Menus (File) | T5.8: File menu only (Live has no chord): copies every used sample from outside the project into `samples/imported/`, then saves |
 | `file.relinkSamples` | — | global | — | T5.8: File menu (enabled while samples are missing): pick a folder, every missing sample found in it (by name; size and hash checked) is relinked |
 | `file.exportAudio` | `Ctrl+Shift+R` | global | Accessing Menus (File) | implemented (EX.2: the Export Audio window; also File > Export Audio…) |
-| `view.toggleClipDevice` | `Shift+Tab` | global | Showing and Hiding Views | implemented (T3.7) |
+| `view.toggleClipDevice` | `Shift+Tab` | global | Showing and Hiding Views | shelved (SV.1, 2026-12-24: the key is free while the Device view is switched off, `pq/views/shelved.h`; T3.7) |
 | `view.toggleClipWindow` | `Shift+E` | global | — (pqdaw) | implemented (HK.1: one hand; the menus show this one, `Ctrl+Alt+E` works too) |
 | `view.toggleClipWindow` | `Ctrl+Alt+E` | global | — (pqdaw; ZW.6) | implemented (ZW.6: closes the clip editors' window, the sample window or the floating piano roll, and keeps it closed; again: opens it for the clip selected last. Open, it stays up whatever is selected or dragged; also View > Clip Editor Window, a double-click on a clip opens it. Disabled while both editors are Docked) |
 | `view.toggleDetail` | `Shift+D` | global | — (pqdaw) | implemented (HK.1: one hand; the menus show this one, `Ctrl+Alt+L` works too) |
@@ -34,9 +34,9 @@ The "Live 12 manual section" column names the subsection of the Live Reference M
 | `view.toggleBrowser` | `Shift+B` | global | — (pqdaw) | implemented (HK.1: one hand; the menus show this one, `Ctrl+Alt+B` works too) |
 | `view.toggleBrowser` | `Ctrl+Alt+B` | global | Showing and Hiding Views | implemented (T5.10; also View > Browser) |
 | `browser.search` | `Ctrl+F` | global | Browser | implemented (T5.10; shows the browser and puts the cursor in its search field) |
-| `view.toggleMixer` | `Shift+X` | global | — (pqdaw) | implemented (HK.1: one hand; the menus show this one, `Ctrl+Alt+M` works too) |
-| `view.toggleMixer` | `Ctrl+Alt+M` | global | Showing and Hiding Views | implemented (T3.10; the mixer view takes the track area while shown, Q89) |
-| `view.togglePatch` | `Ctrl+W` | global | — (pqdaw; SPEC §15 2026-10-24) | implemented (T4.13; the project patch view takes the track area while shown, morphing from the arrangement and back; View > Circuit; CI.1: where it shows is View > Circuit Opens: In place / Floating / In device / In track) |
+| `view.toggleMixer` | `Shift+X` | global | — (pqdaw) | shelved (SV.1, 2026-12-24: the key is free while the mixer view is switched off, `pq/views/shelved.h`; HK.1) |
+| `view.toggleMixer` | `Ctrl+Alt+M` | global | Showing and Hiding Views | shelved (SV.1, as `Shift+X`; T3.10: the mixer view takes the track area while shown, Q89) |
+| `view.togglePatch` | `Ctrl+W` | global | — (pqdaw; SPEC §15 2026-10-24) | implemented (T4.13; the project patch view takes the track area while shown, morphing from the arrangement and back; View > Circuit; CI.1: where it shows is View > Circuit Opens: In place / Floating / In track; In device is shelved with the Device view, SV.1) |
 | `view.trackCircuit` | `Shift+C` | global | — (pqdaw) | implemented (HK.1: one hand; the menus show this one, `Ctrl+Alt+C` works too) |
 | `view.trackCircuit` | `Ctrl+Alt+C` | global | — (pqdaw) | implemented (T5.x-circuit-chain; T5.x-one-circuit: the project patch view with the selected track's band opened; View > Track Circuit, the track header's menu) |
 | `view.toggleVisualizer` | `Shift+V` | global | — (pqdaw) | implemented (HK.1: one hand; the menus show this one, `Ctrl+Alt+V` works too) |
@@ -272,7 +272,7 @@ T4.4-fix1 (SPEC §15 2026-10-26): the editor works on the project's devices — 
 | `Esc` | while dragging a cable | cancel |
 | drag the badge up / down (`Shift`: fine), double-click | a cable's badge | the wire's amount (−100 … +100 %, one undo step); back to 50 % |
 | `Delete` / `Backspace` | a selected badge | delete the wire (also `wire.delete`, and the badge's right-click menu) |
-| View > Cables | menu | `view.cycleCables`: Show → Fade → Hide (no default chord) |
+| View > Cables | menu | `view.cycleCables`: Show → Fade → Hide (no default chord); shelved with the Device view (SV.1) |
 
 ## Project patch view (T4.13, handled by its canvas, not the keymap)
 
@@ -303,6 +303,8 @@ T4.4-fix1 (SPEC §15 2026-10-26): the editor works on the project's devices — 
 | drag a band's title strip, `Ctrl`+drag a device block | canvas | nudge the layout (view state, saved with the project, not undoable); band menu: Reset Layout (positions only: blocks keep their sizes) |
 | hold `S` over a device block (face, panel or plain block; not an opened one) and drag (`Shift`: steps of 25 %) | canvas | TX.resize: the cursor shows ⤡; the drag scales the block uniformly, its top-left kept, its bottom-right corner on the pointer (0.5× … 3×, a detent at 1×); the blocks after it make room; `Esc` cancels; view state like a nudge (saved, not undoable). `S` + double-click, or the block menu's Reset Size: its own size. `S` is held for the tree wherever the focus is (`UiTree::keyHeld`), so no click on the canvas is needed first; while a text field (a face's or panel's type-in) has the focus, `S` types |
 | `Ctrl+G` | selected blocks of one band | TX.groups: group them — one capsule in the chain where they were (contents placed freely between its In and Out, the series kept as wires: it sounds the same); free devices move in as they are; one undo step; refused with the reason (another band, a gap in the series, the instrument / the device the notes reach, a rack, a group, a switched-off or unplugged device inside the series, a loop whose 1-sample delay would move). The Device view's `Ctrl+G` still makes a rack (T4.8) |
+| `Ctrl+R` | one selected block or opened group | SV.1b: rename it, typed over its title: `Enter` renames (one undo step), `Esc`, a click elsewhere or an empty name leave it; also in its right-click menu |
+| `Delete` in MIDI Map mode | a picked control | SV.1b: removes its mapping, never a block; a press anywhere else lets go of the control |
 | `Ctrl+Shift+G` | a selected group (or a device inside one) | TX.groups: ungroup — the exact inverse (the series from In to Out back into the chain at the group's place); refused when its wiring is not one series from In to Out |
 | click a capsule's frame / title strip; double-click its title strip; double-click a closed group | canvas | select the group (drag: move it in the chain, `Ctrl`+drag: nudge) / close it (one block with a miniature of its contents) / open it again (view state of the session) |
 | drag a block inside a capsule; out of it; a free block into a capsule | canvas | move it there (a nudge) / it leaves the group (stays free) / it joins that group (from the series: it leaves the series); one undo step each |

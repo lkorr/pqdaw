@@ -54,6 +54,7 @@ struct Fixture {
   SampleWindows* win = nullptr;
   explicit Fixture(uint32_t w = 1280, uint32_t h = 1000, bool on = true) : d(w, h) {
     REQUIRE(ctx.openProject(views::test::fixtureDir("audio")).ok());
+    ctx.setShelved(kNothingShelved);  // SV.1: the pictures have the status bar's Device button
     auto s = Shell::create(d.tree(), ctx);
     REQUIRE_MESSAGE(s.ok(), (s.ok() ? "" : s.error().message));
     shell = std::move(*s);

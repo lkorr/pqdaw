@@ -60,6 +60,7 @@ struct Ui {
   explicit Ui(uint32_t lfos = 3) {
     ctx.setDeviceLibrary(&library());
     REQUIRE(buildFreeRackProject(ctx.store(), lfos, &ids).ok());
+    ctx.setShelved(kNothingShelved);  // SV.1: the shared code is reached through the Device view
     auto s = Shell::create(d.tree(), ctx);
     REQUIRE_MESSAGE(s.ok(), (s.ok() ? "" : s.error().message));
     shell = std::move(*s);
@@ -140,7 +141,7 @@ struct Ui {
 
 }  // namespace
 
-TEST_CASE("free rack: free devices are not frames of the chain; the rack holds exactly the track's free devices") {
+TEST_CASE("free rack: free devices are not frames of the chain; the rack holds exactly the track's free devices" * doctest::test_suite("shelved")) {
   Ui u;
   DeviceChainView& c = u.chain();
   CHECK(c.frameOf(u.ids.sat) != nullptr);
@@ -200,7 +201,7 @@ TEST_CASE("free rack: free devices are not frames of the chain; the rack holds e
   CHECK(u.rack().patch().nodes.empty());
 }
 
-TEST_CASE("free rack: collapse / expand grows and shrinks the detail area by the rack; its edge resizes it; both remembered") {
+TEST_CASE("free rack: collapse / expand grows and shrinks the detail area by the rack; its edge resizes it; both remembered" * doctest::test_suite("shelved")) {
   Ui u;
   const float p0 = u.body().position();
   const float h = u.chain().freeRackHeight();
@@ -245,7 +246,7 @@ TEST_CASE("free rack: collapse / expand grows and shrinks the detail area by the
   CHECK(u.rack().patch().nodeOf(u.ids.lfos[0]) == kNone);
 }
 
-TEST_CASE("free rack: a chain device dragged onto the rack leaves the chain; a rack block dragged onto the chain goes in") {
+TEST_CASE("free rack: a chain device dragged onto the rack leaves the chain; a rack block dragged onto the chain goes in" * doctest::test_suite("shelved")) {
   Ui u;
   u.open();
   // Out of the chain: the Saturator's title bar onto the rack (GU.11: a module — a group frame).
@@ -335,7 +336,7 @@ TEST_CASE("free rack: a wire dragged out of the rack lands on a chain knob or an
   CHECK_FALSE(u.wireBetween(lfo, u.control(u.ids.util, "Gain"), doc::kValueParam).valid());
 }
 
-TEST_CASE("free rack: the cables — the chain's path, wires into inputs, onto knobs, from the notes; each reads on hover") {
+TEST_CASE("free rack: the cables — the chain's path, wires into inputs, onto knobs, from the notes; each reads on hover" * doctest::test_suite("shelved")) {
   Ui u;
   // A note-source wire too: the track's velocity onto the Utility's gain.
   REQUIRE(u.ctx.store().dispatch(doc::ops::connectNoteWire(*u.ctx.doc(), u.ctx.store().ids(), u.ids.lead, "velocity", u.control(u.ids.util, "Gain"), std::string(doc::kValueParam))->command).ok());
@@ -419,7 +420,7 @@ TEST_CASE("free rack: the cables — the chain's path, wires into inputs, onto k
 // TMM.13-fix2 (MM review H6, M10): the cables' colours by what they carry (the circuit's palette), the through-line of the
 // chain's audio path, and the collapsed rack's cables tucked (no fan from the tab: a badge beside the chain end's control,
 // the cable shown on hover).
-TEST_CASE("free rack: cable roles (audio, modulation, notes), the chain's through-line, cables tucked while collapsed") {
+TEST_CASE("free rack: cable roles (audio, modulation, notes), the chain's through-line, cables tucked while collapsed" * doctest::test_suite("shelved")) {
   Ui u;
   REQUIRE(u.ctx.store().dispatch(doc::ops::connectNoteWire(*u.ctx.doc(), u.ctx.store().ids(), u.ids.lead, "velocity", u.control(u.ids.util, "Gain"), std::string(doc::kValueParam))->command).ok());
   u.open();
@@ -465,7 +466,7 @@ TEST_CASE("free rack: cable roles (audio, modulation, notes), the chain's throug
 
 // ---- perf --------------------------------------------------------------------------------------------------------
 
-TEST_CASE("free rack: 8 free LFOs wired to chain knobs — idle costs nothing; a frame, a cable refresh, a rack rebuild" * doctest::test_suite("perf")) {
+TEST_CASE("free rack: 8 free LFOs wired to chain knobs — idle costs nothing; a frame, a cable refresh, a rack rebuild" * doctest::test_suite("shelved")) {
   Ui u(8);
   REQUIRE(u.d.enableGpu().ok());
   for (int i = 0; i < 3; ++i) REQUIRE(u.d.render().ok());
@@ -544,6 +545,6 @@ void golden(const char* name) {
 
 // Lead's chain under its expanded rack: three LFOs wired down to the Saturator's drive, the Auto Filter's frequency and
 // the Utility's width, the accumulator into the Auto Filter's sidechain; the chain's own path along the frames' feet.
-TEST_CASE("render: device-free-rack matches the golden image") { golden("device-free-rack"); }
+TEST_CASE("render: device-free-rack matches the golden image" * doctest::test_suite("shelved")) { golden("device-free-rack"); }
 // The same collapsed: its tab only; the cables rise to it.
-TEST_CASE("render: device-free-rack-collapsed matches the golden image") { golden("device-free-rack-collapsed"); }
+TEST_CASE("render: device-free-rack-collapsed matches the golden image" * doctest::test_suite("shelved")) { golden("device-free-rack-collapsed"); }

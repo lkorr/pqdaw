@@ -105,6 +105,7 @@ struct EmbedUi {
       p.elements.push_back(element(2, "knob", 64, 5, 48, 60, valueOf(ids.mix)));
     }
     run(doc::ops::setGroupPanel(*ctx.doc(), tone, std::make_shared<doc::Panel>(p)));
+    ctx.setShelved(kNothingShelved);  // SV.1: the pictures have the status bar's Device button
     auto s = Shell::create(d.tree(), ctx);
     REQUIRE_MESSAGE(s.ok(), (s.ok() ? "" : s.error().message));
     shell = std::move(*s);

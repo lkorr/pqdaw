@@ -29,6 +29,7 @@ struct TracksFixture {
   // "mixer": Drums, Bass, Keys (Piano, Pad), Lead, the returns A Reverb and B Delay, the master.
   explicit TracksFixture(const char* project = "arrangement", uint32_t w = 1280, uint32_t h = 1100) : d(w, h) {
     REQUIRE(ctx.openProject(test::fixtureDir(project)).ok());
+    ctx.setShelved(kNothingShelved);  // SV.1: the mixer view's strips are used here
     auto s = Shell::create(d.tree(), ctx);
     REQUIRE_MESSAGE(s.ok(), (s.ok() ? "" : s.error().message));
     shell = std::move(*s);

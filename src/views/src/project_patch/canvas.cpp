@@ -1874,6 +1874,10 @@ bool ProjectCanvas::onPointer(const ui::PointerEvent& e) {
       swallowUp_ = true;
       return true;
     }
+  // SV.1b: in MIDI Map mode a press lets go of the picked control before it picks its own (below, or a face's): what is
+  // ringed is what Delete is for.
+  if (e.type == ui::PointerType::Down && e.button == ui::PointerButton::Left && v.context().midiMapMode() && !v.embedded())
+    v.context().setMidiMapTarget(std::nullopt);
   if (e.type == ui::PointerType::Move || e.type == ui::PointerType::Down) {
     if (v.readout().edge != kNone && (e.pos.x != pointer_.x || e.pos.y != pointer_.y)) markDirty();
     pointer_ = e.pos;
@@ -3357,6 +3361,13 @@ bool ProjectCanvas::onKeyAtPointer(const ui::KeyEvent& e) {
 
 bool ProjectCanvas::onKey(const ui::KeyEvent& e) {
   if (drag_ == Drag::MoveDevice && tree() != nullptr) updateDrop(last_, tree()->mods());  // CD.1: Ctrl pressed or released, the pointer still
+  // SV.1b: in MIDI Map mode Delete removes the picked control's mapping, never a block, a note or a face's node.
+  if (ViewContext& c = view_.context(); e.down && c.midiMapMode() && c.midiMapTarget() && !view_.embedded() &&
+                                        (e.mods & ui::mod::kChordMask) == ui::mod::kNone &&
+                                        (e.key == ui::key::kDelete || e.key == ui::key::kBackspace)) {
+    (void)c.removePickedMapping();
+    return true;
+  }
   if (faceKey(e)) return true;  // TMM.7: the focused face first (a keyframe's Delete before the selection's)
   if (!e.down) return false;
   const ui::Mods mods = e.mods & ui::mod::kChordMask;
@@ -3496,6 +3507,7 @@ bool ProjectCanvas::onKey(const ui::KeyEvent& e) {
   // DU.1: Ctrl+D duplicates the selected blocks beside them (an embedded canvas with nothing selected leaves it to the
   // Device view around it).
   if (e.key == 'd' && mods == ui::mod::kCtrl) return view_.duplicateSelection() || swallow;
+  if (e.key == 'r' && mods == ui::mod::kCtrl) return view_.renameSelection() || swallow;  // SV.1b
   if (e.key == 'g' && mods == ui::mod::kCtrl) return view_.groupSelection() || swallow;
   // GU.5: P sends the selected control (or the selected blocks' controls) to its group's panel.
   if (e.key == 'p' && mods == ui::mod::kNone && !view_.embedded()) return view_.sendSelectionToPanel() || swallow;
@@ -4077,6 +4089,7 @@ void ProjectCanvas::beforeRebuild() {
 }
 
 void ProjectCanvas::afterRebuild() {
+  renameMoved();
   const ProjectPatch& pp = view_.patch();
   bool lost = false;
   if (keepNode_.valid) {
@@ -4714,6 +4727,8 @@ void ProjectCanvas::endCut(bool keep) {
 
 void ProjectCanvas::onFrame(double now) {
   CircuitCanvas::onFrame(now);
+  if (rename_.editing() && blockOf(renameDevice_) == kNone) rename_.end(false);
+  rename_.frame();
   if (flip_.valid()) {  // FD.11: the page flip (frames only while it runs)
     if (flipT0_ < 0.0) flipT0_ = now;
     flipP_ = static_cast<float>(std::clamp((now - flipT0_) / kPageFlipSeconds, 0.0, 1.0));
@@ -5417,9 +5432,56 @@ bool ProjectCanvas::laneRulerPointer(const ui::PointerEvent& e) {
   return true;
 }
 
+// ---- SV.1b: a block's name typed over its title -----------------------------------------------------------------------
+
+uint32_t ProjectCanvas::blockOf(doc::DeviceId device) const noexcept {
+  const uint32_t n = view_.patch().nodeOf(device);
+  return n != kNone && view_.patch().nodes[n].device == device ? n : kNone;
+}
+
+bool ProjectCanvas::beginRename(doc::DeviceId device, std::function<void(const std::string&)> commit) {
+  const uint32_t n = blockOf(device);
+  if (n == kNone || rename_.shown()) return false;
+  renameDevice_ = device;
+  rename_.begin(*this, view_.patch().nodes[n].title, std::move(commit));
+  return true;
+}
+
+void ProjectCanvas::renameMoved() {
+  if (!rename_.shown()) return;
+  invalidateArrange();
+  requestFrame();  // (onFrame: the block may be gone)
+}
+
+ui::IRect ProjectCanvas::renameRect(uint32_t node) const {
+  const Node& n = view_.patch().nodes[node];
+  const WorldRect f = frameNow(node);
+  const Rect r = deviceRect(f.x0, f.y0, f.x1 - f.x0, f.y1 - f.y0);
+  const float us = tree() != nullptr ? tree()->scale() : 1.0f, s = deviceScale();
+  const bool open = n.group && n.groupOpen;
+  const float strip = open ? metrics::kCapsuleTitle * s : metrics::kEditorTitleH * n.scale * s;
+  // A field one can type in at any zoom: over a wide block no wider than a name, over a tiny one wider than the block.
+  const float h = std::clamp(strip, 18.0f * us, 24.0f * us), w = std::clamp(r.x1 - r.x0 - 12.0f * us, 110.0f * us, 260.0f * us);
+  const bool left = open || n.editor || n.pluginFace;  // those titles stand at the left, a block's own in the middle
+  const float pad = open ? std::min(28.0f * s, (r.y1 - r.y0) * 0.5f) : 4.0f * us;
+  const float x = left ? r.x0 + pad : (r.x0 + r.x1 - w) * 0.5f, y = r.y0 + std::max(0.0f, (strip - h) * 0.5f);
+  // Inside the canvas, under the time ruler: a block out of view is named all the same.
+  const ui::IRect c = rect();
+  const int32_t iw = std::min(c.w, static_cast<int32_t>(std::lround(w))), ih = static_cast<int32_t>(std::lround(h));
+  const int32_t top = c.y + view_.rulerInset();
+  const auto within = [](float v, int32_t lo, int32_t hi) {
+    return static_cast<int32_t>(std::lround(std::clamp(v, static_cast<float>(lo), static_cast<float>(std::max(lo, hi)))));
+  };
+  return {within(x, c.x, c.right() - iw), within(y, top, c.bottom() - ih), iw, ih};
+}
+
 void ProjectCanvas::arrange(ui::LayoutPass& pass) {
   CircuitCanvas::arrange(pass);
   updateColumn();  // CI.2
+  if (rename_.shown()) {
+    const uint32_t n = blockOf(renameDevice_);
+    rename_.place(pass, n != kNone ? renameRect(n) : ui::IRect{});
+  }
   ui::Widget* ruler = view_.ruler();
   if (ruler == nullptr) return;
   // TL.1: the time ruler pinned along the canvas's top (it draws and takes presses only over the lanes' x range).

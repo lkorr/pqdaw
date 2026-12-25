@@ -32,8 +32,11 @@ class PickerList final : public Control {
 public:
   explicit PickerList(PluginParamPicker& p) : Control("params"), p_(p) {
     setHeight(Length::fixed(PluginParamPicker::kRow * 13.0f));
-    setInfo("Parameters", "Click a parameter to expose it as a knob on the device (automatable, mappable); click again "
-                          "to remove it.");
+    setInfo("Parameters", p.list() == PluginParamList::Strip
+                              ? "Click a parameter to show it on the plugin's block (cables, automation and MIDI reach it there); "
+                                "click again to remove it."
+                              : "Click a parameter to expose it as a knob on the device (automatable, mappable); click again "
+                                "to remove it.");
   }
   int32_t scroll = 0;  // first shown row
   int32_t rowsVisible() const noexcept {
@@ -98,11 +101,11 @@ private:
   PluginParamPicker& p_;
 };
 
-PluginParamPicker::PluginParamPicker(ViewContext& ctx, doc::DeviceId device)
-    : Popover("plugin-params"), ctx_(ctx), device_(device) {
+PluginParamPicker::PluginParamPicker(ViewContext& ctx, doc::DeviceId device, PluginParamList list)
+    : Popover("plugin-params"), ctx_(ctx), device_(device), of_(list) {
   setSize(Length::fixed(kWidth), Length::fixed(kHeight));
   const doc::Device* d = pluginDevice(ctx_, device_);
-  add<Label>("title", "Expose Parameters \xC2\xB7 " + (d != nullptr ? d->plugin->name : std::string("Plugin")),
+  add<Label>("title", std::string(of_ == PluginParamList::Strip ? "Parameters \xC2\xB7 " : "Expose Parameters \xC2\xB7 ") + (d != nullptr ? d->plugin->name : std::string("Plugin")),
              FontRoleId::BodyStrong, TextTone::Primary)
       .setHeight(Length::fixed(18));
   search_ = &add<TextEdit>("search", "");
@@ -134,7 +137,9 @@ void PluginParamPicker::refresh() {
   const doc::Device* d = pluginDevice(ctx_, device_);
   if (d != nullptr) {
     const doc::DeviceLoc loc = doc::findDevice(*seen_, device_);
-    if (loc.track != nullptr) exposed_ = doc::exposedPluginParams(*seen_, *loc.track, *d);
+    if (loc.track != nullptr)
+      exposed_ = of_ == PluginParamList::Strip ? doc::pluginStripParams(*seen_, *loc.track, *d) : doc::exposedPluginParams(*seen_, *loc.track, *d);
+    std::sort(exposed_.begin(), exposed_.end());  // (the strip's are in the order they were chosen)
     std::string term;
     for (char c : query_)
       if (c != ' ') term += library::foldChar(c);
@@ -147,7 +152,8 @@ void PluginParamPicker::refresh() {
     }
   }
   const size_t all = d != nullptr ? d->plugin->params.size() : 0;
-  const std::string text = std::to_string(exposed_.size()) + " of " + std::to_string(all) + " exposed" +
+  const std::string text = std::to_string(exposed_.size()) + " of " + std::to_string(all) +
+                           (of_ == PluginParamList::Strip ? " shown" : " exposed") +
                            (exposed_.size() >= doc::kMaxExposedPluginParams ? " (the most a device shows)" : "");
   if (footer_->text() != text) footer_->setText(text);
   list_->markDirty();
@@ -158,21 +164,27 @@ bool PluginParamPicker::toggle(uint32_t id) {
   const doc::Device* d = pluginDevice(ctx_, device_);
   const doc::PluginParamRef* pr = d != nullptr ? d->plugin->param(id) : nullptr;
   if (pr == nullptr) return false;
-  const std::string name = doc::pluginParamName(id);
   const bool on = exposed(id);
   if (!on && exposed_.size() >= doc::kMaxExposedPluginParams) {
     ctx_.setStatus("A plugin device exposes at most " + std::to_string(doc::kMaxExposedPluginParams) + " parameters");
     return false;
   }
-  const std::optional<double> value = on ? std::nullopt : std::optional<double>(std::clamp(pr->defaultValue, 0.0, 1.0));
-  const doc::ops::EditResult e = doc::ops::setDeviceParam(*ctx_.doc(), device_, name, value);
-  Status s = e ? (e->empty() ? Status(Ok{}) : ctx_.store().dispatch(e->command)) : Status(e.error());
+  Status s = Ok{};
+  if (of_ == PluginParamList::Strip) {
+    s = ctx_.store().dispatch(doc::SetPluginParamConfigured{device_, id, !on});
+  } else {
+    const std::optional<double> value = on ? std::nullopt : std::optional<double>(std::clamp(pr->defaultValue, 0.0, 1.0));
+    const doc::ops::EditResult e = doc::ops::setDeviceParam(*ctx_.doc(), device_, doc::pluginParamName(id), value);
+    if (!e) s = e.error();
+    else if (!e->empty()) s = ctx_.store().dispatch(e->command);
+  }
   if (!s) {
-    ctx_.setStatus("Expose: " + s.error().message);
+    ctx_.setStatus("Parameters: " + s.error().message);
     return false;
   }
   refresh();
-  if (on && exposed(id)) ctx_.setStatus(pr->name + " stays exposed: it is automated, wired or mapped");
+  if (on && exposed(id))
+    ctx_.setStatus(pr->name + (of_ == PluginParamList::Strip ? " stays" : " stays exposed") + ": it is automated, wired or mapped");
   return true;
 }
 
@@ -180,10 +192,10 @@ IRect PluginParamPicker::rowRect(size_t i) const noexcept { return static_cast<c
 
 const std::string& PluginParamPicker::footerText() const noexcept { return footer_->text(); }
 
-PluginParamPicker* openPluginParamPicker(Widget& from, IRect anchor, ViewContext& ctx, doc::DeviceId device) {
+PluginParamPicker* openPluginParamPicker(Widget& from, IRect anchor, ViewContext& ctx, doc::DeviceId device, PluginParamList list) {
   OverlayLayer* layer = OverlayLayer::of(from);
   if (layer == nullptr || pluginDevice(ctx, device) == nullptr) return nullptr;
-  auto p = std::make_unique<PluginParamPicker>(ctx, device);
+  auto p = std::make_unique<PluginParamPicker>(ctx, device, list);
   PluginParamPicker* raw = p.get();
   OverlayOptions o;
   o.anchor = OverlayLayer::anchorRect(from, anchor);

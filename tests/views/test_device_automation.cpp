@@ -87,6 +87,7 @@ struct Ui {
     // (after the Utility: appended to a path that holds only the instrument group, a native engine goes into it)
     filter = run(doc::ops::addMetaDevice(*st.current(), st.ids(), keys, "envelope")).devices[0];
     wire = run(doc::ops::connectDepthWire(*st.current(), st.ids(), lfo, "y", filter, "attack", 0.3)).wires[0];
+    ctx.setShelved(kNothingShelved);  // SV.1: the shared code is reached through the Device view
     auto s = Shell::create(d.tree(), ctx);
     REQUIRE_MESSAGE(s.ok(), (s.ok() ? "" : s.error().message));
     shell = std::move(*s);

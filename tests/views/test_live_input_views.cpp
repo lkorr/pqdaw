@@ -38,6 +38,7 @@ struct Fixture {
   Fixture() {
     REQUIRE(ctx.openProject(views::test::fixtureDir("mixer")).ok());
     ctx.setAudioPrefs(&prefs);
+    ctx.setShelved(kNothingShelved);  // SV.1: the mixer view's strips are used here
     auto s = Shell::create(d.tree(), ctx);
     REQUIRE_MESSAGE(s.ok(), (s.ok() ? "" : s.error().message));
     shell = std::move(*s);
@@ -243,7 +244,7 @@ TEST_CASE("mixer view + T6.6: Track Delay (type-in, drag, Delete) and the strip'
 }
 
 TEST_CASE("mixer view (M6 review L21): sends, pan and volume line up across track, group, return and master strips; "
-          "\"In: Keys\"; the latency row only while a latency is not zero") {
+          "\"In: Keys\"; the latency row only while a latency is not zero" * doctest::test_suite("shelved")) {
   Fixture f;
   MixerView* mixer = findMixer(*f.shell);
   REQUIRE(mixer != nullptr);

@@ -54,7 +54,8 @@ struct Fx {
   ProjectPatchView* view = nullptr;
   ArrangementView* arr = nullptr;
 
-  Fx() {
+  explicit Fx(const ShelvedViews& shelved = {}) {
+    ctx.setShelved(shelved);
     ctx.setDeviceLibrary(&library());
     const pq::Status built = buildSketchProject(ctx.store());
     REQUIRE_MESSAGE(built.ok(), (built.ok() ? std::string() : built.error().message));
@@ -591,7 +592,7 @@ TEST_CASE("CV.2 circuit: a selected group shows its members; a member alone is i
 }
 
 TEST_CASE("circuit window: switching the setting moves an open circuit across; the mixer toggle leaves the window") {
-  Fx f;
+  Fx f(kNothingShelved);  // SV.1: the mixer view's toggle
   f.view->setShown(true, false);
   f.d.step();
   REQUIRE(f.view->shown());

@@ -78,6 +78,7 @@ struct MapApp {
     envelope = env->devices[0];
     link->setLivePorts({"Ctl"}, {2.0f});
     link->flush();
+    ctx->setShelved(views::kNothingShelved);  // SV.1: the shared code is reached through the Device view
     auto s = views::Shell::create(d.tree(), *ctx);
     REQUIRE_MESSAGE(s.ok(), (s.ok() ? "" : s.error().message));
     shell = std::move(*s);

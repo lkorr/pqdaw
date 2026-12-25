@@ -360,6 +360,8 @@ pq_add_test(pq_tests_views PERF  # T4.13: the project patch view's wall-clock ch
     views/test_rendered_waves.cpp  # SX.4: rendered clip waveforms (key, sync, thread: debounce / cancel / stale / swap, budget, shutdown)
     views/test_waveforms.cpp  # T5.5: the views' waveform overviews (sync / worker + poster, caches, windows)
     views/test_shell.cpp
+    views/test_shelved_views.cpp  # SV.1: the app without the Device view and the mixer view (real dispatch): their keys and menus gone; clip panel, header and Visualizer volumes, meters, circuit modes, blocks in the circuit, Create
+    views/test_circuit_block_menu.cpp  # SV.1b: a block of the circuit renamed in place, saved as a preset / default preset, hot-swapped (real dispatch)
     views/test_fuzz_gestures.cpp  # SW.B2: seeded gesture fuzz through real dispatch (no crash / assert / popup left after Escape; save / load + undo / redo invariants)
     views/test_shell_affordances.cpp  # T4.16a: cursors of the shell, headers, mixer, tunings, prefs, MOS wheel; wheel; typed tempo
     views/test_arrangement.cpp

@@ -89,6 +89,7 @@ struct Ui {
   explicit Ui(bool defaultHeight = false) {
     ctx.setDeviceLibrary(&library());
     REQUIRE(project_patch::buildMetaChainProject(ctx.store(), &ids).ok());
+    ctx.setShelved(kNothingShelved);  // SV.1: the shared code is reached through the Device view
     auto s = Shell::create(d.tree(), ctx);
     REQUIRE_MESSAGE(s.ok(), (s.ok() ? "" : s.error().message));
     shell = std::move(*s);
@@ -174,7 +175,7 @@ TEST_CASE("meta devices (views): a chain meta device's panel is its face at 1:1,
   CHECK(u.view().chainScroll().contentSize().h > u.view().chainViewport().h);
 }
 
-TEST_CASE("BR.I device view: at the default height a Wavetable shows 1:1 and whole; the height follows the chain (real dispatch)") {
+TEST_CASE("BR.I device view: at the default height a Wavetable shows 1:1 and whole; the height follows the chain (real dispatch)" * doctest::test_suite("shelved")) {
   Ui u(true);
   Splitter& body = dynamic_cast<Splitter&>(*u.d.find("main/body"));
   const float s = u.d.tree().scale();
@@ -200,7 +201,7 @@ TEST_CASE("BR.I device view: at the default height a Wavetable shows 1:1 and who
   CHECK(body.position() == doctest::Approx(grown));
 }
 
-TEST_CASE("BR.I device view: a splitter drag sets the user's height (kept over chain changes); the chain scrolls to the panel's bottom; double-click: auto again") {
+TEST_CASE("BR.I device view: a splitter drag sets the user's height (kept over chain changes); the chain scrolls to the panel's bottom; double-click: auto again" * doctest::test_suite("shelved")) {
   Ui u(true);
   Splitter& body = dynamic_cast<Splitter&>(*u.d.find("main/body"));
   const float s = u.d.tree().scale();

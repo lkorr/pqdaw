@@ -632,6 +632,8 @@ TEST_CASE("prefs (PR.1): the Display tab's Clip Editor cells switch Docked / Flo
   CHECK(p.ctx.viewPrefs().circuitMode == CircuitMode::Floating);
   CHECK(w.circuitCell(1)->on());
   CHECK_FALSE(w.circuitCell(0)->on());
+  CHECK_FALSE(w.circuitCell(2)->visible());  // SV.1: In device needs the Device view
+  CHECK(w.circuitCell(3)->visible());
 }
 
 // SW.U4: no audio device (none opened, or the device lost) reaches the status line once, with what to do next and a

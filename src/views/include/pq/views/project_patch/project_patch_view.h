@@ -195,6 +195,7 @@
 #include "pq/views/circuit/node_menu.h"
 #include "pq/views/project_patch/device_cost.h"
 #include "pq/views/project_patch/project_patch.h"
+#include "pq/views/rename_field.h"
 #include "pq/views/view_context.h"
 
 namespace pq::ui {
@@ -544,7 +545,13 @@ public:
   // press there draws a selection box; the title strip (the module around the area) is what moves it.
   bool interiorAt(uint32_t node, ui::Vec2 device) const;
 
-  void arrange(ui::LayoutPass& pass) override;  // TL.1: the ruler over the top strip
+  void arrange(ui::LayoutPass& pass) override;  // TL.1: the ruler over the top strip; SV.1b: the rename field
+
+  // SV.1b: a type-in over the title of `device` (an opened group's title strip, else the block's top); it stays on it
+  // while the canvas moves. `commit` gets the new name (RenameField). False: the device has no block here.
+  bool beginRename(doc::DeviceId device, std::function<void(const std::string&)> commit);
+  bool renaming() const noexcept { return rename_.editing(); }
+  ui::IRect renameRect(uint32_t node) const;  // device px, inside the canvas
 
 protected:
   void paintUnderlay(ui::PaintContext& ctx) override;
@@ -789,6 +796,11 @@ private:
   bool cutConnectSource(ui::Vec2 pos);  // the source half onto what is at `pos` (true: connected)
   bool cutConnectTarget(const PinHit& out);  // the target half from output `out`
   void endCut(bool keep);  // keep: the gesture's edits stay (one undo step), what still hangs goes; else all undone
+
+  uint32_t blockOf(doc::DeviceId device) const noexcept;  // its own block (kNone: none, or it is inside a closed group)
+  void renameMoved();                                     // the view or the scene changed under the field
+  RenameField rename_;
+  doc::DeviceId renameDevice_;
 };
 
 class ProjectPatchView : public ui::Widget {
@@ -1438,6 +1450,10 @@ public:
   // step, the copies selected (the clipboard untouched).
   bool duplicateSelection();
   bool saveGroupPreset(doc::DeviceId group);
+  // SV.1b: Ctrl+R, the block menu's Rename — a type-in over the block's title; Enter is one undo step
+  // (doc::ops::renameDevice), Esc or a click elsewhere leaves the name. The selection: exactly one block or opened group.
+  bool renameBlock(doc::DeviceId device);
+  bool renameSelection();
   // An opened group's capsule (its contents placed inside) or a closed block (a miniature): view state of the session.
   void setGroupOpen(doc::DeviceId group, bool open);
   bool groupOpen(doc::DeviceId group) const noexcept;

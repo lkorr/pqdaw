@@ -75,7 +75,7 @@ void FileDrop::classify(const DragPayload& p) {
   probes.setListener([this] { probesArrived(); });
   // What cannot be dropped here says so in the status line (once per session).
   std::string why;
-  if (presets_) why = plural(presets_, "preset or device file", "preset or device files") + " skipped: drop presets onto a device chain";
+  if (presets_) why = plural(presets_, "preset or device file", "preset or device files") + " skipped: load presets from the browser";
   else if (others_ && audio_.empty() && midi_.empty() && folders_.empty() && als_.empty())
     why = "Only audio files, MIDI files, Live Sets and folders can be dropped here";
   if (!why.empty()) view_.context().setStatus(why);

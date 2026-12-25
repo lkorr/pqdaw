@@ -38,6 +38,14 @@ re-sent with every later turn, so a big read at the start multiplies the cost of
 6. **No backward compatibility** until the user says otherwise: there are no user projects. No migrations, load
    conversions or compatibility shims; delete old paths instead of keeping them alive.
 
+## Shelved views (SV.1, user 2026-12-24)
+The **Device view** (the device chain at the bottom, with its free-device rack and cables) and the **mixer view** (the mixer over
+the arrangement) are switched off: `src/views/include/pq/views/shelved.h` says what that means and how to bring one back.
+- Leave them out of new features, tests, goldens, audits and tickets. Keep their code compiling; don't delete it.
+- What they share with the rest (panels, racks, groups, faces, wires, mixer strips) counts as before. A test that needs one of them to reach
+  it: `ctx.setShelved(kNothingShelved)` before `Shell::create`. The scene goldens (`renderViewScene`) are made that way too.
+- Tests of the views themselves are in the suite `shelved`, which no tier runs (by hand: `pq_tests_views --test-suite=shelved`).
+
 ## Verification by risk: use judgement
 Verify in proportion to what the change can break. Ask: what could this change affect, and which single test would
 catch it? Run that, not more. A wider run is not "safer" if nothing in it can fail because of your diff.

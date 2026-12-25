@@ -147,7 +147,9 @@ function(pq_add_test name)
   # CTest entry `<name>_slow` labelled `slow`, which the test presets (and so scripts/build.ps1) skip unless
   # -Full. Registered for every executable (it runs nothing where no case is tagged), so tagging a case can never
   # drop it from the full run.
-  _pq_add_test_shards(${name} ${name} "${A_SHARDS}" "" --no-intro=true --test-suite-exclude=perf,slow)
+  # SV.1: the suite "shelved" (tests of the views that are switched off, pq/views/shelved.h) is in no tier: it compiles, and
+  # runs by hand (<exe> --test-suite=shelved).
+  _pq_add_test_shards(${name} ${name} "${A_SHARDS}" "" --no-intro=true --test-suite-exclude=perf,slow,shelved)
   _pq_add_test_shards(${name} ${name}_slow "${A_SLOW_SHARDS}" slow --no-intro=true --test-suite=slow)
   if(A_PERF)
     add_test(NAME ${name}_perf COMMAND ${name} --no-intro=true --test-suite=perf)

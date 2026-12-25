@@ -323,9 +323,11 @@ std::vector<uint32_t> pluginFaceParams(const doc::Device& d, std::span<const uin
   if (more != nullptr) *more = 0;
   if (d.plugin == nullptr) return out;
   size_t eligible = 0;
+  // SV.1b: every param the user put in the strip has its knob, however many (pluginStripParams: those come first).
+  const size_t knobs = std::max(m::kPluginFaceKnobs, std::min(strip.size(), d.configured.size()));
   for (const uint32_t id : strip) {  // PB.7: the strip first (whatever its flags: the user chose it)
     ++eligible;
-    if (out.size() < m::kPluginFaceKnobs) out.push_back(id);
+    if (out.size() < knobs) out.push_back(id);
   }
   for (const bool exposed : {true, false})
     for (const doc::PluginParamRef& r : d.plugin->params) {
@@ -334,7 +336,7 @@ std::vector<uint32_t> pluginFaceParams(const doc::Device& d, std::span<const uin
       if ((!d.params.empty() && d.param(doc::pluginParamName(r.id)) != nullptr) != exposed) continue;
       if (!strip.empty() && std::find(strip.begin(), strip.end(), r.id) != strip.end()) continue;
       ++eligible;
-      if (out.size() < m::kPluginFaceKnobs) out.push_back(r.id);
+      if (out.size() < knobs) out.push_back(r.id);
     }
   if (more != nullptr) *more = eligible - out.size();
   return out;

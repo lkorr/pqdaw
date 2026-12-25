@@ -993,8 +993,7 @@ void PreferencesWindow::buildDisplayTab(Widget& body) {
     clipEditor_[i]->setInfo("Clip Editor",
                             "Docked: a MIDI clip opens in the detail view at the bottom (as in Live). Floating: it opens "
                             "in a window you can move and resize, which stays open while you work in the arrangement or "
-                            "the circuit; the detail view then shows the device chain. Pin a window to keep it on its "
-                            "clip.");
+                            "the circuit. Pin a window to keep it on its clip.");
     clipEditor_[i]->onToggle = [this, i](bool) {
       ViewPrefs p = ctx_->viewPrefs();
       p.floatingClipEditor = i == 1;
@@ -1026,15 +1025,20 @@ void PreferencesWindow::buildDisplayTab(Widget& body) {
   cr.setGap(0);
   cr.child(0).setWidth(Length::fixed(form::kLabelWidth + 8.0f));
   static constexpr const char* kCircuitCells[kCircuitModes] = {"in-place", "floating", "in-device", "in-track"};
+  const bool inDevice = !ctx_->shelved().deviceView;  // SV.1 (pq/views/shelved.h)
   for (size_t i = 0; i < kCircuitModes; ++i) {
     circuit_[i] = &cr.add<Toggle>(kCircuitCells[i], kCircuitModeNames[i]);
     circuit_[i]->setWidth(Length::fixed(64));
+    if (static_cast<CircuitMode>(i) == CircuitMode::DeviceStrip) circuit_[i]->setVisible(inDevice);
     circuit_[i]->setInfo("Circuit",
-                         "In place: the circuit view takes the track area (the arrangement morphs into it). Floating: it "
-                         "opens in a window you can move and resize beside the arrangement, so the circuit and the "
-                         "tracks are visible at once; selecting a track or a block selects it in both. In device: the circuit "
-                         "key widens the selected device in the Device view to show its own circuit. In track: it opens "
-                         "that circuit under the track's row in the arrangement. Several can be open at once.");
+                         std::string("In place: the circuit view takes the track area (the arrangement morphs into it). Floating: it "
+                                     "opens in a window you can move and resize beside the arrangement, so the circuit and the "
+                                     "tracks are visible at once; selecting a track or a block selects it in both. ") +
+                             (inDevice ? "In device: the circuit key widens the selected device in the Device view to show its own "
+                                         "circuit. In track: it opens that circuit under the track's row in the arrangement. "
+                                       : "In track: the circuit key opens the selected track's instrument (or its first device with "
+                                         "a circuit) under the track's row in the arrangement. ") +
+                             "Several can be open at once.");
     circuit_[i]->onToggle = [this, i](bool) {
       ViewPrefs p = ctx_->viewPrefs();
       p.circuitMode = static_cast<CircuitMode>(i);
@@ -1053,7 +1057,7 @@ void PreferencesWindow::updateDisplay() {
   if (sampleEditor_[0])
     for (size_t i = 0; i < 2; ++i) sampleEditor_[i]->setOn(ctx_->viewPrefs().sampleWindow == (i == 1));
   if (circuit_[0])
-    for (size_t i = 0; i < kCircuitModes; ++i) circuit_[i]->setOn(ctx_->viewPrefs().circuitMode == static_cast<CircuitMode>(i));
+    for (size_t i = 0; i < kCircuitModes; ++i) circuit_[i]->setOn(ctx_->circuitMode() == static_cast<CircuitMode>(i));
   if (theme_) {
     const auto presets = ui::themePresets();
     const ViewPrefs& vp = ctx_->viewPrefs();

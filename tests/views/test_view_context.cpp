@@ -458,6 +458,7 @@ TEST_CASE("GZ.1: the grid is kept in the view preferences, without Snap and Off"
 TEST_CASE("view context: layout state and its notifications") {
   FakeTransport port;
   ViewContext ctx(port);
+  ctx.setShelved(kNothingShelved);  // SV.1: clip / device
   uint32_t seen = 0;
   int calls = 0;
   auto sub = ctx.observe([&](uint32_t w) {
@@ -592,6 +593,7 @@ TEST_CASE("BR25 background edits: another project opened meanwhile ends the gest
 TEST_CASE("view context: the default keymap binds every implemented action; scope ids are stable") {
   FakeTransport port;
   ViewContext ctx(port);
+  ctx.setShelved(kNothingShelved);  // SV.1: every key of the file
   const ui::ScopeId arr = ctx.scope("arrangement");
   // Views register their actions before the keymap is applied (the shell installs them first): since T3.8 the
   // arrangement's (Z / X / zoom / follow) are implemented bindings, so a bare context cannot bind the default file.

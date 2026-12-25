@@ -24,6 +24,7 @@
 #include "pq/meta/registry.h"
 #include "pq/library/index.h"
 #include "pq/tuning/scala.h"
+#include "pq/ui/overlay.h"
 #include "pq/views/browser/library.h"
 #include "pq/views/meta/meta_face.h"
 #include "pq/views/midi_import.h"
@@ -511,6 +512,50 @@ Result<std::string> saveDevicePreset(ViewContext& ctx, doc::DeviceId device, boo
   auto path = lib.savePreset(copy, name, {}, state);
   if (path) lib.pendingRename = *path;
   return path;
+}
+
+bool savePresetWithStatus(ViewContext& ctx, doc::DeviceId device, bool asDefault) {
+  std::string also;
+  auto r = saveDevicePreset(ctx, device, asDefault, &also);
+  if (!r) {
+    ctx.setStatus((asDefault ? "Save as Default Preset: " : "Save Preset: ") + r.error().message);
+    return false;
+  }
+  ctx.setStatus((asDefault ? "Default preset saved: " : "Preset saved: ") + *r + (also.empty() ? "" : ". " + also));
+  return true;
+}
+
+bool canHotSwapPresets(const ViewContext& ctx, doc::DeviceId device) {
+  const std::string item = presetItemOf(ctx, device);
+  return !item.empty() && item != doc::kAudioEffectRack && item != doc::kInstrumentRack;
+}
+
+bool hotSwapPresets(ViewContext& ctx, doc::DeviceId device) {
+  const doc::Device* d = ctx.findDevice(device).device;
+  if (d == nullptr) return false;
+  if (!canHotSwapPresets(ctx, device)) {
+    ctx.setStatus("Hot-Swap: a group of your own and a rack have no presets to swap in place");
+    return false;
+  }
+  HotSwapTarget t;
+  t.kind = HotSwapTarget::Kind::Device;
+  t.device = device;
+  t.patch = presetItemOf(ctx, device);
+  t.label = doc::isGroupDevice(*d) ? deviceDisplayName(ctx, t.patch) : deviceDisplayName(ctx, *d);
+  if (!ctx.library().requestHotSwap(t)) {
+    ctx.setStatus("Hot-Swap needs the browser");
+    return false;
+  }
+  return true;
+}
+
+void appendPresetItems(std::vector<ui::MenuItem>& items, ViewContext& ctx, doc::DeviceId device) {
+  ViewContext* c = &ctx;
+  items.push_back(ui::MenuItem::item("Save Preset", [c, device] { (void)savePresetWithStatus(*c, device, false); }));
+  if (hasDefaultPreset(ctx, device))
+    items.push_back(ui::MenuItem::item("Save as Default Preset", [c, device] { (void)savePresetWithStatus(*c, device, true); }));
+  if (canHotSwapPresets(ctx, device))  // (AQ.7: a rack or a user's own group has none to swap in)
+    items.push_back(ui::MenuItem::item("Hot-Swap Presets\xE2\x80\xA6", [c, device] { (void)hotSwapPresets(*c, device); }));
 }
 
 Result<std::string> saveTuningToLibrary(ViewContext& ctx, const TuningTarget& target) {

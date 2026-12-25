@@ -53,7 +53,6 @@ MixerView::MixerView(ViewContext& ctx, std::shared_ptr<MixerController> controll
   pinned_->setLayout(LayoutKind::Stack);
   docSub_ = ctx_.subscribe([this](const doc::StoreEvent& e) { onDocument(e); });
   viewSub_ = ctx_.observe([this](uint32_t bits) {
-    if (bits & (view_change::kTransport | view_change::kSignal)) wakeMeters();  // KB.3: a key / MIDI note while stopped
     if (bits & view_change::kSelection) syncSelected();
     if (bits & (view_change::kAutomation | view_change::kKeyboard)) {  // T3.15: automation markers; KB.1: auto-arm
       stale_ = true;
@@ -63,7 +62,6 @@ MixerView::MixerView(ViewContext& ctx, std::shared_ptr<MixerController> controll
 }
 
 MixerView::~MixerView() {
-  if (meterTimer_) cancelTimer(meterTimer_);
   ctl_->view = nullptr;
   // The context keeps the action (disabled without a handler): a rebuilt shell installs a new mixer over it.
   ctx_.clearViewAction("view.toggleMixer");
@@ -208,24 +206,9 @@ void MixerView::syncSelected() {
   for (MixerStrip* s : strips_) s->setSelected(std::find(on.begin(), on.end(), s->trackId()) != on.end());
 }
 
-void MixerView::setMeterSource(MeterSource* source) {
-  ctl_->source = source;
-  wakeMeters();
-}
-
-void MixerView::wakeMeters() {
-  if (meterTimer_ || !ctl_->source) return;
-  if (ctl_->pollMeters()) meterTimer_ = requestReadoutTimer();
-}
-
+void MixerView::setMeterSource(MeterSource* source) { ctl_->setSource(source); }
+void MixerView::wakeMeters() { ctl_->wakeMeters(); }
 bool MixerView::pollMeters() { return ctl_->pollMeters(); }
-
-void MixerView::onTimer(uint32_t id) {
-  if (id != meterTimer_) return;
-  meterTimer_ = 0;
-  if (ctl_->pollMeters()) meterTimer_ = requestReadoutTimer();
-}
-
 
 void MixerView::arrange(LayoutPass& pass) {
   const IRect r = rect();
@@ -244,13 +227,51 @@ void MixerView::paint(PaintContext& ctx) {
   if (const Theme* th = ctx.res.theme) ctx.dl.addRectFilled(intersect(rect(), ctx.clip).toRect(), th->arrangement.background);
 }
 
+// --- the meters' timer --------------------------------------------------------------------------------------------------
+
+MeterPoll::MeterPoll(std::shared_ptr<MixerController> ctl) : Widget("meter-poll"), ctl_(std::move(ctl)) {
+  setVisible(false);
+  setHittable(false);
+  ctl_->poll = this;
+}
+
+MeterPoll::~MeterPoll() {
+  if (timer_) cancelTimer(timer_);
+  ctl_->poll = nullptr;
+}
+
+void MeterPoll::wake() {
+  if (timer_ || !ctl_->source) return;
+  if (ctl_->pollMeters()) timer_ = requestReadoutTimer();
+}
+
+void MeterPoll::onTimer(uint32_t id) {
+  if (id != timer_) return;
+  timer_ = 0;
+  wake();
+}
+
+void MixerController::setSource(MeterSource* s) {
+  source = s;
+  wakeMeters();
+}
+
+void MixerController::wakeMeters() {
+  if (poll != nullptr) poll->wake();
+}
+
+void setMeterSource(ViewContext& ctx, MeterSource* source) {
+  if (const std::shared_ptr<MixerController> m = ctx.mixer()) m->setSource(source);
+}
+
 // --- install ------------------------------------------------------------------------------------------------------------
 
-MixerView& installMixer(Shell& shell) {
+void installMixer(Shell& shell) {
   ViewContext& ctx = shell.context();
   auto ctl = std::make_shared<MixerController>(ctx);
   Widget& slot = shell.slot(ShellSlot::Mixer);
-  auto& view = slot.add<MixerView>(ctx, ctl);
+  slot.add<MeterPoll>(ctl);
+  ctx.setMixer(ctl);
   if (ArrangementView* arr = arrangementIn(shell.slot(ShellSlot::TrackArea))) {
     ctl->selectedTracks = [arr] { return arr->selection().tracks; };
     ctl->selectTrack = [arr](doc::TrackId id, Mods m) { arr->selectTrack(id, m); };
@@ -264,8 +285,9 @@ MixerView& installMixer(Shell& shell) {
       mixer::bindHeaderChip(h.chipSection(), ctl, *arr->shown(), *row.track);
     });
   }
+  if (ctx.shelved().mixerView) return;  // SV.1 (pq/views/shelved.h)
+  auto& view = slot.add<MixerView>(ctx, ctl);
   ctx.setViewAction("view.toggleMixer", [&view] { view.toggle(); });
-  return view;
 }
 
 MixerView* findMixer(const Shell& shell) noexcept {

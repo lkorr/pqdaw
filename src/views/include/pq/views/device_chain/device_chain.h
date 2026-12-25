@@ -1,5 +1,7 @@
 #pragma once
 
+// SHELVED since 2026-12-24 (pq/views/shelved.h): the app does not install it; the circuit view replaces it.
+//
 // The Device view (T4.1, SPEC §9; QUESTIONS Q129): the detail view's Device tab shows the selected track's MAIN PATH
 // (TX.all-free, pq/document/main_path.h: the blocks the main cables lead through from the source to the mixer, in
 // signal order) left → right — one frame per block: a group's panel (group_frame.cpp), a leaf's panel in a Live-style
@@ -26,8 +28,7 @@
 // map mode's tint, the wheel and type-in.
 //
 // The view follows ViewContext::selectedTrack() (else the clip in the clip view's track) and the context's device
-// library (ViewContext::setDeviceLibrary). T4.6's stand-alone preview (View > Open Device…, devices::DeviceView) shares
-// the slot and covers the chain while a preview is open. UI thread only.
+// library (ViewContext::setDeviceLibrary). UI thread only.
 
 #include <functional>
 #include <map>
@@ -329,6 +330,8 @@ private:
 
 // Installs the Device view into ShellSlot::DeviceDetail and its view actions (device.*).
 DeviceChainView& installDeviceChain(Shell& shell);
-DeviceChainView* findDeviceChain(Shell& shell) noexcept;
+DeviceChainView* findDeviceChain(Shell& shell) noexcept;  // (null while it is shelved)
+// SV.1: instead of it while the Device view is shelved: the bottom panel's height, Create > Insert … (shelved.cpp).
+void installWithoutDeviceView(Shell& shell);
 
 }  // namespace pq::views

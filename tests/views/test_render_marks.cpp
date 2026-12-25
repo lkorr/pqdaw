@@ -47,6 +47,7 @@ struct Fx {
 
   explicit Fx(uint32_t height = 800) : d{1280, height} {
     REQUIRE(ctx.openProject(views::test::fixtureDir("mixer")).ok());
+    ctx.setShelved(kNothingShelved);  // SV.1: the mixer view's strips; the picture has the status bar's Device button
     auto s = Shell::create(d.tree(), ctx);
     REQUIRE_MESSAGE(s.ok(), (s.ok() ? "" : s.error().message));
     shell = std::move(*s);

@@ -38,7 +38,10 @@ struct Fixture {
   ViewContext ctx{port};
   TestDriver d;
   std::unique_ptr<Shell> shell;
-  explicit Fixture(uint32_t w = 1280, uint32_t h = 800, float scale = 1.0f, std::shared_ptr<const Theme> theme = nullptr) : d(w, h, scale) {
+  explicit Fixture(uint32_t w = 1280, uint32_t h = 800, float scale = 1.0f, std::shared_ptr<const Theme> theme = nullptr,
+                   const ShelvedViews& shelved = {})
+      : d(w, h, scale) {
+    ctx.setShelved(shelved);
     if (theme) REQUIRE(d.setTheme(std::move(theme)).ok());  // SW.U3: the shell built in that theme
     auto s = Shell::create(d.tree(), ctx);
     REQUIRE_MESSAGE(s.ok(), (s.ok() ? "" : s.error().message));
@@ -271,8 +274,8 @@ TEST_CASE("shell: undo / redo hotkeys go through the History") {
   CHECK(f.text(kTempo) == "120.00");
 }
 
-TEST_CASE("shell: Shift+Tab switches clip / device; Ctrl+Alt+L hides the detail view") {
-  Fixture f;
+TEST_CASE("shell: Shift+Tab switches clip / device; Ctrl+Alt+L hides the detail view" * doctest::test_suite("shelved")) {
+  Fixture f(1280, 800, 1.0f, nullptr, kNothingShelved);
   Widget& clip = f.shell->slot(ShellSlot::ClipDetail);
   Widget& device = f.shell->slot(ShellSlot::DeviceDetail);
   // T3.x-fix-look: the detail view starts collapsed; the first Shift+Tab shows it (clip), the next switches.

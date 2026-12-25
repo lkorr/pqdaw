@@ -2329,6 +2329,7 @@ void ViewContext::setDetailVisible(bool v) {
 }
 
 void ViewContext::setDetailMode(DetailMode m) {
+  if (m == DetailMode::Device && shelved_.deviceView) return;  // SV.1
   detailAuto_ = false;
   if (m == detailMode_ && detailVisible_) return;
   detailMode_ = m;
@@ -2337,6 +2338,7 @@ void ViewContext::setDetailMode(DetailMode m) {
 }
 
 void ViewContext::toggleClipDevice() {
+  if (shelved_.deviceView) return;  // SV.1
   detailAuto_ = false;
   if (!detailVisible_) {
     detailVisible_ = true;
@@ -2762,7 +2764,10 @@ ui::ScopeId ViewContext::scope(std::string_view name) {
   return keymap_.scope(name);
 }
 
-Status ViewContext::applyKeymap(const ui::KeymapFile& file) {
+Status ViewContext::applyKeymap(const ui::KeymapFile& all) {
+  // SV.1: the keys that only open a shelved view stay free.
+  ui::KeymapFile file = all;
+  std::erase_if(file.entries, [this](const ui::KeymapEntry& e) { return opensShelvedView(shelved_, e.action); });
   // Fresh bindings, same scope ids: re-intern the scopes in their original order.
   ui::Keymap fresh;
   for (const std::string& s : scopes_) (void)fresh.scope(s);
@@ -2833,7 +2838,7 @@ void ViewContext::registerGlobalActions() {
   add("file.closeTab", [this] { tabs_->closeTab(0); }, [this] { return tabs_ != nullptr; });
   add("file.nextTab", [this] { tabs_->stepTab(1); }, [this] { return tabs_ != nullptr && tabs_->tabCount() > 1; });
   add("file.previousTab", [this] { tabs_->stepTab(-1); }, [this] { return tabs_ != nullptr && tabs_->tabCount() > 1; });
-  add("view.toggleClipDevice", [this] { toggleClipDevice(); });
+  add("view.toggleClipDevice", [this] { toggleClipDevice(); }, [this] { return !shelved_.deviceView; });
   add("view.toggleClipWindow", [this] { toggleClipWindow(); }, [this] { return clipWindowFloats(); });  // ZW.6
   add("view.toggleDetail", [this] { setDetailVisible(!detailVisible_); });
   add("edit.toggleDrawMode", [this] { setDrawMode(!drawMode_); });

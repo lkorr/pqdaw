@@ -70,6 +70,7 @@ struct Ui {
     };
     keys = run(doc::ops::createTrack(*st.current(), st.ids(), doc::TrackKind::Midi, {}, "Keys")).tracks[0];
     grp = run(doc::ops::createTrack(*st.current(), st.ids(), doc::TrackKind::Group, {}, "Bus")).tracks[0];
+    ctx.setShelved(kNothingShelved);  // SV.1: the shared code is reached through the Device view
     auto s = Shell::create(d.tree(), ctx);
     REQUIRE_MESSAGE(s.ok(), (s.ok() ? "" : s.error().message));
     shell = std::move(*s);
@@ -140,7 +141,7 @@ struct Ui {
 
 }  // namespace
 
-TEST_CASE("device view: shows the selected track's chain, one frame per block — a group's panel, a leaf's synthetic panel") {
+TEST_CASE("device view: shows the selected track's chain, one frame per block — a group's panel, a leaf's synthetic panel" * doctest::test_suite("shelved")) {
   Ui u;
   DeviceChainView& v = u.view();
   CHECK(v.track() == u.keys);
@@ -180,7 +181,7 @@ TEST_CASE("device view: shows the selected track's chain, one frame per block �
   CHECK(v.frameOf(inst) == nullptr);
 }
 
-TEST_CASE("device view: add, reorder, remove, deactivate, copy / paste and duplicate are one undo step each") {
+TEST_CASE("device view: add, reorder, remove, deactivate, copy / paste and duplicate are one undo step each" * doctest::test_suite("shelved")) {
   Ui u;
   DeviceChainView& v = u.view();
   const size_t h0 = u.history();
@@ -254,7 +255,7 @@ TEST_CASE("device view: add, reorder, remove, deactivate, copy / paste and dupli
 }
 
 TEST_CASE("device view (AU.8, real dispatch): a drag takes every selected device along, in order, as one undo step; a plain click "
-          "on one of several leaves it alone selected") {
+          "on one of several leaves it alone selected" * doctest::test_suite("shelved")) {
   Ui u;
   DeviceChainView& v = u.view();
   u.addFromMenu("Utility");
@@ -434,7 +435,7 @@ TEST_CASE("device view: a param change from elsewhere repaints only its control"
   CHECK(area < static_cast<int64_t>(panel->rect().w) * panel->rect().h / 4 + 40LL * rf.h);
 }
 
-TEST_CASE("render: device-chain matches the golden image") {
+TEST_CASE("render: device-chain matches the golden image" * doctest::test_suite("shelved")) {
   uint32_t w = 0, h = 0;
   viewSceneDefaultSize("device-chain", w, h);
   GpuOptions o;

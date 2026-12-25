@@ -338,17 +338,19 @@ std::vector<MenuItem> MenuBar::items(int32_t i) const {
     case 3:  // View
       v.push_back(check(act("Full Screen", "view.toggleFullscreen"), ctx_.fullscreen()));  // FS.1
       v.push_back(MenuItem::sep());
-      v.push_back(act("Arrangement / Mixer", "view.toggleMixer"));
+      if (!ctx_.shelved().mixerView) v.push_back(act("Arrangement / Mixer", "view.toggleMixer"));  // SV.1 (pq/views/shelved.h)
       v.push_back(act("Circuit", "view.togglePatch"));  // T4.13
       {  // CI.1: where that shows it
         std::vector<MenuItem> modes;
-        for (size_t m = 0; m < kCircuitModes; ++m)
+        for (size_t m = 0; m < kCircuitModes; ++m) {
+          if (static_cast<CircuitMode>(m) == CircuitMode::DeviceStrip && ctx_.shelved().deviceView) continue;  // SV.1
           modes.push_back(check(MenuItem::item(kCircuitModeNames[m], [c = &ctx_, m] {
                                   ViewPrefs p = c->viewPrefs();
                                   p.circuitMode = static_cast<CircuitMode>(m);
                                   c->setViewPrefs(p);
                                 }),
-                                ctx_.viewPrefs().circuitMode == static_cast<CircuitMode>(m)));
+                                ctx_.circuitMode() == static_cast<CircuitMode>(m)));
+        }
         v.push_back(MenuItem::sub("Circuit Opens", std::move(modes)));
       }
       {  // CI.3: the floating circuit's mixer column
@@ -358,19 +360,19 @@ std::vector<MenuItem> MenuBar::items(int32_t i) const {
                                c->setViewPrefs(p);
                              }),
                              ctx_.viewPrefs().circuitPinMixers);
-        pin.enabled = ctx_.viewPrefs().circuitMode == CircuitMode::Floating;
+        pin.enabled = ctx_.circuitMode() == CircuitMode::Floating;
         v.push_back(std::move(pin));
       }
       v.push_back(act("Track Circuit", "view.trackCircuit"));  // T5.x-circuit-chain
       v.push_back(check(act("Detail View", "view.toggleDetail"), ctx_.detailVisible()));
-      v.push_back(act("Clip / Device View", "view.toggleClipDevice"));
+      if (!ctx_.shelved().deviceView) v.push_back(act("Clip / Device View", "view.toggleClipDevice"));  // SV.1
       v.push_back(check(act("Clip Editor Window", "view.toggleClipWindow"), ctx_.clipWindowShown()));  // ZW.6
       v.push_back(check(act("Browser", "view.toggleBrowser"), ctx_.browserVisible()));  // T5.10
       v.push_back(check(act("Tunings", "view.toggleTunings"), ctx_.tuningsVisible()));
       v.push_back(act("MOS Wheel", "tuning.openMosWheel"));
       v.push_back(act("Groove Window", "arrangement.openGroove"));  // GU2.1
       v.push_back(check(act("Visualizer", "view.toggleVisualizer"), visualizerOpen(*this)));  // VS.1
-      v.push_back(act("Cables: Show / Fade / Hide", "view.cycleCables"));  // T4.7
+      if (!ctx_.shelved().deviceView) v.push_back(act("Cables: Show / Fade / Hide", "view.cycleCables"));  // T4.7: the Device view's
       v.push_back(MenuItem::sep());
       v.push_back(act("Zoom In", "arrangement.zoomIn"));
       v.push_back(act("Zoom Out", "arrangement.zoomOut"));

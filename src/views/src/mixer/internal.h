@@ -19,8 +19,11 @@
 
 namespace pq::views {
 
-// Shared by every strip (header and mixer view) through a shared_ptr, so strips may outlive the mixer view (the
-// arrangement's headers are destroyed whenever the tree goes).
+class MeterPoll;
+
+// Shared by every strip (header, mixer view, the Visualizer's bar) through a shared_ptr, so strips may outlive the mixer view
+// (the arrangement's headers are destroyed whenever the tree goes). installMixer makes the one of its shell; ViewContext::mixer
+// finds it.
 class MixerController {
 public:
   explicit MixerController(ViewContext& ctx) : ctx(ctx) {}
@@ -74,7 +77,10 @@ public:
   void addStrip(MixerStrip* s);
   void removeStrip(MixerStrip* s) noexcept;
   MeterSource* source = nullptr;
-  MixerView* view = nullptr;  // owner of the poll timer (null once destroyed)
+  void setSource(MeterSource* s);
+  void wakeMeters();  // polls the source now, and on while it is live
+  MeterPoll* poll = nullptr;  // the shell's poll timer (null once destroyed)
+  MixerView* view = nullptr;  // null: none (shelved: SV.1), or destroyed
   // Reads every registered strip's meter in one batch; true while the source is live (poll again).
   bool pollMeters();
   struct Stats {
@@ -89,11 +95,25 @@ private:
   std::vector<MixerStrip*> strips_;
   std::vector<doc::TrackId> ids_;          // poll scratch
   std::vector<ui::MeterLevels> levels_;    // poll scratch
-  // MM.1: MIDI Map mode on / off, a pick, a learn: the strips repaint their tints and labels.
-  ViewContext::Subscription mapSub_ = ctx.observe([this](uint32_t bits) {
+  ViewContext::Subscription viewSub_ = ctx.observe([this](uint32_t bits) {
+    if (bits & (view_change::kTransport | view_change::kSignal)) wakeMeters();  // KB.3: a key / MIDI note while stopped
+    // MM.1: MIDI Map mode on / off, a pick, a learn: the strips repaint their tints and labels.
     if (bits & view_change::kMidiMap)
       for (MixerStrip* s : strips_) s->markDirty();
   });
+};
+
+// The timer that reads the meters of all strips: a widget that shows nothing, in the mixer's slot for as long as the shell.
+class MeterPoll final : public ui::Widget {
+public:
+  explicit MeterPoll(std::shared_ptr<MixerController> ctl);
+  ~MeterPoll() override;
+  void wake();
+  void onTimer(uint32_t id) override;
+
+private:
+  std::shared_ptr<MixerController> ctl_;
+  uint32_t timer_ = 0;
 };
 
 namespace mixer {

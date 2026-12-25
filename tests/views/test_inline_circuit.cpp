@@ -53,7 +53,9 @@ struct Fx {
   ProjectPatchView* view = nullptr;
   ArrangementView* arr = nullptr;
 
-  Fx() {
+  // In device needs the Device view: kNothingShelved (SV.1).
+  explicit Fx(const ShelvedViews& shelved = {}) {
+    ctx.setShelved(shelved);
     ctx.setDeviceLibrary(&library());
     const pq::Status built = buildSketchProject(ctx.store());
     REQUIRE_MESSAGE(built.ok(), (built.ok() ? std::string() : built.error().message));
@@ -124,8 +126,8 @@ void checkGolden(const char* scene, SceneTheme theme = {}, const char* name = nu
 
 }  // namespace
 
-TEST_CASE("inline circuit: In device: Ctrl+W widens the device's frame with its circuit, again closes it; the project view stays shut") {
-  Fx f;
+TEST_CASE("inline circuit: In device: Ctrl+W widens the device's frame with its circuit, again closes it; the project view stays shut" * doctest::test_suite("shelved")) {
+  Fx f(kNothingShelved);
   f.setMode(CircuitMode::DeviceStrip);
   f.selectTrack("Keys");
   DeviceChainView* chain = findDeviceChain(*f.shell);
@@ -167,8 +169,8 @@ TEST_CASE("inline circuit: In device: Ctrl+W widens the device's frame with its 
   CHECK(chain->circuitOf(dev) != nullptr);
 }
 
-TEST_CASE("inline circuit: In device: a height the user set comes back when the circuit closes") {
-  Fx f;
+TEST_CASE("inline circuit: In device: a height the user set comes back when the circuit closes" * doctest::test_suite("shelved")) {
+  Fx f(kNothingShelved);
   ViewPrefs p = f.ctx.viewPrefs();
   p.deviceViewHeight = 230.0f;
   f.ctx.setViewPrefs(p);
@@ -243,7 +245,7 @@ TEST_CASE("inline circuit: In track: the circuit opens under the track's row, pu
 }
 
 TEST_CASE("inline circuit: another mode closes the open circuits; Open in Circuit View follows the mode") {
-  Fx f;
+  Fx f(kNothingShelved);
   f.setMode(CircuitMode::TrackRow);
   f.selectTrack("Keys");
   const doc::DeviceId dev = f.in().target();
@@ -264,7 +266,7 @@ TEST_CASE("inline circuit: another mode closes the open circuits; Open in Circui
 }
 
 TEST_CASE("inline circuit: a circuit opened in one of several selected tracks leaves them selected; in another track, that one is") {
-  Fx f;
+  Fx f(kNothingShelved);
   f.setMode(CircuitMode::DeviceStrip);
   std::vector<std::pair<const char*, doc::DeviceId>> devices;
   for (const char* name : {"Keys", "Pad", "Space"}) {
@@ -320,5 +322,5 @@ TEST_CASE("inline circuit: the floating window opens on the selected track, the 
   }
 }
 
-TEST_CASE("render: circuit-in-device matches the golden image") { checkGolden("circuit-in-device"); }
+TEST_CASE("render: circuit-in-device matches the golden image" * doctest::test_suite("shelved")) { checkGolden("circuit-in-device"); }
 TEST_CASE("render: circuit-in-track matches the golden image") { checkGolden("circuit-in-track"); }

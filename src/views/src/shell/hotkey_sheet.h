@@ -6,10 +6,12 @@
 // UI thread only.
 
 #include "../piano_roll/roll_help.h"
+#include "pq/views/shelved.h"
 
 namespace pq::views::shell {
 
-const roll::HelpDoc& hotkeySheetDoc() noexcept;
+// The table for a context's views (ViewContext::shelved): without the keys of shelved ones (SV.1).
+const roll::HelpDoc& hotkeySheetDoc(const ShelvedViews& shelved);
 // Opens the sheet (the first time in the middle of the main window), or closes the one that is open.
 void toggleHotkeySheet(ui::Widget& from, ViewContext& ctx);
 

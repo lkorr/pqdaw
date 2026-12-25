@@ -18,6 +18,7 @@
 #include <cstdint>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "pq/core/result.h"
 #include "pq/core/time.h"
@@ -29,6 +30,9 @@
 
 namespace pq::doc {
 struct ModuleInfo;  // pq/document/modules.h
+}
+namespace pq::ui {
+struct MenuItem;  // pq/ui/overlay.h
 }
 
 namespace pq::views {
@@ -108,6 +112,15 @@ Result<doc::ClipRef> loadClipItem(ViewContext& ctx, std::string_view path, doc::
 // group whole, but for what an EQ brush painted; a user's own group as a group preset). Returns the written path; `also`: a
 // sentence for the user about what was left out ("" as it was: nothing).
 Result<std::string> saveDevicePreset(ViewContext& ctx, doc::DeviceId device, bool asDefault, std::string* also = nullptr);
+// SV.1b: what the block menus of the circuit and the Device view run, with a line in the status bar. Save Preset (the
+// browser then takes its name in place) / Save as Default Preset; false: not saved.
+bool savePresetWithStatus(ViewContext& ctx, doc::DeviceId device, bool asDefault);
+// Hot-Swap Presets: the browser offers the presets of `device` and swaps the picked one in (hotSwapDevice). Not for a rack
+// or a user's own group (canHotSwapPresets).
+bool canHotSwapPresets(const ViewContext& ctx, doc::DeviceId device);
+bool hotSwapPresets(ViewContext& ctx, doc::DeviceId device);
+// The three as menu items, as far as each applies to `device`.
+void appendPresetItems(std::vector<ui::MenuItem>& items, ViewContext& ctx, doc::DeviceId device);
 // A tuning ("Save to Library": the tunings panel, a tuning chip).
 Result<std::string> saveTuningToLibrary(ViewContext& ctx, const TuningTarget& target);
 

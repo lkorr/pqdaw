@@ -37,7 +37,7 @@ public:
   Legend& group() const noexcept { return *groupName_; }
   Legend& master() const noexcept { return *masterName_; }
   void setMixing(bool on);  // the user's switch
-  bool hasMixer();          // the shell has one (it is looked for in the tree, once)
+  bool hasMixer();          // the shell has one (ViewContext::mixer)
   bool mixing() { return wanted_ && hasMixer(); }  // the names have their strips
   // `group`: what they are all in (nothing: the top level).
   void set(std::vector<Legend::Item> items, const std::optional<Legend::Item>& group, doc::TrackId only);

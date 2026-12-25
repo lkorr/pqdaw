@@ -32,7 +32,8 @@ struct Keys {
   TestDriver d{1280, 800};
   std::unique_ptr<Shell> shell;
 
-  Keys() {
+  explicit Keys(const ShelvedViews& shelved = {}) {
+    ctx.setShelved(shelved);
     REQUIRE(ctx.openProject(views::test::fixtureDir("empty")).ok());
     auto s = Shell::create(d.tree(), ctx);
     REQUIRE_MESSAGE(s.ok(), (s.ok() ? "" : s.error().message));
@@ -47,7 +48,7 @@ struct Keys {
     d.step();
     d.tree().layoutNow();
   }
-  roll::RollHelpWindow* sheet() { return roll::openRollHelpWindow(shell->overlay(), shell::hotkeySheetDoc()); }
+  roll::RollHelpWindow* sheet() { return roll::openRollHelpWindow(shell->overlay(), shell::hotkeySheetDoc(ctx.shelved())); }
 };
 
 // The {action} names of a gesture.
@@ -82,17 +83,23 @@ TEST_CASE("window keys (HK.1, real dispatch): Shift + a letter opens and closes 
   CHECK(k.ctx.browserVisible() != browser);
   k.press("Shift+B");
   CHECK(k.ctx.browserVisible() == browser);
-  const Widget& mixer = k.shell->slot(ShellSlot::Mixer);
-  const bool mixing = mixer.visible();
-  k.press("Shift+X");
-  CHECK(mixer.visible() != mixing);
-  k.press("Shift+X");
-  CHECK(mixer.visible() == mixing);
   for (const char* chord : {"Shift+W", "Ctrl+Shift+W"}) {
     k.press(chord);
     CHECK(openMosWheelPopover(k.shell->overlay()) != nullptr);
     k.press(chord);  // the wheel has the focus
     CHECK(openMosWheelPopover(k.shell->overlay()) == nullptr);
+  }
+}
+
+TEST_CASE("window keys (HK.1, real dispatch): Shift+X opens and closes the mixer view, the older chord too" * doctest::test_suite("shelved")) {
+  Keys k(kNothingShelved);
+  const Widget& mixer = k.shell->slot(ShellSlot::Mixer);
+  CHECK_FALSE(mixer.visible());
+  for (const char* chord : {"Shift+X", "Ctrl+Alt+M"}) {
+    k.press(chord);
+    CHECK(mixer.visible());
+    k.press(chord);
+    CHECK_FALSE(mixer.visible());
   }
 }
 
@@ -134,9 +141,12 @@ TEST_CASE("hotkey sheet (HK.1, real dispatch): F1 and Help > Hotkeys open and cl
 }
 
 TEST_CASE("hotkey sheet: every key of the default keymap is on it, and every action it names has a key") {
-  Keys k;
+  ShelvedViews shelved;
+  SUBCASE("as the app is") {}
+  SUBCASE("no view shelved") { shelved = kNothingShelved; }
+  Keys k(shelved);
   std::set<std::string> named;
-  for (const roll::HelpSection& s : shell::hotkeySheetDoc().sections) {
+  for (const roll::HelpSection& s : shell::hotkeySheetDoc(shelved).sections) {
     INFO(std::string(s.title));
     CHECK_FALSE(s.entries.empty());
     for (const roll::HelpEntry& e : s.entries) {
@@ -154,6 +164,11 @@ TEST_CASE("hotkey sheet: every key of the default keymap is on it, and every act
   for (const KeymapEntry& e : file->entries) {
     // The piano roll's own help lists its keys; macro mode is on its way out (user, 2026-12-24).
     if (e.deferred() || e.scope == "pianoroll" || e.action == "macro.toggle") continue;
+    // SV.1: a shelved view's keys do nothing, so they are not on it either.
+    if (opensShelvedView(shelved, e.action) || (shelved.deviceView && e.scope == "devices")) {
+      CHECK_MESSAGE(named.count(e.action) == 0, e.action << " is on the hotkey sheet");
+      continue;
+    }
     CHECK_MESSAGE(named.count(e.action) == 1, e.action << " (" << e.keys << ") is missing from the hotkey sheet");
   }
 }

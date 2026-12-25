@@ -5572,6 +5572,9 @@ Result<ui::Image> renderViewScene(std::string_view scene, std::string_view proje
   if (width == 0 || height == 0) return Error{ErrorCode::InvalidArgument, "renderViewScene: zero size", {}};
   FakeTransport transport;
   ViewContext ctx(transport);
+  // SV.1 (pq/views/shelved.h): the pictures have the shelved views: many show their shared parts through them, and some 210 of the
+  // recorded ones the status bar's Device button.
+  ctx.setShelved(kNothingShelved);
   ctx.setDeviceLibrary(devices);
   const bool patchScene = isPatchScene(scene);  // T4.2: projectDir names a .pqp file
   if (!projectDir.empty() && !patchScene)

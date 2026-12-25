@@ -45,6 +45,7 @@ struct Fixture {
   MixerView* mixer = nullptr;
   explicit Fixture(const char* project = "mixer", uint32_t w = 1280, uint32_t h = 800) : d(w, h) {
     REQUIRE(ctx.openProject(views::test::fixtureDir(project)).ok());
+    ctx.setShelved(kNothingShelved);  // SV.1: the mixer view's strips are used here
     auto s = Shell::create(d.tree(), ctx);
     REQUIRE_MESSAGE(s.ok(), (s.ok() ? "" : s.error().message));
     shell = std::move(*s);
@@ -541,7 +542,7 @@ TEST_CASE("mixer: right-click track menu, colour palette, height resize (view st
   CHECK(f.arr->rows().size() == rows - 2);
 }
 
-TEST_CASE("mixer: the mixer view (Ctrl+Alt+M): strips from the same widget, a fader drag is one paramOnly step") {
+TEST_CASE("mixer: the mixer view (Ctrl+Alt+M): strips from the same widget, a fader drag is one paramOnly step" * doctest::test_suite("shelved")) {
   Fixture f;
   CHECK_FALSE(f.mixer->shown());
   CHECK(f.d.press("Ctrl+Alt+M") == KeyResult::Action);
@@ -802,4 +803,4 @@ void checkGolden(const char* scene, const char* fixture) {
 
 TEST_CASE("render: tracks-mixer over tests/views/fixtures/mixer matches the golden image") { checkGolden("tracks-mixer", "mixer"); }
 
-TEST_CASE("render: mixer-view over tests/views/fixtures/mixer matches the golden image") { checkGolden("mixer-view", "mixer"); }
+TEST_CASE("render: mixer-view over tests/views/fixtures/mixer matches the golden image" * doctest::test_suite("shelved")) { checkGolden("mixer-view", "mixer"); }

@@ -230,6 +230,7 @@ struct EqUi {
     doc::DocumentStore& st = ctx.store();
     track = run(st, doc::ops::createTrack(*st.current(), st.ids(), midi ? doc::TrackKind::Midi : doc::TrackKind::Audio, {}, midi ? "MIDI" : "Audio")).tracks.at(0);
     eq = test_blocks::addModule(st, track, "eq");
+    ctx.setShelved(kNothingShelved);  // SV.1: the shared code is reached through the Device view
     auto s = Shell::create(d.tree(), ctx);
     REQUIRE_MESSAGE(s.ok(), (s.ok() ? "" : s.error().message));
     shell = std::move(*s);

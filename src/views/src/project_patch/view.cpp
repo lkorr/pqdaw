@@ -19,6 +19,7 @@
 #include "pq/document/plugin_devices.h"
 #include "pq/views/depth_arcs.h"
 #include "pq/views/plugin_editors.h"
+#include "pq/views/device_chain/plugin_param_picker.h"
 #include "pq/views/file_probes.h"
 #include <cstdio>
 #include <unordered_map>
@@ -2974,6 +2975,17 @@ bool ProjectPatchView::duplicateSelection() {
   return true;
 }
 
+bool ProjectPatchView::renameBlock(doc::DeviceId device) {
+  return canvas_->beginRename(device, [this, device](const std::string& name) {
+    (void)apply(doc::ops::renameDevice(*ctx_.doc(), device, name), "Rename");
+  });
+}
+
+bool ProjectPatchView::renameSelection() {
+  const std::vector<doc::DeviceId> d = selectedDevices();
+  return d.size() == 1 && renameBlock(d.front());
+}
+
 bool ProjectPatchView::saveGroupPreset(doc::DeviceId group) {
   const doc::DeviceLoc l = ctx_.findDevice(group);
   if (l.device == nullptr || !doc::isGroupDevice(*l.device)) {
@@ -3692,6 +3704,9 @@ ui::Menu* ProjectPatchView::openNodeMenu(uint32_t node, Vec2 at) {
       }, "Ctrl+X"));
       items.push_back(ui::MenuItem::item("Copy", [this, sel] { (void)copyBlocks(sel); }, "Ctrl+C"));
       items.push_back(ui::MenuItem::item("Duplicate", [this] { (void)duplicateSelection(); }, "Ctrl+D"));  // DU.1
+      items.push_back(ui::MenuItem::item("Rename", [this, d] { (void)renameBlock(d); }, "Ctrl+R"));  // SV.1b
+      // SV.1b: the user library's entries, as in the Device view. (A group of one's own has its own entry below.)
+      if (!presetItemOf(ctx_, d).empty()) appendPresetItems(items, ctx_, d);
       if (n.group)
         items.push_back(ui::MenuItem::item("Save as Group Preset", [this, d] { (void)saveGroupPreset(d); }));
       // SM.12: a Sampler's slices as a note clip at the start marker (one undo step).
@@ -3718,8 +3733,13 @@ ui::Menu* ProjectPatchView::openNodeMenu(uint32_t node, Vec2 at) {
       }
     }
     // VP.6: a plugin's editor — off, in its own window, or projected into this block.
-    if (const doc::Device* pd = ctx_.findDevice(d).device; pd != nullptr && doc::isPluginDevice(*pd))
+    if (const doc::Device* pd = ctx_.findDevice(d).device; pd != nullptr && doc::isPluginDevice(*pd)) {
       items.push_back(pluginEditorMenu(ctx_, d));
+      items.push_back(ui::MenuItem::item("Parameters\xE2\x80\xA6", [this, d, at] {  // SV.1b
+        (void)openPluginParamPicker(*canvas_, {static_cast<int32_t>(std::lround(at.x)), static_cast<int32_t>(std::lround(at.y)), 1, 1}, ctx_, d,
+                                    PluginParamList::Strip);
+      }));
+    }
     if (std::optional<ui::MenuItem> merge = mergeEqItem(ctx_, d, [this](const doc::ops::EditResult& e) { (void)apply(e, "Merge EQs"); })) items.push_back(std::move(*merge));  // VS.46
     // RD.1: a module's values back to a freshly placed one's (ops::resetModule: cables kept, one undo step). Absent on
     // a group no module definition holds (a user's own group), a rack's parts, a plugin and every non-group block.
@@ -4185,7 +4205,7 @@ project_patch::ProjectPatchView& installProjectPatch(Shell& shell) {
     if (ui::Widget* w = shell.slot(ShellSlot::ClipDetail).find(slot != nullptr && slot->isAudio() ? "audio-clip-view" : "clip-view/notes"))
       shell.tree().setFocus(w);
   };
-  if (mixer != nullptr)  // the mixer view takes the track area from the patch view too
+  if (mixer != nullptr)  // the mixer view takes the track area from the patch view too (SV.1: none while it is shelved)
     ctx.setViewAction("view.toggleMixer", [&view, mixer] {
       if (view.shown() && !view.floating()) view.setShown(false, false);  // (CW.1: a floating circuit stays)
       mixer->toggle();

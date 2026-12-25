@@ -79,7 +79,8 @@ struct Ui {
   TestDriver d{1280, 800};
   std::unique_ptr<Shell> shell;
 
-  explicit Ui(const std::string& projectDir = {}) {
+  explicit Ui(const std::string& projectDir = {}, const ShelvedViews& shelved = {}) {
+    ctx.setShelved(shelved);
     ctx.setDeviceLibrary(&library());
     ctx.setFileDialogs(&dialogs);
     if (projectDir.empty()) {
@@ -316,7 +317,7 @@ TEST_CASE("SW.B2: Escape in the MOS wheel's temperament field reverts, then clos
 // wheel is a floating window now (as the circuit window): it stays open while the app under it works — an Escape
 // elsewhere leaves it, its hotkey (Ctrl+Shift+W) closes it.
 TEST_CASE("SW.B2: Escape closes a popover whose focus a view toggle took; the floating MOS wheel stays (BR21.F)") {
-  Ui ui;
+  Ui ui({}, kNothingShelved);  // SV.1: the view toggle that takes the focus is the mixer view's
   REQUIRE(ui.d.press("Ctrl+Shift+W") == KeyResult::Action);
   ui.d.step();
   Widget* wheel = ui.d.find("overlay/mos-wheel");

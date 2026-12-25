@@ -75,6 +75,7 @@ struct Ui {
     REQUIRE(e.ok());
     REQUIRE(st.dispatch(e->command).ok());
     keys = e->tracks.at(0);
+    ctx.setShelved(kNothingShelved);  // SV.1: the shared code is reached through the Device view
     auto s = Shell::create(d.tree(), ctx);
     REQUIRE_MESSAGE(s.ok(), (s.ok() ? "" : s.error().message));
     shell = std::move(*s);

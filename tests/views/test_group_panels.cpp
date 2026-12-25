@@ -103,6 +103,7 @@ struct Ui {
   Ui() {
     ctx.setDeviceLibrary(&devLib());
     REQUIRE(buildPanelProject(ctx.store(), &ids).ok());
+    ctx.setShelved(kNothingShelved);  // SV.1: the shared code is reached through the Device view
     auto s = Shell::create(d.tree(), ctx);
     REQUIRE_MESSAGE(s.ok(), (s.ok() ? "" : s.error().message));
     shell = std::move(*s);

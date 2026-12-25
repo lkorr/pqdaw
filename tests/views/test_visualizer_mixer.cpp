@@ -49,7 +49,9 @@ struct Desk {
   MixerView* mixer = nullptr;
   VisualizerWindow* w = nullptr;
 
-  explicit Desk(uint32_t width = 1400, uint32_t height = 1100) : d(width, height) {
+  // (SV.1: as the app is, without the mixer view; `mixer` is null then)
+  explicit Desk(uint32_t width = 1400, uint32_t height = 1100, const ShelvedViews& shelved = {}) : d(width, height) {
+    ctx.setShelved(shelved);
     ctx.newProject();
     std::vector<doc::TrackId> old;
     for (const doc::TrackPtr& t : ctx.doc()->tracks) old.push_back(t->id);
@@ -58,15 +60,15 @@ struct Desk {
     REQUIRE_MESSAGE(s.ok(), (s.ok() ? "" : s.error().message));
     shell = std::move(*s);
     arr = dynamic_cast<ArrangementView*>(d.find("main/body/top/track-area/arrangement"));
-    mixer = dynamic_cast<MixerView*>(d.find("main/body/top/track-area/mixer/mixer-view"));
+    mixer = findMixer(*shell);
     REQUIRE(arr != nullptr);
-    REQUIRE(mixer != nullptr);
+    REQUIRE((mixer == nullptr) == shelved.mixerView);
     ctx.setDetailVisible(false);
-    mixer->setMeterSource(&meters);
+    setMeterSource(ctx, &meters);
     for (const doc::TrackId t : old) REQUIRE(ctx.store().dispatch(doc::RemoveTrack{t}).ok());
   }
   ~Desk() {
-    mixer->setMeterSource(nullptr);
+    setMeterSource(ctx, nullptr);
     d.tree().setRoot(std::make_unique<Widget>());
   }
 
@@ -190,7 +192,7 @@ struct Desk {
 }  // namespace
 
 TEST_CASE("VS.34 mixer: a fader dragged under the picture is the mixer's: the arrangement and the mixer view show it, it is one undo step, and nothing else changes") {
-  Desk k;
+  Desk k(1400, 1100, kNothingShelved);
   k.few();
   k.open();
   CHECK(k.names() == "Drums Bass Keys");
@@ -705,7 +707,7 @@ TEST_CASE("VS.34 mixer: the meters are read with the mixer's, once for all, and 
   ViewPrefs p = k.ctx.viewPrefs();
   p.readoutHz = 30;
   k.ctx.setViewPrefs(p);
-  k.mixer->setMeterSource(&source);
+  setMeterSource(k.ctx, &source);
   k.d.advance(0.5);
   const size_t headers = source.last.size();
   k.open();
@@ -725,7 +727,7 @@ TEST_CASE("VS.34 mixer: the meters are read with the mixer's, once for all, and 
   toggleVisualizer(k.shell->overlay(), k.ctx);
   k.d.advance(0.3);
   CHECK(source.last.size() == headers);
-  k.mixer->setMeterSource(&k.meters);
+  setMeterSource(k.ctx, &k.meters);
 }
 
 TEST_CASE("VS.34 mixer: where there is no mixer the names stand alone, and there is no button") {

@@ -148,6 +148,7 @@ struct Ui {
       const pq::Status built = buildSketchProject(ctx.store());
       REQUIRE_MESSAGE(built.ok(), (built.ok() ? std::string() : built.error().message));
     }
+    ctx.setShelved(kNothingShelved);  // SV.1: the shared code is reached through the shelved views
     auto s = Shell::create(d.tree(), ctx);
     REQUIRE_MESSAGE(s.ok(), (s.ok() ? "" : s.error().message));
     shell = std::move(*s);

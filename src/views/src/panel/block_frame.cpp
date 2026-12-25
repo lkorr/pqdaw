@@ -13,6 +13,7 @@
 #include "pq/meta/registry.h"
 #include "pq/ui/controls.h"
 #include "pq/ui/theme.h"
+#include "pq/views/rename_field.h"
 
 namespace pq::views::panel {
 
@@ -97,37 +98,15 @@ public:
     title_ = std::move(t);
     markDirty();
   }
-  bool renaming() const noexcept { return rename_ != nullptr && !renameDone_; }
-  void beginRename(std::function<void(const std::string&)> commit) {
-    if (rename_ != nullptr) return;
-    renameCommit_ = std::move(commit);
-    rename_ = &add<ui::TextEdit>("rename", title_);
-    renameDone_ = false;
-    rename_->buffer().selectAll();
-    rename_->onCommit = [this](const std::string&) { endRename(true); };
-    rename_->onCancel = [this] { endRename(false); };
-    rename_->onBlur = [this] { endRename(false); };
-    invalidateArrange();
-    markDirty();
-    if (ui::UiTree* t = tree()) {
-      t->layoutNow();
-      t->setFocus(rename_, true);
-    }
-  }
+  bool renaming() const noexcept { return rename_.editing(); }
+  void beginRename(std::function<void(const std::string&)> commit) { rename_.begin(*this, title_, std::move(commit)); }
   void arrange(ui::LayoutPass& pass) override {
-    if (rename_ == nullptr) return;
+    if (!rename_.shown()) return;
     const ui::IRect r = rect(), fr = foldRect(), p = presetRect();
     const int32_t x = fr.right() + pass.px(2.0f);
-    pass.place(*rename_, {x, r.y + 1, std::max(0, (p.w > 0 ? p.x - pass.px(4.0f) : r.right() - pass.px(4.0f)) - x), r.h - 2});
+    rename_.place(pass, {x, r.y + 1, std::max(0, (p.w > 0 ? p.x - pass.px(4.0f) : r.right() - pass.px(4.0f)) - x), r.h - 2});
   }
-  void onFrame(double) override {
-    if (rename_ != nullptr && renameDone_) {
-      (void)removeChild(*rename_);
-      rename_ = nullptr;
-      renameDone_ = false;
-      markDirty();
-    }
-  }
+  void onFrame(double) override { rename_.frame(); }
   void paint(ui::PaintContext& ctx) override {
     const ui::Theme* th = ctx.res.theme;
     const ui::ThemeFonts* f = ctx.res.uiFonts;
@@ -150,7 +129,7 @@ public:
     const ui::IRect p = presetRect();
     if (f) {
       const ui::IRect t{fr.right() + ctx.scale.px(4), r.y, std::max(0, (p.w > 0 ? p.x : r.right()) - fr.right() - ctx.scale.px(8)), r.h};
-      if (rename_ == nullptr)
+      if (!rename_.shown())
         paint::text(ctx, f->bodyStrong, t, title_,
                     !frame_.error().empty() ? th->code.error  // VP.4b: a missing plugin
                     : frame_.active()       ? th->device.titleText
@@ -230,25 +209,11 @@ private:
     const auto h = static_cast<int32_t>(std::lround(14.0f * us()));
     return {r.right() - w - static_cast<int32_t>(std::lround(5.0f * us())), r.y + (r.h - h) / 2, w, h};
   }
-  void endRename(bool commit) {
-    if (rename_ == nullptr || renameDone_) return;
-    renameDone_ = true;
-    const std::string text = rename_->text();
-    requestFrame();  // removed at the next frame: this may run inside the field's own callback
-    if (ui::UiTree* t = tree(); t != nullptr && t->focus() == rename_) {
-      ui::Widget* back = parent();
-      while (back != nullptr && !back->focusable()) back = back->parent();
-      t->setFocus(back);
-    }
-    if (commit && !text.empty() && text != title_ && renameCommit_) renameCommit_(text);
-  }
 
   BlockFrame& frame_;
   std::string title_;
   bool hoverFold_ = false, hoverPreset_ = false;
-  ui::TextEdit* rename_ = nullptr;
-  bool renameDone_ = false;
-  std::function<void(const std::string&)> renameCommit_;
+  RenameField rename_;
 };
 
 // M4 review L12: a generated label in title case ("attack" -> "Attack", "lfo_rate" -> "Lfo Rate").

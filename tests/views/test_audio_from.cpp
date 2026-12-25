@@ -65,6 +65,7 @@ struct Ui {
     REQUIRE(drums.valid());
     REQUIRE(vox.valid());
     tanh = test_blocks::appendAfter(ctx.store(), drums, "atom:tanh");
+    ctx.setShelved(kNothingShelved);  // SV.1: the mixer view's strips are used here
     auto s = Shell::create(d.tree(), ctx);
     REQUIRE_MESSAGE(s.ok(), (s.ok() ? "" : s.error().message));
     shell = std::move(*s);
@@ -526,7 +527,7 @@ void golden(const char* name) {
 }  // namespace
 
 TEST_CASE("render: project-patch-audio-in matches the golden image") { golden("project-patch-audio-in"); }
-TEST_CASE("render: mixer-audio-in matches the golden image") { golden("mixer-audio-in"); }
+TEST_CASE("render: mixer-audio-in matches the golden image" * doctest::test_suite("shelved")) { golden("mixer-audio-in"); }
 TEST_CASE("render: tracks-audio-in matches the golden image") { golden("tracks-audio-in"); }
 
 TEST_CASE("mixer strips: the cables onto the Audio Ins are looked for once for all strips, and not again for a mute") {

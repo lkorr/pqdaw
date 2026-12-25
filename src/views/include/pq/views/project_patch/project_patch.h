@@ -593,8 +593,8 @@ inline constexpr float kStripRowH = 18.0f, kStripPad = 4.0f, kStripMinW = 220.0f
 
 // PB.4: the params plugin device `d`'s face shows as knobs (plugin_face.cpp): PB.7: its strip params first (`strip`:
 // doc::pluginStripParams), then the plugin's own params that are not hidden, read-only or its bypass, those with a value
-// on the device (a knob turned before) first, each group in the plugin's order; at most metrics::kPluginFaceKnobs;
-// `more` (out): how many such params it leaves out.
+// on the device (a knob turned before) first, each group in the plugin's order; at most metrics::kPluginFaceKnobs, or as
+// many as the user put in the strip (Device::configured) where that is more; `more` (out): how many such params it leaves out.
 std::vector<uint32_t> pluginFaceParams(const doc::Device& d, std::span<const uint32_t> strip, size_t* more = nullptr);
 // The face's size (world units) for plugin device `d` (its knob count and whether a "+n more" line shows).
 ui::Vec2 pluginFaceSize(const doc::Device& d, std::span<const uint32_t> strip);

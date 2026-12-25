@@ -1,7 +1,8 @@
 // MM.1 (ticket 2026-12-16_17-10-24; docs/plans/BR16.md "MM.1"): MIDI Map mode made visible, by real dispatch on the
 // shell (the sketch project; a FakeTransport — the controller side is tests/app/test_midi_map.cpp):
 //   list      Ctrl+M opens the mapping list with the mode, closes it with the mode
-//   canvas    in the mode a click on a block's control in the project patch picks it (the control does not move)
+//   canvas    in the mode a click on a block's control in the project patch picks it (the control does not move); SV.1b:
+//             Delete removes its mapping (no block), its menu too; a press elsewhere lets go of it
 //   mixer     a right-click on a mixer strip's volume: MIDI Learn (learns once, outside the mode)
 //   list      a mapping's row: its source and target; Takeover cycles; ✕ removes it — one undo step each
 
@@ -10,7 +11,10 @@
 #include <algorithm>
 #include <cmath>
 #include <memory>
+#include <optional>
 #include <string>
+#include <utility>
+#include <vector>
 
 #include "pq/ui/controls.h"
 #include "pq/ui/overlay.h"
@@ -50,6 +54,7 @@ struct Ui {
     ctx.setDeviceLibrary(&library());
     const pq::Status built = buildSketchProject(ctx.store());
     REQUIRE_MESSAGE(built.ok(), (built.ok() ? std::string() : built.error().message));
+    ctx.setShelved(kNothingShelved);  // SV.1: the mixer view's strips are used here
     auto s = Shell::create(d.tree(), ctx);
     REQUIRE_MESSAGE(s.ok(), (s.ok() ? "" : s.error().message));
     shell = std::move(*s);
@@ -75,6 +80,29 @@ struct Ui {
     ProjectPatchView* v = findProjectPatch(*shell);
     REQUIRE(v != nullptr);
     return *v;
+  }
+  // The circuit shown, and a leaf block's control drawn on it: its binding and where it is.
+  std::pair<doc::Binding, Vec2> blockControl() {
+    patch().setShown(true, false);
+    d.tree().layoutNow();
+    d.step();
+    ProjectPatchView& v = patch();
+    for (const Node& n : v.patch().nodes) {
+      if (n.kind != NodeKind::Device) continue;
+      std::vector<doc::Binding> cands = v.controlsOf(n.device);
+      if (const doc::Device* dev = doc::findDevice(*ctx.doc(), n.device).device; dev != nullptr && dev->hasPanel())
+        for (const doc::PanelElement& e : dev->panel->elements)
+          for (const doc::Binding& b : e.bindings)
+            if (b.kind == doc::BindingKind::Control && b.meta.empty()) cands.push_back(b);
+      for (const doc::Binding& b : cands) {
+        const std::optional<graph::Point2> w = v.controlWorld(b);
+        if (!w) continue;
+        const Vec2 p = v.canvas().toDevice(*w);
+        if (v.canvas().rect().contains(p) && v.controlAt(p) == b) return {b, p};
+      }
+    }
+    FAIL("no block control on the canvas");
+    return {};
   }
 };
 
@@ -136,39 +164,74 @@ TEST_CASE("MM.2 the control bar's MIDI switch: a click turns MIDI Map mode on (l
 
 TEST_CASE("MM.1 MIDI Map on the canvas: a click on a block's control picks it (the control does not move)") {
   Ui u;
-  u.patch().setShown(true, false);
-  u.d.tree().layoutNow();
-  u.d.step();
-  // A leaf block's control drawn on the canvas.
-  ProjectPatchView& v = u.patch();
-  std::optional<doc::Binding> pick;
-  Vec2 at{};
-  for (const Node& n : v.patch().nodes) {
-    if (pick || n.kind != NodeKind::Device) continue;
-    std::vector<doc::Binding> cands = v.controlsOf(n.device);
-    if (const doc::Device* dev = doc::findDevice(*u.ctx.doc(), n.device).device; dev != nullptr && dev->hasPanel())
-      for (const doc::PanelElement& e : dev->panel->elements)
-        for (const doc::Binding& b : e.bindings)
-          if (b.kind == doc::BindingKind::Control && b.meta.empty()) cands.push_back(b);
-    for (const doc::Binding& b : cands) {
-      const std::optional<graph::Point2> w = v.controlWorld(b);
-      if (!w) continue;
-      const Vec2 d = v.canvas().toDevice(*w);
-      if (!v.canvas().rect().contains(d) || !(v.controlAt(d) == b)) continue;
-      pick = b;
-      at = d;
-      break;
-    }
-  }
-  REQUIRE_MESSAGE(pick.has_value(), "no block control on the canvas");
+  const auto [pick, at] = u.blockControl();
   const doc::Snapshot before = u.ctx.doc();
   u.ctx.setMidiMapMode(true);
   u.d.step();
   u.d.click(at);
   u.d.step();
   REQUIRE(u.ctx.midiMapTarget().has_value());
-  CHECK(u.ctx.midiMapTarget()->ref == doc::ParamRef::device(pick->device, pick->name));
+  CHECK(u.ctx.midiMapTarget()->ref == doc::ParamRef::device(pick.device, pick.name));
   CHECK(u.ctx.doc() == before);  // picked, not moved
+}
+
+TEST_CASE("SV.1b MIDI Map on the canvas: Delete removes the picked control's mapping and no block; so does the control's menu") {
+  Ui u;
+  const auto [pick, at] = u.blockControl();
+  const doc::ParamRef ref = doc::ParamRef::device(pick.device, pick.name);
+  u.patch().canvas().select({}, {});
+  u.d.tree().setFocus(&u.patch().canvas());
+  u.d.press("Ctrl+M");
+  u.d.step();
+  REQUIRE(u.ctx.midiMapMode());
+  ViewContext::LearnedControl lc;
+  lc.port = "Ctl";
+  lc.channel = 1;
+  lc.source = doc::ControlSourceKind::Cc;
+  lc.number = 21;
+  lc.value = 64;
+  const auto map = [&] {
+    u.d.click(at);
+    u.d.step();
+    REQUIRE(u.ctx.midiMapTarget().has_value());
+    REQUIRE(u.ctx.midiLearned(lc));
+    REQUIRE(doc::findControlMapping(*u.ctx.doc(), ref) != nullptr);
+  };
+  const auto blocks = [&] {
+    size_t n = 0;
+    doc::forEachTrack(*u.ctx.doc(), [&](const doc::Track& t, const doc::Track*) { n += t.devices.size(); });
+    return n;
+  };
+  const size_t all = blocks();
+  map();
+  size_t h = u.history();
+  u.d.press("Delete");
+  u.d.step();
+  CHECK(doc::findControlMapping(*u.ctx.doc(), ref) == nullptr);
+  CHECK(u.history() == h + 1);
+  CHECK(blocks() == all);
+  // Again: nothing is mapped, and nothing else goes.
+  u.d.press("Delete");
+  u.d.step();
+  CHECK(u.history() == h + 1);
+  CHECK(blocks() == all);
+  // The control's menu.
+  map();
+  h = u.history();
+  u.d.click(at, mod::kNone, PointerButton::Right);
+  u.d.step();
+  views::test::clickMenuItem(u.d, u.shell->overlay(), "Remove MIDI Mapping");
+  CHECK(doc::findControlMapping(*u.ctx.doc(), ref) == nullptr);
+  CHECK(u.history() == h + 1);
+  CHECK(blocks() == all);
+  // A press beside the blocks lets go of the control.
+  u.d.click(at);
+  u.d.step();
+  REQUIRE(u.ctx.midiMapTarget().has_value());
+  const IRect r = u.patch().canvas().rect();
+  u.d.click({static_cast<float>(r.x + 30), static_cast<float>(r.bottom() - 20)});
+  u.d.step();
+  CHECK_FALSE(u.ctx.midiMapTarget().has_value());
 }
 
 TEST_CASE("MM.1 MIDI Learn from a mixer strip's volume (right-click), outside MIDI Map mode") {

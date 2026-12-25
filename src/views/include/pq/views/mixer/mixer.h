@@ -277,7 +277,7 @@ public:
   std::span<MixerStrip* const> strips() const noexcept { return strips_; }
   MixerStrip* strip(doc::TrackId id) const noexcept;
 
-  // The meter feed (null: no meters; the app sets it, T3.17). Shared by the header strips. Not owned.
+  // The meter feed, the polling and one poll now of the shell's MixerController (below: setMeterSource), as every strip has them.
   void setMeterSource(MeterSource* source);
   // BR.V: full syncs made (every strip bound and placed again; tests: a knob or fader drag makes none).
   uint64_t syncs() const noexcept { return syncs_; }
@@ -286,11 +286,9 @@ public:
   // One poll now: a batched read for every strip's meter (benchmarks, tests). True while the source is live.
   bool pollMeters();
   MixerController& controller() const noexcept { return *ctl_; }
-  const std::shared_ptr<MixerController>& sharedController() const noexcept { return ctl_; }  // for strips somewhere else (VS.34)
 
   void arrange(ui::LayoutPass& pass) override;
   void paint(ui::PaintContext& ctx) override;
-  void onTimer(uint32_t id) override;
 
 private:
   void sync();
@@ -307,13 +305,17 @@ private:
   bool stale_ = true;
   uint64_t syncs_ = 0;
   uint64_t folds_ = 0;  // foldStamp() at the last sync
-  uint32_t meterTimer_ = 0;
 };
 
-// Installs the mixer: the mixer view in ShellSlot::Mixer, the arrangement headers' mixer section (through
-// ArrangementView::setHeaderDecorator) and the view.toggleMixer action. Call after installArrangement.
-MixerView& installMixer(Shell& shell);
-// The installed mixer view (nullptr when none).
+// Installs the mixer: its MixerController (the shell's: every strip shares it, whichever view it is in, and it reads the
+// meters; ViewContext::mixer finds it), the arrangement headers' mixer section (through ArrangementView::setHeaderDecorator),
+// and the mixer view in ShellSlot::Mixer with the view.toggleMixer action. SV.1: that view is SHELVED (pq/views/shelved.h):
+// it is not made. Call after installArrangement.
+void installMixer(Shell& shell);
+// The installed mixer view (nullptr when none: while it is shelved).
 MixerView* findMixer(const Shell& shell) noexcept;
+// The meter feed of every strip of the mixer of `ctx`'s shell (null: no meters; the app sets it, T3.17). Not owned. Nothing
+// without a shell with a mixer.
+void setMeterSource(ViewContext& ctx, MeterSource* source);
 
 }  // namespace pq::views

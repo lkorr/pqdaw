@@ -70,8 +70,7 @@ SourceBar::SourceBar(ViewContext& ctx) : Widget("sources"), ctx_(ctx), high_(mm:
 SourceBar::~SourceBar() = default;
 
 bool SourceBar::hasMixer() {
-  if (ctl_ == nullptr && tree() != nullptr)
-    if (const auto* view = dynamic_cast<MixerView*>(tree()->find("main/body/top/track-area/mixer/mixer-view"))) ctl_ = view->sharedController();
+  if (ctl_ == nullptr && tree() != nullptr) ctl_ = ctx_.mixer();
   return ctl_ != nullptr;
 }
 
@@ -133,7 +132,7 @@ void SourceBar::sync() {
   if (made) {  // (the names over them)
     row_->moveChild(*names_, row_->childCount() - 1);
     for (Legend* n : {groupName_, masterName_}) moveChild(*n, childCount() - 1);
-    if (watched_ && ctl_->view != nullptr) ctl_->view->wakeMeters();
+    if (watched_) ctl_->wakeMeters();
   }
   row_->invalidateArrange();
   scroll_->invalidateArrange();
@@ -156,7 +155,7 @@ void SourceBar::onDocument(const doc::StoreEvent& e) {
 void SourceBar::setWatched(bool on) {
   if (std::exchange(watched_, on) == on) return;
   for (MixerStrip* s : all_) s->setMetered(on);
-  if (on && !all_.empty() && ctl_->view != nullptr) ctl_->view->wakeMeters();
+  if (on && !all_.empty()) ctl_->wakeMeters();
 }
 
 void SourceBar::onFrame(double) {

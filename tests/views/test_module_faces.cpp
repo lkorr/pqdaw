@@ -205,6 +205,7 @@ struct ModuleUi {
   explicit ModuleUi(bool onVca, bool gpu = false) {
     ctx.setDeviceLibrary(&devLib());
     m = buildModules(ctx.store());
+    ctx.setShelved(kNothingShelved);  // SV.1: the pictures have the status bar's Device button
     auto s = Shell::create(d.tree(), ctx);
     REQUIRE_MESSAGE(s.ok(), (s.ok() ? "" : s.error().message));
     shell = std::move(*s);
