@@ -913,7 +913,7 @@ TEST_CASE("SI.7 side_band: a handle dragged, a jump, on and off are click-free i
     SideBand s, t;
     CHECK(clickDb(s.run(mid, lo, top, {128}), rate, 0.5, 0.5) < -60.0);
     const auto y = t.run(sine(n, 100.0, rate, 1.0), lo, top, {128});
-    double worst = 0.0;
+    double worst = -240.0;  // (dB: every reading is below 0)
     for (size_t from = 9600; from + 480 <= n; from += 120)  // (10 ms: a whole period; what is not the tone in it)
       worst = std::max(worst, restDb(y[0], from, 480, 100.0, rate));
     MESSAGE("lo off > " << to << " Hz under a mono 100 Hz tone: the worst 10 ms are " << worst << " dB beside the tone");
