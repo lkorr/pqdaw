@@ -11,6 +11,7 @@
 #include <numbers>
 #include <span>
 #include <string>
+#include <system_error>
 #include <utility>
 
 #include "../panel/cable_source.h"
@@ -51,6 +52,18 @@ IRect columnsOf(double from, double to, const PlotMap& map, double margin) noexc
 RowGainPtr shapeOf(const std::optional<doc::PaintEq>& eq, double rate) { return eq ? std::make_shared<const EqShape>(*eq, rate) : nullptr; }
 
 }  // namespace
+
+EqBrushTool::EqBrushTool(ViewContext& ctx, ToolStrip& strip) : ctx_(ctx), strip_(strip) {
+  ctx_.store().setLateEdits(this);
+  devices_ = ctx_.observe([this](uint32_t bits) {
+    if ((bits & view_change::kDevices) != 0) recall();
+  });
+}
+
+EqBrushTool::~EqBrushTool() {
+  if (ctx_.store().lateEdits() == this) ctx_.store().setLateEdits(nullptr);
+  recall();
+}
 
 // ---- the document ----------------------------------------------------------------------------------------------------------
 
@@ -135,13 +148,16 @@ const doc::Project& EqBrushTool::settled() {
   return *all;
 }
 
-bool EqBrushTool::dispatch(const doc::ops::EditResult& r, const char* label, const Waiting* waited) {
+bool EqBrushTool::dispatch(const doc::ops::EditResult& r, const char* label, const Waiting* waited, StrokeMade* made) {
   if (!r.ok()) return refuse(label, r.error().message, {}, waited), false;
   if (r->empty()) return true;
   const bool had = target_.eq.valid() && doc::findDevice(*ctx_.doc(), target_.eq).device != nullptr;
   const ViewContext::NoTouch still(ctx_);  // (a new band's knobs, while automation is recorded: no lanes but the stroke's)
   own_ = true;
-  const Status st = waited != nullptr ? ctx_.store().dispatchLate(r->command, waited->place) : ctx_.store().dispatch(r->command);
+  if (made != nullptr) ctx_.setNext(made->applied->after, ctx_.deviceLibrary(), std::move(made->plan), std::move(made->lowered));  // (recall(): that library made them)
+  const Status st = made != nullptr     ? ctx_.store().dispatchLate(std::move(*made->applied), waited->place)
+                    : waited != nullptr ? ctx_.store().dispatchLate(r->command, waited->place)
+                                        : ctx_.store().dispatch(r->command);
   if (st.ok()) {
     // VS.46: what is in hand was put into the EQ before it.
     if (had && !r->devices.empty() && doc::findDevice(*ctx_.doc(), target_.eq).device == nullptr) {
@@ -553,37 +569,42 @@ void EqBrushTool::showPaint() {
 
 void EqBrushTool::finishPaint() {
   if (stroke_->mask.empty()) return stroke_.reset(), showPaint();  // (all of it before the song's start)
-  waiting_.push_back({std::exchange(stroke_, nullptr), cell_, target_, std::nullopt, std::nullopt, false, ctx_.store().nextPlace()});
+  Waiting& w = waiting_.emplace_back();
+  w.stroke = std::exchange(stroke_, nullptr), w.cell = cell_, w.target = target_, w.place = ctx_.store().nextPlace();
   if (waiting_.size() == 1) waitsSince_ = 0.0;
   turn();  // (the clock starts with the next frame)
 }
 
 // ---- strokes that wait ---------------------------------------------------------------------------------------------------------
 
+// Of a stroke for `t`, by what is heard where it ends up: VS.46: the EQ may be put into one before it.
+std::vector<double> EqBrushTool::thresholdsAt(const doc::PaintTarget& t, const doc::BrushFit& fit) const {
+  const std::optional<doc::PaintHome> home = doc::paintHome(*ctx_.doc(), t);
+  return thresholdsOf(home ? doc::PaintTarget{t.track, home->eq.id, t.fresh} : t, fit);
+}
+
+// What was found for it is no use when the EQ is another one by now.
+void EqBrushTool::upToDate(Waiting& w) {
+  if (w.in == ctx_.doc()) return;
+  std::optional<doc::PaintEq> eq = eqOf(w.target);
+  if (std::exchange(w.in, ctx_.doc()) != nullptr && w.on == eq) return;
+  w.on = std::move(eq), w.rest = restOf(w.on);
+  w.job.reset(), w.erase.reset(), w.found = false;
+  w.fit = nullptr, w.thresholds.reset();
+}
+
 // Fitted over the strokes that are there now, with as many bands as the EQ has free. False: none is, the stroke is dropped.
 bool EqBrushTool::start(Waiting& w, int quick) {
-  const bool begun = w.job || w.erase;
-  if (quick == 0 && begun && w.in == ctx_.doc()) return true;
-  const std::optional<doc::PaintEq> eq = eqOf(w.target);
-  w.in = ctx_.doc();
-  if (quick == 0 && begun && w.on == eq) return true;
+  upToDate(w);
+  if (w.fit != nullptr || (quick == 0 && (w.job || w.erase))) return true;
   w.found = false;
-  const doc::BrushMask& mask = w.stroke->mask;
   if (w.stroke->erases > 0.0) {
-    w.on = eq;
-    w.erase.emplace(w.in, eq, mask, w.stroke->erases, quick);
+    w.erase.emplace(w.in, w.on, w.stroke->mask, w.stroke->erases, quick);
     return true;
   }
-  w.on = eq, w.rest = restOf(eq);
-  w.job.emplace(*w.in, eq, mask, w.stroke->dynamic, w.rest[w.stroke->dynamic ? 1 : 0], quick);
+  w.job.emplace(*w.in, w.on, w.stroke->mask, w.stroke->dynamic, w.rest[w.stroke->dynamic ? 1 : 0], quick);
   if (w.job->room()) return true;
-  const doc::BrushWindow over = doc::brushWindow(mask);
-  const std::string why = doc::noStrokeRoom(eq, over.from, over.to, w.stroke->dynamic);
-  const Waiting gone = std::move(w);
-  waiting_.erase(waiting_.begin());
-  showPaint();
-  refuse(kLabel, why, {}, &gone);  // (last: the box at the pointer is read anew, and is without its paint by now)
-  redraw();
+  noRoom(noRoomFor(w.on, *w.stroke));
   return false;
 }
 
@@ -595,11 +616,75 @@ EqBrushTool::Rests EqBrushTool::restOf(const std::optional<doc::PaintEq>& eq) co
   return {};
 }
 
+void EqBrushTool::noRoom(const std::string& why) {
+  const Waiting gone = std::move(waiting_.front());
+  waiting_.erase(waiting_.begin());
+  showPaint();
+  refuse(kLabel, why, {}, &gone);  // (last: the box at the pointer is read anew, and is without its paint by now)
+  redraw();
+}
+
+// The first of them, on another thread.
+void EqBrushTool::ask(Waiting& w) {
+  upToDate(w);
+  w.work = std::make_shared<StrokeWork>();
+  StrokeJob job{ctx_.doc(), ctx_.store().ids(), w.target, w.stroke, w.on, w.rest[w.stroke->dynamic ? 1 : 0], w.fit, w.thresholds, ctx_.deviceLibrary(), ctx_.viewLoweringShown(), w.work};
+  try {
+    w.made = std::async(std::launch::async, [job = std::move(job)] { return makeStroke(job); });
+  } catch (const std::system_error&) {  // no thread to be had
+    w.misses = kMisses;
+  }
+}
+
+// What came of it, waiting for it if it is not through. True: the first of them does not wait any more, it is in the document or
+// was refused.
+bool EqBrushTool::take() {
+  Waiting& w = waiting_.front();
+  StrokeMade made = w.made.get();
+  const doc::DocumentStore& store = ctx_.store();
+  if (!made.noRoom.empty() && made.document == ctx_.doc()) {
+    noRoom(made.noRoom);
+    return true;
+  }
+  if (made.fit != nullptr) w.fit = made.fit;
+  if (made.applied && store.takes(*made.applied)) {
+    Waiting first = std::move(w);
+    waiting_.erase(waiting_.begin());
+    landed(std::move(first), *made.edit, &made);
+    return true;
+  }
+  if (made.edit && !made.applied && made.document == ctx_.doc()) {  // nothing to do, or refused
+    Waiting first = std::move(w);
+    waiting_.erase(waiting_.begin());
+    landed(std::move(first), *made.edit, nullptr);
+    return true;
+  }
+  if (made.fit != nullptr && !made.edit) {  // (a dynamic stroke: found, and now its thresholds)
+    if (w.stroke->dynamic && !w.thresholds) w.thresholds = thresholdsAt(w.target, w.fit->fit);
+  } else {
+    ++w.misses;
+  }
+  return false;
+}
+
+// Another device library: what runs reads the one before. (Then the strokes are asked for again.)
+void EqBrushTool::recall() {
+  for (Waiting& w : waiting_)
+    if (w.made.valid()) w.work->stop.store(true, std::memory_order_relaxed);
+  for (Waiting& w : waiting_)
+    if (w.made.valid()) (void)w.made.get();
+  dropped_.clear();  // (a future of std::async waits as it goes)
+}
+
 void EqBrushTool::turn(double now) {
   now_ = now;
   if (due_ && state_ == State::Drawing) showPath();
-  if (waiting_.empty()) return;
   const auto more = [&] { if (turnWanted) turnWanted(); };
+  std::erase_if(dropped_, [](std::future<StrokeMade>& f) { return f.wait_for(std::chrono::seconds(0)) == std::future_status::ready; });
+  if (waiting_.empty()) {
+    if (!dropped_.empty()) more();  // (they hold a document)
+    return;
+  }
   // Those that take long breathe.
   if (waitsSince_ == 0.0) waitsSince_ = now;
   const double waited = now - waitsSince_ - kPatience;
@@ -608,18 +693,29 @@ void EqBrushTool::turn(double now) {
     breath_ = breath;
     redraw();
   }
+  // VS.27: away from here. (While a gesture is open its document is no use: nothing goes in before the end of it.)
+  const bool held = ctx_.store().inGesture();
+  if (Waiting& first = waiting_.front(); first.made.valid()) {
+    if (held || first.made.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return more();
+    (void)take();
+    if (waiting_.empty()) return;
+  }
+  if (Waiting& first = waiting_.front(); ctx_.backgroundEdits() && turnMs < kNoLimit && first.misses < kMisses && !first.job && !first.erase) {
+    if (!held || first.fit == nullptr) ask(first);
+    return more();
+  }
   if (!start(waiting_.front())) {
     if (!waiting_.empty()) more();
     return;
   }
   Waiting& w = waiting_.front();
-  if (!w.found) {
+  if (!w.found && w.fit == nullptr) {
     const auto from = std::chrono::steady_clock::now();
     w.found = w.erase ? w.erase->step(turnMs) : w.job->step(turnMs);
     // (The edit takes its time too: it has a turn of its own unless this one was short.)
     if (!w.found || std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - from).count() > 0.5 * turnMs) return more();
   }
-  if (ctx_.store().inGesture()) return more();
+  if (held) return more();
   land();
   if (!waiting_.empty()) more();
 }
@@ -628,11 +724,23 @@ void EqBrushTool::turn(double now) {
 void EqBrushTool::land() {
   Waiting w = std::move(waiting_.front());
   waiting_.erase(waiting_.begin());
+  if (w.fit == nullptr) {
+    StrokeFound found;
+    if (w.erase) found.erased = w.erase->take();
+    else found.fit = w.job->take(), found.under = w.job->under(), found.folded = w.job->folded();
+    w.fit = std::make_shared<const StrokeFound>(std::move(found));
+  }
+  if (w.stroke->dynamic && !w.thresholds) w.thresholds = thresholdsAt(w.target, w.fit->fit);
+  const doc::ops::EditResult r = strokeEdit(*ctx_.doc(), ctx_.store().ids(), w.target, *w.fit, w.thresholds);
+  landed(std::move(w), r, nullptr);
+}
+
+// The stroke that was the first of them: its edit, and (`made`) what that made of this document already.
+void EqBrushTool::landed(Waiting w, const doc::ops::EditResult& r, StrokeMade* made) {
   waitsSince_ = waiting_.empty() ? 0.0 : now_;
   breath_ = 1.0f;
-  if (w.erase) {
-    const doc::ops::EditResult r = doc::ops::eraseStrokes(*ctx_.doc(), ctx_.store().ids(), w.target, w.erase->take());
-    if (dispatch(r, kEraser, &w)) {
+  if (w.stroke->erases > 0.0) {
+    if (dispatch(r, kEraser, &w, made)) {
       if (r->empty()) {
         // (VS.42: a High, Low or Band Pass has no strength of which it could take a share.)
         const bool filter = w.target.track == target_.track && eq_ && std::any_of(strokes_.begin(), strokes_.end(), [&](const doc::PaintedStroke& s) {
@@ -647,16 +755,9 @@ void EqBrushTool::land() {
     redraw();
     return;
   }
-  const doc::BrushFit fit = w.job->take();
-  std::vector<double> thresholds;
-  if (w.stroke->dynamic) {  // (VS.46: by what is heard where it ends up)
-    const std::optional<doc::PaintHome> home = doc::paintHome(*ctx_.doc(), w.target);
-    thresholds = thresholdsOf(home ? doc::PaintTarget{w.target.track, home->eq.id, w.target.fresh} : w.target, fit);
-  }
-  const doc::ops::EditResult r = doc::ops::paintStroke(*ctx_.doc(), ctx_.store().ids(), w.target, fit, thresholds, w.job->under());
-  if (dispatch(r, kLabel, &w)) {
-    if (w.job->folded() && !r->empty()) {
-      const std::string all = "all " + std::to_string(doc::kMaxBandsPerChain) + " bands of this EQ are in use here", off = std::to_string(static_cast<int>(std::ceil(fit.heardDb)));
+  if (dispatch(r, kLabel, &w, made)) {
+    if (w.fit->folded && !r->empty()) {
+      const std::string all = "all " + std::to_string(doc::kMaxBandsPerChain) + " bands of this EQ are in use here", off = std::to_string(static_cast<int>(std::ceil(w.fit->fit.heardDb)));
       refuse(kLabel, all + ": to make room two that are much alike became one. What is heard is up to " + off + " dB from what was painted.", "All " + std::to_string(doc::kMaxBandsPerChain) + " bands in use: two became one", &w);
     }
     if (r->empty()) refuse(kLabel, "that stroke does next to nothing. Set more dB per pass or a larger brush, or go over it more often.", "Too weak to hear: nothing is painted", &w);
@@ -664,7 +765,7 @@ void EqBrushTool::land() {
     else w.on = eqOf(w.target);
     if (w.on) {
       constexpr size_t kLefts = 32;
-      w.rest[w.stroke->dynamic ? 1 : 0].put(fit.rest);
+      w.rest[w.stroke->dynamic ? 1 : 0].put(w.fit->fit.rest);
       if (lefts_.size() == kLefts) lefts_.erase(lefts_.begin());
       lefts_.push_back({std::move(*w.on), std::move(w.rest)});
     }
@@ -684,7 +785,7 @@ void EqBrushTool::land() {
 void EqBrushTool::took(doc::DeviceId eq, doc::PaintTarget& t) {
   if (!eq.valid() || eq == t.eq) return;
   const doc::PaintTarget was = std::exchange(t, doc::PaintTarget{t.track, eq, t.fresh});
-  made(t);
+  madeEq(t);
   if (target_ == was) {
     target_ = t;
     documentChanged();
@@ -692,12 +793,20 @@ void EqBrushTool::took(doc::DeviceId eq, doc::PaintTarget& t) {
   if (onEq) onEq(t);
 }
 
-void EqBrushTool::made(const doc::PaintTarget& t) {
+void EqBrushTool::madeEq(const doc::PaintTarget& t) {
   for (Waiting& w : waiting_)  // (fresh: only the EQ it names itself will do)
     if (w.target.track == t.track && w.target.fresh == t.fresh && ctx_.paintEq({t.track, w.target.eq, true}) == nullptr) w.target = t;
 }
 
+// What is being made for it on another thread is not wanted any more.
+void EqBrushTool::letGo(Waiting& w) {
+  w.work->stop.store(true, std::memory_order_relaxed);
+  dropped_.push_back(std::move(w.made));
+  if (turnWanted) turnWanted();
+}
+
 void EqBrushTool::dropLate() {
+  if (Waiting& w = waiting_.back(); w.made.valid()) letGo(w);
   waiting_.pop_back();
   if (waiting_.empty()) breath_ = 1.0f;
   showPaint();
@@ -709,10 +818,21 @@ void EqBrushTool::finish() {
   const auto begun = Clock::now();
   const int quick = waiting_.size() > 2 ? 4 : waiting_.size() > 1 ? 2 : 1;
   while (!waiting_.empty()) {
+    if (Waiting& f = waiting_.front(); f.made.valid()) {
+      // On another thread: no longer than here. Once its bells are found what is left is as much as it would be here.
+      const auto through = [&] {
+        const double ms = finishMs - std::chrono::duration<double, std::milli>(Clock::now() - begun).count();
+        return !(ms < kNoLimit) || f.made.wait_for(std::chrono::microseconds(std::llround(1000.0 * std::max(0.0, ms)))) == std::future_status::ready;
+      };
+      f.work->hurry.store(true, std::memory_order_relaxed);
+      if (!through() && !f.work->found.load(std::memory_order_acquire)) letGo(f);
+      else if (take()) continue;
+    }
     if (!start(waiting_.front())) continue;
     Waiting& w = waiting_.front();
-    if (const double ms = finishMs - std::chrono::duration<double, std::milli>(Clock::now() - begun).count(); !w.found && ms > 0.0) w.found = w.erase ? w.erase->step(ms) : w.job->step(ms);
-    if (!w.found) {
+    const auto left = [&] { return finishMs - std::chrono::duration<double, std::milli>(Clock::now() - begun).count(); };
+    if (!w.found && w.fit == nullptr && left() > 0.0) w.found = w.erase ? w.erase->step(left()) : w.job->step(left());
+    if (!w.found && w.fit == nullptr) {
       if (!start(w, quick)) continue;  // (not after the start above: the EQ has room for it)
       constexpr double kAll = std::numeric_limits<double>::infinity();
       w.found = w.erase ? w.erase->step(kAll) : w.job->step(kAll);

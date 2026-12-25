@@ -2,6 +2,7 @@
 #include "pq/meta/user_defaults.h"
 
 #include <map>
+#include <mutex>
 #include <string>
 #include <utility>
 
@@ -10,6 +11,7 @@ namespace pq::meta {
 namespace {
 
 struct Store {
+  std::mutex mutex;  // of `data`: an edit may be made on another thread (VS.27)
   std::map<std::string, DataPtr, std::less<>> data;
   std::function<void(std::string_view, const DataPtr&)> sink;
 };
@@ -21,13 +23,15 @@ Store& store() {
 }  // namespace
 
 DataPtr userDefaultData(std::string_view type) {
-  const Store& s = store();
+  Store& s = store();
+  const std::lock_guard lock(s.mutex);
   const auto it = s.data.find(type);
   return it != s.data.end() ? it->second : nullptr;
 }
 
 void setUserDefaultData(std::string_view type, DataPtr data) {
   Store& s = store();
+  const std::lock_guard lock(s.mutex);
   if (data == nullptr) {
     if (const auto it = s.data.find(type); it != s.data.end()) s.data.erase(it);
     return;

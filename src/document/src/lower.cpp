@@ -6372,6 +6372,14 @@ std::vector<LoweredParam> CablePlan::liveParams(const Project& p, const std::vec
 }
 const std::vector<WireState>& CablePlan::wireStates() const noexcept { return impl_->states; }
 
+LowerOptions viewLowerOptions(const DeviceLibrary* devices) {
+  static const graph::PatchLibrary kNone;  // lint-static-ok: immutable
+  LowerOptions o;
+  o.library = devices != nullptr ? &devices->library() : &kNone;
+  o.devices = devices;
+  return o;
+}
+
 std::shared_ptr<const CablePlan> CablePlans::of(const Project& p, const DeviceLibrary& devices) {
   if (last_ == nullptr || devices_ != &devices || !last_->serves(p)) {
     last_ = nullptr;  // (not two at a time)
@@ -6379,6 +6387,11 @@ std::shared_ptr<const CablePlan> CablePlans::of(const Project& p, const DeviceLi
     devices_ = &devices;
   }
   return last_;
+}
+
+void CablePlans::take(std::shared_ptr<const CablePlan> plan, const DeviceLibrary& devices) {
+  last_ = std::move(plan);
+  devices_ = &devices;
 }
 
 std::vector<LoweredParam> lowerParams(const Project& p, bool tuningNodes, const graph::PatchLibrary* library) {

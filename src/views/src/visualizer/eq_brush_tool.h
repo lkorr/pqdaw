@@ -59,11 +59,18 @@
 //                           stroke is begun (doc::EraseJob: some ms, at the most as long as a stroke)
 // Undo and edits are the document store's doing, wherever they come from (doc::LateEdits).
 //
+// VS.27: in the app all of that work is done on another thread (ViewContext::backgroundEdits; stroke_edit.h), one stroke at a time, and
+// turn() only looks whether the first of them is through; what comes out goes in if the document is still the one it was made
+// from. If it is not (nearly always it is: who edits finds the strokes done) it is asked for again, and after kMisses of those the
+// stroke is brought in here, so that it always lands. Whoever wants them done now waits for what is running, for kFinishMs; longer only
+// when its bells are found by then (the rest of it would take as long here).
+//
 // UI thread.
 
 #include <array>
 #include <cstdint>
 #include <functional>
+#include <future>
 #include <memory>
 #include <optional>
 #include <string>
@@ -77,6 +84,7 @@
 #include "pq/document/eq_eraser.h"
 #include "pq/document/paint_eq.h"
 #include "pq/views/view_context.h"
+#include "stroke_edit.h"
 #include "tool_strip.h"
 
 namespace pq::views::visualizer {
@@ -93,10 +101,8 @@ public:
                                                    // thin the brush: one that is held still, or follows a line, goes to and fro by one or two
 
   // `strip` outlives this.
-  EqBrushTool(ViewContext& ctx, ToolStrip& strip) : ctx_(ctx), strip_(strip) { ctx_.store().setLateEdits(this); }
-  ~EqBrushTool() override {
-    if (ctx_.store().lateEdits() == this) ctx_.store().setLateEdits(nullptr);  // (what still waits is gone: finish() first)
-  }
+  EqBrushTool(ViewContext& ctx, ToolStrip& strip);
+  ~EqBrushTool() override;  // (what still waits is gone: finish() first)
   EqBrushTool(const EqBrushTool&) = delete;
   EqBrushTool& operator=(const EqBrushTool&) = delete;
 
@@ -143,7 +149,9 @@ public:
   static constexpr double kTurnMs = 5.0;
   static constexpr double kPatience = 0.3, kBreath = 1.2;  // seconds: until the tint of a stroke that waits breathes; one breath
   static constexpr double kFinishMs = 10.0;                  // for finding strokes as usual when somebody needs them done (finish())
-  double turnMs = kTurnMs, finishMs = kFinishMs;
+  static constexpr double kNoLimit = 1e6;
+  double turnMs = kTurnMs, finishMs = kFinishMs;  // (turnMs from kNoLimit on: all of it at once and here, whatever ViewContext::backgroundEdits says)
+  static constexpr int kMisses = 2;  // VS.27: so often a stroke is asked for again before it is brought in here
   // All of it.
   void finish();
 
@@ -183,13 +191,19 @@ private:
     std::shared_ptr<GrowingStroke> stroke;
     double cell = 8.0;
     doc::PaintTarget target;
-    std::optional<doc::StrokeFitJob> job;  // none yet: those before it are not in the document
+    std::optional<doc::StrokeFitJob> job;  // none yet: those before it are not in the document, or it is made on another thread
     std::optional<doc::EraseJob> erase;    // VS.41: … or that, of an eraser
-    bool found = false;
+    bool found = false;                    // … it is done
     uint64_t place = 0;                    // VS.32: DocumentStore::nextPlace, when it was let go
-    doc::Snapshot in;                      // … and in which document
+    doc::Snapshot in;                      // the document that the rest of this is for (upToDate)
     std::optional<doc::PaintEq> on;        // … the EQ there
     Rests rest;                            // … what the strokes in it left over
+    std::shared_ptr<const StrokeFound> fit;  // found for that EQ, here or on another thread
+    std::optional<std::vector<double>> thresholds;  // … a dynamic one's
+    // VS.27, on another thread:
+    std::future<StrokeMade> made;          // valid: it was asked for
+    std::shared_ptr<StrokeWork> work;
+    int misses = 0;
   };
   PlotMap inLanes(const PlotMap& map) const {
     PlotMap out = map;
@@ -221,12 +235,19 @@ private:
   const doc::PaintedStroke* strokeUnder(ui::Vec2 p, const PlotMap& map) const noexcept;
   void paintTo(const ui::PointerEvent& e, const PlotMap& map);
   void finishPaint();
+  void upToDate(Waiting& w);
   bool start(Waiting& w, int quick = 0);
   Rests restOf(const std::optional<doc::PaintEq>& eq) const;
+  void noRoom(const std::string& why);
   void showPaint();
   void land();
+  void landed(Waiting w, const doc::ops::EditResult& r, StrokeMade* made);
+  void ask(Waiting& w);
+  bool take();
+  void letGo(Waiting& w);
+  void recall();
   // This EQ was made: the strokes that wait for a new one on that track go into it, so that one is made.
-  void made(const doc::PaintTarget& t);
+  void madeEq(const doc::PaintTarget& t);
   // An edit on `t` is done by `eq`: a new one is the one that is painted on from now on.
   void took(doc::DeviceId eq, doc::PaintTarget& t);
   // VS.42: with another shape than a Bell, and not the eraser.
@@ -246,11 +267,15 @@ private:
   void hoverStroke(const doc::PaintedStroke* s);
   void select(const doc::PaintedStroke* s);
   void answer();
-  std::optional<doc::PaintEq> eqOf(const doc::PaintTarget& t) const { return doc::paintEq(*ctx_.doc(), t); }
+  std::optional<doc::PaintEq> eqOf(const doc::PaintTarget& t) const {
+    const doc::PaintEq* const e = ctx_.paintEq(t);
+    return e != nullptr ? std::optional(*e) : std::nullopt;
+  }
   void selectNear(const doc::PaintedStroke& was, Ticks by, double octaves, bool dynamic);
   std::vector<double> thresholdsOf(const doc::PaintTarget& t, const doc::BrushFit& fit) const;
+  std::vector<double> thresholdsAt(const doc::PaintTarget& t, const doc::BrushFit& fit) const;
   void show(RowGainPtr p);
-  bool dispatch(const doc::ops::EditResult& r, const char* label, const Waiting* waited = nullptr);  // `waited`: that stroke's
+  bool dispatch(const doc::ops::EditResult& r, const char* label, const Waiting* waited = nullptr, StrokeMade* made = nullptr);  // `waited`: that stroke's
   // Nothing comes of it: why, in the status line and in short at the pointer, until that goes elsewhere or presses again.
   // `waited`: it is about that stroke. Where the pointer has been at something else since (another stroke, a press in vain, another track) the
   // status line alone says it: at the pointer it would be taken for that.
@@ -318,6 +343,8 @@ private:
     Rests rest;
   };
   std::vector<Left> lefts_;                // what the last strokes left over, by what the EQ was after each (an undo goes back to one)
+  std::vector<std::future<StrokeMade>> dropped_;  // VS.27: not wanted any more while they were being made: told to stop, not waited for
+  ViewContext::Subscription devices_;
   double now_ = 0.0, waitsSince_ = 0.0;    // of turn(): the last one, and when the first of waiting_ was begun (0: not since a frame)
   float breath_ = 1.0f;                    // how strong the tint of what waits is
   PaintSettings before_;                   // Sizing: at the press

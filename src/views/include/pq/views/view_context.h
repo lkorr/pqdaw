@@ -886,12 +886,23 @@ public:
   // VS.27: the cable plan of doc() with deviceLibrary() (doc::CablePlan), made when someone asks and shared by all who do: the
   // cable layer and the playback link, whichever hears of an edit first. Null without a library.
   std::shared_ptr<const doc::CablePlan> cablePlan();
+  // … and what was made on another thread, with this device library, of the document that is dispatched next: its cable plan, and the
+  // circuits' lowering of it (null: not made). They are there when the views hear of it.
+  void setNext(const doc::Snapshot& next, const doc::DeviceLibrary* devices, std::shared_ptr<const doc::CablePlan> plan, std::shared_ptr<const doc::LoweredProject> lowered);
+  // VS.27: an edit that takes long may be made on another thread and dispatched in a later frame (a stroke of the EQ brush): the app,
+  // whose link compiles on one too (ProjectLink::attach). False: tests, scenes; everything is made where it is asked for.
+  // (What comes of it is a late edit, doc::LateEdits, not one of applyFromBackground: the user has done it already.)
+  void setBackgroundEdits(bool on) noexcept { backgroundEdits_ = on; }
+  bool backgroundEdits() const noexcept { return backgroundEdits_; }
   // VS.27: the circuits' lowering of doc() with deviceLibrary() (no slots, tables or cuts of a player's), made when the first of them asks
   // and shared by all that are shown. Every track that is as it was in the lowering before keeps its patch (PF.6); `before`: one to
   // go on from when there is none here yet.
   Result<std::shared_ptr<const doc::LoweredProject>> viewLowering(const doc::LoweredProject* before = nullptr);
   // … one that is there already: the playback link's of this document (currentLowering).
   void setViewLowering(std::shared_ptr<const doc::LoweredProject> lowered);
+  // The last one, while a circuit is shown: it was made since the structure changed last (null: none is). What somebody who makes the
+  // next document on another thread goes on from, to hand over that one's lowering with it.
+  std::shared_ptr<const doc::LoweredProject> viewLoweringShown() const noexcept { return viewLoweringAt_ == structural_ ? viewLowering_ : nullptr; }
   // VS.27: the EQs of a track (doc::paintEqs) of doc(), worked out once per document however many ask: the Visualizer does several times
   // at every move of the brush. Good until the document changes. paintEq: the one `t` names (doc::paintEq), null: none.
   const std::vector<doc::PaintEq>& paintEqs(doc::TrackId track) const;
@@ -1862,8 +1873,10 @@ private:
   std::deque<std::function<void()>> waitingEdits_;      // BR25: applyFromBackground
   Subscription waitingSub_;                             // ... while some wait: the ends of gestures
   std::shared_ptr<doc::CablePlans> cablePlans_;  // VS.27: cablePlan (null: nobody asked with this library)
+  bool backgroundEdits_ = false;
   std::shared_ptr<const doc::LoweredProject> viewLowering_;  // VS.27: … of viewLoweringOf_
   doc::Snapshot viewLoweringOf_;
+  uint64_t viewLoweringAt_ = 0;  // structuralRevision() then
   struct TrackEqs;                          // VS.27: paintEqs, per snapshot
   mutable std::shared_ptr<TrackEqs> eqs_;
 };

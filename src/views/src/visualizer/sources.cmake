@@ -22,6 +22,7 @@ set(PQ_VIEWS_VISUALIZER_SOURCES
   src/visualizer/source_eq.cpp
   src/visualizer/source_set.cpp
   src/visualizer/stereo_pane.cpp
+  src/visualizer/stroke_edit.cpp
   src/visualizer/sum_compose.cpp
   src/visualizer/shape_chip.cpp  # VS.42: the shape the EQ tools draw: its button and menu
   src/visualizer/tool_strip.cpp

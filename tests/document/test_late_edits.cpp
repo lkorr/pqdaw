@@ -182,3 +182,78 @@ TEST_CASE("late edits: every edit has its place in the order it was made, a late
   REQUIRE(s.commitGesture().ok());
   CHECK(s.undoPlace() > g);
 }
+
+TEST_CASE("late edits: one that was carried out away from the store is the step that its command there would have been, or none") {
+  Late here, there;  // the same documents, the same ids
+  REQUIRE(*here.store.current() == *there.store.current());
+  // An edit that draws an id and changes the structure, one that changes a number, one that changes nothing.
+  const auto away = [](DocumentStore& store, auto&& make) {
+    const Snapshot from = store.current();
+    IdSource ids = store.ids();
+    const Command c = make(ids);
+    return applyAway(from, c, store.ids(), ids);
+  };
+  const auto track = [](IdSource& ids) { return Command{AddTrack{std::make_shared<const Track>(makeTrack(ids.track(), TrackKind::Audio, "New")), {}}}; };
+  const auto pan = [&](float to) { return [&, to](IdSource&) { return Command{SetTrackPan{here.lead, to}}; }; };
+  const auto alike = [](const ChangeSet& x, const ChangeSet& y) { return x.flags == y.flags && x.tracks == y.tracks && x.devices == y.devices && x.params == y.params; };
+  std::vector<StoreEventKind> heard;
+  ChangeSet changes;
+  const ListenerId sub = there.store.subscribe([&](const StoreEvent& e) {
+    heard.push_back(e.kind);
+    changes = e.changes;
+    CHECK(e.after == there.store.current());
+    CHECK(e.before != e.after);
+  });
+  const auto both = [&](auto&& make) {
+    REQUIRE(here.store.dispatch(make(here.store.ids())).ok());
+    pq::Result<Applied> a = away(there.store, make);
+    REQUIRE(a.ok());
+    CHECK(there.store.takes(*a));
+    REQUIRE(there.store.dispatchLate(std::move(a).value(), there.store.nextPlace()).ok());
+    CHECK(*here.store.current() == *there.store.current());
+    CHECK(here.store.ids().peek() == there.store.ids().peek());
+    CHECK(here.labels() == there.labels());
+    CHECK(alike(here.store.lastChanges(), there.store.lastChanges()));
+  };
+  both(track);
+  CHECK(alike(changes, here.store.lastChanges()));
+  both(pan(0.25f));
+  CHECK(heard == std::vector{StoreEventKind::Dispatch, StoreEventKind::Dispatch});
+  both(pan(0.25f));  // (it is there: no step, nobody hears of it)
+  CHECK(heard.size() == 2);
+  REQUIRE(here.store.undo());
+  REQUIRE(there.store.undo());
+  CHECK(*here.store.current() == *there.store.current());
+  there.store.unsubscribe(sub);
+
+  // Too late: another edit, an id that somebody drew, a gesture, another document. Nothing happens then.
+  const auto stays = [&](const Applied& a) {
+    const Snapshot is = there.store.current();
+    const uint32_t id = there.store.ids().peek();
+    const size_t steps = there.store.history().cursor();
+    CHECK_FALSE(there.store.takes(a));
+    CHECK_FALSE(there.store.dispatchLate(a, 1).ok());
+    CHECK(there.store.current() == is);
+    CHECK(there.store.ids().peek() == id);
+    CHECK(there.store.history().cursor() == steps);
+  };
+  const pq::Result<Applied> a = away(there.store, track);
+  REQUIRE(a.ok());
+  REQUIRE(there.store.beginGesture("Turn").ok());
+  stays(*a);
+  REQUIRE(there.store.cancelGesture().ok());
+  CHECK(there.store.takes(*a));  // (it left the document as it was)
+  REQUIRE(there.store.dispatch(SetTrackPan{there.lead, 0.5f}).ok());
+  stays(*a);
+  REQUIRE(there.store.undo());
+  CHECK(there.store.takes(*a));  // (an undo brings the very document back)
+  (void)there.store.ids().track();
+  stays(*a);
+  const pq::Result<Applied> b = away(there.store, track);
+  REQUIRE(b.ok());
+  const Snapshot same = there.store.current();
+  there.store.reset(std::make_shared<const Project>(*same));
+  stays(*b);
+  // One that the document refuses says so where it was made.
+  CHECK_FALSE(away(there.store, [](IdSource&) { return Command{SetTrackPan{TrackId{999999}, 0.5f}}; }).ok());
+}

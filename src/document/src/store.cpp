@@ -77,6 +77,29 @@ Status DocumentStore::dispatchLate(const Command& c, uint64_t place) {
   return s;
 }
 
+Result<Applied> applyAway(Snapshot before, const Command& c, IdSource idsBefore, IdSource ids) {
+  Applied out{std::move(before), nullptr, {}, std::string(label(c)), idsBefore, ids};
+  Result<Snapshot> r = apply(out.before, c, out.changes);
+  if (!r) return std::move(r).error();
+  out.after = std::move(r).value();
+  return out;
+}
+
+Status DocumentStore::dispatchLate(Applied a, uint64_t place) {
+  if (!takes(a)) return Error{ErrorCode::InvalidArgument, "the document has changed since", {}};
+  const Flag on(bringing_);
+  coalesceKey_ = 0;
+  last_ = &empty_;
+  ids_ = a.ids;
+  if (a.after == current_) return Ok{};
+  const Snapshot before = std::exchange(current_, std::move(a.after));
+  latePlace_ = place;
+  record(std::move(a.label), before, std::move(a.changes));
+  last_ = &history_.entries().back().changes;
+  notify(StoreEventKind::Dispatch, before, current_, *last_);
+  return Ok{};
+}
+
 void DocumentStore::record(std::string label, const Snapshot& before, ChangeSet changes) {
   const uint64_t at = latePlace_ != 0 ? std::exchange(latePlace_, 0) : nextPlace();
   made_ = std::max(made_, at);

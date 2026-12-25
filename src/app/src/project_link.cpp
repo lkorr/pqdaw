@@ -868,6 +868,7 @@ void ProjectLink::attach(views::ViewContext& ctx) {
   });
   // EQ.4b: the response displays read this link's lowerings (ViewContext::setLowering) instead of lowering themselves.
   ctx.setLoweringProvided(true);
+  ctx.setBackgroundEdits(cfg_.compileThread);  // VS.27
   // T6.7 / M6 review C1: the untitled document's recordings folder (moved into the project on its first save), a fresh
   // one per New, and the delete when an untitled document is discarded.
   ctx.setUnsavedRecordings({unsavedRoot(), unsavedDir_, [this] { return freshUnsavedDir(); },
@@ -949,6 +950,7 @@ void ProjectLink::detach() {
   observer_ = views::ViewContext::Subscription();
   sub_ = views::ViewContext::Subscription();
   if (ctx_ != nullptr) ctx_->setLoweringProvided(false);
+  if (ctx_ != nullptr) ctx_->setBackgroundEdits(false);
   if (ctx_ != nullptr) ctx_->setFreezeSource({});  // FZ.3
   if (ctx_ != nullptr) {  // AF.5
     ctx_->renders()->setRefresh({});

@@ -17,6 +17,7 @@
 //                is heard; it stays on its sound when the delay is changed
 //   heard        a stroke never switches off its own automation (VS.24: a band's knob and its lane in one step); where a hand has
 //                switched off strokes the next stroke, or a change of one, lets all of them on again, and nothing of the user's
+//   away         made on another thread (VS.27): the same document to the last id, in their order; undo, edits, a gesture, another library
 //   the gain     what the preview says is the mask, and while a stroke is moved what the document will be
 //   "eq brush perf" (perf) prints what a pointer move, the preview, the turns of a fit and the drawing cost; "eq brush pictures" leaves
 //   eq_brush_*.png in the working directory for a person to look at
@@ -33,6 +34,7 @@
 #include <utility>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <vector>
 
 #include "../support/blocks.h"
@@ -40,11 +42,14 @@
 #include "../../src/views/src/visualizer/eq_brush_tool.h"
 #include "../../src/views/src/visualizer/eq_shape.h"
 #include "../../src/views/src/visualizer/print_pane.h"
+#include "../../src/views/src/visualizer/stroke_edit.h"
 #include "../../src/views/src/visualizer/visualizer_window.h"
 #include "pq/core/aligned_buffer.h"
 #include "pq/document/commands.h"
+#include "pq/document/devices.h"
 #include "pq/document/edit_eq_brush.h"
 #include "pq/document/edit_modules.h"
+#include "pq/document/lower.h"
 #include "pq/document/paint_eq.h"
 #include "pq/document/serialize.h"
 #include "pq/ui/actions.h"
@@ -1870,4 +1875,275 @@ TEST_CASE("VS.16 brush tool: an edit or a save never waits long for a stroke tha
   CHECK(event < 16.0);
   CHECK(after < 100.0);
 #endif
+}
+
+// VS.27: the same work on another thread (ViewContext::backgroundEdits).
+namespace {
+
+struct Away : Stage {
+  explicit Away(bool away = true) {
+    ctx.setBackgroundEdits(away);
+    brush().turnMs = away ? EqBrushTool::kTurnMs : std::numeric_limits<double>::infinity();
+    brush().finishMs = std::numeric_limits<double>::infinity();  // (found as well as they can be, also when somebody waits)
+  }
+  // Frames of real time until only so many wait.
+  bool arrive(size_t left = 0, double seconds = 60.0) {
+    const auto from = std::chrono::steady_clock::now();
+    while (brush().waiting() > left && std::chrono::duration<double>(std::chrono::steady_clock::now() - from).count() < seconds) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      d.advance(0.016);
+    }
+    return brush().waiting() <= left;
+  }
+  void dynamic(bool on) {
+    PaintSettings p = w->tools().settings();
+    p.dynamic = on;
+    w->tools().setSettings(p);
+  }
+};
+// Everything the user has: the project with its ids, and what can be undone.
+void same(Stage& x, Stage& y) {
+  CHECK(*x.ctx.doc() == *y.ctx.doc());
+  CHECK(x.ctx.store().ids().peek() == y.ctx.store().ids().peek());
+  const auto& a = x.ctx.store().history();
+  const auto& b = y.ctx.store().history();
+  REQUIRE(a.cursor() == b.cursor());
+  for (size_t i = 0; i < a.cursor(); ++i) CHECK(a.entries()[i].label == b.entries()[i].label);
+}
+
+}  // namespace
+
+TEST_CASE("VS.27 brush tool: strokes made on another thread are those made here, to the last id") {
+  const auto lib = doc::loadDeviceLibrary(std::string(PQ_TEST_DATA_DIR) + "/../stdlib");
+  REQUIRE(lib.ok());
+  Away x(true), y(false);
+  for (Stage* s : {static_cast<Stage*>(&x), static_cast<Stage*>(&y)}) s->ctx.setDeviceLibrary(lib->get());
+  const auto both = [&](auto&& paint) {
+    paint(x);
+    CHECK(x.brush().preview() != nullptr);
+    CHECK(x.brush().waiting() == 1);
+    REQUIRE(x.arrive());
+    paint(y);
+    REQUIRE(y.brush().waiting() == 0);
+    same(x, y);
+    CHECK(x.brush().preview() == nullptr);
+    // What was made there too: the plan of this very document.
+    const auto plan = x.ctx.cablePlan();
+    REQUIRE(plan != nullptr);
+    CHECK(plan->wireStates() == doc::wireStates(*x.ctx.doc(), **lib));
+  };
+  both([](Stage& s) { s.settings(6.0, 24.0, 1.0), s.d.drag(s.at(1, 300), s.at(2, 900)); });     // a new EQ
+  both([](Stage& s) { s.settings(9.0, 30.0, 0.4, true), s.scribble(4, 5, 5); });
+  both([](Stage& s) { s.settings(6.0, 24.0, 1.0), s.d.drag(s.at(12, 300), s.at(13, 900)); });   // into a band that is there
+  CHECK(x.strokes().size() == 3);
+  for (int i = 0; i < 3; ++i) both([](Stage& s) { s.settings(3.0, 24.0, 1.0), s.d.drag(s.at(12, 300), s.at(13, 900)); });  // over it, with what each left over
+  CHECK(x.strokes().size() == 3);
+  // The eraser's work too: over a part of one, and across all there is.
+  const auto rub = [&](bool on) {
+    for (Stage* s : {static_cast<Stage*>(&x), static_cast<Stage*>(&y)}) {
+      PaintSettings p = s->w->tools().settings();
+      p.erase = on, p.rub = 1.0, p.size = 34.0, p.softness = 0.6;
+      s->w->tools().setSettings(p);
+    }
+  };
+  rub(true);
+  const size_t steps = x.steps();
+  both([](Stage& s) { s.d.drag(s.at(1.4, 400), s.at(1.8, 1200)); });
+  both([](Stage& s) { s.d.drag(s.at(0.5, 350), s.at(15, 350)); });
+  CHECK(x.steps() == steps + 2);
+  rub(false);
+  REQUIRE(x.ctx.store().undo());
+  REQUIRE(y.ctx.store().undo());
+  same(x, y);
+  x.ctx.setDeviceLibrary(nullptr), y.ctx.setDeviceLibrary(nullptr);
+}
+
+TEST_CASE("VS.27 brush tool: with a circuit on the screen the stroke brings that one's lowering of the new document along") {
+  const auto lib = doc::loadDeviceLibrary(std::string(PQ_TEST_DATA_DIR) + "/../stdlib");
+  REQUIRE(lib.ok());
+  Away x(true);
+  x.ctx.setDeviceLibrary(lib->get());
+  x.settings(6.0, 24.0, 1.0);
+  CHECK(x.ctx.viewLoweringShown() == nullptr);
+  const auto fresh = [&](const doc::Project& p, const std::shared_ptr<const doc::LoweredProject>& got) {
+    const auto want = doc::lower(p, doc::viewLowerOptions(lib->get()));
+    REQUIRE(want.ok());
+    REQUIRE(got != nullptr);
+    CHECK(got->trackIds == want->trackIds);
+    CHECK(got->wires == want->wires);
+    CHECK(got->params.size() == want->params.size());
+    REQUIRE(got->patches.size() == want->patches.size());
+    for (size_t i = 0; i < want->patches.size(); ++i) CHECK(got->patches[i]->patch == want->patches[i]->patch);
+  };
+  // By hand, without the window: nothing of it for nobody.
+  auto stroke = std::make_shared<GrowingStroke>(doc::EqBrush{kBeat, 0.5, 1.0, -9.0});
+  stroke->mask.moveTo(4.0 * kBeat, 500.0), stroke->mask.moveTo(6.0 * kBeat, 900.0);
+  StrokeJob job{x.ctx.doc(), x.ctx.store().ids(), x.a, stroke, doc::paintEq(*x.ctx.doc(), x.a), {}, nullptr, std::nullopt, lib->get(), nullptr, std::make_shared<StrokeWork>()};
+  StrokeMade made = makeStroke(job);
+  REQUIRE(made.applied.has_value());
+  CHECK(made.plan != nullptr);
+  CHECK(made.lowered == nullptr);
+  const auto before = x.ctx.viewLowering();
+  REQUIRE(before.ok());
+  CHECK(x.ctx.viewLoweringShown() == *before);
+  job.shown = *before;
+  made = makeStroke(job);
+  REQUIRE(made.applied.has_value());
+  fresh(*made.applied->after, made.lowered);
+  // Somebody waits: the document and no more. Nobody does: nothing.
+  CHECK(job.work->found.load());
+  job.work->hurry = true;
+  made = makeStroke(job);
+  REQUIRE(made.applied.has_value());
+  CHECK(made.plan == nullptr);
+  CHECK(made.lowered == nullptr);
+  job.work->stop = true;
+  CHECK_FALSE(makeStroke(job).applied.has_value());
+  // Through it: a circuit that asks finds the new document's; one that is hidden by then asks for nothing, and gets nothing next time.
+  x.d.drag(x.at(1, 300), x.at(2, 900));
+  REQUIRE(x.arrive());
+  CHECK(x.ctx.viewLoweringShown() == nullptr);
+  const auto after = x.ctx.viewLowering();
+  REQUIRE(after.ok());
+  CHECK(*after != *before);
+  fresh(*x.ctx.doc(), *after);
+  CHECK(x.ctx.viewLoweringShown() == *after);
+  REQUIRE(x.ctx.store().undo());
+  fresh(*x.ctx.doc(), *x.ctx.viewLowering());
+  x.ctx.setDeviceLibrary(nullptr);
+}
+
+TEST_CASE("VS.27 brush tool: a dynamic stroke made on another thread has its Thresholds from the picture") {
+  Away x(true), y(false);
+  for (Away* s : {&x, &y}) {
+    s->settings(9.0, 30.0, 0.5);
+    s->dynamic(true);
+    s->d.drag(s->at(2, 400), s->at(6, 1500));
+  }
+  REQUIRE(x.arrive());
+  REQUIRE(y.brush().waiting() == 0);
+  same(x, y);
+  REQUIRE(x.strokes().size() == 1);
+  CHECK(x.strokes()[0].threshold().has_value());
+}
+
+TEST_CASE("VS.27 brush tool: strokes that are being made away keep their order; whoever comes in between finds them or takes one back") {
+  Away x(true), y(false);
+  const auto one = [](Stage& s) { s.settings(6.0, 24.0, 1.0), s.scribble(1, 4); };
+  const auto two = [](Stage& s) { s.settings(6.0, 24.0, 1.0, true), s.scribble(9, 4); };
+  const auto three = [](Stage& s) { s.settings(9.0, 20.0, 0.5), s.d.drag(s.at(6, 2000), s.at(8, 3000)); };
+  one(x), two(x), three(x);
+  CHECK(x.brush().waiting() == 3);
+  // Undo at once, whatever is running: the newest goes, and nobody waits for it.
+  REQUIRE(x.invoke("edit.undo"));
+  CHECK(x.brush().waiting() == 2);
+  REQUIRE(x.arrive());
+  one(y), two(y);
+  same(x, y);
+  // The one that is being made is the one taken back.
+  three(x);
+  x.d.advance(0.016);
+  REQUIRE(x.invoke("edit.undo"));
+  CHECK(x.brush().waiting() == 0);
+  for (int i = 0; i < 20; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(2)), x.d.advance(0.016);
+  same(x, y);
+  // An edit finds them all done, in their order, its own step after theirs.
+  one(x), three(x), one(y), three(y);
+  REQUIRE(x.brush().waiting() == 2);
+  for (Away* s : {&x, &y}) REQUIRE(s->ctx.store().dispatch(doc::SetTrackPan{s->b, 0.5f}).ok());
+  CHECK(x.brush().waiting() == 0);
+  same(x, y);
+  // … and so does saving.
+  two(x), two(y);
+  CHECK(x.brush().waiting() == 1);
+  CHECK(*x.ctx.settledDoc() == *y.ctx.doc());
+  same(x, y);
+}
+
+TEST_CASE("VS.27 brush tool: whoever needs a stroke done does not wait longer for the other thread than for this one") {
+  Away x(true);
+  x.settings(3.0, 40.0, 1.0);
+  const size_t steps = x.steps();
+  double longest = 0.0;
+  for (const double ms : {0.0, EqBrushTool::kFinishMs, 0.0}) {
+    x.brush().finishMs = ms;
+    x.d.down(x.at(0.5, 100));  // all over the picture
+    for (int i = 1; i <= 30; ++i) x.d.move(x.at(0.5 + 15.0 * ((i * 7 % 11) / 11.0), 60.0 * std::exp2((i * 5 % 9) * 0.85)));
+    x.d.up(x.at(8, 500));
+    REQUIRE(x.brush().waiting() == 1);
+    const auto t0 = std::chrono::steady_clock::now();
+    (void)x.ctx.store().dispatch(doc::RenameTrack{x.b, "Bass " + std::to_string(ms)});
+    longest = std::max(longest, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+    CHECK(x.brush().waiting() == 0);
+    CHECK(x.strokes().size() == 1);
+    CHECK(x.steps() == steps + 2);  // the stroke, then the name
+    // What was still being made there comes to nothing.
+    const doc::Snapshot now = x.ctx.doc();
+    for (int i = 0; i < 20; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(2)), x.d.advance(0.016);
+    CHECK(x.ctx.doc() == now);
+    REQUIRE(x.ctx.undo());
+    REQUIRE(x.ctx.undo());
+    CHECK(x.strokes().empty());
+  }
+  MESSAGE("a scribble over the whole picture that is being found on another thread, for an edit that cannot wait: " << longest << " ms");
+#if PQ_OPTIMIZED
+  CHECK(longest < 200.0);  // (the machine may have other things to do on both threads)
+#endif
+}
+
+TEST_CASE("VS.27 brush tool: a stroke always lands: also while the document changes under it all the time, or a knob is held") {
+  Away x(true);
+  x.settings(6.0, 24.0, 1.0);
+  const size_t steps = x.steps();
+  // Somebody draws an id in every frame (what was made with the ones before is no good then).
+  x.d.drag(x.at(1, 300), x.at(2, 900));
+  int n = 0;
+  for (; x.brush().waiting() > 0 && n < 20000; ++n) {
+    (void)x.ctx.store().ids().track();
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    x.d.advance(0.016);
+  }
+  REQUIRE(x.brush().waiting() == 0);
+  CHECK(x.strokes().size() == 1);
+  CHECK(x.steps() == steps + 1);
+  // A gesture that began after the stroke was let go finds it done; one that is there goes first.
+  x.d.drag(x.at(4, 300), x.at(5, 900));
+  REQUIRE(x.brush().waiting() == 1);
+  REQUIRE(x.ctx.store().beginGesture("Turn").ok());
+  CHECK(x.strokes().size() == 2);
+  REQUIRE(x.ctx.store().dispatch(doc::SetTrackPan{x.b, 0.1f}).ok());
+  x.scribble(8, 3, 4);
+  for (int i = 0; i < 50; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(2)), x.d.advance(0.016);
+  CHECK(x.brush().waiting() == 1);
+  REQUIRE(x.ctx.store().dispatch(doc::SetTrackPan{x.b, 0.2f}).ok());
+  REQUIRE(x.ctx.store().commitGesture().ok());
+  REQUIRE(x.arrive());
+  CHECK(x.strokes().size() == 3);
+  CHECK(x.steps() == steps + 4);
+}
+
+TEST_CASE("VS.27 brush tool: another device library, another project and a closed window while a stroke is being made") {
+  auto lib = doc::loadDeviceLibrary(std::string(PQ_TEST_DATA_DIR) + "/../stdlib");
+  REQUIRE(lib.ok());
+  Away x(true);
+  x.ctx.setDeviceLibrary(lib->get());
+  x.settings(6.0, 24.0, 1.0);
+  x.scribble(1, 12, 30);
+  REQUIRE(x.brush().waiting() == 1);
+  x.ctx.setDeviceLibrary(nullptr);
+  lib = Error{ErrorCode::NotFound, "gone", {}};  // (nothing reads it any more)
+  REQUIRE(x.arrive());
+  CHECK(x.strokes().size() == 1);
+  x.scribble(1, 12, 30);
+  x.ctx.newProject();
+  const doc::Snapshot fresh = x.ctx.doc();
+  for (int i = 0; i < 20; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(2)), x.d.advance(0.016);
+  CHECK(x.ctx.doc() == fresh);
+  Away y(true);
+  y.settings(6.0, 24.0, 1.0);
+  y.scribble(1, 12, 30);
+  REQUIRE(y.brush().waiting() == 1);
+  toggleVisualizer(*y.from, y.ctx);  // closed
+  y.d.advance(0.1);
+  CHECK(y.strokes().size() == 1);
 }

@@ -209,6 +209,18 @@ public:
   virtual void dropLate() = 0;                               // the newest one
 };
 
+// VS.27: a command carried out AWAY from the store, on a snapshot of its document: what dispatching it there would have given, ready to be
+// taken over (DocumentStore::dispatchLate). An edit builder draws ids: it gets an IdSource of its own that goes on where the
+// store's stands, so that they are the very ones the store would have handed out, for as long as nobody has drawn one since.
+// Made on any thread (a snapshot never changes; everything a builder and apply() read besides is constant while the app runs).
+struct Applied {
+  Snapshot before, after;
+  ChangeSet changes;
+  std::string label;
+  IdSource idsBefore, ids;  // the store's as the edit began, and after what it drew
+};
+Result<Applied> applyAway(Snapshot before, const Command& c, IdSource idsBefore, IdSource ids);
+
 using Listener = std::function<void(const StoreEvent&)>;
 using ListenerId = uint32_t;
 
@@ -237,6 +249,10 @@ public:
   bool waiting() const noexcept { return late_ != nullptr && !bringing_ && late_->late() > 0; }
   // An edit that was late: dispatch() without finishing the others first. `place`: the one it took when it was made.
   Status dispatchLate(const Command& c, uint64_t place);
+  // VS.27: … that was carried out away from here. Only on the document it was made from, nothing drawn from ids() since and no gesture
+  // open (`takes`; else an error and nothing happens): then it is the step that dispatching its command now would be.
+  bool takes(const Applied& a) const noexcept { return !gesture_ && a.before == current_ && a.idsBefore.peek() == ids_.peek(); }
+  Status dispatchLate(Applied a, uint64_t place);
   // VS.32: the order of what the user does, for views that have undo steps of their own (pq/views/view_steps.h). Every
   // entry of the history has its place in it (History::Entry::made, at), a late edit has it from when it was made. This
   // takes the next one, for something that is no edit; no later edit joins an entry from before it (dispatchCoalescing).

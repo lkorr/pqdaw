@@ -2910,13 +2910,21 @@ std::shared_ptr<const doc::CablePlan> ViewContext::cablePlan() {
   return cablePlans_->of(*doc(), *devices_);
 }
 
+void ViewContext::setNext(const doc::Snapshot& next, const doc::DeviceLibrary* devices, std::shared_ptr<const doc::CablePlan> plan, std::shared_ptr<const doc::LoweredProject> lowered) {
+  if (devices == nullptr || devices != devices_) return;
+  if (plan != nullptr) {
+    if (cablePlans_ == nullptr) cablePlans_ = std::make_shared<doc::CablePlans>();
+    cablePlans_->take(std::move(plan), *devices);
+  }
+  if (lowered != nullptr) viewLowering_ = std::move(lowered), viewLoweringOf_ = next;  // (viewLoweringAt_: when a circuit takes it)
+}
+
 Result<std::shared_ptr<const doc::LoweredProject>> ViewContext::viewLowering(const doc::LoweredProject* before) {
-  if (viewLowering_ != nullptr && viewLoweringOf_ == doc()) return viewLowering_;
-  static const graph::PatchLibrary kNone;
-  doc::LowerOptions o;
-  o.library = devices_ != nullptr ? &devices_->library() : &kNone;
-  o.devices = devices_;
-  Result<doc::LoweredProject> low = doc::lower(*doc(), o, viewLowering_ != nullptr ? viewLowering_.get() : before, cablePlan().get());
+  if (viewLowering_ != nullptr && viewLoweringOf_ == doc()) {
+    viewLoweringAt_ = structural_;
+    return viewLowering_;
+  }
+  Result<doc::LoweredProject> low = doc::lower(*doc(), doc::viewLowerOptions(devices_), viewLowering_ != nullptr ? viewLowering_.get() : before, cablePlan().get());
   if (!low) return std::move(low).error();
   setViewLowering(std::make_shared<const doc::LoweredProject>(std::move(low).value()));
   return viewLowering_;
@@ -2925,6 +2933,7 @@ Result<std::shared_ptr<const doc::LoweredProject>> ViewContext::viewLowering(con
 void ViewContext::setViewLowering(std::shared_ptr<const doc::LoweredProject> lowered) {
   viewLowering_ = std::move(lowered);
   viewLoweringOf_ = doc();
+  viewLoweringAt_ = structural_;
 }
 
 struct ViewContext::TrackEqs {

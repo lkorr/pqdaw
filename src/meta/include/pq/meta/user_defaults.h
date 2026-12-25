@@ -6,7 +6,7 @@
 // fills the store from the settings file at start and persists through the sink (pq/app/user_settings.h
 // "metaDefaults"); without an app (tests, scenes) it is empty and types start from Type::defaultData.
 //
-// UI thread only (not RT code).
+// UI thread; userDefaultData from any but the audio thread (VS.27: an edit may be made on a worker).
 
 #include <functional>
 #include <string_view>
