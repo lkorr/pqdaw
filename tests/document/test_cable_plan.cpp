@@ -1,0 +1,252 @@
+// VS.27: a cable plan (doc::CablePlan) that outlives an edit gives what a fresh one of the project after it gives: the params, those
+// of the mixers alone, the wires' states. Over random edits of every kind the generator has (fuzz_edits.h, `wide`: circuits, groups,
+// copies, lanes, plugins, note devices, tunings ...), with the edits a kept plan is for (mixers) and the ones it must not outlive in
+// between: a value block taken to 0 and off it (AQ's literal of an off-at-zero control: it decides which blocks lower), undo and redo.
+
+#include <doctest/doctest.h>
+
+#include <algorithm>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "pq/document/devices.h"
+#include "pq/document/edit_panels.h"
+#include "pq/document/edit_tracks.h"
+#include "pq/document/lower.h"
+#include "pq/document/store.h"
+#include "fuzz_edits.h"
+
+using namespace pq::doc;
+using namespace pq::test::fuzz;
+
+namespace {
+
+const DeviceLibrary& library() {
+  static std::unique_ptr<DeviceLibrary> lib = [] {
+    auto r = loadDeviceLibrary(std::string(PQ_TEST_DATA_DIR) + "/../stdlib");
+    REQUIRE_MESSAGE(r.ok(), (r.ok() ? std::string() : r.error().message));
+    return std::move(*r);
+  }();
+  return *lib;
+}
+
+// The first difference of two param lists ("": none).
+std::string difference(const std::vector<LoweredParam>& a, const std::vector<LoweredParam>& b) {
+  for (size_t i = 0; i < std::min(a.size(), b.size()); ++i)
+    if (a[i].key != b[i].key || a[i].track != b[i].track || a[i].name != b[i].name || a[i].value != b[i].value || a[i].position != b[i].position ||
+        a[i].ref != b[i].ref)
+      return a[i].key + " = " + std::to_string(a[i].value) + ", fresh " + b[i].key + " = " + std::to_string(b[i].value);
+  return a.size() == b.size() ? std::string() : std::to_string(a.size()) + " params, fresh " + std::to_string(b.size());
+}
+std::string difference(const std::vector<WireState>& a, const std::vector<WireState>& b) {
+  for (size_t i = 0; i < std::min(a.size(), b.size()); ++i)
+    if (a[i].id != b[i].id || a[i].status != b[i].status || a[i].reason != b[i].reason) return "wire " + std::to_string(a[i].id.value);
+  return a.size() == b.size() ? std::string() : std::to_string(a.size()) + " states, fresh " + std::to_string(b.size());
+}
+
+// Two lowerings of one project.
+void checkSame(const LoweredProject& a, const LoweredProject& b) {
+  REQUIRE(a.trackIds == b.trackIds);
+  REQUIRE(a.patches.size() == b.patches.size());
+  for (size_t i = 0; i < a.patches.size(); ++i) {
+    REQUIRE(a.patches[i]->patch == b.patches[i]->patch);
+    REQUIRE(a.graph.tracks[i].role == b.graph.tracks[i].role);
+    REQUIRE(a.graph.tracks[i].maxVoices == b.graph.tracks[i].maxVoices);
+    REQUIRE((a.graph.tracks[i].align == nullptr) == (b.graph.tracks[i].align == nullptr));
+  }
+  REQUIRE(a.graph.wires.size() == b.graph.wires.size());
+  for (size_t i = 0; i < a.graph.wires.size(); ++i) {
+    REQUIRE(a.graph.wires[i].from == b.graph.wires[i].from);
+    REQUIRE(a.graph.wires[i].to == b.graph.wires[i].to);
+    REQUIRE(a.graph.wires[i].kind == b.graph.wires[i].kind);
+  }
+  REQUIRE(a.graph.taps == b.graph.taps);
+  REQUIRE(difference(a.params, b.params) == "");
+  REQUIRE(difference(a.wires, b.wires) == "");
+  REQUIRE(a.missingDevices == b.missingDevices);
+  REQUIRE(a.curves.size() == b.curves.size());
+  REQUIRE((a.userLibrary == nullptr) == (b.userLibrary == nullptr));
+  for (const auto& lp : a.patches)  // (every block it calls is there, and the same)
+    for (pq::graph::NodeIndex n = 0; n < lp->patch.nodeCount(); ++n)
+      if (lp->patch.node(n).kind == pq::graph::NodeKind::Subcircuit) {
+        const std::string& name = lp->patch.subcircuit(n).patch;
+        const pq::graph::Patch *x = a.graph.library->find(name), *y = b.graph.library->find(name);
+        REQUIRE((x == nullptr) == (y == nullptr));
+        if (x != nullptr) REQUIRE(*x == *y);
+      }
+}
+
+struct Checked {
+  DocumentStore store;
+  CablePlans plans;
+  std::shared_ptr<const CablePlan> last;
+  Snapshot planOf;
+  uint32_t kept = 0, made = 0;
+
+  // After an edit: what the holder of a plan has against a fresh one. True: the plan before the edit serves still.
+  bool look(const std::string& op) {
+    INFO("after: " << op);
+    const Project& p = *store.current();
+    const std::shared_ptr<const CablePlan> plan = plans.of(p, library());
+    const bool same = plan == last;
+    const std::vector<LoweredParam> params = plan->params(p), fresh = lowerParams(p, true, library());
+    REQUIRE(difference(params, fresh) == "");
+    REQUIRE(difference(plan->wireStates(), wireStates(p, library())) == "");
+    LowerOptions lo;
+    lo.library = &library().library();
+    lo.devices = &library();
+    const auto lowered = lower(p, lo), with = lower(p, lo, nullptr, plan.get());
+    REQUIRE(lowered.ok() == with.ok());
+    if (lowered.ok()) checkSame(*with, *lowered);
+    // Every param that the edit moved is one of the mixers': what the playback link writes while the plan stays.
+    if (same) {
+      std::vector<LoweredParam> moved = last->params(*planOf);
+      REQUIRE(moved.size() == params.size());
+      std::vector<LoweredParam> mixers = plan->mixerParams(p);
+      size_t m = 0;
+      for (size_t i = 0; i < moved.size(); ++i) {
+        if (m < mixers.size() && mixers[m].key == moved[i].key) moved[i].value = mixers[m++].value;
+      }
+      CHECK(m == mixers.size());
+      REQUIRE(difference(moved, params) == "");
+      ++kept;
+    } else {
+      ++made;
+    }
+    last = plan;
+    planOf = store.current();
+    return same;
+  }
+};
+
+void walk(std::initializer_list<uint64_t> seeds, uint32_t steps) {
+  for (const uint64_t seed : seeds) {
+    CAPTURE(seed);
+    Checked c;
+    FuzzOptions options{0, 10};
+    options.checks = false;
+    options.wide = true;
+    options.extraBlocks = 500;
+    Fuzzer f(seed, c.store, library(), options);
+    Rng rng{seed * 977};
+    auto run = [&](const ops::EditResult& e) {
+      REQUIRE_MESSAGE(e.ok(), (e.ok() ? std::string() : e.error().message));
+      REQUIRE(c.store.dispatch(e->command).ok());
+      return *e;
+    };
+    // Something to mix first: a synth whose operators at 0 are left out, an EQ, cables across tracks, a return with its sends.
+    IdSource& ids = c.store.ids();
+    const TrackId keys = run(ops::createTrack(*c.store.current(), ids, TrackKind::Midi)).tracks.at(0);
+    (void)run(ops::addDevice(*c.store.current(), ids, keys, "module:operator", DeviceKind::Instrument));
+    const TrackId drums = run(ops::createTrack(*c.store.current(), ids, TrackKind::Audio)).tracks.at(0);
+    const DeviceId eq = run(ops::addDevice(*c.store.current(), ids, drums, "module:eq", DeviceKind::AudioEffect)).devices.at(0);
+    const DeviceId lfo = run(ops::addDevice(*c.store.current(), ids, keys, "module:lfo", DeviceKind::AudioEffect, ops::kOffPath)).devices.at(0);
+    for (const Device* d : groupMembersDeep(findTrackPtr(*c.store.current(), drums)->devices, eq))
+      if (isValueDevice(*d) && d->name.starts_with("Gain")) {
+        (void)run(ops::connectWire(*c.store.current(), ids, lfo, "y", d->id, std::string(kValueParam)));
+        break;
+      }
+    const TrackId room = run(ops::createTrack(*c.store.current(), ids, TrackKind::Return)).tracks.at(0);
+    for (const TrackId t : {keys, drums}) REQUIRE(c.store.dispatch(SetSendLevel{t, room, -12.0f}).ok());
+    f.go(40);
+    uint32_t mixed = 0, mixedKept = 0, zeroed = 0, undone = 0;
+    (void)c.look("the start");
+    for (uint32_t i = 0; i < steps; ++i) {
+      const Snapshot before = c.store.current();
+      const Project& p = *before;
+      std::vector<const Track*> tracks;
+      forEachTrack(p, [&](const Track& t, const Track*) { tracks.push_back(&t); });
+      std::string op;
+      bool mixer = false;
+      const uint32_t kind = rng.below(10);
+      if (kind < 4 && !tracks.empty()) {  // the numbers of a mixer
+        const Track& t = *rng.pick(tracks);
+        const uint32_t what = rng.below(6);
+        op = "mixer " + std::to_string(what) + " of " + std::to_string(t.id.value);
+        mixer = true;
+        pq::Status done = pq::Ok{};
+        switch (what) {
+          case 0: done = c.store.dispatch(SetTrackVolume{t.id, static_cast<float>(-60.0 * rng.unit())}); break;
+          case 1: done = c.store.dispatch(SetTrackPan{t.id, static_cast<float>(2.0 * rng.unit() - 1.0)}); break;
+          case 2: done = c.store.dispatch(SetTrackMute{t.id, !t.mixer.mute}); break;
+          case 3: done = c.store.dispatch(SetTrackSolo{t.id, !t.mixer.solo}); break;
+          case 4: done = c.store.dispatch(SetTrackArm{t.id, !t.mixer.arm}); break;
+          default:
+            if (t.mixer.sends.empty()) continue;
+            done = c.store.dispatch(SetSendLevel{t.id, t.mixer.sends[0].target, static_cast<float>(-1.0 - 40.0 * rng.unit())});
+        }
+        if (!done.ok() || c.store.current() == before) continue;
+      } else if (kind < 6) {  // a value block to 0, or off it
+        std::vector<const Device*> values;
+        forEachDevice(p, [&](const Device& d, const Track&) {
+          if (isValueDevice(d)) values.push_back(&d);
+        });
+        if (values.empty()) continue;
+        const Device& d = *rng.pick(values);
+        const DeviceValue* at = d.param(kValueParam);
+        const bool zero = at != nullptr && at->value == 0.0;
+        op = "value block " + std::to_string(d.id.value) + (zero ? " off 0" : " to 0");
+        const auto e = ops::setDeviceParam(p, d.id, std::string(kValueParam), zero ? 0.5 : 0.0);
+        if (!e.ok() || !c.store.dispatch(e->command).ok() || c.store.current() == before) continue;
+        ++zeroed;
+      } else if (kind == 6) {
+        const uint32_t n = 1 + rng.below(4);
+        op = "undo x" + std::to_string(n);
+        for (uint32_t k = 0; k < n && c.store.canUndo(); ++k) (void)c.store.undo();
+        if (rng.chance(80)) {
+          op += ", redo";
+          for (uint32_t k = 0; k < n && c.store.redo(); ++k) {
+          }
+        }
+        ++undone;
+      } else {
+        f.step();
+        op = f.lastOp();
+      }
+      const bool same = c.look(op);
+      if (mixer) ++mixed, mixedKept += same;
+      if (op.starts_with("value block")) CHECK_FALSE(same);
+    }
+    MESSAGE("seed " << seed << ": " << c.kept << " kept, " << c.made << " made; mixers " << mixedKept << " of " << mixed << ", to or from 0 " << zeroed
+                    << ", undo " << undone << ", " << lowerParams(*c.store.current(), true, library()).size() << " params at the end");
+    CHECK(mixedKept == mixed);  // every edit of a mixer's numbers keeps the plan
+    CHECK(mixed > steps / 8);
+    CHECK(zeroed > steps / 16);
+    CHECK(undone > steps / 32);
+  }
+}
+
+}  // namespace
+
+TEST_CASE("VS.27: a cable plan that is kept gives what a fresh one gives, over random edits") {
+  walk({11}, 48);
+}
+TEST_CASE("VS.27: a cable plan that is kept gives what a fresh one gives, over many random edits" * doctest::test_suite("slow")) {
+  walk({12, 13, 14}, 160);
+}
+
+TEST_CASE("VS.27: a cable plan does not outlive what it was made from") {
+  Checked c;
+  c.store.setDeviceLibrary(&library());
+  auto run = [&](const ops::EditResult& e) {
+    REQUIRE_MESSAGE(e.ok(), (e.ok() ? std::string() : e.error().message));
+    REQUIRE(c.store.dispatch(e->command).ok());
+    return *e;
+  };
+  const TrackId a = run(ops::createTrack(*c.store.current(), c.store.ids(), TrackKind::Audio)).tracks.at(0);
+  const TrackId r = run(ops::createTrack(*c.store.current(), c.store.ids(), TrackKind::Return)).tracks.at(0);
+  const DeviceId d = run(ops::addDevice(*c.store.current(), c.store.ids(), a, "module:saturator", DeviceKind::AudioEffect)).devices.at(0);
+  auto edit = [&](const char* what, const pq::Status& s) {
+    REQUIRE_MESSAGE(s.ok(), what);
+    return c.look(what);
+  };
+  (void)c.look("the start");
+  CHECK(edit("volume", c.store.dispatch(SetTrackVolume{a, -7.0f})));
+  CHECK_FALSE(edit("a send that was not there", c.store.dispatch(SetSendLevel{a, r, -12.0f})));
+  CHECK(edit("its level", c.store.dispatch(SetSendLevel{a, r, -6.0f})));
+  CHECK(edit("solo", c.store.dispatch(SetTrackSolo{r, true})));
+  CHECK_FALSE(edit("a rename", c.store.dispatch(RenameTrack{a, "Drums"})));
+  CHECK_FALSE(edit("a block off", c.store.dispatch(SetDeviceActive{d, false})));
+  CHECK(edit("mute", c.store.dispatch(SetTrackMute{a, true})));
+}

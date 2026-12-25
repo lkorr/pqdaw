@@ -503,9 +503,9 @@ bool ProjectLink::pollControls() {  // UI thread
                                                                        : views::displayValue(e->display, f.position);
     e->followedValue = value;  // BR21.F
     const std::optional<doc::Command> cmd = doc::ops::paramValueCommand(*store->current(), e->target, e->param, value);
-    if (!cmd) continue;
-    const Status st = store->dispatchCoalescing(*cmd, 0x5650390000000000ull | controlGesture_);
-    changed |= st.ok();
+    const bool took = cmd && store->dispatchCoalescing(*cmd, 0x5650390000000000ull | controlGesture_).ok();
+    if (!took) paramsPlan_ = nullptr;  // VS.27: (the engine has what the document has not: the next change writes them all)
+    changed |= took;
   }
   return changed;
 }

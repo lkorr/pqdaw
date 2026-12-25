@@ -70,7 +70,6 @@ struct SendLink {
   bool pre = false;           // reads the sender's pre-fader export
   bool delayed = false;       // closes a loop: an automatic 1-sample delay
   bool conditional = false;   // lowered only while stored (return → return, or a loop)
-  float levelDb = kMinVolumeDb;
 };
 
 struct Plan {
@@ -1163,7 +1162,6 @@ Plan plan(const Project& p, const TableOf* tableOf, const Callees* lib) {
       if (l.conditional && stored == nullptr) continue;
       l.pre = stored != nullptr && stored->preFader;
       l.delayed = feedback;
-      l.levelDb = stored != nullptr ? std::clamp(stored->levelDb, kMinVolumeDb, kMaxVolumeDb) : kMinVolumeDb;
       pl.sends.push_back(l);
       adj[s].push_back(r);
     }
@@ -5090,11 +5088,9 @@ bool paramDriven(const Plan& pl, const TrackDevs& td, uint32_t dev, std::string_
   return false;
 }
 
-void addParams(const Project& doc, const Plan& pl, uint32_t index, const AudibilityMap& aud,
-               std::vector<LoweredParam>& out, const Callees* lib, const WirePlan& wp, const TrackDevs& td, bool sourceOff = false) {
-  const Node& n = pl.nodes[index];
-  const Track& t = *n.track;
-  const std::string id = std::to_string(t.id.value);
+// The params of plan node `index`'s blocks and of the cables into them.
+void addBlockParams(const Project& doc, const Plan& pl, uint32_t index, std::vector<LoweredParam>& out, const Callees* lib,
+                    const WirePlan& wp, const TrackDevs& td) {
   // T4.7: the depth of every Depth wire into this track (a param of the target's patch; MD.1: with its normalisation,
   // wire_depth.h — a polarity toggle rewrites the scale and offset, ProjectLink::applyDeviceParams).
   auto rangeOf = [&](const Wire& w) {
@@ -5151,6 +5147,15 @@ void addParams(const Project& doc, const Plan& pl, uint32_t index, const Audibil
       }
     }
   }
+}
+
+// ... and of its mixer. `live`: the track of every plan node whose mixer counts (VS.27: a kept plan's are of the project it serves
+// now, CablePlan). The numbers that a kept plan may outlive (sameButMixers) are read here and in computeAudibility, nowhere else.
+void addMixerParams(const Plan& pl, uint32_t index, std::span<const Track* const> live, const AudibilityMap& aud,
+                    std::vector<LoweredParam>& out, const WirePlan& wp, bool sourceOff = false) {
+  const Node& n = pl.nodes[index];
+  const Track& t = *live[index];
+  const std::string id = std::to_string(t.id.value);
   auto add = [&](const std::string& name, float v, std::optional<ParamRef> ref) {
     out.push_back(LoweredParam{id + ":" + name, index, name, v, ref});
   };
@@ -5174,10 +5179,17 @@ void addParams(const Project& doc, const Plan& pl, uint32_t index, const Audibil
     for (const SendLink& l : pl.sends) {
       if (l.to != index) continue;
       const TrackId from = pl.nodes[l.from].track->id;
+      const Send* stored = storedSend(*live[l.from], t.id);
+      const float level = stored != nullptr ? std::clamp(stored->levelDb, kMinVolumeDb, kMaxVolumeDb) : kMinVolumeDb;
       out.push_back(LoweredParam{std::to_string(from.value) + ":send:" + id, index, "send" + std::to_string(from.value),
-                                 l.levelDb, ParamRef::track(ParamKind::TrackSend, from, t.id)});
+                                 level, ParamRef::track(ParamKind::TrackSend, from, t.id)});
     }
   }
+}
+
+// ... and of its tuning nodes.
+void addTuningParams(const Plan& pl, uint32_t index, std::vector<LoweredParam>& out) {
+  const Node& n = pl.nodes[index];
   for (size_t k = 0; k < n.tunings.size(); ++k) {  // tuning node params: one key per tuning, shared by its followers
     const TuningNode& node = n.tunings[k];
     const TuningDef& d = *node.def;
@@ -5197,6 +5209,13 @@ void addParams(const Project& doc, const Plan& pl, uint32_t index, const Audibil
       tuningParam("tst", ParamKind::MosStretch, m.octaveStretch);
     }
   }
+}
+
+// The tracks of the plan's own project, per plan node (addMixerParams).
+std::vector<const Track*> tracksOf(const Plan& pl) {
+  std::vector<const Track*> out(pl.nodes.size());
+  for (size_t i = 0; i < out.size(); ++i) out[i] = pl.nodes[i].track;
+  return out;
 }
 
 graph::TrackRole roleOf(Kind k) {
@@ -5861,9 +5880,90 @@ std::shared_ptr<const LoweredPatch> shadowPatch(const std::shared_ptr<const Lowe
   }
   return out ? sharedPatch(std::move(*out), id, previous) : from;
 }
+// Everything the params and the wires' states are read from, made once for both (it is nearly all of what either costs).
+// It stays where it is made: its parts point at each other.
+struct Planned {
+  std::shared_ptr<const Cables> c;  // c->q: the project as lowered
+  UserCallees uc;
+  const Callees* lib = nullptr;     // null: no device library
+  Plan pl;
+  std::vector<TrackDevs> devs;
+  std::vector<DeviceId> missing;    // LoweredProject::missingDevices
+  WirePlan wp;
+
+  // `library` null: no devices, only the mixers. `full`: with the engines' and the groups' own patches in the callee library though the project
+  // has no cable (what a graph needs: lower()).
+  Planned(std::shared_ptr<const Cables> cables, const graph::PatchLibrary* library, bool full, const TableOf* tables,
+          const MetaSlotOf* metaSlotOf = nullptr, PluginLower plugins = {})
+      : c(std::move(cables)) {
+    full = full || !wiresOf(c->q).empty();
+    if (library != nullptr) {
+      uc = makeCallees(c->q, c, library, full, metaSlotOf, plugins);
+      lib = &uc.callees;
+    }
+    pl = plan(c->q, tables, lib);
+    devs = allDevices(pl, lib, &missing);
+    if (lib != nullptr && full) {
+      PortDeps deps(lib->lib);
+      wp = planWires(c->q, pl, devs, deps, lib);
+    }
+  }
+  Planned(const Planned&) = delete;
+  Planned& operator=(const Planned&) = delete;
+
+  std::vector<LoweredParam> params(const Project& p, const std::vector<TrackId>* soloed = nullptr) const {
+    const AudibilityMap aud = computeAudibility(p, AudibilityOptions{true, soloed});
+    const std::vector<const Track*> live = tracksIn(p);
+    std::vector<LoweredParam> out;
+    for (uint32_t i = 0; i < pl.nodes.size(); ++i) {
+      addBlockParams(c->q, pl, i, out, lib, wp, devs[i]);
+      addMixerParams(pl, i, live, aud, out, wp);
+      addTuningParams(pl, i, out);
+    }
+    if (c->notes.any) noteDeviceParams(p, out);  // AP.2
+    return out;
+  }
+  std::vector<LoweredParam> mixerParams(const Project& p, const std::vector<TrackId>* soloed) const {
+    const AudibilityMap aud = computeAudibility(p, AudibilityOptions{true, soloed});
+    const std::vector<const Track*> live = tracksIn(p);
+    std::vector<LoweredParam> out;
+    for (uint32_t i = 0; i < pl.nodes.size(); ++i) addMixerParams(pl, i, live, aud, out, wp);
+    return out;
+  }
+  std::vector<WireState> states() const { return withLinks(wp.states, *c, pl); }
+
+private:
+  // The tracks of `p` (the plan's project, or one it serves) by plan node.
+  std::vector<const Track*> tracksIn(const Project& p) const {
+    std::vector<const Track*> out = tracksOf(pl);
+    forEachTrack(p, [&](const Track& t, const Track*) {
+      if (const auto it = pl.indexOf.find(t.id.value); it != pl.indexOf.end()) out[it->second] = &t;
+    });
+    return out;
+  }
+};
+
+// Tables for a plan that only params and states are read from: the index changes neither.
+const TableOf& anyTable() {
+  static const TableOf t = [](TuningId, const TuningDef&) { return 0u; };  // lint-static-ok: immutable
+  return t;
+}
+
 }  // namespace
 
-Result<LoweredProject> lower(const Project& doc, const LowerOptions& o, const LoweredProject* previous) {
+struct CablePlan::Impl {
+  Project of;
+  Planned made;
+  std::vector<WireState> states;
+  const DeviceLibrary* devices;
+  Impl(const Project& p, const DeviceLibrary& library) : of(p), made(cablesOf(p, &library.library(), &library), &library.library(), true, &anyTable()), devices(&library) {
+    if (!wiresOf(p).empty()) states = made.states();
+  }
+};
+
+Result<LoweredProject> lower(const Project& doc, const LowerOptions& o, const LoweredProject* previous) { return lower(doc, o, previous, nullptr); }
+
+Result<LoweredProject> lower(const Project& doc, const LowerOptions& o, const LoweredProject* previous, const CablePlan* shared) {
   if (!doc.master) return Error{ErrorCode::InvalidArgument, "lower: the project has no master", {}};
   if (o.library == nullptr) return Error{ErrorCode::InvalidArgument, "lower: no device library", {}};
   // WI.2 (lower.h "Cut wires"): the project without its cut wires (a copy only when one is cut).
@@ -5883,8 +5983,15 @@ Result<LoweredProject> lower(const Project& doc, const LowerOptions& o, const Lo
   std::optional<Project> frozenDoc;
   const Project& in = uncut ? *uncut : doc;  // (RT.2: its Audio In cables are cablesOf's: Cables::audioIns)
   if (o.frozenSlotOf) frozenDoc = frozenProject(in, o, fz);
+  // VS.27: the plan it is given, when it is this very project's and nothing asks for more than it holds: no cut or frozen part, no tables or
+  // slots of the caller's (they are in the callees and the nodes), no second instance for a recording (it adds callees to the library).
+  const Planned* given = nullptr;
+  if (shared != nullptr && !o.cutWires && !o.frozenSlotOf && !o.tuningTableOf && !o.metaSlotOf && !o.pluginSlotOf && !o.pluginLatencyOf &&
+      shared->impl_->devices == o.devices && shared->impl_->made.c->lanes.conflicts.empty() && shared->impl_->made.c->lanes.refused.empty() && shared->impl_->of == doc &&
+      resampleShadows(doc, o.recording, o.takes).empty())
+    given = &shared->impl_->made;
   // TX.all-free: the main paths, and the project as lowered (its other wires by name; lower.h "The main path").
-std::shared_ptr<const Cables> cables = cablesOf(frozenDoc ? *frozenDoc : in, o.library, o.devices);
+  std::shared_ptr<const Cables> cables = given != nullptr ? given->c : cablesOf(frozenDoc ? *frozenDoc : in, o.library, o.devices);
   // SL.1 (lower.h "Lane cables" KINDS; lanes.h LaneWidths::conflicts): the cables on which mono lanes meet stereo lanes
   // are left out like cut wires — Refused / LaneKind — and the rest lowered again without them (error path only: a
   // project whose lane cables agree pays nothing).
@@ -5903,24 +6010,30 @@ std::shared_ptr<const Cables> cables = cablesOf(frozenDoc ? *frozenDoc : in, o.l
   }
   const Project& p = agreed ? *agreed : frozenDoc ? *frozenDoc : in;
   const Project& q = cables->q;
-UserCallees uc = makeCallees(q, cables, o.library, true, &o.metaSlotOf,
-                               PluginLower{&o.pluginSlotOf, &o.pluginLatencyOf});  // TMM.3 meta modules, VP.4 plugins
-  const Callees* lib = &uc.callees;
-  const std::shared_ptr<graph::PatchLibrary> combined = uc.combined;  // BR22.Q: the shadows' own callees join them
-  const std::shared_ptr<MetaPatches> ownPatches = uc.meta;
-const Plan pl = plan(q, &o.tuningTableOf, lib);
-const AudibilityMap aud = computeAudibility(q, AudibilityOptions{true});
+  std::optional<Planned> fresh;
+  if (given == nullptr) fresh.emplace(cables, o.library, true, &o.tuningTableOf, &o.metaSlotOf, PluginLower{&o.pluginSlotOf, &o.pluginLatencyOf});  // TMM.3 meta modules, VP.4 plugins
+  const Planned& planned = given != nullptr ? *given : *fresh;
+  const Callees* lib = planned.lib;
+  const std::shared_ptr<graph::PatchLibrary>& combined = planned.uc.combined;  // BR22.Q: the shadows' own callees join them (its own plan only)
+  const std::shared_ptr<MetaPatches>& ownPatches = planned.uc.meta;
+  std::optional<Plan> bare;  // (without the tuning nodes that a shared plan has and nobody asked for)
+  if (given != nullptr && std::any_of(planned.pl.nodes.begin(), planned.pl.nodes.end(), [](const Node& n) { return !n.tunings.empty(); })) {
+    bare = planned.pl;
+    for (Node& n : bare->nodes) n.tunings.clear();
+  }
+  const Plan& pl = bare ? *bare : planned.pl;
+  const AudibilityMap aud = computeAudibility(q, AudibilityOptions{true});
   LoweredProject out;
   out.graph.library = lib->lib;
-  out.userLibrary = std::move(uc.combined);
-  out.deviceErrors = std::move(uc.errors);
-  out.metaPatches = std::move(uc.meta);
-  out.metaResources = std::move(uc.metaResources);
-const std::vector<TrackDevs> devs = allDevices(pl, lib, &out.missingDevices);
-PortDeps deps(lib->lib);
-const WirePlan wp = planWires(q, pl, devs, deps, lib);  // T4.7
-const OsRegions os = oversampledGroups(q);  // TX.group-oversample
-out.wires = withLinks(wp.states, *cables, pl);
+  out.userLibrary = combined;
+  out.deviceErrors = planned.uc.errors;
+  out.metaPatches = ownPatches;
+  out.metaResources = planned.uc.metaResources;
+  out.missingDevices = planned.missing;
+  const std::vector<TrackDevs>& devs = planned.devs;
+  const WirePlan& wp = planned.wp;  // T4.7
+  const OsRegions os = oversampledGroups(q);  // TX.group-oversample
+  out.wires = withLinks(wp.states, *cables, pl);
   if (!cut.empty() || !fz.dropped.empty() || !kindCut.empty() || !controlCut.empty()) {  // WI.2: the cut wires, Refused / Type; FZ.1: the frozen ones, Inactive
     for (const WireId w : cut) out.wires.push_back(WireState{w, WireStatus::Refused, WireRefusal::Type});
     for (const WireId w : fz.dropped) out.wires.push_back(WireState{w, WireStatus::Inactive});
@@ -5929,6 +6042,7 @@ out.wires = withLinks(wp.states, *cables, pl);
     std::sort(out.wires.begin(), out.wires.end(), [](const WireState& a, const WireState& b) { return a.id < b.id; });
   }
   out.frozenKeep = std::move(fz.keep);
+  const std::vector<const Track*> live = tracksOf(pl);
   std::vector<uint32_t> ownTaps;  // FZ.2: the captureOwn tracks' graph indices (`export own` gets a bus)
   std::vector<uint32_t> recTaps;  // RT.2: the audio tracks recording from a cable (`export rec` gets a bus)
   std::vector<uint32_t> captures;  // BR22.Q: the armed ones on Resampling that do not play it
@@ -6001,7 +6115,9 @@ out.wires = withLinks(wp.states, *cables, pl);
     }
     out.graph.tracks.push_back(std::move(pt));
     if (mix.captureOwn) ownTaps.push_back(i);
-    addParams(doc, pl, i, aud, out.params, lib, wp, devs[i], mix.sourceOff);
+    addBlockParams(doc, pl, i, out.params, lib, wp, devs[i]);
+    addMixerParams(pl, i, live, aud, out.params, wp, mix.sourceOff);
+    addTuningParams(pl, i, out.params);
   }
   noteDeviceParams(p, out.params);  // AP.2
   out.master = pl.master;
@@ -6196,53 +6312,68 @@ out.wires = withLinks(wp.states, *cables, pl);
 
 namespace {
 
-// `p` the project as lowered (Cables::q), `lib` with its cables.
-std::vector<LoweredParam> paramsWith(const Project& p, bool tuningNodes, const Callees* lib, const std::vector<TrackId>* soloed = nullptr) {
-  const TableOf anyTable = [](TuningId, const TuningDef&) { return 0u; };  // the index does not change a param
-  const Plan pl = plan(p, tuningNodes ? &anyTable : nullptr, lib);
-  const AudibilityMap aud = computeAudibility(p, AudibilityOptions{true, soloed});
-  const std::vector<TrackDevs> devs = allDevices(pl, lib, nullptr);
-  WirePlan wp;
-  if (lib != nullptr && !wiresOf(p).empty()) {
-    PortDeps deps(lib->lib);
-    wp = planWires(p, pl, devs, deps, lib);
-  }
-  std::vector<LoweredParam> out;
-  for (uint32_t i = 0; i < pl.nodes.size(); ++i) addParams(p, pl, i, aud, out, lib, wp, devs[i]);
-  return out;
+// Whether `b` is `a` but for the numbers of its mixers that a param carries: volume, pan, mute, solo, arm and the levels of its stored
+// sends (which sends there are and whether they are pre-fader stay the same).
+bool sameButMixers(const TrackPtr& a, const TrackPtr& b) {
+  if (a == b) return true;
+  if (a == nullptr || b == nullptr || a->children.size() != b->children.size()) return false;
+  Mixer m = b->mixer;
+  m.volumeDb = a->mixer.volumeDb, m.pan = a->mixer.pan;
+  m.mute = a->mixer.mute, m.solo = a->mixer.solo, m.arm = a->mixer.arm;
+  if (m.sends.size() != a->mixer.sends.size()) return false;
+  for (size_t i = 0; i < m.sends.size(); ++i) m.sends[i].levelDb = a->mixer.sends[i].levelDb;
+  if (!(m == a->mixer)) return false;
+  for (size_t i = 0; i < a->children.size(); ++i)
+    if (!sameButMixers(a->children[i], b->children[i])) return false;
+  Track rest = *b;
+  rest.mixer = a->mixer;
+  rest.children = a->children;
+  return rest == *a;
 }
-
-std::vector<WireState> wireStatesWith(const Cables& c, const Callees& lib) {
-  const Plan pl = plan(c.q, nullptr, &lib);
-  std::vector<WireState> states;
-  if (!wiresOf(c.q).empty()) {
-    PortDeps deps(lib.lib);
-    states = planWires(c.q, pl, allDevices(pl, &lib, nullptr), deps, &lib).states;
-  }
-  return withLinks(std::move(states), c, pl);
+bool sameButMixers(const std::vector<TrackPtr>& a, const std::vector<TrackPtr>& b) {
+  if (a.size() != b.size()) return false;
+  for (size_t i = 0; i < a.size(); ++i)
+    if (!sameButMixers(a[i], b[i])) return false;
+  return true;
 }
 
 }  // namespace
 
-std::vector<LoweredParam> lowerParams(const Project& p, bool tuningNodes, const graph::PatchLibrary* library) {
-  std::shared_ptr<const Cables> c = cablesOf(p, library, nullptr);
-  std::vector<LoweredParam> out;
-  if (library == nullptr) {
-    out = paramsWith(c->q, tuningNodes, nullptr);
-  } else {
-    const UserCallees uc = makeCallees(c->q, c, library, !wiresOf(c->q).empty());
-    out = paramsWith(c->q, tuningNodes, &uc.callees);
+CablePlan::CablePlan(const Project& p, const DeviceLibrary& devices) : impl_(std::make_unique<const Impl>(p, devices)) {}
+CablePlan::~CablePlan() = default;
+
+bool CablePlan::serves(const Project& p) const {
+  const Project& a = impl_->of;
+  if (&p == &a) return true;
+  if (!sameButMixers(a.tracks, p.tracks) || !sameButMixers(a.returns, p.returns) || !sameButMixers(a.master, p.master)) return false;
+  Project rest = p;
+  rest.tracks = a.tracks, rest.returns = a.returns, rest.master = a.master;
+  return rest == a;
+}
+
+std::vector<LoweredParam> CablePlan::params(const Project& p, const std::vector<TrackId>* soloed) const {
+  return impl_->made.params(p, soloed);
+}
+std::vector<LoweredParam> CablePlan::mixerParams(const Project& p, const std::vector<TrackId>* soloed) const {
+  return impl_->made.mixerParams(p, soloed);
+}
+const std::vector<WireState>& CablePlan::wireStates() const noexcept { return impl_->states; }
+
+std::shared_ptr<const CablePlan> CablePlans::of(const Project& p, const DeviceLibrary& devices) {
+  if (last_ == nullptr || devices_ != &devices || !last_->serves(p)) {
+    last_ = nullptr;  // (not two at a time)
+    last_ = std::make_shared<const CablePlan>(p, devices);
+    devices_ = &devices;
   }
-  if (c->notes.any) noteDeviceParams(p, out);  // AP.2
-  return out;
+  return last_;
+}
+
+std::vector<LoweredParam> lowerParams(const Project& p, bool tuningNodes, const graph::PatchLibrary* library) {
+  return Planned(cablesOf(p, library, nullptr), library, false, tuningNodes ? &anyTable() : nullptr).params(p);
 }
 
 std::vector<LoweredParam> lowerParams(const Project& p, bool tuningNodes, const DeviceLibrary& devices, const std::vector<TrackId>* soloed) {
-  std::shared_ptr<const Cables> c = cablesOf(p, &devices.library(), &devices);
-  const UserCallees uc = makeCallees(c->q, c, &devices.library(), !wiresOf(c->q).empty());
-  std::vector<LoweredParam> out = paramsWith(c->q, tuningNodes, &uc.callees, soloed);
-  if (c->notes.any) noteDeviceParams(p, out);  // AP.2
-  return out;
+  return Planned(cablesOf(p, &devices.library(), &devices), &devices.library(), false, tuningNodes ? &anyTable() : nullptr).params(p, soloed);
 }
 
 // ---- AP.2: note chains (lower.h "Note devices") ---------------------------------------------------------------------
@@ -6378,14 +6509,12 @@ std::vector<LoweredNoteChain> lowerNoteChains(const Project& p) {
 
 std::vector<WireState> wireStates(const Project& p, const graph::PatchLibrary& library) {
   if (wiresOf(p).empty()) return {};
-  std::shared_ptr<const Cables> c = cablesOf(p, &library, nullptr);
-  return wireStatesWith(*c, makeCallees(c->q, c, &library, true).callees);
+  return Planned(cablesOf(p, &library, nullptr), &library, false, nullptr).states();
 }
 
 std::vector<WireState> wireStates(const Project& p, const DeviceLibrary& devices) {
   if (wiresOf(p).empty()) return {};
-  std::shared_ptr<const Cables> c = cablesOf(p, &devices.library(), &devices);
-  return wireStatesWith(*c, makeCallees(c->q, c, &devices.library(), true).callees);
+  return Planned(cablesOf(p, &devices.library(), &devices), &devices.library(), false, nullptr).states();
 }
 
 std::vector<WireState> wireStates(const Project& p, const DeviceLibrary& devices,

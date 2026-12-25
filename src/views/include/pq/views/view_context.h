@@ -100,6 +100,8 @@ class PatchPlayer;  // pq/views/circuit/patch_player.h
 namespace pq::doc {
 class DeviceLibrary;  // pq/document/devices.h
 struct LoweredProject;  // pq/document/lower.h
+class CablePlan;
+class CablePlans;
 struct RackInfo;        // pq/document/racks.h
 struct VoiceContexts;   // pq/document/instrument_groups.h
 }  // namespace pq::doc
@@ -879,6 +881,9 @@ public:
   // SW.P1: doc::laneWidths of the current document, the same estimate made once per document (a project patch re-layout
   // reads it at every S-drag step).
   const doc::LaneWidths& laneWidths() const;
+  // VS.27: the cable plan of doc() with deviceLibrary() (doc::CablePlan), made when someone asks and shared by all who do: the
+  // cable layer and the playback link, whichever hears of an edit first. Null without a library.
+  std::shared_ptr<const doc::CablePlan> cablePlan();
   VoiceTapReader* faceVoices(doc::DeviceId device, std::string_view path) const { return faceVoices_ ? faceVoices_(device, path) : nullptr; }
   // EQ.4: the sample rate the analysis source runs at (48 kHz until one is set): the response displays evaluate at it.
   double sampleRate() const noexcept { return sampleRate_; }
@@ -1844,6 +1849,7 @@ private:
   std::vector<ViewSteps*> viewSteps_;                   // VS.32
   std::deque<std::function<void()>> waitingEdits_;      // BR25: applyFromBackground
   Subscription waitingSub_;                             // ... while some wait: the ends of gestures
+  std::shared_ptr<doc::CablePlans> cablePlans_;  // VS.27: cablePlan (null: nobody asked with this library)
 };
 
 }  // namespace pq::views

@@ -693,7 +693,7 @@ void ProjectPatchView::rebuild() {
     loweredFor_ = snap;
     ++stats_.sharedLowerings;
   } else if (needLower) {
-    auto low = doc::lower(*snap, lo, lowered_.get());
+    auto low = doc::lower(*snap, lo, lowered_.get(), ctx_.cablePlan().get());  // (VS.27: the plan the cable layer and the playback link read)
     if (!low) {
       ctx_.setStatus("Project patch: " + low.error().message);
       lowered_ = std::make_shared<doc::LoweredProject>();

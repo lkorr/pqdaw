@@ -26,6 +26,7 @@
 #include "pq/document/commands.h"
 #include "pq/document/instrument_groups.h"
 #include "pq/document/lanes.h"
+#include "pq/document/lower.h"
 #include "pq/document/pitch_resolve.h"
 #include "pq/document/racks.h"
 #include "pq/document/samples.h"
@@ -431,6 +432,7 @@ void ViewContext::setDeviceLibrary(const doc::DeviceLibrary* lib) {
   store_.setDeviceLibrary(lib);  // GU.1: edits in units resolve curves with it
   if (devices_ == lib) return;
   devices_ = lib;
+  cablePlans_ = nullptr;  // VS.27: they point into the one before
   ++structural_;  // EQ.4
   structuralSerial_ = docSerial_;  // EQ.4b: (the current document starts the new revision: a lowering of it with this library is current)
   notify(view_change::kDevices);
@@ -2898,6 +2900,12 @@ doc::LaneShape ViewContext::laneShapeOn(doc::DeviceId module) const {
   if (s == nullptr) return {};
   if (owners_ == nullptr || owners_->of != s) owners_ = std::make_shared<LaneOwners>(LaneOwners{s, doc::laneWidths(*s)});
   return owners_->widths.onShape(module);
+}
+
+std::shared_ptr<const doc::CablePlan> ViewContext::cablePlan() {
+  if (doc() == nullptr || devices_ == nullptr) return nullptr;
+  if (cablePlans_ == nullptr) cablePlans_ = std::make_shared<doc::CablePlans>();
+  return cablePlans_->of(*doc(), *devices_);
 }
 
 const doc::LaneWidths& ViewContext::laneWidths() const {

@@ -21,6 +21,7 @@
 #include "pq/core/rt_scope.h"
 #include "pq/document/edit_devices.h"
 #include "pq/engine/timeline.h"
+#include "pq/views/view_context.h"
 
 using namespace pq;
 using namespace pq::doc;
@@ -306,6 +307,76 @@ TEST_CASE("CP.8 device automation: the lanes of what is switched off rest; switc
   };
   SUBCASE("a track") { rests(SetTrackActive{s.t, false}, SetTrackActive{s.t, true}); }
   SUBCASE("a device") { rests(SetDeviceActive{util, false}, SetDeviceActive{util, true}); }
+}
+
+TEST_CASE("VS.27 device automation: an edit of the mixers alone leaves the devices' lanes as they run") {
+  Song s(8);
+  const DeviceId gain = s.control(s.add("utility"), "Gain");
+  const LaneId moving = s.lane(ParamRef::device(gain, std::string(kValueParam)), std::string(kValueParam), {{0, 0.0f, 0.0f, {}}, {8 * kBar, -24.0f, 0.0f, {}}});
+  const LaneId pan = s.lane(ParamRef::track(ParamKind::TrackPan, s.t), "", {{0, -1.0f, 0.0f, {}}, {8 * kBar, 1.0f, 0.0f, {}}});
+  auto link = makeLink(s.store.current());
+  views::ViewContext ctx(*link);
+  ctx.store().reset(s.store.current());
+  ctx.setDeviceLibrary(&link->devices());
+  link->attach(ctx);
+  link->flush();
+  Driver d{*link};
+  std::string key;
+  for (const LanePtr& l : findTrackPtr(*ctx.doc(), s.t)->lanes)
+    if (l->id == moving) key = paramKey(*ctx.doc(), *l);
+  REQUIRE(!key.empty());
+  const auto value = [&] { return link->engine().program()->projectParamsView()[link->paramSlot(key)]; };
+  const auto lanes = [&] { return link->engine().timeline().automation().numLanes(); };
+  link->play(0);
+  d.run(40);
+  REQUIRE(lanes() == 2);
+  // Only the mixers' params are written then (from the second one on in any case): what else is read has not changed. A lane that is edited
+  // publishes all of them again, as does the look at what nothing reads any more (at most every 200 ms).
+  REQUIRE(ctx.store().dispatch(SetTrackVolume{s.t, -3.0f}).ok());
+  REQUIRE(ctx.store().dispatch(SetTrackVolume{s.t, -6.0f}).ok());
+  REQUIRE(ctx.store().dispatch(AddBreakpoints{s.t, pan, {{4 * kBar, 0.5f, 0.0f, ctx.store().ids().breakpoint()}}}).ok());
+  link->flush();
+  for (int i = 0; i < 50; ++i) {
+    (void)link->playhead();
+    d.run(1);
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+  CHECK(lanes() == 2);
+  const float before = value();
+  d.run(200);
+  CHECK(value() < before);
+  CHECK(link->lastError().empty());
+  link->detach();
+}
+
+TEST_CASE("VS.27 device automation: a mixer's number and a device's that are taken back in one step are both written again") {
+  Song s;
+  const DeviceId gain = s.control(s.add("utility"), "Gain");
+  auto link = makeLink(s.store.current());  // (no views: nobody else asks what the numbers go through in between)
+  [[maybe_unused]] const ListenerId sub = s.store.subscribe([&](const StoreEvent& e) { link->onDocumentChange(e); });
+  Driver d{*link};
+  const std::string device = "dev" + std::to_string(gain.value) + ":" + std::string(kValueParam), mixer = paramKey(ParamRef::track(ParamKind::TrackVolume, s.t));
+  const auto value = [&](const std::string& key) {
+    d.run(8);
+    return link->engine().program()->projectParamsView()[link->paramSlot(key)];
+  };
+  const float was = value(device), loud = value(mixer);
+  for (const bool cancelled : {false, true}) {
+    CAPTURE(cancelled);
+    REQUIRE(s.store.beginGesture("Two controllers").ok());
+    s.must(SetTrackVolume{s.t, -6.0f});
+    s.must(SetDeviceParam{gain, std::string(kValueParam), -12.0});
+    CHECK(value(device) != was);
+    CHECK(value(mixer) != loud);
+    if (cancelled) {
+      REQUIRE(s.store.cancelGesture().ok());
+    } else {
+      REQUIRE(s.store.commitGesture().ok());
+      REQUIRE(s.store.undo());
+    }
+    CHECK(value(device) == was);
+    CHECK(value(mixer) == loud);
+  }
 }
 
 TEST_CASE("CP.8 device automation: a lane taken away while its track is off leaves the document's value when it is on again") {

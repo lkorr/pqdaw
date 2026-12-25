@@ -905,6 +905,7 @@ pq_add_test(pq_tests_document PERF  # FD.8: a chip's op + dispatch at 16 lanes (
     document/test_panels.cpp  # GU.3: group panels (rules, SetGroupPanel + builders, final pass on delete / move out, save / load, paste remap, presets)
     document/test_cut_wires.cpp  # WI.2: a cut wire lowers as the project without it (Refused / Type), a cut main link breaks the path, wire ends
     document/test_fuzz_roundtrip.cpp  # SW.B2: seeded fuzz of edit -> undo -> redo -> save -> load (empty project; the user projects, slow, skipped when absent)
+    document/test_cable_plan.cpp  # VS.27: a cable plan that is kept over an edit, or shared, gives what a fresh one gives (random edits, mixers, value blocks to and from 0)
     document/test_lower_incremental.cpp  # PF.6: the lowering given the previous one equals a fresh one after each edit; untouched tracks keep their patches
     document/test_audio_in.cpp  # RT.1: Audio In (record from a track): AudioFrom kinds round-trip, one-step replace, loop / kind refusals; RT.2: its lowering
     document/test_sidechain.cpp  # DY.2: cross-track cables into signal inputs are Sidechain (params Modulation); cable sources, one-step picks

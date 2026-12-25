@@ -1140,6 +1140,7 @@ private:
   Status makeEngine();  // engine_ + compiler_ at cfg_.sampleRate
   // UI thread.
   void applyParams(const doc::Project& p, bool forceAll);
+  std::shared_ptr<const doc::CablePlan> cablePlan(const doc::Project& p);  // VS.27: the view context's when `p` is its document
   // T4.1: a change of device params only (a knob drag): writes just those, O(changed params).
   void applyDeviceParams(const doc::Project& p, std::span<const doc::ParamRef> params);
   // T4.8: writes `value` to the slot linked to `key`, if the lowered patches declare it (no slot is allocated).
@@ -2140,6 +2141,10 @@ private:
     std::vector<Held> held;
   } overlayNotes_;
   std::vector<doc::TrackId> resampleTakes_;  // BR22.Q (holdResampling); mutex_, written on the UI thread
+  // VS.27: the cable plan every param was last written from (null: one of them waits for room in the ring), and those of the
+  // projects the view context does not have.
+  std::shared_ptr<const doc::CablePlan> paramsPlan_;
+  doc::CablePlans cablePlans_;
 };
 
 }  // namespace pq::app

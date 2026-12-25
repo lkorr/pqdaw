@@ -1243,16 +1243,23 @@ void ProjectLink::applyParams(const doc::Project& p, bool forceAll) {
       }
     }
   }
-  const std::vector<doc::LoweredParam> params = doc::lowerParams(*q, true, *devices_, listening());
-  wirePolarity_.clear();  // MD.5: every cable's scale and offset are written below (a source's range may have changed)
-  drivenKeys_.clear();  // GU.1: the controls whose knob position the patches read (applyDeviceParams)
-  for (const doc::LoweredParam& lp : params)
-    if (lp.position) drivenKeys_.insert(lp.key.substr(0, lp.key.size() - doc::kPositionKeySuffix.size()));
+  // VS.27: while the plan stays the same one only numbers of the mixers have changed (doc::CablePlan::serves) since every param was
+  // written: theirs are all there is to write.
+  const std::shared_ptr<const doc::CablePlan> plan = cablePlan(*q);
+  const bool mixersOnly = !forceAll && plan == paramsPlan_;
+  const std::vector<doc::LoweredParam> params = mixersOnly ? plan->mixerParams(*q, listening()) : plan->params(*q, listening());
+  bool all = true;  // every one of them reached the engine
+  if (!mixersOnly) {
+    wirePolarity_.clear();  // MD.5: every cable's scale and offset are written below (a source's range may have changed)
+    drivenKeys_.clear();  // GU.1: the controls whose knob position the patches read (applyDeviceParams)
+    for (const doc::LoweredParam& lp : params)
+      if (lp.position) drivenKeys_.insert(lp.key.substr(0, lp.key.size() - doc::kPositionKeySuffix.size()));
+  }
   // M4: a burst of every value (a Reset, a new engine) must fit the ring before the audio thread drains it (at init it
   // does not run at all), duplicate keys included: room for this whole pass and some.
   if (forceAll && engine_->paramRingCapacity() < params.size() + 1024)
     engine_->growParamRing(static_cast<uint32_t>(params.size() + 1024));
-  paramRead_.assign(automated_.size(), 0);  // CP.8
+  if (!mixersOnly) paramRead_.assign(automated_.size(), 0);  // CP.8 (else the blocks' params are read as before)
   for (const doc::LoweredParam& lp : params) {
     const uint32_t s = slotForParam(paramSlotKey(p, lp.key));  // L4: a tuning param per table slot
     if (s == kNone) continue;
@@ -1272,11 +1279,21 @@ void ProjectLink::applyParams(const doc::Project& p, bool forceAll) {
       ++stats_.paramWrites;
     } else {
       written_[s] = std::numeric_limits<float>::quiet_NaN();  // ring full: retried at the next change
+      all = false;
     }
   }
+  paramsPlan_ = all ? plan : nullptr;  // (else the next change goes through all of them)
+}
+
+std::shared_ptr<const doc::CablePlan> ProjectLink::cablePlan(const doc::Project& p) {
+  if (ctx_ != nullptr && ctx_->doc().get() == &p && ctx_->deviceLibrary() == devices_.get()) return ctx_->cablePlan();
+  return cablePlans_.of(p, *devices_);  // (without views, or without the cables that were cut)
 }
 
 void ProjectLink::applyDeviceParams(const doc::Project& p, std::span<const doc::ParamRef> params) {
+  // VS.27: from here on the engine has other values than the project of that plan. (An undo may take this back together with a mixer's number,
+  // as one change: then the plan of before serves again, and would write the mixer's alone. A ring that is full is retried the same way.)
+  paramsPlan_ = nullptr;
   for (const doc::ParamRef& ref : params) {
     if (ref.kind == doc::ParamKind::WireAmount) {  // T4.7; MD.1: a depth or a polarity (the normalisation follows)
       const doc::Wire* w = doc::findWire(p, doc::WireId{ref.owner});
@@ -1467,6 +1484,7 @@ void ProjectLink::publishSequences(const doc::Project& p, bool onlyIfChanged) {
   if (!img.ok()) {
     setError(img.error().message);
     for (const engine::Engine::ParamWrite& w : movedParams_) written_[w.index] = std::numeric_limits<float>::quiet_NaN();
+    if (!movedParams_.empty()) paramsPlan_ = nullptr;
     movedParams_.clear();  // (tablesMoved_ stays: the next publish brings the tables, with what applyParams writes again)
     return;
   }
@@ -1475,6 +1493,7 @@ void ProjectLink::publishSequences(const doc::Project& p, bool onlyIfChanged) {
   for (const engine::Engine::ParamWrite& w : movedParams_)
     written_[w.index] = sent ? w.value : std::numeric_limits<float>::quiet_NaN();  // ring full: retried at the next change
   if (sent) stats_.paramWrites += movedParams_.size();
+  else paramsPlan_ = nullptr;
   movedParams_.clear();
   tablesMoved_ = false;
   if (engine_->timeline().publishSequence(std::move(img.value())).ok()) ++stats_.sequencePublishes;
@@ -2003,7 +2022,7 @@ void ProjectLink::reportWires(const doc::Project& p) {
       frozen = frozenReady_;
     }
     if (frozen.empty())
-      wireStates_ = doc::wireStates(p, *devices_);
+      wireStates_ = cablePlan(p)->wireStates();
     else
       wireStates_ = doc::wireStates(p, *devices_, [&](doc::TrackId t) {
         const auto it = frozen.find(t.value);

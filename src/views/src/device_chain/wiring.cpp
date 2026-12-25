@@ -451,13 +451,14 @@ struct CableLayer::Impl {
   // SW.P1: made only when a cable needs them (plan: wires drawn on the shown chain): doc::wireStates plans the whole
   // project, and ran on every structural edit even with no cable shown (most of a 64-track edit's model + scene time).
   bool statesStale = true;
-  void ensureStates(const ViewContext& ctx) {
+  void ensureStates(ViewContext& ctx) {
     if (!statesStale) return;
     statesStale = false;
     // FZ.3: as the playback link lowers them — a frozen track playing its render has its own cables (and those of its
     // blocks that are not lowered) Inactive.
     if (statesLib == nullptr || statesFrom == nullptr) states.clear();
     else if (const auto slotOf = ctx.frozenSlotOf()) states = doc::wireStates(*statesFrom, *statesLib, slotOf);
+    else if (statesFrom == ctx.doc() && statesLib == ctx.deviceLibrary()) states = ctx.cablePlan()->wireStates();
     else states = doc::wireStates(*statesFrom, *statesLib);
   }
   // SW.P1: what refresh() needs of the document, kept until it changes (a refresh runs on every layout pass; the shown

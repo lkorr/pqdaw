@@ -1203,6 +1203,45 @@ std::vector<LoweredParam> lowerParams(const Project& project, bool tuningNodes =
 std::vector<LoweredParam> lowerParams(const Project& project, bool tuningNodes, const DeviceLibrary& devices,
                                       const std::vector<TrackId>* soloed = nullptr);
 
+// VS.27: the CABLE PLAN of a project: what lowerParams and wireStates both work out first (each track's main path, the circuits of its
+// blocks, the voice contexts, which cables lower and how) and nearly all of what either costs: 15 ms at 4,000 blocks. Whoever
+// holds a snapshot keeps one (CablePlans) for all who ask about it (the playback link, the cable layer). UI thread; it holds
+// its project's parts, so what it points at stays.
+// It outlives an edit that changes nothing it was made from: `serves`. That is by comparison, not by the kind of the edit: the two
+// projects are equal in everything but the numbers of the mixers that a param carries (volume, pan, mute, solo, arm, the levels of
+// the sends that are stored). Those it does not have: params and mixerParams read them from the project they are given.
+class CablePlan {
+public:
+  CablePlan(const Project& project, const DeviceLibrary& devices);
+  ~CablePlan();
+  CablePlan(const CablePlan&) = delete;
+  CablePlan& operator=(const CablePlan&) = delete;
+  bool serves(const Project& project) const;
+  // lowerParams(project, true, devices, soloed) of a project it serves, ...
+  std::vector<LoweredParam> params(const Project& project, const std::vector<TrackId>* soloed = nullptr) const;
+  // ... those of the mixers alone (what an edit that it outlives can move) ...
+  std::vector<LoweredParam> mixerParams(const Project& project, const std::vector<TrackId>* soloed = nullptr) const;
+  // ... and wireStates(project, devices).
+  const std::vector<WireState>& wireStates() const noexcept;
+
+private:
+  friend Result<LoweredProject> lower(const Project&, const LowerOptions&, const LoweredProject*, const CablePlan*);
+  struct Impl;
+  std::unique_ptr<const Impl> impl_;
+};
+// ... and lower(), given a plan (null: none): it takes the plan's work when it is of this very project and the options ask for nothing
+// of the caller's own (cut or frozen parts, tables, slots): the lowering of a view. The result is the same.
+Result<LoweredProject> lower(const Project& project, const LowerOptions& options, const LoweredProject* previous, const CablePlan* plan);
+// The plan of the project asked about last: the same object while it serves.
+class CablePlans {
+public:
+  std::shared_ptr<const CablePlan> of(const Project& project, const DeviceLibrary& devices);
+
+private:
+  std::shared_ptr<const CablePlan> last_;
+  const DeviceLibrary* devices_ = nullptr;
+};
+
 // What, besides structural changes, decides the lowered graph: the sends that are lowered only while stored (return
 // → return sends, sends that close a loop) and which of them are delayed. A send level edit that changes this key
 // (a return's send to another return turned up from −∞, or back) needs a compile (the link compares it on every
