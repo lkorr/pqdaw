@@ -1,7 +1,8 @@
 // The Visualizer: what is edited in it is taken away while a button is held. Whatever does that (the track is frozen or deleted, the edit
 // undone, the EQ deleted elsewhere, another project opened) ends the gesture and takes it back: nothing of it is left, the rest of the press
 // does nothing, and the next one works as ever. One table: every hand there is on the EQ, in every view it can be had in, against all of these.
-// (What was done elsewhere goes back with the gesture where the store has one open: it is one step with it. With a stroke there is none.)
+// (What was done elsewhere goes back with the gesture where the store has one open: it is one step with it. VS.49: so with a stroke that is heard
+// while it is painted; one that is drawn, moved or erased has none.)
 #include <doctest/doctest.h>
 
 #include <cmath>
@@ -135,8 +136,8 @@ struct Held : Turned {
   static std::optional<doc::PaintEq> eqIn(const doc::Snapshot& p, doc::TrackId t) { return doc::paintEq(*p, t); }
 };
 
-// Whether it can be: an edit in the store's gesture cannot be undone, only a press that has not moved yet; and a stroke that is painted is not in
-// the document, nor on anything that is.
+// Whether it can be: an edit in the store's gesture cannot be undone, only a press that has not moved yet; and a stroke that is painted is on nothing
+// that was in the document before.
 bool can(Hand h, Then t) {
   if (t == Then::Undone) return h != Hand::NewFilter && h != Hand::Strength && h != Hand::StrokeStrength && h != Hand::Paint && h != Hand::Draw;
   if (t == Then::EqDeleted) return h != Hand::NewFilter && h != Hand::Paint && h != Hand::Draw;
@@ -144,7 +145,7 @@ bool can(Hand h, Then t) {
 }
 
 void takenAway(Hand h, const char* view, Then t) {
-  const bool late = h == Hand::Paint || h == Hand::Draw || h == Hand::Erase || h == Hand::Move;  // in the document at the release only
+  const bool late = h == Hand::Draw || h == Hand::Erase || h == Hand::Move;  // in the document at the release only
   CAPTURE(std::string(kHands[static_cast<size_t>(h)]));
   CAPTURE(std::string(view));
   CAPTURE(std::string(kThen[static_cast<size_t>(t)]));
