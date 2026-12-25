@@ -14,6 +14,8 @@
 //   EQ.1b      20 ms param ramps (interpolated coefficients) within −90 dB of a design per frame, no clicks, 8 lanes = 1
 //              lane bit for bit (a group on one ramp designs once); after a ramp the exact design runs (bit-identical
 //              to a filter set there from the start); the state is sized by its sections; RtScope on the new paths
+//   SH.1       a shelf's poles and zeros die away as fast as its prototype's over the whole range the design clamps to,
+//              its peak is no higher, every float coefficient is finite; the settings that whistled, standing and moving
 //   OP.3       the per-call key: the inputs round as std::lround did; a changed mode / stages / prewarp switches the
 //              lane on the call it changes (one lane of a group alone too); a reset state or lane designs again
 #include <doctest/doctest.h>
@@ -28,7 +30,9 @@
 #include <memory>
 #include <numbers>
 #include <random>
+#include <span>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "pq/core/aligned_buffer.h"
@@ -802,6 +806,355 @@ TEST_CASE("svf (EQ.1b): eight lanes on the same ramp are one filter (one design 
       }
       CHECK(10.0 * std::log10(apart / size + 1e-300) <= -90.0);
     }
+  }
+}
+
+// SH.1: the fit of a matched shelf looks at 16 frequencies. A sharp zero between two of them came out with any damping,
+// down to none, and a High Shelf up or a Low Shelf down, designed as the opposite and turned over, had a POLE there: its
+// peak up to 110 dB too high, ringing on for a minute.
+namespace {
+
+// How fast the slower one of a pair dies away, −ln |z| a sample: of s² + b·s + c with z = (1 + s) / (1 − s), and of a
+// prototype's (w rad, Q).
+double decayOf(double b, double c) {
+  const double d = 0.25 * b * b - c;
+  if (d < 0.0) return -0.5 * std::log1p(-2.0 * b / (1.0 + b + c));
+  const auto of = [](double s) { return -std::log(std::fabs((1.0 - s) / (1.0 + s)) + 1e-300); };
+  const double r = std::sqrt(d);
+  return std::min(of(c / (0.5 * b + r)), of(0.5 * b + r));
+}
+double decayOfProto(double w, double q) {
+  const double z = 0.5 / q;
+  return z < 1.0 ? w * z : w / (z + std::sqrt(z * z - 1.0));
+}
+
+// How far a shelf's peak lies over its prototype's, dB: both looked for within half a width of the pole and the zero of
+// its sharpest section, no further off.
+double peakOver(const SvfParams& p) {
+  SvfSection s[kSvfMaxStages];
+  SvfProto a[kSvfMaxStages];
+  const uint32_t n = svfDesign(p, s);
+  svfPrototype(p, a);
+  uint32_t sharp = 0;
+  for (uint32_t k = 0; k < n; ++k)
+    if (a[k].qp > a[sharp].qp) sharp = k;
+  double made = -1e9, meant = -1e9;
+  const SvfSection& S = s[sharp];
+  const SvfProto& A = a[sharp];
+  const double zeroMeant = A.wp * std::sqrt(A.cLp / A.cHp), zeroMade = 2.0 * std::atan(S.g * std::sqrt(S.cLp / S.cHp));
+  for (const double at : {A.wp, zeroMeant, 2.0 * std::atan(S.g), zeroMade})
+    for (const double off : {-0.5, -0.1, 0.0, 0.1, 0.5}) {
+      const double w = std::min(at * std::exp(off / std::max(A.qp, 1.0)), 0.9999 * kPi);
+      made = std::max(made, 20.0 * std::log10(std::abs(svfResponse(std::span<const SvfSection>(s, n), w))));
+      meant = std::max(meant, 20.0 * std::log10(std::abs(svfAnalogResponse(std::span<const SvfProto>(a, n), w))));
+    }
+  return made - meant;
+}
+
+// What is wrong with a shelf's design, nothing: "".
+//   finite     every coefficient, in the kernel's floats
+//   damping    no pole and no zero dies away slower than 0.985 of its prototype's (the design lets it be a hundredth less,
+//              so that an ordinary shelf stays the plain fit; the rest is this test's rounding), or it is gone, 60 dB down,
+//              within kSoon samples all the same: above Nyquist and for the wide pairs (Q <= 1/2, real) the prototype's
+//              own time is no measure, and nothing that short whistles
+//   fitted     the bilinear section stands in where the fit has nothing: nowhere, so that no corner jumps to the next
+//   peak       the peak itself (peakOver) at most kPeakOver dB over the prototype's, up to `peakTo` dB of gain a section
+//              (the highest: 7 stages at Q 1.9, +24 dB, 17.6 kHz at 44.1 kHz, their sharpest section at Q 12, 1.22 dB; it
+//              has a case of its own below). Not looked at: the curve beside it. With 30 dB and more in all, which no knob
+//              has, it lies up to 4 dB too high near the top. One place may be further over, by the sharpest section: its
+//              pole from 0.01 rad, where the matched design begins, to 0.015 (76 to 115 Hz at 48 kHz), a section Q over
+//              300 and under 0.03 dB a section (16 stages and more, the whole shelf under 2 dB). There pole and zero lie
+//              closer together than rounding in the fit can tell, and the peak comes out up to 6.4 dB too high (measured;
+//              kPeakRounded). Everything else holds there as it does everywhere.
+constexpr double kSoon = 200.0, kPeakOver = 1.25, kPeakRounded = 8.0;
+bool roundingCounts(const SvfProto& sharpest, double dbSection) {
+  return sharpest.wp < 0.015 && sharpest.qp > 300.0 && dbSection < 0.03;
+}
+std::string wrongShelf(const SvfParams& p, double peakTo) {
+  SvfSection s[kSvfMaxStages], flat[kSvfMaxStages];
+  SvfProto a[kSvfMaxStages];
+  const uint32_t n = svfDesign(p, s);
+  svfPrototype(p, a);
+  SvfParams b = p;
+  b.prewarp = SvfPrewarp::Bilinear;
+  svfDesign(b, flat);
+  uint32_t sharp = 0;
+  for (uint32_t k = 0; k < n; ++k) {
+    const SvfKernelCoefs c = svfKernelCoefs(s[k]);
+    for (const float v : {c.d1, c.b1, c.b2, c.m0, c.h1, c.h2})
+      if (!std::isfinite(v)) return "not finite";
+    if (a[k].qp > a[sharp].qp) sharp = k;
+    if (a[k].wp < 0.01) continue;  // (bilinear by its corner: its poles and zeros have the prototype's Q)
+    // (the design's poles and its zeros; turned over, the other way round)
+    const double low = a[k].wp, high = a[k].wp * std::sqrt(a[k].cLp / a[k].cHp), g2 = s[k].g * s[k].g;
+    const double madeP = decayOf(s[k].g * s[k].k, g2);
+    const double madeZ = decayOf(s[k].g * s[k].cBp / s[k].cHp, g2 * s[k].cLp / s[k].cHp);
+    const double wantP = decayOfProto(a[k].invert ? high : low, a[k].qp);
+    const double wantZ = decayOfProto(a[k].invert ? low : high, a[k].qp);
+    const double soon = std::log(1000.0) / kSoon;
+    if (madeP < std::min(0.985 * wantP, soon)) return "a pole rings " + std::to_string(wantP / madeP) + " times as long";
+    if (madeZ < std::min(0.985 * wantZ, soon)) return "a zero rings " + std::to_string(wantZ / madeZ) + " times as long";
+    if (std::memcmp(&s[k], &flat[k], sizeof(SvfSection)) == 0) return "a bilinear section";
+  }
+  if (std::fabs(p.gainDb) / n > peakTo) return "";  // (tens of dB over what the knobs have)
+  const double over = peakOver(p);
+  const double most = roundingCounts(a[sharp], std::fabs(p.gainDb) / n) ? kPeakRounded : kPeakOver;
+  return over > most ? "its peak is " + std::to_string(over) + " dB too high" : "";
+}
+
+SvfParams shelfParams(bool low, double hz, double q, double db, uint32_t stages, double sr = kSr) {
+  SvfParams p;
+  p.mode = low ? SvfMode::LowShelf : SvfMode::HighShelf;
+  p.cutoffHz = hz;
+  p.q = q;
+  p.gainDb = db;
+  p.stages = stages;
+  p.sampleRate = sr;
+  return p;
+}
+std::string shelfName(const SvfParams& p) {
+  return std::string(p.mode == SvfMode::LowShelf ? "low" : "high") + " shelf " + std::to_string(p.gainDb) + " dB, Q " +
+         std::to_string(p.q) + ", " + std::to_string(p.stages) + " stages, " + std::to_string(p.cutoffHz) + " Hz at " +
+         std::to_string(p.sampleRate);
+}
+
+// Everything the design clamps to, drawn at random (log-even in the corner, Q, gain and stages).
+void shelvesAnywhere(int designs) {
+  std::mt19937 rng(21);
+  std::uniform_real_distribution<double> u(0.0, 1.0);
+  int wrong = 0;
+  std::string first;
+  for (int i = 0; i < designs; ++i) {
+    const double sr = std::array{44100.0, 48000.0, 96000.0}[static_cast<size_t>(i % 3)];
+    const double hz = 5.0 * std::pow(0.49 * sr / 5.0, u(rng)), q = 0.01 * std::pow(1e4, u(rng));
+    const double db = (u(rng) < 0.5 ? -0.01 : 0.01) * std::pow(12000.0, u(rng));
+    const auto stages = static_cast<uint32_t>(std::pow(64.99, u(rng)));
+    const SvfParams p = shelfParams(u(rng) < 0.5, hz, q, db, stages, sr);
+    const std::string w = wrongShelf(p, 24.0);
+    if (!w.empty() && wrong++ == 0) first = shelfName(p) + ": " + w;
+  }
+  INFO(first);
+  CHECK(wrong == 0);
+}
+
+struct Whistler {
+  double hz, q, db;
+  uint32_t stages;
+};
+constexpr Whistler kWhistlers[] = {{7934.0, 40.0, 24.0, 1}, {7989.0, 12.0, 24.0, 4}, {90.5, 0.71, 6.0, 64}};
+
+}  // namespace
+
+TEST_CASE("svf (SH.1): a shelf dies away as its prototype and peaks no higher: where it whistled, and some of everywhere") {
+  for (const Whistler& w : kWhistlers)
+    for (const bool low : {false, true})
+      for (const bool down : {false, true})
+        for (int i = -20; i <= 20; ++i) {  // (a twelfth of an octave around it)
+          const SvfParams p = shelfParams(low, w.hz * std::exp2(i / 480.0), w.q, down ? -w.db : w.db, w.stages);
+          const std::string bad = wrongShelf(p, 24.0);
+          INFO(shelfName(p) << ": " << bad);
+          CHECK(bad.empty());
+        }
+  shelvesAnywhere(3000);
+}
+
+TEST_CASE("svf (SH.1): a shelf dies away as its prototype and peaks no higher: the whole range, and the knobs' evenly" *
+          doctest::test_suite("slow")) {
+  shelvesAnywhere(200000);
+  int wrong = 0;
+  std::string first;
+  for (const uint32_t stages : {1u, 4u, 16u, 32u, 64u})
+    for (const double q : {0.5, 0.501, 0.71, 1.0, 2.0, 4.0, 6.0, 8.0, 12.0, 20.0, 40.0, 100.0})
+      for (const double db : {1.0, 6.0, 24.0})
+        for (const bool low : {false, true})
+          for (double hz = 20.0; hz < 0.49 * kSr;) {
+            const SvfParams p = shelfParams(low, hz, q, low ? -db : db, stages);
+            const std::string bad = wrongShelf(p, 24.0);
+            if (!bad.empty() && wrong++ == 0) first = shelfName(p) + ": " + bad;
+            const bool dense = (hz > 75.0 && hz < 95.0) || (hz > 7000.0 && hz < 8500.0);  // (where the worst were)
+            hz *= std::exp2(dense ? 1.0 / 300.0 : 1.0 / 30.0);
+          }
+  INFO(first);
+  CHECK(wrong == 0);
+}
+
+TEST_CASE("svf (SH.1): a Bell of up to 120 dB, up and down, has its gain at its corner and only finite coefficients") {
+  int wrong = 0;
+  std::string first;
+  for (const double db : {24.0, 96.0, 97.0, 108.0, 120.0})
+    for (const bool cut : {false, true})
+      for (const double q : {0.1, 0.71, 2.0, 8.0, 40.0, 100.0})
+        for (double hz = 20.0; hz < 0.49 * kSr; hz *= std::exp2(1.0 / 48.0)) {
+          SvfParams p = shelfParams(false, hz, q, cut ? -db : db, 1);
+          p.mode = SvfMode::Bell;
+          SvfSection s;
+          svfDesign(p, &s);
+          const SvfKernelCoefs c = svfKernelCoefs(s);
+          bool ok = true;
+          for (const float v : {c.d1, c.b1, c.b2, c.m0, c.h1, c.h2}) ok = ok && std::isfinite(v);
+          const std::span<const SvfSection> one(&s, 1);
+          // (within half a dB; at -120 dB, a millionth of the input, float coefficients leave up to 2 dB)
+          const double made = std::abs(svfResponse(one, 2.0 * kPi * hz / kSr)), meant = std::pow(10.0, p.gainDb / 20.0);
+          if (!(ok && std::fabs(made - meant) < 0.06 * meant + 2e-7) && wrong++ == 0)
+            first = std::to_string(p.gainDb) + " dB, Q " + std::to_string(q) + ", " + std::to_string(hz) + " Hz: " +
+                    (ok ? std::to_string(20.0 * std::log10(made)) + " dB" : "not finite");
+        }
+  INFO(first);
+  CHECK(wrong == 0);
+}
+
+TEST_CASE("svf (SH.1): a sharp Bell with a gain of 0 (-120 dB) whose corner moves puts out only finite samples") {
+  pq::DenormalGuard dg;
+  std::mt19937 rng(8);
+  std::uniform_real_distribution<float> u(-1.0f, 1.0f);
+  for (const double sr : {48000.0, 96000.0})
+    for (const float q : {8.0f, 20.0f, 40.0f})
+      for (const bool audioRate : {false, true}) {  // (a new corner each call, or each sample)
+        Rig r(1, 64, sr);
+        r.setPatterns({Filt{60.0f, q, 0.0f, static_cast<uint32_t>(SvfMode::Bell)}});
+        int bad = 0, calls = 0, after = 0;  // samples not finite; the calls they are in; samples once the corner has gone on
+        for (uint32_t c = 0; c < 1200; ++c) {
+          bool here = false;
+          for (uint32_t t = 0; t < 64; ++t) {
+            const double x = (c + (audioRate ? t / 64.0 : 0.0)) / 1000.0;
+            r.in[0][t] = u(rng);
+            r.in[1][t] = c < 1000 ? static_cast<float>(60.0 * std::pow(450.0 / 60.0, x)) : 2000.0f;
+          }
+          r.call(64, audioRate ? 0x7Cu : kAllSpl);
+          for (uint32_t t = 0; t < 64; ++t)
+            if (!(std::fabs(r.out[t]) < 4.0f)) here = true, ++bad, after += c > 1000;
+          calls += here;
+        }
+        INFO("rate " << sr << ", Q " << q << std::string(audioRate ? ", a corner a sample: " : ", a corner a call: ") << bad
+                     << " samples in " << calls << " of 1200 calls, " << after << " after the corner has gone on to 2 kHz");
+        CHECK(bad == 0);
+      }
+}
+
+// (Q 8 is the sharpest SECTION's, not the knob's: 8 stages at Q 2 have one of 14, 16 stages at Q 0.71 one of 10.) The rule
+// for sharp sections has no say in these, and with it they would be up to 5 dB too high beside a peak near the top: a
+// finished song would sound different. (Sharper ones near the top are off by more, whatever makes them.)
+TEST_CASE("svf (SH.1): a shelf with no section sharper than Q 8 has its prototype's shape near the top") {
+  struct Shelf {
+    uint32_t stages;
+    double q;
+  };
+  for (const Shelf& f : {Shelf{1, 0.71}, Shelf{1, 4.0}, Shelf{2, 0.71}, Shelf{2, 2.0}, Shelf{2, 4.0}, Shelf{4, 0.71},
+                         Shelf{4, 2.0}, Shelf{8, 0.71}}) {
+    double most = 0.0;
+    std::string first;
+    for (const double sr : {44100.0, 48000.0})
+      for (const double db : {6.0, 12.0, 24.0})
+        for (double hz = 5000.0; hz <= 20000.0; hz *= std::exp2(1.0 / 24.0)) {
+          const SvfParams p = shelfParams(false, hz, f.q, db, f.stages, sr);
+          std::array<SvfSection, kSvfMaxStages> s;
+          std::array<SvfProto, kSvfMaxStages> want;
+          const uint32_t n = svfDesign(p, s.data());
+          svfPrototype(p, want.data());
+          for (double w = 0.05; w < 2.0 * kPi * 20000.0 / sr; w += 0.01) {
+            const double made = std::abs(svfResponse(std::span<const SvfSection>(s.data(), n), w));
+            const double off =
+                20.0 * std::log10(made / std::abs(svfAnalogResponse(std::span<const SvfProto>(want.data(), n), w)));
+            if (std::fabs(off) <= most) continue;
+            most = std::fabs(off);
+            first = shelfName(p) + ": " + std::to_string(off) + " dB off at " + std::to_string(w * sr / (2.0 * kPi)) + " Hz";
+          }
+        }
+    INFO(first);
+    CHECK(most < 2.6);
+  }
+}
+
+// The highest peak outside the place of rounding, so that kPeakOver is measured where it is reached.
+TEST_CASE("svf (SH.1): a shelf's highest peak near the top: 6 and 7 stages, the sharpest section at Q 12") {
+  struct Shelf {
+    uint32_t stages;
+    double q, hz;
+  };
+  double most = -1e9;
+  std::string first;
+  for (const Shelf& f : {Shelf{6, 2.19, 17241.0}, Shelf{7, 1.90, 17545.0}})
+    for (int j = -6; j <= 6; ++j)
+      for (int i = -60; i <= 60; ++i) {  // (a tenth of an octave to each side, Q 6 %)
+        const SvfParams p = shelfParams(false, f.hz * std::exp2(i / 600.0), f.q * (1.0 + 0.01 * j), 24.0, f.stages, 44100.0);
+        const std::string bad = wrongShelf(p, 24.0);
+        INFO(shelfName(p) << ": " << bad);
+        CHECK(bad.empty());
+        const double over = peakOver(p);
+        if (over > most) most = over, first = shelfName(p);
+      }
+  MESSAGE("the highest peak: " << most << " dB over the prototype's (" << first << ")");
+  CHECK(most > 1.0);  // (it is the highest place still)
+}
+
+// The one place where the peak may be more than kPeakOver too high (wrongShelf), drawn densely: nothing else is wrong there.
+TEST_CASE("svf (SH.1): where rounding in a shelf's fit counts, its peak is bounded and it dies away as its prototype") {
+  std::mt19937 rng(22);
+  std::uniform_real_distribution<double> u(0.0, 1.0);
+  int wrong = 0, there = 0;
+  std::string first;
+  for (int i = 0; i < 6000; ++i) {
+    const uint32_t stages = std::array{16u, 24u, 32u, 48u, 64u}[static_cast<size_t>(i % 5)];
+    const double q = 5.0 * std::pow(8.0, u(rng)), db = (u(rng) < 0.5 ? -0.002 : 0.002) * std::pow(1000.0, u(rng));
+    const double rad = 0.01 * std::pow(1.5, u(rng)), sr = i % 2 != 0 ? 44100.0 : 48000.0;
+    const SvfParams p = shelfParams(u(rng) < 0.5, rad * sr / (2.0 * kPi), q, db, stages, sr);
+    std::array<SvfProto, kSvfMaxStages> a;
+    const uint32_t n = svfPrototype(p, a.data());
+    const auto blunter = [](const SvfProto& x, const SvfProto& y) { return x.qp < y.qp; };
+    there += roundingCounts(*std::max_element(a.begin(), a.begin() + n, blunter), std::fabs(db) / n) ? 1 : 0;
+    const std::string w = wrongShelf(p, 24.0);
+    if (!w.empty() && wrong++ == 0) first = shelfName(p) + ": " + w;
+  }
+  INFO(first);
+  CHECK(wrong == 0);
+  CHECK(there > 2000);
+}
+
+TEST_CASE("svf (SH.1): a shelf in the kernel rings no longer than the bilinear one: where it whistled, and moving through") {
+  pq::DenormalGuard dg;
+  // Noise for 0.1 s, the filter standing or on a line to `to`, then 0.1 s of nothing: the highest sample, and the highest
+  // of the last 0.05 s.
+  const auto run = [](const Whistler& w, const Whistler& to, uint32_t prewarp) {
+    Rig r(1, 64);
+    Filt f = filt(static_cast<uint32_t>(SvfMode::HighShelf), w.stages, prewarp, 1000.0f);
+    r.setPatterns({f});
+    std::mt19937 rng(5);
+    std::uniform_real_distribution<float> u(-1.0f, 1.0f);
+    std::pair<double, double> out{0.0, 0.0};
+    const auto gain = [](double db) { return std::pow(10.0, db / 20.0); };
+    for (uint32_t t0 = 0; t0 < 9600; t0 += 64) {
+      for (uint32_t t = 0; t < 64; ++t) {
+        const double x = std::min((t0 + t) / 4800.0, 1.0);
+        r.in[0][t] = t0 < 4800 ? u(rng) : 0.0f;
+        r.in[1][t] = static_cast<float>(w.hz + x * (to.hz - w.hz));
+        r.in[2][t] = static_cast<float>(w.q + x * (to.q - w.q));
+        r.in[3][t] = static_cast<float>(gain(w.db) + x * (gain(to.db) - gain(w.db)));
+      }
+      r.call(64, 0x70u);
+      for (uint32_t t = 0; t < 64; ++t) {
+        const double y = std::isfinite(r.out[t]) ? std::fabs(static_cast<double>(r.out[t])) : 1e30;
+        out.first = std::max(out.first, y);
+        if (t0 >= 7200) out.second = std::max(out.second, y);
+      }
+    }
+    return out;
+  };
+  const auto db = [](double v) { return 20.0 * std::log10(v + 1e-30); };
+  const auto check = [&](const Whistler& a, const Whistler& b) {
+    const auto [high, late] = run(a, b, 0);
+    const auto [highFlat, lateFlat] = run(a, b, 1);
+    INFO("from " << a.hz << " Hz Q " << a.q << " " << a.db << " dB to " << b.hz << " Hz Q " << b.q << " " << b.db << " dB, "
+                 << a.stages << " stages: " << db(high) << " dBFS (bilinear " << db(highFlat) << "), then " << db(late / high)
+                 << " dB (" << db(lateFlat / highFlat) << ")");
+    CHECK(db(high) <= db(highFlat) + 6.0);  // (the bilinear one's peak is as high but narrower, up to 4 dB less of a noise)
+    CHECK(db(late / high) <= std::max(db(lateFlat / highFlat), -120.0) + 6.0);
+  };
+  for (const Whistler& w : kWhistlers) check(w, w);
+  for (const uint32_t stages : {1u, 4u}) {
+    check({300.0, 0.71, 2.0, stages}, {9000.0, 40.0, 24.0, stages});
+    check({9000.0, 40.0, 24.0, stages}, {300.0, 2.0, 2.0, stages});
+    check({4000.0, 12.0, 24.0, stages}, {8000.0, 40.0, 6.0, stages});
+    check({7900.0, 8.0, 24.0, stages}, {8050.0, 40.0, 24.0, stages});
   }
 }
 

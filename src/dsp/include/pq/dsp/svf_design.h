@@ -27,8 +27,10 @@
 //   bandpass and bell use the paper's §4.1–4.4 conditions; notch puts its zeros exactly on the unit circle at fc (unity
 //   at DC); allpass mirrors its poles (exact unity magnitude); shelves (not in the paper) fit |B|² of eq. (25) by
 //   weighted least squares to the prototype on 16 log-spaced points up to Nyquist with B0 exact at DC (QUESTIONS
-//   Q?-EQ.1-a). A cut bell / shelf whose poles would sit above its zeros is designed as the boost with its poles low
-//   and inverted (poles ↔ zeros), which keeps every designed pole below fc and fits better. The digital biquad is then
+//   Q?-EQ.1-a). 16 points see a section up to Q 8 to 12: a sharper one keeps the levels of that fit and gets its damping from
+//   the prototype's peak, and no shelf's pole or zero is damped less than its prototype's (SH.1). A cut bell / shelf
+//   whose poles would sit above its zeros is designed as the boost with its poles low and inverted (poles ↔ zeros),
+//   which keeps every designed pole below fc and fits better. The digital biquad is then
 //   written back as SVF g, k and the output mix (g² = (1+a1+a2)/(1−a1+a2), k = 2(1−a2)/(g·(1−a1+a2)); cLp = H(1),
 //   cHp = H(−1), cBp from b0 − b2). Below a design pole frequency of 0.01 rad/sample (76 Hz at 48 kHz) a section is
 //   bilinear: the two agree there to < 1e−5 in frequency and the matched formulas lose precision as ω → 0.

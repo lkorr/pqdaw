@@ -106,8 +106,8 @@ SvfSection invert(const SvfSection& s) noexcept {
   const double r = std::sqrt(cl * ch);
   SvfSection o{};
   o.g = s.g * std::sqrt(cl / ch);
-  // The boost's zeros are minimum phase (Vicanek eq. 28), so k' > 0; a fit whose zeros landed on the unit circle (a
-  // clamped W² + B2 at extreme Q) would give k' = 0, a marginal filter: keep Q' ≤ 1e5.
+  // The boost's zeros are minimum phase (Vicanek eq. 28), so k' > 0. A shelf's are damped like its prototype's
+  // (shelfZeros), a bell's by its exact conditions; 1e-5 only keeps the division from ever giving a marginal filter.
   o.k = std::max(s.cBp / r, 1e-5);
   o.cHp = 1.0 / ch;
   o.cBp = s.k / r;
@@ -127,8 +127,8 @@ SvfSection bilinear(const SvfProto& p, double tanHalf) noexcept {  // tanHalf = 
   return s;
 }
 
-// Least-squares fit of B1, B2 (Vicanek eq. 25) to the prototype for a shelf, B0 fixed (exact DC gain).
-void shelfFit(const SvfProto& p, const Poles& pl, double B0, double& B1, double& B2) noexcept {
+// Least-squares fit of B1, B2 (Vicanek eq. 25) to the prototype for a shelf, B0 fixed (exact DC gain). False: it has none to give.
+bool shelfFit(const SvfProto& p, const Poles& pl, double B0, double& B1, double& B2) noexcept {
   const double A0 = pl.P * pl.P, A1 = pl.M * pl.M, A2 = -4.0 * pl.a2;
   constexpr int kN = 16;
   const double lo = std::log(std::min(0.25 * p.wp, 0.5 * kPi)), hi = std::log(kPi);
@@ -146,13 +146,73 @@ void shelfFit(const SvfProto& p, const Poles& pl, double B0, double& B1, double&
     r2 += v * b;
   }
   const double det = s11 * s22 - s12 * s12;
-  if (det > 0.0 && std::isfinite(det)) {
-    B1 = (r1 * s22 - r2 * s12) / det;
-    B2 = (s11 * r2 - s12 * r1) / det;
-  } else {
-    B1 = protoMag2(p, kPi) * A1;
-    B2 = 0.0;
+  B1 = (r1 * s22 - r2 * s12) / det;
+  B2 = (s11 * r2 - s12 * r1) / det;
+  return det > 0.0 && B1 > 0.0 && std::isfinite(B1) && std::isfinite(B2);
+}
+
+// The output mix from B0, B1, B2 with Vicanek's minimum-phase root (eq. 29): cLp = √B0 / P, cHp = √B1 / M, cBp = 2·√(W² + B2) / (g·M).
+void mixFromB(const Poles& pl, double B0, double B1, double B2, SvfSection& s) noexcept {
+  B1 = std::max(B1, 0.0);
+  const double r0 = std::sqrt(std::max(B0, 0.0)), r1 = std::sqrt(B1);
+  const double W = 0.5 * (r0 + r1);
+  s.cLp = r0 / pl.P;
+  s.cHp = r1 / pl.M;
+  s.cBp = 2.0 * std::sqrt(std::max(W * W + B2, 0.0)) / (s.g * pl.M);
+}
+
+// SH.1: a shelf's zeros (a High Shelf up and a Low Shelf down turn them into POLES: invert), its poles in s.g, s.k. The fit
+// sees 16 frequencies. A zero sharper than they are apart lies between two of them unseen and came out with any damping,
+// down to none: a filter that rang for a minute, its peak 70 dB too high; and a sharp pole and zero close together (many
+// stages) left it no level at Nyquist either. So:
+//   - it fits the levels (cLp, cHp) of a section no sharper than Q 12: away from its corner a shelf does not depend on its
+//     Q. That puts the zero at the angle 2·atan(g·√(cLp / cHp)), hundredths of an octave below the prototype's; near
+//     Nyquist it falls behind, up to a sixth of an octave.
+//   - the damping (cBp) of a sharper one is what gives its peak the prototype's height, where the prototype's lies at most
+//     4 % higher; where it lies further off, what the prototype has 4 % above the peak, which is less than a full one: one
+//     stage of +24 dB at Q 12 is up to 5 dB low at corners from 10 to 12 kHz, where its peak nears Nyquist. (With 10 % a
+//     section of Q 12 there peaks over 1 dB too high.) Up to Q 8 the damping is the fit's, which is right to within a few
+//     dB, from 12 on this one. (From 4 to 6 instead, four stages at Q 2, whose sharpest has Q 7, lay up to 5 dB too high
+//     beside a peak above 15 kHz.)
+//   - and never less than the prototype's: a digital pair z with |z|² = e^(−ωz / Q) dies away as fast as it. With
+//     γ = g·√(cLp / cHp) and its damping k, |z|² = (1 − γ·k + γ²) / (1 + γ·k + γ²), so k ≥ (1 + γ²) / γ · tanh(ωz / 2Q).
+//     ωz is not held at Nyquist: a zero above it is damped the more. Not for real zeros (Q ≤ ½), where |z|² is not what the
+//     slower of the two rings by: they come out at k > 2 over the whole range (measured), so nothing there can ring. One
+//     hundredth less is let pass, so that an ordinary shelf, whose fit is a few thousandths off, keeps its bits.
+// False: no fit (then the section is bilinear).
+// (Known: with its pole between 0.01 and 0.015 rad, a section over Q 300 with under 0.03 dB has pole and zero closer
+// together than rounding in the fit can tell, and its peak comes out some dB too high: roundingCounts in test_svf.cpp.)
+constexpr double kFitQ = 8.0, kPeakQ = 12.0, kNear = 1.04, kZeroMargin = 0.99;
+bool shelfZeros(const SvfProto& p, const Poles& pl, SvfSection& s) noexcept {
+  const bool sharp = p.qp > kPeakQ;
+  SvfProto blunt = p;
+  Poles bl = pl;
+  SvfSection f = s;
+  if (sharp) {
+    blunt.qp = kPeakQ;
+    blunt.cBp = p.cBp * (p.qp / kPeakQ);  // (its zeros have its Q)
+    bl = matchedPoles(p.wp, kPeakQ);
+    f.g = std::sqrt(bl.P / bl.M);
   }
+  const double B0 = p.cLp * p.cLp * (bl.P * bl.P);
+  double B1 = 0.0, B2 = 0.0;
+  if (!shelfFit(blunt, bl, B0, B1, B2)) return false;
+  mixFromB(bl, B0, B1, B2, f);
+  s.cLp = f.cLp;
+  s.cHp = f.cHp;
+  s.cBp = f.cBp;
+  if (p.qp <= 0.5) return true;
+  const double x = std::sqrt(s.cLp / s.cHp), wz = p.wp * std::sqrt(p.cLp / p.cHp);  // the zero: x = γ / g, and the prototype's
+  if (p.qp > kFitQ) {
+    const double at = std::min({wz, kNear * 2.0 * std::atan(s.g * x), kPi});
+    const double den = 1.0 - x * x, kx = s.k * x;
+    const double peak = std::sqrt(protoMag2(p, at) * (den * den + kx * kx)) / x;
+    const double t = std::min((p.qp - kFitQ) / (kPeakQ - kFitQ), 1.0);
+    s.cBp += t * t * (3.0 - 2.0 * t) * (peak - s.cBp);
+  }
+  const double least = std::tanh(0.5 * wz / p.qp) * (s.cHp / s.g + s.g * s.cLp);
+  s.cBp = std::max(s.cBp, kZeroMargin * least);
+  return true;
 }
 
 SvfSection matched(SvfMode mode, const SvfProto& p) noexcept {
@@ -172,19 +232,10 @@ SvfSection matched(SvfMode mode, const SvfProto& p) noexcept {
   const double A0 = pl.P * pl.P, A1 = pl.M * pl.M, A2 = -4.0 * pl.a2;
   const double Aw = A0 * f0 + A1 * f1 + A2 * f2;  // |A(e^jωp)|²
   const double gM = s.g * pl.M;
-  // From B0, B1, B2 with Vicanek's minimum-phase root (eq. 29): cLp = √B0 / P, cHp = √B1 / M, cBp = 2·√(W² + B2) / (g·M).
-  auto fromB = [&](double B0, double B1, double B2) {
-    B1 = std::max(B1, 0.0);
-    const double r0 = std::sqrt(std::max(B0, 0.0)), r1 = std::sqrt(B1);
-    const double W = 0.5 * (r0 + r1);
-    s.cLp = r0 / pl.P;
-    s.cHp = r1 / pl.M;
-    s.cBp = 2.0 * std::sqrt(std::max(W * W + B2, 0.0)) / gM;
-  };
   switch (mode) {
     case SvfMode::Lowpass: {  // §4.1: unity at DC, |H(ωp)| = Q, b2 = 0
       const double B0 = A0;
-      fromB(B0, (Aw * p.qp * p.qp - B0 * f0) / f1, 0.0);
+      mixFromB(pl, B0, (Aw * p.qp * p.qp - B0 * f0) / f1, 0.0, s);
       break;
     }
     case SvfMode::Highpass:  // §4.2: double zero at DC, |H(ωp)| = Q
@@ -211,20 +262,21 @@ SvfSection matched(SvfMode mode, const SvfProto& p) noexcept {
     case SvfMode::Bell: {  // §4.4 (boost): unity at DC, |H(ωp)| = G, a maximum at ωp
       const double G = p.cBp * p.qp;  // = A², the prototype's peak
       const double G2 = G * G;
+      // SH.1: B1 and B2 are small differences of numbers G² larger. Beyond 96 dB a low corner leaves them no digits, down to
+      // no level at all at Nyquist, and a cut turned over from that is not finite. The two designs agree round such a corner
+      // (ωp < 0.15); where the one takes over from the other a wide Bell (Q up to 2) moves by 0.3 dB at 5 kHz, 1.5 at 10 and
+      // up to 10 at 20 kHz, where the bilinear one falls behind.
+      if (G2 > 2e14 * f1) return bilinear(p, std::tan(0.5 * p.wc));
       const double B0 = A0;
       const double R1 = Aw * G2, R2 = (-A0 + A1 + 4.0 * (f0 - f1) * A2) * G2;
       const double B2 = (R1 - R2 * f1 - B0) / (4.0 * f1 * f1);
-      fromB(B0, R2 + B0 + 4.0 * (f1 - f0) * B2, B2);
+      mixFromB(pl, B0, R2 + B0 + 4.0 * (f1 - f0) * B2, B2, s);
       break;
     }
     case SvfMode::LowShelf:
-    case SvfMode::HighShelf: {
-      const double B0 = p.cLp * p.cLp * A0;
-      double B1 = 0.0, B2 = 0.0;
-      shelfFit(p, pl, B0, B1, B2);
-      fromB(B0, B1, B2);
+    case SvfMode::HighShelf:
+      if (!shelfZeros(p, pl, s)) return bilinear(p, std::tan(0.5 * p.wc));
       break;
-    }
   }
   return s;
 }
