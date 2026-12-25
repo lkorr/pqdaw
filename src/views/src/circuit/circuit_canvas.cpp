@@ -55,6 +55,7 @@ struct BodyTile {
 
 int32_t snapTop(float centre, float t) noexcept { return static_cast<int32_t>(std::floor(centre - t * 0.5f + 0.5f)); }
 float snapCentre(float centre, float t) noexcept { return static_cast<float>(snapTop(centre, t)) + t * 0.5f; }
+constexpr float kLeastName = 1.0f;  // IS.8b: logical px of a box's name: under that nothing of it is to be seen
 
 }  // namespace
 
@@ -66,6 +67,7 @@ struct CircuitCanvas::Impl final : FaceHost {
   bool fitReadable = false;  // M15: the pending / next fit is an open (readable), not F (the whole patch)
   bool stubsNearOnly = false;  // T5.x-circuit-chain
   double pillMinZoom = 0.0;    // T5.x-circuit-chain
+  std::vector<uint32_t> boxNames;  // IS.8b: of `scene`'s labels, the names in plain boxes (drawn at every zoom)
   bool fitLeft = false;        // TMM.13-fix2: setFitAlignLeft
   double zoomMin = kMinZoom, zoomMax = kMaxZoom;  // MX.18: setZoomLimits
   bool farOff = false;                             // MX.18: setFarLevel(false)
@@ -401,6 +403,19 @@ struct CircuitCanvas::Impl final : FaceHost {
 
   int32_t faceFocus = -1;    // TMM.7: the face the last press went to (it gets keys first: a keyframe's Delete)
 
+  // IS.8b: a box (gain, tanh, frac …) has nothing but its name to say what it is: it is part of the block, as a panel's text is of
+  // the panel, and drawn as that is, by a FacePainter: as large as the block is, a thin bar where it is too small to read.
+  bool boxName(const SceneLabel& lb) const noexcept {
+    if (lb.role != SceneLabel::Role::Title || lb.node >= scene->nodes.size()) return false;
+    const Symbol sym = scene->specs[scene->nodes[lb.node].spec].symbol;
+    return sym == Symbol::Box || sym == Symbol::Unknown;
+  }
+  void findBoxNames() {
+    boxNames.clear();
+    if (scene)
+      for (uint32_t i = 0; i < scene->labels.size(); ++i)
+        if (boxName(scene->labels[i])) boxNames.push_back(i);
+  }
   bool faced(uint32_t v) const noexcept { return facesShown && v < faceOf.size() && faceOf[v] >= 0; }
   // A static layer's tile key: the type and layer, and the face's per-instance key (TMM.7: 0 = shared by the type).
   // TX.resize: a scaled face's tiles are rasterised at its own px per unit, so they are its own (Hosted::tileSalt: by
@@ -2425,6 +2440,7 @@ CircuitCanvas::~CircuitCanvas() = default;
 
 void CircuitCanvas::setScene(std::shared_ptr<const CircuitScene> scene, bool fit, bool keepTiles) {
   impl_->scene = std::move(scene);
+  impl_->findBoxNames();  // IS.8b
   impl_->clearLift();  // TX.block-drag: the lifted nodes were the old scene's (the host lifts them again in the new one)
   impl_->selection = {};
   impl_->hover = {};
@@ -3413,7 +3429,7 @@ void CircuitCanvas::paint(ui::PaintContext& ctx) {
   ++m.stats.paints;
   Stats& st = m.stats;
   st.nodesPainted = st.nodesFromTiles = st.nodesStretched = st.nodesDirect = 0;
-  st.wiresPainted = st.segmentsPainted = st.junctionsPainted = st.labelsPainted = 0;
+  st.wiresPainted = st.segmentsPainted = st.junctionsPainted = st.labelsPainted = st.boxNamesPainted = 0;
   st.chunksFromTiles = st.chunksStretched = st.chunksDirect = 0;
   st.facesPainted = st.faceLayersFromTiles = st.faceLayersStretched = st.faceLayersDirect = st.facePrimitives = 0;
   st.panelsPainted = 0;
@@ -3883,6 +3899,26 @@ void CircuitCanvas::paint(ui::PaintContext& ctx) {
     }
   }
 
+  // ---- IS.8b: the names in plain boxes, at every zoom ----
+  if (ctx.res.text && ctx.res.uiFonts && !m.boxNames.empty()) {
+    ui::TextSystem& ts = *ctx.res.text;
+    const uint32_t face = ts.faceOf(ctx.res.uiFonts->small);
+    const float size = static_cast<float>(ts.metrics(ctx.res.uiFonts->small).pixelSize) / us;  // (at zoom 1 the other labels')
+    for (const uint32_t i : m.boxNames) {
+      if (size * s < kLeastName * us) break;
+      const SceneLabel& lb = sc.labels[i];
+      const SceneNode& n = sc.nodes[lb.node];
+      if (n.x > w1.x || n.x + n.w < w0.x || n.y > w1.y || n.y + n.h < w0.y) continue;
+      if (!m.showNode(lb.node) || m.boxed(lb.node) || m.faced(lb.node)) continue;
+      const std::string& name = sc.strings[lb.text];
+      const float x0 = m.devX(lb.x0), room = std::floor(m.devX(lb.x1) - x0);
+      ui::FacePainter p(dl, {{x0 + 0.5f * room, m.devY(lb.y)}, s});
+      p.setText(&ts, face);
+      const float w = p.textWidth(name, size) * s;
+      p.text({0.0f, 0.0f}, name, w > room ? size * room / w : size, dimIf(lb.node, C.symbolText));
+      ++st.boxNamesPainted;
+    }
+  }
   // ---- labels ----
   if (lod == Lod::Near && ctx.res.text && ctx.res.uiFonts) {
     ui::TextSystem& ts = *ctx.res.text;
@@ -3892,6 +3928,7 @@ void CircuitCanvas::paint(ui::PaintContext& ctx) {
     const bool pins = m.view.zoom >= kPinLabelZoom;
     for (const SceneLabel& lb : sc.labels) {
       if (lb.role == SceneLabel::Role::Pin && !pins) continue;
+      if (m.boxName(lb)) continue;  // IS.8b: above
       if (lb.node != UINT32_MAX ? !m.showNode(lb.node) || m.boxed(lb.node) : m.paintPass >= 1) continue;  // TX.block-drag; MX.11
       if (lb.node != UINT32_MAX && lb.role != SceneLabel::Role::Caption && m.faced(lb.node)) continue;  // TMM.4: label-free
       if (lb.node != UINT32_MAX && lb.node < m.nodeStamp.size()) {

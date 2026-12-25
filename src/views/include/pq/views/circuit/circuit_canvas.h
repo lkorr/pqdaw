@@ -404,6 +404,7 @@ public:
     uint32_t facesPainted = 0, faceLayersFromTiles = 0, faceLayersStretched = 0, faceLayersDirect = 0, facePrimitives = 0;
     uint32_t panelsPainted = 0;  // TX.panel-faces: device panels painted (not counted in facesPainted)
     uint32_t wiresPainted = 0, segmentsPainted = 0, junctionsPainted = 0, labelsPainted = 0;
+    uint32_t boxNamesPainted = 0;  // IS.8b (not in labelsPainted)
     uint32_t cablesPainted = 0, cablesGlowing = 0;  // TX.cables (near / mid)
     uint64_t cableGlowPolls = 0;
     // Far level: chunks drawn from their tiles, from the previous zoom level's tiles (stretched), or directly.
