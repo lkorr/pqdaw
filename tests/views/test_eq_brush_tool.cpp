@@ -1948,6 +1948,14 @@ struct Away : Stage {
     }
     return brush().waiting() <= left;
   }
+  // What `paint` lets go of waits, however fast the other thread is: nothing goes in while a gesture is open. (An empty one
+  // leaves nothing behind.)
+  template <class F>
+  void held(F&& paint) {
+    REQUIRE(ctx.store().beginGesture("Held").ok());
+    paint();
+    REQUIRE(ctx.store().cancelGesture().ok());
+  }
   void dynamic(bool on) {
     PaintSettings p = w->tools().settings();
     p.dynamic = on;
@@ -2085,7 +2093,7 @@ TEST_CASE("VS.27 brush tool: strokes that are being made away keep their order; 
   const auto one = [](Stage& s) { s.settings(6.0, 24.0, 1.0), s.scribble(1, 4); };
   const auto two = [](Stage& s) { s.settings(6.0, 24.0, 1.0, true), s.scribble(9, 4); };
   const auto three = [](Stage& s) { s.settings(9.0, 20.0, 0.5), s.d.drag(s.at(6, 2000), s.at(8, 3000)); };
-  one(x), two(x), three(x);
+  x.held([&] { one(x), two(x), three(x); });
   CHECK(x.brush().waiting() == 3);
   // Undo at once, whatever is running: the newest goes, and nobody waits for it.
   REQUIRE(x.invoke("edit.undo"));
@@ -2093,15 +2101,23 @@ TEST_CASE("VS.27 brush tool: strokes that are being made away keep their order; 
   REQUIRE(x.arrive());
   one(y), two(y);
   same(x, y);
-  // The one that is being made is the one taken back.
+  // The one that is being made is the one taken back. (Let go, it is the other thread's; the next frame could take it in.)
   three(x);
-  x.d.advance(0.016);
+  CHECK(x.brush().waiting() == 1);
   REQUIRE(x.invoke("edit.undo"));
   CHECK(x.brush().waiting() == 0);
   for (int i = 0; i < 20; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(2)), x.d.advance(0.016);
   same(x, y);
+  // In the document a moment before, it is a step like any other: the same one goes.
+  three(x);
+  REQUIRE(x.arrive());
+  REQUIRE(x.invoke("edit.undo"));
+  three(y);
+  REQUIRE(y.invoke("edit.undo"));
+  same(x, y);
   // An edit finds them all done, in their order, its own step after theirs.
-  one(x), three(x), one(y), three(y);
+  x.held([&] { one(x), three(x); });
+  one(y), three(y);
   REQUIRE(x.brush().waiting() == 2);
   for (Away* s : {&x, &y}) REQUIRE(s->ctx.store().dispatch(doc::SetTrackPan{s->b, 0.5f}).ok());
   CHECK(x.brush().waiting() == 0);
