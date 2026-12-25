@@ -95,6 +95,8 @@ public:
   void setPopupOverFace(bool on) override;
   VoiceTapReader* voices() const noexcept override;
   void setShown(bool shown) override;  // SM.10: passed on to the elements (and remembered for rebuilt ones)
+  void saveLocal(std::vector<std::pair<uint32_t, double>>& out) const override;
+  void restoreLocal(std::span<const std::pair<uint32_t, double>> from) override;
   void setShownPart(const ui::Rect& part) override { part_ = part; }  // AQ.9: the next poll tells the elements in it
   bool pollVoices() override;
   bool animating() const noexcept override;
@@ -435,7 +437,8 @@ doc::Panel valueKnobPanel(doc::DeviceId block, float w, float h);
 // BR21.B: `strip` (every face but the panel editor's): the panel with the strip under it (doc::withStrip: Mix + OS).
 // BR22.B: `bar` > 0: the strip ALONE, that wide — what a group without a panel shows on its closed face and an opened
 // group on its frame.
-GroupPanelFace::Source docPanelSource(ViewContext& ctx, doc::DeviceId group, bool strip = true, float bar = 0.0f);
+// PS.1: `presets`: a built-in module's strip begins with its preset (doc::StripPreset; the circuit's closed faces).
+GroupPanelFace::Source docPanelSource(ViewContext& ctx, doc::DeviceId group, bool strip = true, float bar = 0.0f, bool presets = false);
 // A PanelTarget on the document, for the panel of group `group`: bindings resolved through the context's device library
 // (a control: its param's label and curve — the device's own or the declared one —; a setting: the group's polyphony
 // specs, a patch's `real const`, a meta module's setting), edits through doc::ops in store gestures. `menuHost`: the

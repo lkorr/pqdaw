@@ -740,6 +740,13 @@ std::vector<Case> cases() {
                  CHECK(cs.devices == std::vector<DeviceId>{chain.fx});
                  CHECK(f.track(f.lead).devices.at(1)->name == "Wide");
                }});
+  c.push_back({"SetDevicePreset", [withChain](Fixture& f) -> Command {  // PS.1
+                 withChain(f);
+                 return SetDevicePreset{chain.fx, "0000000000000001|f|Warm"};
+               }, M, [](Fixture& f, const ChangeSet& cs) {
+                 CHECK(cs.devices == std::vector<DeviceId>{chain.fx});
+                 CHECK(f.track(f.lead).devices.at(1)->preset == "0000000000000001|f|Warm");
+               }});
   c.push_back({"SetEditorSize", [](Fixture& f) -> Command {  // PB.5: a plugin device's node size (Meta)
                  PluginRef ref;
                  ref.format = "vst3";

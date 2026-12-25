@@ -319,11 +319,20 @@ TEST_CASE("circuit block (SV.1b, real dispatch): Rename in the menu, of a closed
 TEST_CASE("circuit block (SV.1b, real dispatch): Save Preset writes the file, the browser takes its name; Save as Default Preset") {
   Blocks u("save");
   const size_t h = u.history();
+  // PS.1: a module asks for the name first (its own, selected); a plain block's goes to the browser, which asks there.
   u.menu(u.at(u.sat), "Save Preset");
-  CHECK(u.history() == h);  // no edit
+  CHECK(u.history() == h);
+  CHECK_FALSE(u.exists("Presets\\Saturator\\Saturator.pqpreset"));
+  u.press("Enter");
   REQUIRE(u.exists("Presets\\Saturator\\Saturator.pqpreset"));
-  const std::string file = u.file("Presets\\Saturator\\Saturator.pqpreset");
-  CHECK(u.ctx.library().pendingRename == file);
+  CHECK(u.history() == h + 1);  // it has that preset now
+  CHECK(u.ctx.library().pendingRename.empty());
+  CHECK(u.ctx.status().rfind("Preset saved: ", 0) == 0);
+  u.reindex();
+  u.menu(u.at(u.a), "Save Preset");
+  CHECK(u.history() == h + 1);  // no edit
+  const std::string file = u.ctx.library().pendingRename;
+  REQUIRE_FALSE(file.empty());
   CHECK(u.ctx.status().rfind("Preset saved: ", 0) == 0);
   u.reindex();  // the index has it: the browser opens the name field on it
   CHECK(u.ctx.library().pendingRename.empty());
@@ -351,27 +360,29 @@ TEST_CASE("circuit block (SV.1b, real dispatch): Save Preset writes the file, th
   CHECK_FALSE(has(labels, "Hot-Swap Presets\xE2\x80\xA6"));
 }
 
-TEST_CASE("circuit block (SV.1b, real dispatch): Hot-Swap Presets swaps the picked preset in, one undo step, its cables kept") {
+TEST_CASE("circuit block (SV.1b, real dispatch): Show Presets in Browser swaps the picked preset in, one undo step, its cables kept") {
   Blocks u("swap");
   u.setDrive(0.9);
   u.menu(u.at(u.sat), "Save Preset");
+  u.press("Enter");
   u.reindex();
-  REQUIRE(u.browser().list().renaming());
-  u.browser().list().renameField()->onCancel();
-  u.d.step();
   u.setDrive(0.2);
   u.show();
   const std::vector<doc::DeviceId> path = u.path();
   const std::vector<doc::WireId> cables = u.cables(u.sat);
   REQUIRE_FALSE(cables.empty());
   const size_t h = u.history();
-  u.menu(u.at(u.sat), "Hot-Swap Presets");
+  u.menu(u.at(u.sat), "Show Presets in Browser");
   BrowserPanel& br = u.browser();
   REQUIRE(br.hotSwap().kind == HotSwapTarget::Kind::Device);
   CHECK(br.hotSwap().device == u.sat);
-  REQUIRE(br.rows().size() == 1);
+  // The user's one, among those that ship with the program.
+  int32_t own = -1, mine = 0;
+  for (size_t i = 0; i < br.rows().size(); ++i)
+    if (!br.rows()[i].virtualRow()) own = static_cast<int32_t>(i), ++mine;
+  REQUIRE(mine == 1);
   u.d.tree().layoutNow();
-  const IRect row = br.rowRect(0);
+  const IRect row = br.rowRect(own);
   u.d.click({static_cast<float>(row.x + row.w / 3), static_cast<float>(row.y + row.h / 2)});
   u.d.step();
   CHECK(u.history() == h + 1);

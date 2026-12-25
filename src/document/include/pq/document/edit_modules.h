@@ -109,5 +109,8 @@ EditResult addMathInput(const Project& p, IdSource& ids, DeviceId math, DeviceId
 // blocks get their new positions' roles and names (Low … High, Crossover n); the wiring inside is built again
 // (multibandInside); Slope stays; the panel is rebuilt. The same count: an empty edit.
 EditResult setMultibandBands(const Project& p, IdSource& ids, DeviceId group, uint32_t bands);
+// MC.1: band `band` (0 = the lowest) goes with its group and cables; the one below it takes its range (for the lowest band, the
+// one above it), so one crossover goes too. Every other band and crossover keeps what it has. Refused with two bands left.
+EditResult removeMultibandBand(const Project& p, IdSource& ids, DeviceId group, uint32_t band);
 
 }  // namespace pq::doc::ops

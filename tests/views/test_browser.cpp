@@ -71,7 +71,7 @@ struct Fixture {
     std::vector<std::string> v;
     for (const BrowserRow& r : b->rows())
       v.push_back(r.dir ? std::string(b->index()->dirName(r.id)) + "/"
-                        : r.device ? b->cellText(r, BrowserColumn::Name) : std::string(b->index()->name(r.id)));
+                        : r.device || r.factory ? b->cellText(r, BrowserColumn::Name) : std::string(b->index()->name(r.id)));
     return v;
   }
   int32_t rowOf(std::string_view n) const {

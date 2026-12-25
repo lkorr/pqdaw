@@ -60,6 +60,7 @@
 #include "pq/ui/controls.h"
 #include "pq/views/panel/group_panel_face.h"
 #include "pq/views/panel/group_responses.h"
+#include "pq/views/browser/preset_menu.h"
 #include "pq/views/browser/sample_picker.h"
 #include "pq/views/depth_arcs.h"
 #include "pq/views/sample_drop.h"
@@ -134,6 +135,11 @@ public:
     return ctx_.convolverIr(engine);
   }
   bool convolverIrSource() const override { return ctx_.hasConvolverIrSource(); }
+  std::string presetText(doc::DeviceId device) const override { return presetSlotText(ctx_, device); }  // PS.1
+  bool openPresets(doc::DeviceId device, ui::Vec2 at) override {
+    ui::Widget* host = host_ ? host_() : nullptr;
+    return host != nullptr && openPresetMenu(ctx_, *host, at, device) != nullptr;
+  }
   bool pickSample(ui::Vec2 at, std::string label, SampleEditBuilder build) override {  // CV.2
     ui::Widget* host = host_ ? host_() : nullptr;
     if (host == nullptr) return false;

@@ -213,7 +213,11 @@ private:
 
 class SpectrumFeed {
 public:
-  // `tap` must outlive the feed (or be held by `owner`). Starts the worker (blocked until acquired).
+  // `tap` must outlive the feed (or be held by `owner`). The first acquire starts the worker; once nobody has shown the
+  // feed for kEndSeconds the worker frees what it analysed with, the hops and the scope's history, and ends (a hidden
+  // display cost a thread and megabytes for as long as its tap lived); the next acquire starts it again. The feed itself
+  // stays: a display that let go still has its address and may ask it for its config or tune it. The spectrogram,
+  // loudness, stereo, band, wave, waterfall and cloud stages stay too: their displays go on from the counts they read.
   SpectrumFeed(TapRing& tap, const dsp::SpectrumConfig& config);
   SpectrumFeed(std::shared_ptr<TapRing> owner, const dsp::SpectrumConfig& config);
   ~SpectrumFeed();
@@ -229,7 +233,7 @@ public:
   void setTuning(const SpectrumTuning& t);
   SpectrumTuning tuning() const;
   // The configured axis' point p (before any tuning; a snapshot carries the axis it is on).
-  float pointHz(uint32_t p) const noexcept { return axis_.pointHz(p); }
+  float pointHz(uint32_t p) const noexcept { return pointHz_[p]; }
   // Whether the tap carries the device's input (4 channels): Input and Response can be computed.
   bool hasInput() const noexcept { return tap_.channels() >= 4; }
   const TapRing& tap() const noexcept { return tap_; }
@@ -238,6 +242,14 @@ public:
   // release unregisters and lets it block. `wants`: kWant* flags (what this consumer draws).
   void acquire(uint32_t wants = kWantOutput);
   void release(uint32_t wants = kWantOutput);
+  // UI thread: nobody has shown it for `seconds`: gives back the scope's history (historyBytes: 1 MB a channel), which the
+  // next scope consumer allocates again, empty. The feed stays: what asked for it may hold its address.
+  bool trim(double now, double seconds);
+  size_t historyBytes() const;  // (tests: the scope's history)
+  bool analysersMade() const noexcept { return made_.load(std::memory_order_relaxed); }  // (tests)
+  static constexpr double kEndSeconds = 20.0;
+  void setEndAfter(double seconds) noexcept { endAfter_ = seconds; }  // (tests) before the first acquire
+  bool running() const;  // UI thread: it has a worker thread
   uint32_t consumers() const noexcept { return consumers_.load(std::memory_order_relaxed); }
   // A display of it has something to follow: somebody holds it and it has not settled (what a display's host asks to go on
   // polling). AQ.9: until then a flag its source was to set, which none did: the EQ's and the Multiband's spectrum, the
@@ -361,6 +373,9 @@ public:
 
 private:
   void run();
+  void end(std::unique_lock<std::mutex> lock);  // the worker's last act (lock: mutex_)
+  void makeBuffers();                           // the worker's chunk buffers
+  SpectrumTuning baseTuning() const;            // the tuning cfg_ stands for
   uint32_t work(double now);  // one iteration; the analysers are the worker's
   bool peekSound();           // a settled watched feed: anything non-silent arrived (advances pos_)
   uint32_t wants() const noexcept;
@@ -372,13 +387,22 @@ private:
   std::shared_ptr<TapRing> owner_;
   TapRing& tap_;
   dsp::SpectrumConfig cfg_;
-  std::unique_ptr<dsp::SpectrumAnalyzer> out_;  // worker thread (remade by a new tuning)
-  std::unique_ptr<dsp::SpectrumAnalyzer> in_;   // worker thread (4-channel taps)
+  // Worker thread, made by the first consumer that wants a spectrum (makeAnalysers), remade by a new tuning: about 0.4 MB
+  // and a millisecond each, and a scope's feed never reads them.
+  std::unique_ptr<dsp::SpectrumAnalyzer> out_;
+  std::unique_ptr<dsp::SpectrumAnalyzer> in_;  // (4-channel taps)
+  std::atomic<bool> made_{false};
+  void makeAnalysers();
+  double idleSince_ = 0.0;  // when the last consumer let go (written by the UI thread under mutex_)
+  double endAfter_ = kEndSeconds;
+  bool threaded_ = false;   // (a manual feed never has a worker)
+  bool shown_ = false;      // mutex_: consumed, or about to be: the worker does not end
+  bool ended_ = false;      // mutex_: the worker has ended or is about to return, nothing but freeing before it
   SpectrumTuning tuning_;        // mutex_: the newest tuning asked for
   bool tuningDirty_ = false;     // mutex_: not applied yet
   SpectrumTuning ranTuning_;     // worker: the tuning in force
   uint32_t runFft_ = 0;          // worker: the FFT size in force
-  dsp::SpectrumAnalyzer axis_;  // the same axis, for the UI's mapping (never pushed to)
+  std::vector<float> pointHz_;   // the configured axis' points, for the UI's mapping
   std::unique_ptr<dsp::TransferAnalyzer> transfer_;  // worker thread (4-channel taps)
   std::array<std::vector<float>, kMaxScopeChannels> ch_;  // (a wide tap: all of its channels; else at most four)
   std::vector<float> mono_, monoIn_, spec_;  // spec_: the output spectrum's channel when it is not the mid
@@ -525,7 +549,12 @@ public:
   void setPathSource(PathTapOf tapOf) { pathTapOf_ = std::move(tapOf); }
   SpectrumFeed* feed(doc::DeviceId device, std::string_view path);
   size_t feeds() const noexcept { return feeds_.size(); }
-  size_t pathFeeds() const noexcept { return pathFeeds_.size(); }  // (tests)
+  size_t pathFeeds() const noexcept { return pathFeeds_.size(); }
+  size_t workers() const;  // the feeds that have a thread now, the retired ones too
+  void setEndAfter(double seconds) noexcept { endAfter_ = seconds; }  // (tests) SpectrumFeed::setEndAfter of feeds made from now on
+  // Every feed no display has shown for kIdleSeconds gives back its history (SpectrumFeed::trim); returns how many did.
+  static constexpr double kIdleSeconds = 10.0;
+  size_t trim();
   double sampleRate() const noexcept { return rate_; }
   // Scenes and tests: `feed` (on `tap`) is the device's feed while the tap source gives `tap` for it.
   void adopt(doc::DeviceId device, std::shared_ptr<TapRing> tap, std::shared_ptr<SpectrumFeed> feed);
@@ -539,6 +568,7 @@ public:
 
 private:
   bool paused_ = false;
+  double endAfter_ = SpectrumFeed::kEndSeconds;
   struct Entry {
     std::shared_ptr<TapRing> tap;
     std::shared_ptr<SpectrumFeed> feed;

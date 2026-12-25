@@ -73,6 +73,7 @@ Result<std::unique_ptr<ProjectTab>> ProjectTab::create(const AppServices& app, u
     // BR.S / PB.8: an added plugin's block is painted ("Loading …") before the plugin loads; a project's plugins load
     // after it opened, one per frame.
     lc.deferPluginCreate = true;
+    lc.announcePlugins = true;  // BIGSET-1: each is named in the status line, in a presented frame, before it loads
     // T3.17-fix3 (M3 review M16): chance rolls differently every session (and every playback, every loop repeat).
     lc.chanceSeed = static_cast<uint64_t>(std::chrono::steady_clock::now().time_since_epoch().count()) ^
                     reinterpret_cast<uintptr_t>(t.get());
@@ -444,6 +445,8 @@ void ProjectTab::pumpEditors() {
 // entry).
 void ProjectTab::pumpPlugins() {
   pluginWake_.beginPump();
+  if (PluginPool* pool = link_->pluginPool())  // BIGSET-1: a minimised window presents nothing to wait for
+    pool->setNoFrames(app_.hwnd == nullptr || IsIconic(static_cast<HWND>(app_.hwnd)) != 0);
   (void)link_->pumpPlugins();
   pluginWake_.endPump();
   pumpEditors();

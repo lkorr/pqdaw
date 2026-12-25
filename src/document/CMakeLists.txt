@@ -42,6 +42,7 @@ pq_add_module(pq_doc
     src/eq_eraser.cpp  # VS.41: the eraser: what it takes away from them
     src/edit_math.cpp
     src/edit_reset.cpp  # RD.1: Reset to Default (a module group back to its definition)
+    src/module_presets.cpp  # PS.1: the presets that ship with the program; the preset a module has
     src/edit_multiband.cpp  # MB.1: the Multiband Split's band count
     src/math_expr.cpp
     src/math_plot.cpp  # MX.12: the Math face's plot (static curve, magnitude response)

@@ -41,6 +41,7 @@ constexpr Named kStates[] = {
     {"sample_scrub", SongState::Fades},   {"convolve", SongState::Fades},       {"widen", SongState::Fades},
     {"transient", SongState::Fades},      {"crossover", SongState::Fades},      {"oversample_up", SongState::Fades},
     {"band_dynamics", SongState::Fades},  {"side_band", SongState::Fades},
+    {"level_gain", SongState::Fades},
     {"oversample_down", SongState::Fades}, {"oversample_phase", SongState::Fades}, {"voice_tap", SongState::Fades},
     {"clipPlayer", SongState::None},  // (plays the song's clips at the song position)
 };

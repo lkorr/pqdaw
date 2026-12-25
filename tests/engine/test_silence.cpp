@@ -480,6 +480,7 @@ TEST_CASE("silence (AQ.8): an effect of two channels keeps running while one of 
   // The left input falls silent, the right one is a tone that never does. The plan asked only for the left one: the
   // effect slept, and the right channel with it.
   for (const char* fx : {"d = widen(x, n, 0.5)\n  y = d.right", "d = side_band(x, n, 200, 8000)\n  y = d.right", "y = transient(x, n, 0.5)",
+                         "d = level_gain(x, n, above: -30, aboveSlope: -0.5, below: -40, belowSlope: 0.5)\n  y = d.right",
                          "d = crossover(x, n, bands: 2, slope: 12, f1: 1000, f2: 2000, f3: 4000, f4: 8000)\n  y = channel(d, 1)"}) {
     CAPTURE(std::string(fx));
     const interp_test::Compiled c = interp_test::compileText(std::string("patch Two {\n  in  x : audio\n  out y : audio\n"

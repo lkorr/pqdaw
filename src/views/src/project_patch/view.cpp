@@ -24,6 +24,7 @@
 #include <cstdio>
 #include <unordered_map>
 #include "pq/views/browser/library_load.h"
+#include "pq/views/browser/preset_menu.h"
 #include "pq/document/edit_devices.h"
 #include "pq/document/instrument_groups.h"
 #include "pq/document/edit_lanes.h"
@@ -984,6 +985,7 @@ void ProjectPatchView::rebuild() {
   }
   syncWindows();  // GU.5: the panel windows of the view state (a group gone: its window goes)
   refreshAutomation();  // TL.6: the new faces' automated controls
+  anchorPanel_ = {};
   ++stats_.rebuilds;
   stats_.lastRebuildMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
   // TX.block-drag: blocks never overlap — every re-layout settles (not inside a push's own re-layout, nor while a block
@@ -3730,8 +3732,9 @@ ui::Menu* ProjectPatchView::openNodeMenu(uint32_t node, Vec2 at) {
       items.push_back(ui::MenuItem::item("Copy", [this, sel] { (void)copyBlocks(sel); }, "Ctrl+C"));
       items.push_back(ui::MenuItem::item("Duplicate", [this] { (void)duplicateSelection(); }, "Ctrl+D"));  // DU.1
       items.push_back(ui::MenuItem::item("Rename", [this, d] { (void)renameBlock(d); }, "Ctrl+R"));  // SV.1b
-      // SV.1b: the user library's entries, as in the Device view. (A group of one's own has its own entry below.)
-      if (!presetItemOf(ctx_, d).empty()) appendPresetItems(items, ctx_, d);
+      // SV.1b: the user library's entries, of a plain block or a rack. (A group of one's own has its own entry below.)
+      // PS.1: what has a preset list gets that list's entries (further down).
+      if (!presetItemOf(ctx_, d).empty() && !hasPresets(ctx_, d)) appendPresetItems(items, ctx_, d);
       if (n.group)
         items.push_back(ui::MenuItem::item("Save as Group Preset", [this, d] { (void)saveGroupPreset(d); }));
       // SM.12: a Sampler's slices as a note clip at the start marker (one undo step).
@@ -3766,6 +3769,12 @@ ui::Menu* ProjectPatchView::openNodeMenu(uint32_t node, Vec2 at) {
       }));
     }
     if (std::optional<ui::MenuItem> merge = mergeEqItem(ctx_, d, [this](const doc::ops::EditResult& e) { (void)apply(e, "Merge EQs"); })) items.push_back(std::move(*merge));  // VS.46
+    // PS.1: its presets (a module, a plugin, an engine, a note device).
+    if (std::vector<ui::MenuItem> presets = presetMenuItems(ctx_, *canvas_, at, d); !presets.empty()) {
+      items.push_back(ui::MenuItem::sep());
+      for (ui::MenuItem& m : presets) items.push_back(std::move(m));
+      items.push_back(ui::MenuItem::sep());
+    }
     // RD.1: a module's values back to a freshly placed one's (ops::resetModule: cables kept, one undo step). Absent on
     // a group no module definition holds (a user's own group), a rack's parts, a plugin and every non-group block.
     if (n.group && ctx_.doc() != nullptr && doc::ops::canResetModule(*ctx_.doc(), d))

@@ -218,6 +218,7 @@ pq_add_test(pq_tests_playback PERF SHARDS 4  # T5.12: the 60-s clip render (perf
     app/test_dynamic_band_play.cpp  # VS.11: dynamic bands while bass and drums play, with the JIT (every edit: no click, no thump, settles to a fresh link's sound); a resting sidechain track; export == live; the cost per band (perf)
     app/test_compressor_module.cpp  # DY.4: the Compressor (static curve vs the formula, attack / release, lookahead latency, a sidechain ducking a pad; interp == JIT)
     app/test_multiband_split_module.cpp  # MB.1: the Multiband Split (flat sum at every count / slope, interp == JIT, Solo / Mute / Gain, band jacks' crossover points, setMultibandBands keeps named bands and their cables, undo)
+    app/test_multiband_compressor_module.cpp  # MC.1: the Multiband Compressor (at rest the Split, the law per band, structural cost, factory values, band removal, sleep, interp == JIT)
     app/test_transient_detector_module.cpp  # TD.1: the Transient Detector (Bang → Envelope Trigger on the aligned audio with Lookahead 0 / 2 / 1 / 5 / 10 ms, latency, interp == JIT, Out = Bang, Amount 0 … 1, defaults)
     app/test_auto_fx.cpp  # FX.1: Auto Pan (balance law, tremolo depth, stereo phase) and Auto Filter (response vs cutoff, LFO opening it, dry, envelope closing it, what compiles)
     app/test_loop_frame_pair.cpp  # CP.4: a feedback loop through the Wavetable's region: JIT (per-frame pairs) == interpreter, on the chaos pool
@@ -435,6 +436,7 @@ pq_add_test(pq_tests_views PERF  # T4.13: the project patch view's wall-clock ch
     views/test_math_circuit_area.cpp  # MX.11: the circuit area on the Math face (inner modules as real blocks; LOD; edits inside by real dispatch), goldens
     views/test_transient_face.cpp  # TD.2: the Transient Detector face (goldens, the scroll scope with bang ticks, the Threshold line dragged), the Envelope Mode chips
     views/test_multiband_face.cpp  # MB.2: the Multiband Split face (goldens 3 / 5 bands / solo, the analytic curves, handle / dot / S / Bands chip by real dispatch)
+    views/test_multiband_compressor_face.cpp  # MC.1: its face (golden, the level strip's edges and blocks, a band's remove button by real dispatch)
     views/test_trace_scope_wide.cpp  # MX.7a: a wide trace tap's feed (28 channels), 8 scopes each drawing its slot of one tap
     views/test_lanes_face.cpp  # FD.2: the lane modules placed by Tab / Enter, the N chip, lane jacks and a lane cable by real dispatch; face and cable goldens
     views/test_spread_face.cpp  # FD.3: the Spread placed by Tab / Enter, its handles, shape cells, seed, N chip and N on connect by real dispatch; face golden
@@ -504,6 +506,7 @@ pq_add_test(pq_tests_views PERF  # T4.13: the project patch view's wall-clock ch
     views/test_midi_export_menu.cpp  # MF.3: the clip menu's Export MIDI > mode… by real dispatch (the dialog, the file, the remembered mode)
     views/test_browser.cpp  # T5.10: the browser panel (tree, search, keys, preview strip, drag out, goldens, 200k rows)
     views/test_sample_picker.cpp  # SP.1: Tab in the arrangement (type, audition, place, Most used, use counts), golden
+    views/test_module_presets_view.cpp  # PS.1: a module's presets on its strip, stepping, saving, the browser and the Tab picker, by real dispatch
     views/test_user_library.cpp  # T5.11 / T5.12: user library, hot-swap, chips, width, clips dragged to the browser
     views/test_device_automation.cpp  # T4.18: device lanes (chooser sections, Show Automation, automated knobs, golden)
     views/test_meta_faces.cpp  # TMM.4: meta-module faces (toolkit, hosting at every zoom, drags, expand, editor, goldens)
@@ -801,6 +804,7 @@ pq_add_test(pq_tests_dsp SLOW_SHARDS 10  # TMM.8: the live path's slow alias pro
     dsp/test_svf_moving.cpp  # AQ.5: the svf while its inputs move, against a design in double per frame
     dsp/test_svf_glide.cpp  # VS.40: painted EQs (rows of sections whose coefficients glide, bands at rest) against a design in double per frame
     dsp/test_band_dynamics.cpp  # VS.11: the band_dynamics atom (the law, a steady sine, what sounds beside the band, attack and release, lanes, splits, lane moves, silence, RtScope)
+    dsp/test_level_gain.cpp  # MC.1: the level_gain atom (the static law, attack and release of both stages, bounds, splits, silence, NaN, RtScope)
     dsp/test_noise_step.cpp  # NZ.1: noise_step (timing, sync, draws, colour design and reference, shaping, lanes, splits)
     dsp/test_dynamics.cpp  # DY.1: follow (step response, rates, lanes) and window (brute force, block sizes, lane moves)
     dsp/test_convolve.cpp  # CV.1: the convolution engine and atom (impulse → IR, direct reference, zero latency, swap fade, silence, prep, RtScope)
@@ -905,6 +909,7 @@ pq_add_test(pq_tests_document PERF  # FD.8: a chip's op + dispatch at 16 lanes (
     document/test_eq_painted.cpp  # a painted band's controls stand for its strokes as a whole (where they are shown, turned, their ends, undo)
     document/test_reverb.cpp  # FD.6: the Reverb (its modules per preset and N, the 383-frame loop sub-block also with driven knobs, setReverb one undo step keeping the knobs)
     document/test_eq_modules.cpp  # EQ.3: the band and EQ modules (roles, const inputs), their ops (one undo step, save / load), the EQ's response matrix
+    document/test_factory_presets.cpp  # PS.1: every preset that ships applies completely; the preset a module has, modified or not
     document/test_item_strip.cpp  # VS.45: a strip of items on a panel (its window, its width folded and open), the user's choice kept on it
     document/test_panels.cpp  # GU.3: group panels (rules, SetGroupPanel + builders, final pass on delete / move out, save / load, paste remap, presets)
     document/test_cut_wires.cpp  # WI.2: a cut wire lowers as the project without it (Refused / Type), a cut main link breaks the path, wire ends

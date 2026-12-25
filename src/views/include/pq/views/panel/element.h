@@ -231,6 +231,11 @@ public:
   // will arrive: the display polls for it).
   virtual std::shared_ptr<const dsp::ConvIrSummary> convolverIr(doc::DeviceId /*engine*/) const { return nullptr; }
   virtual bool convolverIrSource() const { return false; }
+  // ---- PS.1: the preset of a module (the strip's `presetmenu`) ----
+  // What its title shows (views::presetSlotText); "": none here.
+  virtual std::string presetText(doc::DeviceId /*device*/) const { return {}; }
+  // Opens its preset list at device point `at` of the menu host (views::openPresetMenu). False: no list, or nowhere to open it.
+  virtual bool openPresets(doc::DeviceId /*device*/, ui::Vec2 /*at*/) { return false; }
   // SP.1's sample picker beside device point `at` (of the menu host); the chosen sample's file becomes a sample of the
   // project and the edit `build` makes with it is dispatched, one undo step named `label` (views::withSampleFile; no
   // clip placed). False: no host to open it in.

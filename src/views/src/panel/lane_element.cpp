@@ -291,7 +291,7 @@ public:
     }
     if (bands_) {
       title = "Bands: " + std::to_string(lanesOf(t));
-      body = "How many bands the Multiband Split makes (2 to 5), each an output of its own. Click to change: more bands "
+      body = "How many bands the module makes (2 to 5), each an output of its own. Click to change: more bands "
              "split the widest band in two; fewer remove the top band. Every other band keeps its cables and settings.";
       return;
     }

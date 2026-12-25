@@ -16,6 +16,7 @@
 #include "pq/ui/overlay.h"
 #include "pq/ui/theme.h"
 #include "pq/document/devices.h"
+#include "pq/document/module_presets.h"
 #include "pq/document/modules.h"
 #include "pq/document/note_devices.h"
 #include "pq/document/plugin_devices.h"
@@ -336,12 +337,12 @@ void BrowserPanel::setHotSwap(HotSwapTarget t) {
 
 int32_t BrowserPanel::rowOf(std::string_view path) const {
   for (size_t i = 0; i < rows_.size(); ++i)  // VP.7: a plugin row's path
-    if (rows_[i].plugin && rowPath(rows_[i]) == path) return static_cast<int32_t>(i);
+    if ((rows_[i].plugin || rows_[i].factory) && rowPath(rows_[i]) == path) return static_cast<int32_t>(i);
   if (!index_) return -1;
   const std::string key = library::foldedPathKey(path);
   for (size_t i = 0; i < rows_.size(); ++i) {
     const BrowserRow& r = rows_[i];
-    if (r.plugin) continue;
+    if (r.plugin || r.factory) continue;
     if (r.device) {
       if (r.id < deviceRows_.size() && catalogItemPath(deviceRows_[r.id].patch) == path) return static_cast<int32_t>(i);
       continue;
@@ -465,6 +466,10 @@ void BrowserPanel::showResult() {
       for (uint32_t e : result_->matches) rows_.push_back({e, 0, false});
     }
     sortRows();
+    if (text) {  // PS.1: the built-in presets the text finds, before the files
+      const std::vector<BrowserRow> own = matchingFactoryPresets();
+      rows_.insert(rows_.begin(), own.begin(), own.end());
+    }
   }
   ++stats_.rebuilds;
   // Keep the selection on the same file (or folder).
@@ -472,13 +477,47 @@ void BrowserPanel::showResult() {
   if (!selectedKey_.empty()) {
     const uint32_t e = ix.findPath(selectedKey_);
     for (size_t i = 0; i < rows_.size(); ++i)
-      if (rows_[i].dir ? e == library::Index::kNone && ix.dirPath(rows_[i].id) == selectedKey_ : rows_[i].id == e) {
+      if (rows_[i].factory ? rowPath(rows_[i]) == selectedKey_
+          : rows_[i].dir   ? e == library::Index::kNone && ix.dirPath(rows_[i].id) == selectedKey_
+                           : rows_[i].id == e) {
         selected_ = static_cast<int32_t>(i);
         break;
       }
   }
   list_->rowsChanged();
   list_->markDirty();
+}
+
+// PS.1: every word of the text in the preset's or its module's name (they are few: no index). A category of devices shows its
+// modules' (instruments apart from the rest), All every one; the other categories, the filters and the collections none.
+std::vector<BrowserRow> BrowserPanel::matchingFactoryPresets() const {
+  std::vector<BrowserRow> out;
+  if (filters_.any()) return out;
+  using library::Category;
+  const auto is = [&](Category c) { return source_.kind == BrowserSource::Kind::Category && source_.index == static_cast<uint32_t>(c); };
+  const bool all = source_.kind == BrowserSource::Kind::All, instruments = is(Category::Instruments);
+  if (!all && !instruments && !is(Category::AudioEffects) && !is(Category::MetaModules)) return out;
+  std::vector<std::string> words;
+  bool in = false;
+  for (const char c : query_) {
+    if (c == ' ') {
+      in = false;
+      continue;
+    }
+    if (!in) words.emplace_back();
+    in = true;
+    words.back() += library::foldChar(c);
+  }
+  const std::vector<doc::FactoryPreset>& presets = doc::factoryPresets();
+  for (uint32_t i = 0; i < presets.size(); ++i) {
+    const doc::ModuleInfo* m = doc::findModule(presets[i].module);
+    if (m == nullptr || (!all && m->instrument != instruments)) continue;
+    std::string text;
+    for (const char c : presets[i].name + " " + std::string(m->name)) text += library::foldChar(c);
+    if (std::all_of(words.begin(), words.end(), [&](const std::string& w) { return text.find(w) != std::string::npos; }))
+      out.push_back({i, 0, false, false, false, true});
+  }
+  return out;
 }
 
 void BrowserPanel::sortRows() { sortFiles(rows_); }
@@ -606,7 +645,8 @@ static int32_t findKey(const library::Index& ix, std::span<const BrowserRow> row
   if (key.empty()) return -1;
   for (size_t i = 0; i < rows.size(); ++i) {
     const BrowserRow& r = rows[i];
-    const std::string p = r.device ? catalogItemPath(devs[r.id].patch) : r.dir ? ix.dirPath(r.id) : ix.path(r.id);
+    const std::string p = r.factory ? factoryPresetPath(doc::factoryPresets()[r.id])
+                          : r.device ? catalogItemPath(devs[r.id].patch) : r.dir ? ix.dirPath(r.id) : ix.path(r.id);
     if (p == key) return static_cast<int32_t>(i);
   }
   return -1;
@@ -667,6 +707,11 @@ void BrowserPanel::buildDeviceTree() {
     if (!rowOpen(dr)) continue;
     std::sort(presets[d].begin(), presets[d].end(),
               [&](const BrowserRow& a, const BrowserRow& b) { return library::compareFolded(ix.name(a.id), ix.name(b.id)) < 0; });
+    if (const std::string& patch = deviceRows_[d].patch; patch.starts_with(doc::kModuleItemPrefix)) {  // PS.1: the built-in ones first
+      const std::vector<doc::FactoryPreset>& own = doc::factoryPresets();
+      for (uint32_t i = 0; i < own.size(); ++i)
+        if (std::string_view(patch).substr(doc::kModuleItemPrefix.size()) == own[i].module) rows_.push_back({i, 1, false, false, false, true});
+    }
     rows_.insert(rows_.end(), presets[d].begin(), presets[d].end());
   }
   sortFiles(rest);
@@ -841,6 +886,12 @@ void BrowserPanel::buildHotSwap() {
   rows_.clear();
   deviceRows_.clear();
   const library::Index& ix = *index_;
+  const std::vector<doc::FactoryPreset>& own = doc::factoryPresets();
+  size_t builtIn = 0;  // PS.1: the built-in presets first, in their table's order
+  if (hotSwap_.kind == HotSwapTarget::Kind::Device && hotSwap_.patch.starts_with(doc::kModuleItemPrefix))
+    for (uint32_t i = 0; i < own.size(); ++i)
+      if (std::string_view(hotSwap_.patch).substr(doc::kModuleItemPrefix.size()) == own[i].module)
+        rows_.push_back({i, 0, false, false, false, true});
   for (uint32_t e = 0; e < ix.entryCount(); ++e) {
     const library::ItemKind k = ix.kind(e);
     if (hotSwap_.kind == HotSwapTarget::Kind::Tuning) {
@@ -855,9 +906,10 @@ void BrowserPanel::buildHotSwap() {
       if (c != ' ') folded += library::foldChar(c);
     std::vector<int32_t> scratch;
     if (!folded.empty())
-      std::erase_if(rows_, [&](const BrowserRow& r) { return library::fuzzyScore(folded, ix.stem(r.id), scratch) == library::kNoMatch; });
+      std::erase_if(rows_, [&](const BrowserRow& r) { return library::fuzzyScore(folded, r.factory ? std::string_view(own[r.id].name) : ix.stem(r.id), scratch) == library::kNoMatch; });
   }
-  std::stable_sort(rows_.begin(), rows_.end(),
+  while (builtIn < rows_.size() && rows_[builtIn].factory) ++builtIn;
+  std::stable_sort(rows_.begin() + static_cast<std::ptrdiff_t>(builtIn), rows_.end(),
                    [&](const BrowserRow& a, const BrowserRow& b) { return library::compareFolded(ix.name(a.id), ix.name(b.id)) < 0; });
   ++stats_.rebuilds;
   selected_ = findKey(ix, rows_, deviceRows_, selectedKey_);
@@ -930,6 +982,7 @@ std::string BrowserPanel::selectedPath() const {
 std::string BrowserPanel::rowPath(const BrowserRow& r) const {
   if (r.plugin) return r.id < pluginRows_.size() ? pluginRows_[r.id].key : std::string();  // VP.7
   if (r.device) return r.id < deviceRows_.size() ? catalogItemPath(deviceRows_[r.id].patch) : std::string();
+  if (r.factory) return factoryPresetPath(doc::factoryPresets()[r.id]);
   if (!index_) return {};
   return r.dir ? index_->dirPath(r.id) : index_->path(r.id);
 }
@@ -958,7 +1011,8 @@ void BrowserPanel::loadInPlace() {
   const std::string path = selectedPath();
   if (path.empty() || selected_ < 0) return;
   hotSwapLoaded_ = path;
-  const std::string name(index_->stem(rows_[static_cast<size_t>(selected_)].id));
+  const BrowserRow row = rows_[static_cast<size_t>(selected_)];
+  const std::string name = row.factory ? doc::factoryPresets()[row.id].name : std::string(index_->stem(row.id));
   if (hotSwap_.kind == HotSwapTarget::Kind::Device) {
     std::string also;
     if (Status s = hotSwapDevice(ctx_, hotSwap_.device, path, &also); !s) return ctx_.setStatus("Hot-Swap: " + s.error().message);
@@ -1092,6 +1146,12 @@ DragPayload BrowserPanel::selectionPayload() const {
     p.label = deviceRows_[r.id].name;
     return p;
   }
+  if (r.factory) {
+    p.paths.push_back(selectedPath());
+    p.ids.push_back(r.id);
+    p.label = doc::factoryPresets()[r.id].name;
+    return p;
+  }
   p.paths.push_back(r.dir ? index_->dirPath(r.id) : index_->path(r.id));
   p.ids.push_back(r.id);
   p.label = std::string(r.dir ? index_->dirName(r.id) : index_->name(r.id));
@@ -1108,6 +1168,13 @@ std::string BrowserPanel::cellText(const BrowserRow& r, BrowserColumn c) const {
     if (c == BrowserColumn::Name) return d.name;
     if (c == BrowserColumn::Type) return d.patch == doc::kAudioEffectRack || d.patch == doc::kInstrumentRack ? "rack" : "device";
     return {};
+  }
+  if (r.factory) {  // PS.1: named without an extension: it is no file (loose in a search: with its module's name)
+    const doc::FactoryPreset& f = doc::factoryPresets()[r.id];
+    if (c == BrowserColumn::Type) return "built-in";
+    if (c != BrowserColumn::Name) return {};
+    const doc::ModuleInfo* m = r.depth == 0 && hotSwap_.kind == HotSwapTarget::Kind::None ? doc::findModule(f.module) : nullptr;
+    return m != nullptr ? f.name + " (" + std::string(m->name) + ")" : f.name;
   }
   if (r.dir) return c == BrowserColumn::Name ? std::string(ix.dirName(r.id)) : std::string();
   char buf[32];
@@ -1170,7 +1237,7 @@ bool BrowserPanel::loadSelection() {
   }
   // T5.11: devices, presets, tunings and clips.
   const std::string item = selectedPath();
-  const std::string name = r.device ? deviceRows_[r.id].name : std::string(index_->stem(r.id));
+  const std::string name = r.device ? deviceRows_[r.id].name : r.factory ? doc::factoryPresets()[r.id].name : std::string(index_->stem(r.id));
   switch (libraryItemOf(item)) {
     case LibraryItem::CatalogDevice:
     case LibraryItem::Preset: {
@@ -1370,7 +1437,7 @@ void BrowserPanel::openContextMenu(int32_t row, Vec2 at) {
     openPluginMenu(row, at);
     return;
   }
-  if (r.device) return;  // T5.11: a catalog device has no file
+  if (r.device || r.factory) return;  // T5.11: a catalog device has no file (PS.1: nor a built-in preset)
   std::vector<MenuItem> items;
   const std::string path = r.dir ? index_->dirPath(r.id) : index_->path(r.id);
   if (!r.dir) {

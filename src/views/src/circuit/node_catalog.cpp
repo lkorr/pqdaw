@@ -11,6 +11,7 @@
 
 #include "pq/document/devices.h"
 #include "pq/document/model.h"
+#include "pq/document/module_presets.h"
 #include "pq/document/modules.h"
 #include "pq/document/modules_imager.h"
 #include "pq/document/note_devices.h"
@@ -368,6 +369,30 @@ void addLibrary(NodeCatalog& c, const library::Index& index) {
   for (NodeEntry& e : files) c.entries.push_back(std::move(e));
 }
 
+// PS.1: the presets that ship with the program, found by their own and their module's name (searchNodes: not in an empty list).
+void addFactoryPresets(NodeCatalog& c) {
+  for (const doc::FactoryPreset& f : doc::factoryPresets()) {
+    const doc::ModuleInfo* m = doc::findModule(f.module);
+    if (m == nullptr) continue;
+    NodeEntry e;
+    e.item = NodeItem::LibraryFile;
+    e.category = NodeCategory::Presets;
+    e.id = factoryPresetPath(f);
+    e.key = e.id;
+    e.name = f.name;
+    e.detail = std::string(m->name);
+    e.chip = "PRESET";
+    e.aliases = e.detail + " preset";
+    e.description = e.detail + ": " + f.description;
+    e.instrument = m->instrument;
+    e.hasIn = e.hasOut = e.takesNotes = true;  // (as the module's own entry)
+    e.inputs = {"in"};
+    e.outputs = {"out"};
+    finish(e);
+    c.entries.push_back(std::move(e));
+  }
+}
+
 // PB.2: the scanned plugins, one entry per plugin (library::buildPluginList: the browser's rows, its default format),
 // instruments then effects, by vendor then name; the vendor is the row's secondary text and searchable.
 void addPlugins(NodeCatalog& c, ViewContext::PluginRefs refs) {
@@ -426,6 +451,7 @@ std::shared_ptr<NodeCatalog> build(NodeCatalog::Scope scope, const doc::DeviceLi
   for (NodeEntry& e : visualisers) c->entries.push_back(std::move(e));
   if (scope == NodeCatalog::Scope::Project) addPlugins(*c, std::move(plugins));
   if (scope == NodeCatalog::Scope::Project && index != nullptr) addLibrary(*c, *index);
+  if (scope == NodeCatalog::Scope::Project) addFactoryPresets(*c);
   return c;
 }
 
@@ -455,6 +481,7 @@ std::string_view categoryName(NodeCategory c) noexcept {
   if (c == NodeCategory::PluginInstruments) return "Plugin instruments";
   if (c == NodeCategory::PluginEffects) return "Plugin effects";
   if (c == NodeCategory::Atoms) return "Atoms";
+  if (c == NodeCategory::Presets) return "Presets";
   return tabName(tabOf(c));
 }
 
@@ -469,6 +496,7 @@ NodeTab tabOf(NodeCategory c) noexcept {
     case NodeCategory::PluginInstruments:
     case NodeCategory::PluginEffects: return NodeTab::Plugins;
     case NodeCategory::UserLibrary: return NodeTab::UserLibrary;
+    case NodeCategory::Presets: return NodeTab::MetaModules;  // PS.1: with a search only
     case NodeCategory::Samples: return NodeTab::Samples;
     case NodeCategory::Count: break;
   }
@@ -706,6 +734,7 @@ std::vector<NodeHit> searchNodes(const NodeCatalog& c, std::string_view query, N
   const bool atoms = !terms.empty() && tab == NodeTab::All;  // TM.1: atoms have no tab: a query finds them in All
   for (uint32_t i = 0; i < c.entries.size(); ++i) {
     const NodeCategory cat = c.entries[i].category;
+    if (cat == NodeCategory::Presets && terms.empty()) continue;  // PS.1
     if (cat == NodeCategory::Atoms ? atoms : (tab == NodeTab::All || tabOf(cat) == tab))
       consider(i);
   }

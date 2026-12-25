@@ -2496,6 +2496,16 @@ Res apply_(const Snapshot& s, const RenameDevice& c, ChangeSet& cs) {
   });
 }
 
+Res apply_(const Snapshot& s, const SetDevicePreset& c, ChangeSet& cs) {  // PS.1
+  const DeviceLoc loc = findDevice(*s, c.device);
+  if (!loc.track) return notFound("device not found");
+  if (loc.device->preset == c.preset) return s;
+  return editDeviceAt(s, c.device, cs, kChangeMeta, [&](Device& d) {
+    d.preset = c.preset;
+    return ok();
+  });
+}
+
 Res apply_(const Snapshot& s, const SetEditorSize& c, ChangeSet& cs) {  // PB.5
   const DeviceLoc loc = findDevice(*s, c.device);
   if (!loc.track) return notFound("device not found");
@@ -3180,7 +3190,7 @@ constexpr std::array<std::string_view, std::variant_size_v<CommandVariant>> kLab
     "Add Tuning", "Delete Tuning", "Rename Tuning", "Tuning Colour", "Edit Tuning", "Tuning Parameter",
     "Default Tuning", "MTS-ESP Source", "Lock Envelopes", "Feedback-Loop Oversampling",
     "Add Device", "Delete Device", "Move Device", "Activate Device", "Device Parameter", "Device Setting",
-    "Rename Device", "Resize Editor", "Configure Plugin Param", "Device Group", "Knob Curve", "Edit Panel",
+    "Rename Device", "Device Preset", "Resize Editor", "Configure Plugin Param", "Device Group", "Knob Curve", "Edit Panel",
     "Add Wire", "Delete Wire", "Wire Amount", "Modulation Polarity", "Modulation Law", "Wire Reducer", "Cable Signal",
     "Move Cable", "Route Cable",
     "Add Meta Module", "Delete Meta Module", "Rename Meta Module", "Meta Module Parameter", "Meta Module Setting",

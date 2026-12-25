@@ -82,6 +82,8 @@ public:
   std::shared_ptr<const NoteStageStatus> noteStatus(doc::DeviceId device) const override { return in_.noteStatus(device); }
   std::shared_ptr<const dsp::ConvIrSummary> convolverIr(doc::DeviceId engine) const override { return in_.convolverIr(engine); }
   bool convolverIrSource() const override { return in_.convolverIrSource(); }
+  std::string presetText(doc::DeviceId device) const override { return in_.presetText(device); }
+  bool openPresets(doc::DeviceId device, ui::Vec2 at) override { return in_.openPresets(device, at); }
   bool pickSample(ui::Vec2 at, std::string label, SampleEditBuilder build) override {
     return in_.pickSample(at, std::move(label), std::move(build));
   }

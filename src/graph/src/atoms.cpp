@@ -250,6 +250,21 @@ constexpr PortSpec pCrossover[] = {{"x", kGlobalRA},          {"xr", kGlobalRA},
 constexpr PortSpec pCrossoverOut[] = {{"b1", kGlobalRA}, {"b1r", kGlobalRA}, {"b2", kGlobalRA}, {"b2r", kGlobalRA},
                                       {"b3", kGlobalRA}, {"b3r", kGlobalRA}, {"b4", kGlobalRA}, {"b4r", kGlobalRA},
                                       {"b5", kGlobalRA}, {"b5r", kGlobalRA}};
+// MC.1: level_gain (pq/dsp/atoms.h "Dynamics", pq/dsp/level_gain.h): a stereo pair in and out, one level for both; detector
+// structural, the times in seconds, the rest any rate (read every 8 frames).
+constexpr PortSpec pLevelGain[] = {{"x", kGlobalRA},
+                                   {"xr", kGlobalRA},
+                                   {"input", kR, true, 1.0f},
+                                   {"above", kR, true, 0.0f},
+                                   {"aboveSlope", kR, true, 0.0f},
+                                   {"below", kR, true, -80.0f},
+                                   {"belowSlope", kR, true, 0.0f},
+                                   {"attack", kR, true, 0.01f},
+                                   {"release", kR, true, 0.1f},
+                                   {"amount", kR, true, 1.0f},
+                                   {"knee", kR, true, 6.0f},
+                                   {"detector", kRConst, true, 1.0f}};
+constexpr PortSpec pLevelGainOut[] = {{"out", kGlobalRA}, {"right", kGlobalRA}, {"level", kGlobalRA}, {"change", kGlobalRA}};
 constexpr PortSpec pReduce[] = {{"x", kAny}};
 constexpr PortSpec pReduceOut[] = {{"out", kGlobalAny}};
 constexpr PortSpec pMulAdd[] = {{"a", kR}, {"b", kR}, {"c", kR}};
@@ -563,6 +578,9 @@ const AtomSignature kAtoms[] = {
      "how much of an EQ band's filter is applied (0 … 1), by the level in the band over threshold: ratio, attack, release"},
     {"side_band", C::Memory, pSideBand, pConvolveOut, sizeof(dsp::SideBandState), kStateful, 0, {},
      "the stereo side only between lo and hi (Hz): below lo and above hi the output is mono (the mono sum keeps its level, its phase turns)"},
+    // MC.1: a gain that follows the sound (nonlinear), no response rule.
+    {"level_gain", C::Memory, pLevelGain, pLevelGainOut, sizeof(dsp::LevelGainState), kStateful, 0, {},
+     "a stereo pair's gain by its level: a slope over `above` dB and one under `below` dB, soft knee, attack, release, amount"},
     {"track.in", C::Io, kNoPorts, pGlobalAudioN, 0, 0, 0, {}, "the track's input (trackInput(0))"},
     {"trackInput", C::Io, pTrackInput, pGlobalAudioN, 0, 0, 0, {},
      "the device input channels bound to input slot `slot` (RT.2: one slot per audio track, its clip slot)"},

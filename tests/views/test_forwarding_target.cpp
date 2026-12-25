@@ -74,6 +74,8 @@ public:
   std::shared_ptr<const NoteStageStatus> noteStatus(doc::DeviceId) const override { ++asked; return nullptr; }
   std::shared_ptr<const dsp::ConvIrSummary> convolverIr(doc::DeviceId) const override { ++asked; return nullptr; }
   bool convolverIrSource() const override { return true; }
+  std::string presetText(doc::DeviceId) const override { return "A Preset"; }
+  bool openPresets(doc::DeviceId, ui::Vec2) override { return true; }
   bool pickSample(ui::Vec2, std::string, SampleEditBuilder) override { return ++picks, true; }
   std::optional<bool> notePreview() const override { return true; }
   void setNotePreview(bool) override { ++previews; }
@@ -200,6 +202,8 @@ TEST_CASE("AQ.13 panel targets: an element of an embedded panel gets everything 
   (void)t.convolverIr(doc::DeviceId{7});
   CHECK(r.target->asked == 2);
   CHECK(t.convolverIrSource());
+  CHECK(t.presetText(doc::DeviceId{7}) == "A Preset");
+  CHECK(t.openPresets(doc::DeviceId{7}, {}));
   CHECK(t.pickSample({}, "Pick", {}));
   CHECK(r.target->picks == 1);
   CHECK(t.notePreview() == std::optional<bool>(true));

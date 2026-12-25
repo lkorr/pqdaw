@@ -59,9 +59,10 @@ class ViewContext;
 namespace pq::views::circuit {
 
 // The categories of the catalog in menu order (a tab each, but PB.2's two plugin categories share the Plugins tab;
-// TM.1: atoms have no tab and come last: search-only, see searchNodes).
+// TM.1: atoms have no tab and come last: search-only, see searchNodes; PS.1: the modules' built-in presets are found by a
+// search too, in All and Modules).
 enum class NodeCategory : uint8_t {
-  MetaModules, Instruments, AudioEffects, MidiEffects, Visualisers, PluginInstruments, PluginEffects, UserLibrary, Samples, Atoms,
+  MetaModules, Instruments, AudioEffects, MidiEffects, Visualisers, PluginInstruments, PluginEffects, UserLibrary, Presets, Samples, Atoms,
   Count
 };
 // The menu's tabs (TM.1): Modules (the meta modules; first, and the one the menu opens on), All, every other category
@@ -79,7 +80,7 @@ enum class NodeItem : uint8_t {
   Meta,        // id: the type ("vca"): a chain meta device "meta:<id>" / a `meta_<id>` call
   Device,      // id: a device patch — doc::kValueDevice (the value block), AR.1 "note:<type>" (a note device)
   Rack,        // id: doc::kAudioEffectRack / doc::kInstrumentRack
-  LibraryFile, // id: a .pqpreset path of the User Library
+  LibraryFile, // id: a .pqpreset path of the User Library, or a built-in preset (PS.1: factoryPresetPath)
   Module,      // GU.4, id: a built-in module's key ("vca", doc::moduleInfos): its group preset, pasted (project only)
   Plugin,      // PB.2, id: the browser's item path of the plugin in its default format (catalogItemPath of
                // "plugin:<format>:<uid>"): placed as a browser drop places it (loadDeviceItem; project only)

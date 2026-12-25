@@ -58,6 +58,7 @@ pq_add_module(pq_dsp
     src/kernels_transient.cpp  # TD.1: the transient atom (ST4b's detector)
     src/kernels_crossover.cpp  # MB.1: the crossover atom (the Multiband Split's tree)
     src/kernels_band_dynamics.cpp  # VS.11: the band_dynamics atom (a dynamic EQ band's detector and gain law)
+    src/kernels_level_gain.cpp  # MC.1: the level_gain atom (a band of the Multiband Compressor)
   DEPS pq_core
   PRIVATE_DEPS pq_signalsmith pq_pffft
 )

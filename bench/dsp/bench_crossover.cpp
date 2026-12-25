@@ -5,6 +5,10 @@
 //                                        CPU decision): per channel four LR4 splits as lowpass + highpass s2 and the four
 //                                        compensation allpasses s1, bilinear, param-rate cutoffs — a lower bound of the
 //                                        composition (no copies, no band sums)
+//   multiband/level_gain <Peak|RMS>       MC.1: one band's dynamics (the `level_gain` atom), the law's inputs held, both stages at
+//                                        work, the level moving (noise under a slow swell); a Multiband Compressor of N bands is
+//                                        one crossover and N of these
+#include <cmath>
 #include <random>
 #include <string>
 #include <vector>
@@ -110,6 +114,46 @@ void benchSvfComposition(pq::bench::Runner& runner) {
   });
 }
 
+void benchLevelGain(pq::bench::Runner& runner, bool rms) {
+  runner.add(std::string("multiband/level_gain ") + (rms ? "RMS" : "Peak"), [=](pq::bench::Context& ctx) {
+    pq::AlignedBuffer<float> l(kCycle + kBlock), r(kCycle + kBlock);
+    std::mt19937 rng(3);
+    std::uniform_real_distribution<float> u(-1.0f, 1.0f);
+    for (uint32_t i = 0; i < kCycle + kBlock; ++i) {
+      const float swell = std::exp2(-9.0f * static_cast<float>(i % 9600) / 9600.0f);  // 0 … -54 dB, five times a second
+      l[i] = u(rng) * swell, r[i] = u(rng) * swell;
+    }
+    // input, above, slope, below, slope, attack, release (frames), amount, knee, detector: OTT's middle band
+    pq::AlignedBuffer<float> held[10];
+    const float v[10] = {1.82f, -30.25f, -0.985f, -41.75f, 0.76f, 1073.0f, 13553.0f, 1.0f, 6.0f, rms ? 1.0f : 0.0f};
+    for (int k = 0; k < 10; ++k) {
+      held[k] = pq::AlignedBuffer<float>(8);
+      for (size_t i = 0; i < 8; ++i) held[k][i] = v[k];
+    }
+    pq::dsp::StateInit init;
+    pq::AlignedBuffer<float> st(pq::dsp::stateBytes(Atom::LevelGain, init) / sizeof(float));
+    pq::dsp::initState(Atom::LevelGain, st.data(), init);
+    constexpr uint32_t kSpl = 0xFFCu;
+    const pq::dsp::KernelFn fn = pq::dsp::findKernel(Atom::LevelGain, 1, kSpl);
+    std::vector<pq::AlignedBuffer<float>> out;
+    for (int k = 0; k < 4; ++k) out.emplace_back(kBlock);
+    uint32_t pos = 0;
+    auto block = [&] {
+      const float* in[12] = {l.data() + pos, r.data() + pos};
+      for (int k = 0; k < 10; ++k) in[2 + k] = held[k].data();
+      float* o[4] = {out[0].data(), out[1].data(), out[2].data(), out[3].data()};
+      pos = (pos + kBlock) % kCycle;
+      fn(pq::dsp::KernelArgs{in, o, st.data(), nullptr, kBlock, 12, 4, kSpl});
+      pq::bench::doNotOptimize(out[0][0]);
+    };
+    for (uint32_t i = 0; i < 64; ++i) block();
+    constexpr uint32_t kPeriod = 64;
+    ctx.measure([&] {
+      for (uint32_t i = 0; i < kPeriod; ++i) block();
+    }, kPeriod, "ns/block(128 stereo)", "[mean]");
+  });
+}
+
 }  // namespace
 
 void addCrossoverBenches(pq::bench::Runner& runner) {
@@ -119,4 +163,6 @@ void addCrossoverBenches(pq::bench::Runner& runner) {
   benchCrossover(runner, 5, 6.0f, false);
   benchCrossover(runner, 5, 24.0f, true);
   benchSvfComposition(runner);
+  benchLevelGain(runner, true);
+  benchLevelGain(runner, false);
 }

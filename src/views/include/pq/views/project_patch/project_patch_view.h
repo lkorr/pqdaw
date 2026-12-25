@@ -630,6 +630,10 @@ private:
   // BP.1: the model node whose Bypass button is under a device point (kNone: none); whether node's button is drawn now
   // (its hit box in `out`, world units); the compact face the pointer is over (its button shows on hover).
   uint32_t bypassAt(ui::Vec2 pos) const;
+  // PS.1: the opened group whose title strip shows its preset under a device point (invalid: none; views::presetSlotText), and
+  // where the last paint put them (device px, by raw id: the names' widths are the font's).
+  doc::DeviceId presetSlotAt(ui::Vec2 pos) const;
+  std::unordered_map<uint32_t, ui::Rect> presetSlots_;
   bool bypassShown(uint32_t node, LaneRect& out) const;
   uint32_t bypassHover_ = kNone;
   // BR21.D: the warning mark's tooltip (its text while shown) and the hover that keeps it.
@@ -1870,6 +1874,14 @@ private:
   std::vector<doc::WireId> focusSet_;  // MD.5: the focus as this view last set it (another writer's: the key is void)
   // TX.mod-all: prototype faces (by meta type) for controlAnchorOf before a block is shown.
   std::unordered_map<const meta::Type*, std::unique_ptr<MetaFace>> anchorFaces_;
+  // … and of the last group or type panel asked for: a build asks for each cabled control of a block in turn (dropped with
+  // the build: rebuild).
+  struct AnchorPanel {
+    doc::Snapshot of;  // the document it was made from
+    doc::DeviceId device;
+    std::unique_ptr<Face> face;
+  };
+  AnchorPanel anchorPanel_;
   // AP.9: typePanelOf's panels by device id (with the patch they were built for; null: the type has none).
   std::unordered_map<uint32_t, std::pair<std::string, doc::PanelPtr>> typePanels_;
   // GU.5: the panel windows (children over the canvas, by group), the selected control, windows to remove (their group

@@ -23,7 +23,8 @@
 //   MIDI key (midi_key.h) is the key it has in the set. A set without one: 12-EDO, as the project has it.
 //   AL.2: each track's DEVICES onto its path in order, Live's stock effects as our modules with their parameters in
 //   our units (importAls's table: Utility, EQ Eight → EQ (Stereo, L/R and M/S), EQ Three, Compressor and Glue Compressor → Compressor, Limiter,
-//   Saturator, Auto Filter, Auto Pan, Chorus-Ensemble, the legacy Flanger → Phaser-Flanger, Reverb); a device switched
+//   Multiband Dynamics → Multiband Compressor (a split that is off: one band fewer; its sidechain is not ours),
+//   Saturator, Auto Filter (Live 12.2's too: AutoFilter2, but for its DJ, Comb, Resampling, Notch + LP and Vowel types), Auto Pan, Chorus-Ensemble, the legacy Flanger → Phaser-Flanger, Reverb); a device switched
 //   off comes in switched off (one that becomes several parallel chains of ours: inside a group that is switched off,
 //   which passes its input once). Everything else is listed in the report, not imported. A MIDI track whose instrument
 //   did not come in has none (never the default one): it is silent, and the report names it.
@@ -33,10 +34,20 @@
 //   on its key, with its Simpler, name, volume / pan, choke group and the effects after it); Instrument / Audio Effect
 //   Racks → racks (racks.h: parallel chain groups) with the chains' devices, mixers, activators, solos, zones and the
 //   macros mapped onto the same parameters over the same ranges (converted to our units); PhaserNew → Phaser-Flanger;
+//   Operator → our Operator (its oscillators, waves, envelopes and algorithm; its filter, pitch envelope and volume as
+//   blocks added inside, Spread as two channels; the LFO, noise, fixed frequencies … are not ours); Wavetable → our
+//   Wavetable Synth (both oscillators and the sub, Basic Shapes made here, any other table the nearest of ours by its name,
+//   unison as lanes, filters, amp envelope, the LFOs on the positions). What an Operator, a Wavetable or an Auto Filter
+//   loses is named, a line a kind with its tracks: a setting off its rest, an envelope or a macro nothing of ours follows);
 //   Delay → an Audio Effect Rack of a dry chain and a wet chain (Delay Tap, its filter as an EQ band, the feedback a
 //   Utility looped back into the Delay Tap); VST3 plug-ins by class id (installed: the scanner's description and the
 //   stored state, AlsImportReport::pluginStates; else a placeholder the host shows as missing); every mapped
 //   parameter's arrangement automation as a lane on our parameter (values converted; a plug-in's by parameter id).
+//   A sidechain that is on and has a source track: a cable from that track (Pre FX: its own signal; Post FX and Post
+//   Mixer: the end of its devices) into our module's Sidechain section, with its gain, mix and EQ, or a plug-in's
+//   sidechain input. Made when every device is in its place.
+//   A plug-in that is not here lets its input pass; but on a return, where it was all wet (pluginWet), that input would
+//   come out dry on top of the tracks: a muted Utility stands there, and the report names it.
 //   The report counts what was imported and names what was not: session clips, devices, missing samples, missing
 //   plug-ins, macro mappings and automation of other parameters.
 //
@@ -137,6 +148,13 @@ struct AlsDevice {
   uint32_t returnChains = 0;            // a rack's return chains (not imported)
   // Simpler / Sampler
   std::vector<AlsSamplePart> parts;
+  // Wavetable: the names of its oscillators' tables. (Its modulation matrix is in `params`: "Matrix/Osc 1 Pos/3", the
+  // amount of source 3 on that target; only what is not 0.)
+  std::array<std::string, 2> tables;
+  // The sidechain (SideChain/RoutedInput/Routable: "AudioIn/Track.<id>/<tap>"), when it is on and has a source
+  int32_t sidechainTrack = -1;     // Live's track id; −1: none
+  bool sidechainPreFx = false;     // its tap: before the track's devices (PreFxOut), else after them
+  std::string sidechainName;       // the track as Live's menu shows it
   // PluginDevice
   std::string pluginFormat;  // "vst3"; "vst2" / "au": a format we do not host
   std::string pluginUid;     // VST3: the class id as 32 hex digits (pq/document/model.h PluginRef::uid)
@@ -147,6 +165,8 @@ struct AlsDevice {
   bool pluginUsesTuning = true;
   std::vector<uint8_t> processorState, controllerState;
   std::map<uint32_t, std::vector<AlsPoint>> pluginAutomation;  // by parameter id, values 0 … 1
+  // Its dry / wet as the set stores it (a parameter named Mix, Wet, Dry/Wet …), 0 … 1; automated: the least it reaches.
+  std::optional<double> pluginWet;
   double param(std::string_view path, double fallback) const;
 };
 // AL.3: a rack's branch (chain).
@@ -240,14 +260,15 @@ struct AlsImportReport {
   uint32_t automationLanes = 0, skippedAutomation = 0;
   std::vector<std::string> missingSamples;     // as the set names them
   uint32_t devices = 0;                        // AL.2: devices mapped onto ours
-  std::vector<std::string> skippedDevices;     // "Operator ×2", … (no counterpart: not imported)
-  std::vector<std::string> missingInstruments;  // "Bass (Operator)", …: a track or a rack's chain on it that is silent
+  std::vector<std::string> skippedDevices;     // "Collision ×2", … (no counterpart: not imported)
+  std::vector<std::string> missingInstruments;  // "Bass (Collision)", …: a track or a rack's chain on it that is silent
+  uint32_t sidechains = 0;                     // cables from other tracks into the devices' sidechains
   uint32_t deviceAutomation = 0;               // AL.3: device-parameter envelopes imported as lanes
   uint32_t macroMappings = 0, skippedMacroMappings = 0;  // AL.3: macro → parameter mappings made / not made
   std::vector<std::string> missingPlugins;     // AL.3: VST3 plug-ins not installed (imported as placeholders)
   // AL.3: the stored states of the imported VST3 plug-ins (vst3StateBlob), for the host to load into each instance.
   std::vector<std::pair<DeviceId, std::vector<uint8_t>>> pluginStates;
-  std::vector<std::string> notes_;             // anything else (a time signature we cannot hold …)
+  std::vector<std::string> notes_;             // anything else (a time signature we cannot hold, "Operator: Spread not imported (Bass, Lead)" …)
   // One line per item, for the import report dialog / the log.
   std::vector<std::string> lines() const;
 };

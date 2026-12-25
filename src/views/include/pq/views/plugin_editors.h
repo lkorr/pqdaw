@@ -40,6 +40,8 @@ public:
   // loads). A face that paints its "Loading …" plate asks this while painting: the host takes the call as "the
   // placeholder is on screen" and lets the load start.
   virtual bool loading(doc::DeviceId /*d*/) { return false; }
+  // BIGSET-1: the device is switched off and its plugin was never created: hasEditor is what is known of it, setMode creates it.
+  virtual bool asleep(doc::DeviceId /*d*/) { return false; }
   // BR.S: the plugin's own text for a normalised value of its param ("-12.0 dB", "Saw"; "": none, format the number),
   // the param's name as the plugin reports it now ("": the document's), and a counter that moves when the plugin says
   // its names changed (a face compares it and reads the names again).

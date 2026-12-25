@@ -16,8 +16,11 @@
 #include "../arrangement/internal.h"
 #include "../arrangement/lane_paint.h"
 #include "internal.h"
+#include "pq/document/module_presets.h"
+#include "pq/document/modules.h"
 #include "pq/document/note_devices.h"
 #include "pq/document/racks.h"
+#include "pq/views/browser/library.h"
 #include "pq/views/browser/library_load.h"
 #include "pq/ui/lines.h"
 #include "pq/views/arrangement/arrangement.h"
@@ -286,6 +289,37 @@ static std::optional<NoteDrop> noteDropAt(const ProjectPatchView& view, const Pr
   return std::nullopt;  // (a notes cable off the path: not the notes link)
 }
 
+// PS.1: a module or a preset dragged from the browser onto the circuit: placed where it is dropped, as Tab places it (nullopt: no
+// such drag; the lanes keep theirs).
+static std::optional<ProjectPatchView::NodeChoice> moduleDrop(const ui::DragPayload& p) {
+  if (p.kind != ui::DragKind::BrowserItems || p.paths.size() != 1) return std::nullopt;
+  const std::string& path = p.paths.front();
+  ProjectPatchView::NodeChoice c;
+  c.name = p.label;
+  if (libraryItemOf(path) == LibraryItem::Preset) {
+    c.item = circuit::NodeItem::LibraryFile;
+    c.id = path;
+    return c;
+  }
+  const std::string_view patch = catalogPatchOf(path);
+  if (!patch.starts_with(doc::kModuleItemPrefix)) return std::nullopt;
+  c.item = circuit::NodeItem::Module;
+  c.id = std::string(patch.substr(doc::kModuleItemPrefix.size()));
+  return c;
+}
+// … a preset on a module it is for: put in place there, as from its list.
+static doc::DeviceId presetTarget(const ProjectPatchView& view, const ProjectCanvas& canvas, const std::string& path, Vec2 pos) {
+  const uint32_t n = canvas.nodeAt(pos);
+  if (n == kNone || n >= view.patch().nodes.size() || !view.patch().nodes[n].group) return {};
+  ViewContext& ctx = view.context();
+  const doc::DeviceId d = view.patch().nodes[n].device;
+  const std::string item = presetItemOf(ctx, d);
+  if (!item.starts_with(doc::kModuleItemPrefix)) return {};
+  const doc::FactoryPreset* f = factoryPresetOf(path);
+  const bool same = f != nullptr ? std::string_view(item).substr(doc::kModuleItemPrefix.size()) == f->module : ctx.library().presetPatch(path) == item;
+  return same ? d : doc::DeviceId{};
+}
+
 ui::DropFeedback ProjectCanvas::dragOver(const ui::DragPayload& p, Vec2 pos, ui::Mods mods) {
   if (p.kind == ui::DragKind::BrowserItems && p.paths.size() == 1 && doc::isNoteDevicePatch(catalogPatchOf(p.paths.front()))) {
     if (noteDropAt(view_, *this, p, pos)) return {ui::DropEffect::Copy, ui::Cursor::Arrow};
@@ -299,6 +333,7 @@ ui::DropFeedback ProjectCanvas::dragOver(const ui::DragPayload& p, Vec2 pos, ui:
     view_.sampleDragLeave();
     return fb;
   }
+  if (moduleDrop(p)) return {ui::DropEffect::Copy, ui::Cursor::Arrow};  // PS.1
   return view_.sampleDragOver(p, pos);
 }
 
@@ -320,6 +355,17 @@ ui::DropEffect ProjectCanvas::drop(const ui::DragPayload& p, Vec2 pos, ui::Mods 
     return ui::DropEffect::Copy;
   }
   LaneEditSurface* s = view_.laneEditReady();
+  if (s == nullptr || !s->dropSpotAt(pos))
+    if (const std::optional<ProjectPatchView::NodeChoice> c = moduleDrop(p)) {  // PS.1
+      if (c->item == circuit::NodeItem::LibraryFile)
+        if (const doc::DeviceId d = presetTarget(view_, *this, c->id, pos); d.valid()) {
+          std::string also;
+          const Status r = hotSwapDevice(view_.context(), d, c->id, &also);
+          view_.context().setStatus(r ? "Hot-Swap: " + c->name + (also.empty() ? std::string() : ". " + also) : "Hot-Swap: " + r.error().message);
+          return r ? ui::DropEffect::Copy : ui::DropEffect::None;
+        }
+      return view_.spawnNode(*c, toWorld(pos)).valid() ? ui::DropEffect::Copy : ui::DropEffect::None;
+    }
   if (s == nullptr || !s->dropSpotAt(pos))
     if (const ui::DropEffect e = view_.sampleDropAt(p, pos); e != ui::DropEffect::None) return e;
   if (s == nullptr) return ui::DropEffect::None;

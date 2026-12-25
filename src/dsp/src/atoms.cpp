@@ -168,6 +168,10 @@ constexpr KernelInfo kInfo[kAtomCount] = {
     {"band_dynamics", 10, 1, false, false, 0, 0, 0x1FFu, 1u << 9, sizeof(BandDynamicsState), Resource::None, false},
     // SI.7 (kernels_side_band.cpp): xL, xR, lo, hi, each a block or a Spl value (KernelArgs::splMask) → outL, outR (1 lane only).
     {"side_band", 4, 2, false, false, 0, 0, kB0 | kB1 | kB2 | kB3, 0, sizeof(SideBandState), Resource::None, false, false, true},
+    // MC.1 (kernels_level_gain.cpp): xL, xR, input, above, aboveSlope, below, belowSlope, attack, release (frames), amount,
+    // knee, each a block or a Spl value (read from KernelArgs::splMask); detector Spl (structural) → out, right, level, change
+    // (1 lane only).
+    {"level_gain", 12, 4, false, false, 0, 0, 0x7FFu, 1u << 11, sizeof(LevelGainState), Resource::None, false, false, true},
 };
 
 bool isDelay(Atom a) noexcept {
@@ -261,6 +265,7 @@ KernelFn findKernel(Atom a, uint32_t lanes, uint32_t splMask) noexcept {
   if (KernelFn f = findCrossoverKernel(a, lanes)) return f;  // MB.1
   if (KernelFn f = findBandDynamicsKernel(a, lanes)) return f;  // VS.11
   if (KernelFn f = findSideBandKernel(a, lanes)) return f;  // SI.7
+  if (KernelFn f = findLevelGainKernel(a, lanes)) return f;  // MC.1
   return findTableKernel(a, lanes, spec);
 }
 
@@ -331,6 +336,7 @@ LaneStateInfo laneStateInfo(Atom a) noexcept {  // RT-safe
     case Atom::Crossover: return {LaneState::Whole, 0};  // MB.1: one lane only
     case Atom::SideBand: return {LaneState::Whole, 0};   // SI.7: one lane only
     case Atom::BandDynamics: return {LaneState::Whole, 0};  // VS.11: every word per lane (phases re-joined by the kernel)
+    case Atom::LevelGain: return {LaneState::Whole, 0};  // MC.1: one lane only
     case Atom::TruePeak: return {LaneState::PerLane, static_cast<uint32_t>(sizeof(TruePeakState))};  // DY.5: h[k·8 + lane]
     case Atom::OversampleUp:
     case Atom::OversampleDown:
@@ -409,6 +415,7 @@ SilenceInfo silenceInfo(Atom a) noexcept {  // RT-safe
     case Atom::Crossover: return {R::Memory, i0 | i1, 0};  // MB.1: its sections decay; flushed, every band 0
     case Atom::SideBand: return {R::Memory, i0 | i1, 0};   // SI.7: its filters decay, wherever lo and hi are
     case Atom::BandDynamics: return {R::Memory, i0 | i1, 0};  // VS.11: filter and follower decay; flushed, the share is 0
+    case Atom::LevelGain: return {R::Memory, i0 | i1, 0};  // MC.1: level and followers decay; flushed, every output is 0
     case Atom::OversampleUp:  // AQ.23: x (input 1 is the factor); their half-band cascades decay
     case Atom::OversampleDown: return {R::Memory, i0, 0};
     case Atom::OversampleHold:  // no state: the frame's mask in every sub-sample; any of a frame's sub-samples
@@ -444,7 +451,7 @@ uint32_t silenceTail(Atom a, const StateInit& init) noexcept {  // RT-safe
 bool hasDecayState(Atom a) noexcept {  // RT-safe
   return a == Atom::Svf || a == Atom::Follow || a == Atom::Window || a == Atom::TruePeak || a == Atom::Convolve ||
          a == Atom::Widen || a == Atom::Transient || a == Atom::Crossover || a == Atom::OversampleUp || a == Atom::OversampleDown || a == Atom::BandDynamics ||
-         a == Atom::SideBand;
+         a == Atom::SideBand || a == Atom::LevelGain;
 }
 
 bool decayStateSmall(Atom a, const void* state, float eps, bool historySmall) noexcept {  // RT-safe
@@ -459,6 +466,7 @@ bool decayStateSmall(Atom a, const void* state, float eps, bool historySmall) no
     case Atom::Crossover: return detail::crossoverStateSmall(state, eps);  // MB.1
     case Atom::SideBand: return detail::sideBandStateSmall(state, eps);  // SI.7
     case Atom::BandDynamics: return detail::bandDynamicsStateSmall(state, eps);  // VS.11
+    case Atom::LevelGain: return detail::levelGainStateSmall(state, eps);  // MC.1
     case Atom::OversampleUp:
     case Atom::OversampleDown: return detail::oversampleStateSmall(state, eps);  // AQ.23
     default: return false;
@@ -476,6 +484,7 @@ bool decayStateFlush(Atom a, void* state) noexcept {  // RT-safe
     case Atom::Crossover: return detail::crossoverStateFlush(state);  // MB.1
     case Atom::SideBand: return detail::sideBandStateFlush(state);  // SI.7
     case Atom::BandDynamics: return detail::bandDynamicsStateFlush(state);  // VS.11
+    case Atom::LevelGain: return detail::levelGainStateFlush(state);  // MC.1
     case Atom::OversampleUp:
     case Atom::OversampleDown: return detail::oversampleStateFlush(state);  // AQ.23
     default: return false;
@@ -712,6 +721,8 @@ uint32_t rampableInputs(Atom a, uint32_t numIn) noexcept {  // RT-safe
     case Atom::Follow: no |= kB1 | kB2; break;
     // VS.11: all but the gain (which has to be the svf's at every step): the follower smooths what they do.
     case Atom::BandDynamics: no |= kB2 | kB3 | (1u << 5) | (1u << 6) | (1u << 7) | (1u << 8); break;
+    // MC.1: input only (a gain on the sound itself): the followers smooth what the law's inputs do, and the gain runs on a line.
+    case Atom::LevelGain: no |= 0x7F8u; break;
     // noise_step: the sync grid (a note value), colour (a design: recomputed when it changes), steps (a count), seed.
     case Atom::NoiseStep: no |= kB3 | kB6 | (1u << 8) | (1u << 9); break;
     // tuning_hz: none. Its inputs are pitch identities (degree, equave, the tuning node) and the tuning's values, which
@@ -784,6 +795,7 @@ void initState(Atom a, void* state, const StateInit& init) noexcept {  // RT-saf
     case Atom::Crossover: detail::crossoverStateInit(state, init.sampleRate); break;  // MB.1
     case Atom::SideBand: detail::sideBandStateInit(state, init.sampleRate); break;  // SI.7
     case Atom::BandDynamics: detail::bandDynamicsStateInit(state, init.sampleRate); break;  // VS.11
+    case Atom::LevelGain: detail::levelGainStateInit(state, init.sampleRate); break;  // MC.1
     case Atom::WavetablePos: static_cast<WavetablePosState*>(state)->group = init.voiceGroup; break;
     case Atom::VoiceTap: static_cast<VoiceTapState*>(state)->group = init.voiceGroup; break;
     case Atom::SamplerWarp: static_cast<SamplerWarpState*>(state)->group = init.voiceGroup; break;  // SM.5

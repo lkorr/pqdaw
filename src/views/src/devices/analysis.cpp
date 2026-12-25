@@ -57,31 +57,42 @@ void bounded(float* x, uint32_t n, float most) noexcept {
 }  // namespace
 
 SpectrumFeed::SpectrumFeed(TapRing& tap, const dsp::SpectrumConfig& config, Manual)
-    : tap_(tap), cfg_(config), out_(std::make_unique<dsp::SpectrumAnalyzer>(config)),
-      in_(std::make_unique<dsp::SpectrumAnalyzer>(tap.channels() >= 4 ? config : axisOnly(config))), axis_(axisOnly(config)) {
+    : tap_(tap), cfg_(config) {
   static std::atomic<uint64_t> serials{0};
   serial_ = serials.fetch_add(1, std::memory_order_relaxed) + 1;
-  for (uint32_t c = 0; c < scopeChannels(); ++c) ch_[c].resize(kChunk);
-  mono_.resize(std::max<uint32_t>(kChunk, cfg_.hop * 32));
-  if (tap_.channels() >= 4) monoIn_.resize(mono_.size());  // the transfer analyser: made when first wanted (work)
-  snap_.axis = out_->axis();
+  {  // (not kept: an analyser is some 0.4 MB)
+    const dsp::SpectrumAnalyzer points(axisOnly(config));
+    snap_.axis = points.axis();
+    pointHz_.resize(cfg_.points);
+    for (uint32_t p = 0; p < cfg_.points; ++p) pointHz_[p] = points.pointHz(p);
+  }
   snap_.out.assign(cfg_.points, cfg_.floorDb);
   snap_.peaks.assign(cfg_.points, cfg_.floorDb);
-  tuning_ = {config.fftSize, config.sharpLows, config.tiltDbPerOct, config.smoothingOct, config.attackMs, config.releaseMs,
-             config.holdSeconds, config.fallDbPerSecond, config.scale, config.fMin, config.fMax, config.average,
-             config.averageSeconds};
-  ranTuning_ = tuning_;
+  tuning_ = ranTuning_ = baseTuning();
   runFft_ = config.fftSize;
 }
 
+SpectrumTuning SpectrumFeed::baseTuning() const {
+  return {cfg_.fftSize, cfg_.sharpLows, cfg_.tiltDbPerOct, cfg_.smoothingOct, cfg_.attackMs, cfg_.releaseMs,
+          cfg_.holdSeconds, cfg_.fallDbPerSecond, cfg_.scale, cfg_.fMin, cfg_.fMax, cfg_.average,
+          cfg_.averageSeconds};
+}
+
+void SpectrumFeed::makeBuffers() {
+  if (!mono_.empty()) return;
+  for (uint32_t c = 0; c < scopeChannels(); ++c) ch_[c].resize(kChunk);
+  mono_.resize(std::max<uint32_t>(kChunk, cfg_.hop * 32));
+  if (tap_.channels() >= 4) monoIn_.resize(mono_.size());  // the transfer analyser: made when first wanted (work)
+}
+
 SpectrumFeed::SpectrumFeed(TapRing& tap, const dsp::SpectrumConfig& config) : SpectrumFeed(tap, config, Manual{}) {
-  thread_ = std::thread([this] { run(); });
+  threaded_ = true;
 }
 
 SpectrumFeed::SpectrumFeed(std::shared_ptr<TapRing> owner, const dsp::SpectrumConfig& config)
     : SpectrumFeed(*owner, config, Manual{}) {
   owner_ = std::move(owner);
-  thread_ = std::thread([this] { run(); });
+  threaded_ = true;
 }
 
 SpectrumFeed::~SpectrumFeed() {
@@ -96,6 +107,32 @@ SpectrumFeed::~SpectrumFeed() {
   delete wave_.load();
 }
 
+void SpectrumFeed::makeAnalysers() {
+  if (out_ && in_) return;
+  out_ = std::make_unique<dsp::SpectrumAnalyzer>(cfg_);
+  in_ = std::make_unique<dsp::SpectrumAnalyzer>(tap_.channels() >= 4 ? cfg_ : axisOnly(cfg_));
+  made_.store(true, std::memory_order_relaxed);
+}
+
+size_t SpectrumFeed::historyBytes() const {
+  std::lock_guard lock(scopeMutex_);
+  size_t n = 0;
+  for (const std::vector<float>& h : scope_) n += h.capacity() * sizeof(float);
+  return n;
+}
+
+bool SpectrumFeed::trim(double now, double seconds) {
+  if (consumers_.load(std::memory_order_relaxed) > 0 || now - idleSince_ < seconds) return false;
+  // (Freed outside the lock. A worker still in its last step finds the history empty and appends nothing.)
+  std::array<std::vector<float>, kMaxScopeChannels> gone;
+  {
+    std::lock_guard lock(scopeMutex_);
+    if (scope_[0].empty()) return false;
+    gone.swap(scope_);
+  }
+  return true;
+}
+
 void SpectrumFeed::setPaused(bool paused) {
   {
     std::lock_guard lock(mutex_);
@@ -104,7 +141,21 @@ void SpectrumFeed::setPaused(bool paused) {
   cv_.notify_all();
 }
 
+bool SpectrumFeed::running() const {
+  std::lock_guard lock(mutex_);
+  return thread_.joinable() && !ended_;
+}
+
 void SpectrumFeed::acquire(uint32_t wants) {
+  if (consumers_.load(std::memory_order_relaxed) == 0) {
+    bool ended = false;
+    {
+      std::lock_guard lock(mutex_);
+      shown_ = true;  // (first: from here the worker does not end, so what is allocated below stays)
+      ended = std::exchange(ended_, false);
+    }
+    if (ended) thread_.join();  // (past its last analysis: it only frees)
+  }
   if (wants & kWantScope) {
     {
       std::lock_guard lock(scopeMutex_);
@@ -166,6 +217,7 @@ void SpectrumFeed::acquire(uint32_t wants) {
       std::lock_guard lock(mutex_);
       settled_ = false;
     }
+    if (threaded_ && !thread_.joinable()) thread_ = std::thread([this] { run(); });
   }
   cv_.notify_all();
 }
@@ -187,6 +239,11 @@ void SpectrumFeed::release(uint32_t wants) {
   if (wants & kWantInput) wantIn_.fetch_sub(1, std::memory_order_relaxed);
   if (wants & kWantResponse) wantResp_.fetch_sub(1, std::memory_order_relaxed);
   if (consumers_.fetch_sub(1, std::memory_order_relaxed) == 1) {
+    {
+      std::lock_guard lock(mutex_);
+      idleSince_ = clockNow();
+      shown_ = false;
+    }
     tap_.removeReader();
     cv_.notify_all();
   }
@@ -868,7 +925,10 @@ void SpectrumFeed::hold() {
   settled_ = true;
 }
 
-uint32_t SpectrumFeed::step(double now) { return work(now); }
+uint32_t SpectrumFeed::step(double now) {
+  makeBuffers();
+  return work(now);
+}
 
 void SpectrumFeed::setTuning(const SpectrumTuning& t) {
   {
@@ -917,6 +977,7 @@ uint32_t SpectrumFeed::work(double now) {
       if (carried && in_) (void)in->carryFrom(*in_);
       out_ = std::move(out);
       in_ = std::move(in);
+      made_.store(true, std::memory_order_relaxed);
       transfer_.reset();  // its points were the old axis' (made again when wanted)
       runFft_ = c.fftSize;
       // The displays see the new axis at once (from silence), not the old picture until the next hop.
@@ -936,6 +997,7 @@ uint32_t SpectrumFeed::work(double now) {
       snap_.confidence.clear();
       ++seq_;
     } else if (t) {
+      makeAnalysers();
       dsp::SpectrumLive l;
       l.attackMs = t->attackMs;
       l.releaseMs = t->releaseMs;
@@ -951,6 +1013,7 @@ uint32_t SpectrumFeed::work(double now) {
     if (t) ranTuning_ = *t;
   }
   const uint32_t want = wants();
+  if ((want & (kWantOutput | kWantInput | kWantResponse)) != 0) makeAnalysers();
   // A newly wanted analysis starts from silence (what it held is stale).
   if ((want & kWantInput) && !(ranWants_ & kWantInput)) in_->reset();
   if ((want & kWantResponse) && !(ranWants_ & kWantResponse) && transfer_) transfer_->reset();
@@ -1318,18 +1381,57 @@ uint32_t SpectrumFeed::work(double now) {
   return ran;
 }
 
+void SpectrumFeed::end(std::unique_lock<std::mutex> lock) {
+  ended_ = true;
+  made_.store(false, std::memory_order_relaxed);
+  // The next worker makes its analysers from the config: a tuning is applied to them again.
+  if (!(tuning_ == baseTuning())) tuningDirty_ = true;
+  hopFirst_ = hopCount_ = 0;
+  std::array<Hop, kHops> hops;
+  hops.swap(ring_);
+  std::array<std::vector<float>, kMaxScopeChannels> history;
+  {
+    std::lock_guard scope(scopeMutex_);
+    history.swap(scope_);
+  }
+  lock.unlock();
+  // The worker's own: whoever shows the feed again joins this thread before it starts another.
+  ranTuning_ = baseTuning();
+  runFft_ = cfg_.fftSize;
+  ranWants_ = 0;
+  out_.reset();
+  in_.reset();
+  transfer_.reset();
+  ch_ = {};
+  mono_ = std::vector<float>();
+  monoIn_ = std::vector<float>();
+  spec_ = std::vector<float>();
+  still_ = std::vector<float>();
+}
+
 void SpectrumFeed::run() {
   // The stages' recursive state (biquads, ballistics, decays) runs into subnormals over played silence: flush them on
   // this thread as on the audio threads (CLAUDE.md rule 3).
   const pq::DenormalGuard denormals;
+  makeBuffers();
   std::unique_lock lock(mutex_);
   while (!quit_) {
+    if (!shown_) {  // nobody shows it: one wait until the end, unless somebody does before
+      const double left = idleSince_ + endAfter_ - clockNow();
+      if (left <= 0.0) {
+        end(std::move(lock));
+        return;
+      }
+      cv_.wait_for(lock, std::chrono::duration<double>(left), [&] { return quit_ || shown_; });
+      continue;
+    }
     // Hidden, or nothing more to show: block (no periodic work at all). A watched feed keeps looking (slowly).
     cv_.wait(lock, [&] {
-      return quit_ || (!paused_ && consumers_.load(std::memory_order_relaxed) > 0 &&
+      return quit_ || !shown_ || (!paused_ && consumers_.load(std::memory_order_relaxed) > 0 &&
                        (!settled_ || watch_.load(std::memory_order_relaxed)));
     });
     if (quit_) break;
+    if (!shown_) continue;
     wakeups_.fetch_add(1, std::memory_order_relaxed);
     lock.unlock();
     const double now = clockNow();
@@ -1418,6 +1520,7 @@ SpectrumFeed* AnalysisHub::feed(doc::DeviceId device) {
 AnalysisHub::Entry AnalysisHub::make(std::shared_ptr<TapRing> tap) {
   auto f = std::make_shared<SpectrumFeed>(tap, config(rate_));
   f->setWatch(true);
+  f->setEndAfter(endAfter_);
   if (paused_) f->setPaused(true);
   std::weak_ptr<SpectrumFeed> weak = f;
   if (post_)
@@ -1427,6 +1530,25 @@ AnalysisHub::Entry AnalysisHub::make(std::shared_ptr<TapRing> tap) {
       });
     });
   return Entry{std::move(tap), std::move(f)};
+}
+
+size_t AnalysisHub::workers() const {
+  size_t n = 0;
+  for (const auto& [id, e] : feeds_) n += e.feed && e.feed->running() ? 1 : 0;
+  for (const auto& [id, e] : pathFeeds_) n += e.feed && e.feed->running() ? 1 : 0;
+  for (const Retired& r : retired_) n += r.feed && r.feed->running() ? 1 : 0;
+  return n;
+}
+
+size_t AnalysisHub::trim() {
+  freeRetired();
+  const double now = clockNow();
+  size_t n = 0;
+  for (auto& [id, e] : feeds_)
+    if (e.feed && e.feed->trim(now, kIdleSeconds)) ++n;
+  for (auto& [id, e] : pathFeeds_)
+    if (e.feed && e.feed->trim(now, kIdleSeconds)) ++n;
+  return n;
 }
 
 void AnalysisHub::setPaused(bool paused) {

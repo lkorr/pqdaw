@@ -48,7 +48,9 @@
 // The audio thread switches at an image-block boundary, all at once: the unit order, the buses, and every new image
 // of the topology (one T1.9 swap each, crossfaded when audible; a new unit's first image starts instantly). The
 // switch waits (block by block) until none of the units that get a new image is fading or has packets still queued,
-// so the plans run against exactly the images they were built for.
+// so the plans run against exactly the images they were built for. Queued packets that need no fade (SwapMode::Instant:
+// JIT images; a unit's first image) are made current at the switch itself, before the topology's own, so they never
+// hold it (BIGSET-5: a new track whose first note starts in the block the switch waited for lost that note).
 // A unit that is not continued (a removed track) keeps running as a ZOMBIE after the switch, in an order where it
 // still feeds the old images of its readers, until each of those readers has made the topology's new image current
 // and finished its crossfade: a removed track fades out through its readers' crossfades instead of cutting off. Then

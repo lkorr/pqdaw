@@ -1,4 +1,5 @@
-// MB.1: the Multiband Split's band count (pq/document/edit_ops.h "MB.1"; pq/document/modules.h "the Multiband Split").
+// MB.1: the Multiband Split's band count (pq/document/edit_ops.h "MB.1"; pq/document/modules.h "the Multiband Split"), and MC.1:
+// the Multiband Compressor's, which is the same group with a Dynamics group in every band.
 #include <algorithm>
 #include <cmath>
 #include <memory>
@@ -15,24 +16,41 @@ namespace pq::doc::ops {
 
 using namespace detail;
 
+namespace {
+
+// The bands and crossovers by position (lowest first): a crossover's id (none: a new one) and its frequency now.
+struct Cross {
+  DeviceId id;
+  double hz;
+};
+struct Layout {
+  std::vector<Cross> cross;
+  std::vector<MultibandBand> band;
+};
+Layout layoutOf(const Project& p, const MultibandInfo& info) {
+  Layout l;
+  for (uint32_t c = 0; c + 1 < info.bands; ++c) {
+    const Device* d = findDevice(p, info.crossover[c]).device;
+    l.cross.push_back({info.crossover[c], d != nullptr ? valueBlockUnits(*d) : dsp::crossoverDefaultHz(info.bands, c)});
+  }
+  l.band.assign(info.band.begin(), info.band.begin() + info.bands);
+  return l;
+}
+
+// The group with the bands and crossovers of `to` (those without an id are new).
+EditResult relaid(const Project& p, IdSource& ids, const MultibandInfo& info, const Layout& to, const char* label);
+
+}  // namespace
+
 EditResult setMultibandBands(const Project& p, IdSource& ids, DeviceId group, uint32_t bands) {
-  const std::optional<MultibandInfo> info = multibandInfo(p, group);
+  std::optional<MultibandInfo> info = multibandInfo(p, group);
   if (!info) return invalid("not a Multiband Split");
   if (bands < 2 || bands > kMultibandMaxBands) return invalid("a Multiband Split has 2 … 5 bands");
-  Edit out = makeEdit("Multiband Bands");
-  if (bands == info->bands) return out;
-  const DeviceLoc loc = findDevice(p, group);
-  // The bands and crossovers by position (lowest first): a crossover's id (none: a new one) and its frequency now.
-  struct Cross {
-    DeviceId id;
-    double hz;
-  };
-  std::vector<Cross> cross;
-  for (uint32_t c = 0; c + 1 < info->bands; ++c) {
-    const Device* d = findDevice(p, info->crossover[c]).device;
-    cross.push_back({info->crossover[c], d != nullptr ? valueBlockUnits(*d) : dsp::crossoverDefaultHz(info->bands, c)});
-  }
-  std::vector<MultibandBand> band(info->band.begin(), info->band.begin() + info->bands);
+  if (bands == info->bands) return makeEdit("Multiband Bands");
+  if (info->dynamics) multibandMeters(p, *info);
+  Layout to = layoutOf(p, *info);
+  std::vector<Cross>& cross = to.cross;
+  std::vector<MultibandBand>& band = to.band;
   while (band.size() < bands) {
     // Add: split the widest band (in octaves; the outer ones bounded at 20 Hz / 20 kHz) at its log-centre; the split
     // band keeps its group as the lower half, the new band (a fresh group) is the upper half.
@@ -54,14 +72,43 @@ EditResult setMultibandBands(const Project& p, IdSource& ids, DeviceId group, ui
     band.pop_back();
     cross.pop_back();
   }
+  return relaid(p, ids, *info, to, "Multiband Bands");
+}
+
+EditResult removeMultibandBand(const Project& p, IdSource& ids, DeviceId group, uint32_t band) {
+  std::optional<MultibandInfo> info = multibandInfo(p, group);
+  if (!info) return invalid("not a Multiband Split");
+  if (band >= info->bands) return invalid("no such band");
+  if (info->bands <= 2) return invalid("a Multiband Split has at least two bands");
+  if (info->dynamics) multibandMeters(p, *info);
+  Layout to = layoutOf(p, *info);
+  to.band.erase(to.band.begin() + static_cast<std::ptrdiff_t>(band));
+  to.cross.erase(to.cross.begin() + static_cast<std::ptrdiff_t>(band == 0 ? 0 : band - 1));
+  return relaid(p, ids, *info, to, "Remove Band");
+}
+
+namespace {
+
+EditResult relaid(const Project& p, IdSource& ids, const MultibandInfo& info, const Layout& to, const char* label) {
+  const DeviceId group = info.group;
+  const auto bands = static_cast<uint32_t>(to.band.size());
+  const std::vector<Cross>& cross = to.cross;
+  const std::vector<MultibandBand>& band = to.band;
+  Edit out = makeEdit(label);
+  const DeviceLoc loc = findDevice(p, group);
   MultibandInfo keep;
   keep.group = group;
-  keep.slope = info->slope;
+  keep.slope = info.slope;
+  keep.dynamics = info.dynamics;
+  keep.amount = info.amount, keep.time = info.time, keep.knee = info.knee, keep.detector = info.detector, keep.output = info.output;
   std::vector<double> hz;
   for (size_t c = 0; c < cross.size(); ++c) keep.crossover[c] = cross[c].id, hz.push_back(cross[c].hz);
   for (size_t b = 0; b < band.size(); ++b) keep.band[b] = band[b];
   auto kept = [&](DeviceId d) {
     if (d == keep.slope) return true;
+    for (const DeviceId g : {keep.amount, keep.time, keep.knee, keep.detector, keep.output})  // MC.1
+      if (g.valid() && g == d) return true;
+    if (const Device* x = findDevice(p, d).device; x != nullptr && isGroupMixBlock(*x)) return true;  // the strip's Mix
     for (const DeviceId c : keep.crossover)
       if (c.valid() && c == d) return true;
     for (const MultibandBand& b : keep.band)
@@ -69,12 +116,15 @@ EditResult setMultibandBands(const Project& p, IdSource& ids, DeviceId group, ui
     return false;
   };
   // Everything directly inside that is not kept goes (the cables with it): the wiring is built again; a removed band's
-  // group takes its members first.
+  // group takes its members first (MC.1: the innermost ones before the group they are in).
   Steps k(p);
   std::vector<DeviceId> gone;
   for (const DevicePtr& d : loc.list())
     if (d->group == group && !kept(d->id) && isGroupDevice(*d))
-      for (const Device* m : groupMembersDeep(loc.list(), d->id)) gone.push_back(m->id);
+    {
+      const std::vector<const Device*> inside = groupMembersDeep(loc.list(), d->id);
+      for (auto m = inside.rbegin(); m != inside.rend(); ++m) gone.push_back((*m)->id);
+    }
   for (const DevicePtr& d : loc.list())
     if (d->group == group && !kept(d->id)) gone.push_back(d->id);
   // (The cables into Out from kept bands go too: the inside wires every band into Out again.)
@@ -82,7 +132,7 @@ EditResult setMultibandBands(const Project& p, IdSource& ids, DeviceId group, ui
     if (w.to == group && w.param == kGroupOutPort && kept(w.from)) PQ_DOC_TRY(k.add(RemoveWire{w.id}));
   PQ_DOC_TRY(k.removeAll(gone));
   MultibandInfo roles;
-  const BlockSet set = multibandInside(ids, group, bands, &keep, roles, hz);
+  const BlockSet set = multibandInside(ids, group, bands, &keep, roles, hz, info.dynamics);
   PQ_DOC_TRY(k.addBlocks(loc.track->id, set));
   for (const DevicePtr& d : set.devices)
     if (d->group == group) out.devices.push_back(d->id);
@@ -101,10 +151,16 @@ EditResult setMultibandBands(const Project& p, IdSource& ids, DeviceId group, ui
   for (uint32_t b = 0; b < bands; ++b)
     if (keep.band[b].valid())
       PQ_DOC_TRY(relabel(keep.band[b].group, MultibandRole::Band, b, std::string(multibandName(multibandNameIndex(bands, b)))));
+  for (uint32_t b = 0; b < bands; ++b)  // MC.1: a kept band's Dynamics takes the colour of its new name
+    if (const MultibandBand& kb = keep.band[b]; kb.dynamics.valid())
+      if (const Device* g = findDevice(p, kb.group).device; g != nullptr && g->name != multibandName(multibandNameIndex(bands, b)))
+        PQ_DOC_TRY(k.add(SetGroupPanel{kb.dynamics, std::make_shared<const Panel>(multibandDynamicsPanel(kb, multibandNameIndex(bands, b)))}));
   PQ_DOC_TRY(k.add(SetDeviceSetting{group, std::string(kMultibandBandsSetting), static_cast<double>(bands)}));
   PQ_DOC_TRY(k.add(SetGroupPanel{group, std::make_shared<const Panel>(multibandPanel(roles))}));
   batchOf(out).commands = std::move(k.commands);
   return out;
 }
+
+}  // namespace
 
 }  // namespace pq::doc::ops

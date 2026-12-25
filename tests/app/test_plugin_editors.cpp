@@ -2062,6 +2062,45 @@ TEST_CASE("BR.S editors: an added plugin's block is its editor's plate at once; 
   a.frames(2);
 }
 
+// A plugin that is switched off before its turn came is not created, whatever its saved editor mode; opening its editor does.
+TEST_CASE("BIGSET-1 editors: a switched-off plugin offers its editor without an instance; opening it creates the plugin") {
+  gDeferCreate = true;
+  EditorApp a(PluginFormat::Clap);
+  gDeferCreate = false;
+  doc::DocumentStore& st = a.ctx->store();
+  app::PluginPool& pool = *a.link->pluginPool();
+  auto t = doc::ops::createTrack(*st.current(), st.ids(), doc::TrackKind::Midi, {}, "Off");
+  REQUIRE(t.ok());
+  REQUIRE(st.dispatch(t->command).ok());
+  auto e = doc::ops::addPluginDevice(*st.current(), st.ids(), t->tracks[0], app::pluginRefOf(pqt::describeOne(pqt::synthPath(PluginFormat::Vst3))),
+                                     true, doc::kAppend);
+  REQUIRE_MESSAGE(e.ok(), (e.ok() ? std::string() : e.error().message));
+  REQUIRE(st.dispatch(e->command).ok());
+  const doc::DeviceId off = e->devices.at(0);
+  REQUIRE(st.dispatch(doc::SetDeviceActive{off, false}).ok());
+  CHECK(st.view().editorMode(off.value) == doc::PluginEditorMode::Node);  // (the add's)
+  for (int i = 0; i < 10; ++i) {
+    (void)a.link->pumpPlugins();
+    a.frames(1);
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  CHECK(pool.asleep(off));
+  CHECK(pool.find(off)->instance() == nullptr);
+  CHECK(a.host->hasEditor(off));
+  CHECK_FALSE(a.host->loading(off));
+  CHECK_FALSE(a.host->nodeSize(off).has_value());
+  a.host->setMode(off, doc::PluginEditorMode::Node);
+  CHECK(pool.pending(off));
+  CHECK(a.host->nodeSize(off).has_value());  // its plate
+  REQUIRE(a.waitUntil(10.0, [&] {
+    (void)a.link->pumpPlugins();
+    return a.host->opened(off);
+  }));
+  CHECK(pool.find(off)->instance() != nullptr);
+  a.link->flush();
+  a.frames(2);
+}
+
 // A project's node editors (their modes there when the host starts) open when their nodes come on screen, one per
 // pump; an editor closed and shown again leaves its last picture until the new one.
 TEST_CASE("BR.S editors: node editors open lazily, one per pump; a reopened editor shows its last picture until the new one") {
@@ -2651,4 +2690,22 @@ TEST_CASE("BR22.R editors: a key passed back to the app may close that editor; i
     a.frames(2);
     *self = nullptr;
   }
+}
+
+// The editors draw on the UI thread. While that thread is busy elsewhere (a big circuit laid out, another editor opening) none
+// can draw, and an editor that does draw must not be judged by that time (probeSeconds of it made it a Window for good).
+TEST_CASE("node editors: time in which the UI thread was busy does not count as an editor drawing nothing" * doctest::test_suite("slow")) {
+  EditorApp a(PluginFormat::Clap, [](app::EditorHost::Config& c) { c.probeSeconds = 0.5; });
+  a.host->setMode(a.dev, doc::PluginEditorMode::Node);
+  a.zoomTo(1.0);
+  for (int k = 0; k < 6 && !a.host->drawn(a.dev); ++k) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(700));  // (nothing pumped: the thread is busy)
+    a.frames(1);
+    (void)a.d.render();
+  }
+  REQUIRE(a.waitUntil(20.0, [&] { return a.host->drawn(a.dev); }));
+  CHECK(a.host->stats().probesFailed == 0);
+  CHECK(a.ctx->store().view().editorMode(a.dev.value) == doc::PluginEditorMode::Node);
+  a.host->setMode(a.dev, doc::PluginEditorMode::Off);
+  a.frames(2);
 }

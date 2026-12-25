@@ -31,9 +31,11 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <vector>
 
 #include "pq/document/library_files.h"
+#include "pq/document/module_presets.h"
 #include "pq/library/index.h"
 #include "pq/library/search.h"
 #include "pq/library/tags.h"
@@ -170,10 +172,20 @@ public:
   // Device presets ("Save Preset": Presets/<deviceName>/<name or deviceName>.pqpreset).
   // VP.7: `pluginState` — a plugin device's state blob (PresetFile::pluginState).
   Result<std::string> savePreset(const doc::Device& d, std::string_view deviceName, std::string_view name = {},
-                                 std::span<const uint8_t> pluginState = {});
+                                 std::span<const uint8_t> pluginState = {}, bool replace = false);
   // AQ.7: a module's or a rack's: all its blocks, for the catalog item `item` (doc::PresetFile::item):
-  // Presets/<deviceName>/<deviceName>.pqpreset, a rack Racks/<deviceName>.pqpreset.
-  Result<std::string> savePreset(doc::BlockSet blocks, std::string_view item, std::string_view deviceName);
+  // Presets/<deviceName>/<name or deviceName>.pqpreset, a rack Racks/<…>.pqpreset.
+  // PS.1: `replace` (both): writes presetPath(name) itself, over a file that is there (the caller has asked), not a free
+  // name beside it. No file says which preset its device had (doc::Device::preset).
+  Result<std::string> savePreset(doc::BlockSet blocks, std::string_view item, std::string_view deviceName, std::string_view name = {},
+                                 bool replace = false);
+  std::string presetPath(std::string_view item, std::string_view deviceName, std::string_view name) const;  // "" without a User Library
+  // PS.1: the user's presets of a device — Presets/<deviceName>/ and the folders in it, the files for `item` — by name, from
+  // the index (no folder is listed; each file's head is read once, presetPatch).
+  struct UserPreset {
+    std::string name, path;
+  };
+  std::vector<UserPreset> userPresets(std::string_view item, std::string_view deviceName);
   // GU.2: "Save as Group Preset": Groups/<name>.pqpreset (a group preset: doc::serializeGroupPreset of the group's block
   // set; the node menu spawns it).
   Result<std::string> saveGroupPreset(const doc::BlockSet& blocks, std::string_view name);
@@ -229,9 +241,10 @@ public:
     hotSwapHandler_(t);
     return true;
   }
-  // The preset a device last loaded from the library (view state for the title bar's preset slot; "" = none).
-  const std::string& presetName(doc::DeviceId d) const;
-  void setPresetName(doc::DeviceId d, std::string name);
+  // PS.1: the preset a device was loaded from or saved as (doc::Device::preset) and whether it was changed since; null:
+  // none. Worked out once per change of the device's track, and only when a device in it has a preset.
+  const doc::PresetState* preset(doc::DeviceId d) const;
+  const std::string& presetName(doc::DeviceId d) const;  // its name ("" none)
 
 private:
   void rebuildPlaces();
@@ -248,7 +261,11 @@ private:
   const CachedPreset* defaultPresetFile(std::string_view deviceName);
   ClipRenderer clipRenderer_;
   std::function<void(const HotSwapTarget&)> hotSwapHandler_;
-  std::map<uint32_t, std::string> presetNames_;
+  struct TrackPresets {
+    doc::TrackPtr track;  // (held: a freed track's address is never taken for a new one's)
+    std::unordered_map<uint32_t, doc::PresetState> states;
+  };
+  mutable std::unordered_map<uint32_t, TrackPresets> presets_;  // by raw track id
 
   ViewContext& ctx_;
   std::string userLibrary_;

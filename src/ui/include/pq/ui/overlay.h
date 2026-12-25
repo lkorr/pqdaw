@@ -210,6 +210,11 @@ public:
   // SW.U1 (keyboard parity): what Left does in this top menu and Right on an item without a submenu (in it or in any of
   // its submenus): dir -1 / +1. A menu bar opens the neighbouring menu; unset, the keys do nothing there.
   void setOnSideStep(std::function<void(int32_t dir)> fn) { sideStep_ = std::move(fn); }
+  // PS.1: called when a key (Up, Down, Home, End) moved the highlight, with the item: a list whose entries are tried as it is
+  // walked (the pointer over an item and a typed name only highlight).
+  void setOnKeyStep(std::function<void(int32_t item)> fn) { keyStep_ = std::move(fn); }
+  // PS.1: the item chosen (set before the menu closes: an OverlayOptions::onClosed can ask), -1: none (Esc, a press outside).
+  int32_t chosen() const noexcept { return chosen_; }
   // SW.U1: highlights the first selectable item (what Home does).
   void highlightFirst() { setHighlighted(step(-1, +1)); }
 
@@ -237,6 +242,7 @@ private:
   static size_t matchAt(std::string_view label, std::string_view typed, int32_t& rank) noexcept;
   int32_t firstMatch(std::string_view typed) const noexcept;
   bool typeChar(char c);
+  bool keyMove(int32_t to);
   void clearTyped();
   void armTypeReset();
   std::vector<MenuItem> items_;
@@ -253,6 +259,8 @@ private:
   int32_t pendingOpen_ = -1;
   int32_t minWidth_ = 0;
   std::function<void(int32_t)> sideStep_;  // SW.U1
+  std::function<void(int32_t)> keyStep_;   // PS.1
+  int32_t chosen_ = -1;
   mutable std::string infoBody_;            // SW.U3: info()'s body (help + shortcut)
 };
 

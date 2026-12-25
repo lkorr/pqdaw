@@ -1777,7 +1777,19 @@ void ProjectProgram::maybeSwitchTopology() noexcept {  // RT-safe
   if (topoPending_ == nullptr && !topoRing_.tryPop(topoPending_)) return;
   Topology& t = *topoPending_;
   for (const auto& [idx, p] : t.swaps) {
-    const Unit& U = *t.order[idx].unit;
+    Unit& U = *t.order[idx].unit;
+    // BIGSET-5: images still queued that would swap without a fade (an Instant one: a JIT image; the unit's first) are
+    // made current here, in publish order, instead of holding the switch for a block: a note that starts in that block on a
+    // new track has no unit to play it, and nothing starts it later. At most the ring's few packets, a state copy each.
+    // (A unit with an understudy installs in its own task: installAsleep. A packet whose graph is not running yet waits.)
+    if (U.fadeFrom == nullptr && U.next == nullptr && U.understudy.load(std::memory_order_acquire) == nullptr)
+      for (Packet** f = U.ring.front(); f != nullptr; f = U.ring.front()) {
+        Packet* q = *f;
+        if ((q->mode != SwapMode::Instant && U.cur != nullptr) || q->graphSeq > graph_->seq) break;
+        U.ring.popFront();
+        if (q->paramsNeeded > numParams_) adoptProjectParams();
+        install(U, t.order[idx], q, true);
+      }
     if (U.fadeFrom != nullptr || U.next != nullptr || !U.ring.emptyApprox()) {  // its earlier images first
       ++stats_.topologyWaitBlocks;
       return;

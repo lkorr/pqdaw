@@ -124,8 +124,111 @@ TEST_CASE("als playback: a rack or a Delay that is switched off in Live passes i
 }
 
 TEST_CASE("als playback: an instrument that was not imported leaves silence, with effects behind it and without") {
-  CHECK(db(peak(play({device("Operator")}, false))) < -100.0);
-  CHECK(db(peak(play({device("Operator"), device("StereoGain"), cut('A', 0.0)}, false))) < -100.0);
+  CHECK(db(peak(play({device("Collision")}, false))) < -100.0);
+  CHECK(db(peak(play({device("Collision"), device("StereoGain"), cut('A', 0.0)}, false))) < -100.0);
+}
+
+namespace {
+
+// The amplitude of `hz` in the last `n` frames of `a`'s left channel (n: whole periods of it).
+double toneAt(const golden::Channels& a, double hz, size_t n) {
+  double re = 0.0, im = 0.0;
+  const size_t from = a[0].size() - n;
+  for (size_t i = 0; i < n; ++i) {
+    const double x = 2.0 * 3.14159265358979323846 * hz * static_cast<double>(i) / kRate;
+    re += a[0][from + i] * std::cos(x), im += a[0][from + i] * std::sin(x);
+  }
+  return 2.0 * std::hypot(re, im) / static_cast<double>(n);
+}
+
+}  // namespace
+
+// The depth is Live's: measured on the previews of its own presets, a modulator at level 1 is +-4 pi radians. A sine of
+// 220 Hz modulated by one of 660 Hz has its sidebands where nothing else is: each J_k(index).
+TEST_CASE("als playback: Operator — a modulator's level is 4 pi of phase, Volume a linear gain, a velocity of 100 changes nothing") {
+  constexpr size_t kPeriods = 2400;  // 11 periods of 220 Hz
+  auto op = [](double modulator, double volume, double velocity) {
+    std::map<std::string, double> p{{"Globals/Algorithm", 0.0}, {"Globals/Volume", volume}};
+    for (const char* o : {"Operator.0/", "Operator.1/"}) {
+      p[std::string(o) + "Envelope/AttackTime"] = 0.1;
+      p[std::string(o) + "Envelope/SustainLevel"] = 1.0;
+      p[std::string(o) + "VelScale"] = velocity;
+    }
+    p["Operator.0/Volume"] = 1.0, p["Operator.1/Volume"] = modulator, p["Operator.1/Tune/Coarse"] = 3.0;
+    return device("Operator", p);
+  };
+  const golden::Channels plain = play({op(0.0, 0.5, 0.0)}, false);
+  const double sine = toneAt(plain, 220.0, kPeriods);
+  REQUIRE(sine > 0.05);
+  CHECK(toneAt(plain, 880.0, kPeriods) < 1e-3 * sine);
+  const golden::Channels fm = play({op(0.1, 0.5, 0.0)}, false);
+  const double index = 0.1 * 4.0 * 3.14159265358979323846;
+  CHECK(toneAt(fm, 220.0, kPeriods) / sine == doctest::Approx(std::cyl_bessel_j(0.0, index)).epsilon(0.02));
+  CHECK(toneAt(fm, 880.0, kPeriods) / sine == doctest::Approx(std::cyl_bessel_j(1.0, index)).epsilon(0.02));
+  CHECK(toneAt(fm, 1540.0, kPeriods) / sine == doctest::Approx(std::cyl_bessel_j(2.0, index)).epsilon(0.02));
+  CHECK(toneAt(play({op(0.0, 0.25, 0.0)}, false), 220.0, kPeriods) / sine == doctest::Approx(0.5).epsilon(0.01));
+  CHECK(maxDiff(play({op(0.1, 0.5, 50.0)}, false), fm) < 1e-4);
+}
+
+namespace {
+
+// One side of `a` in both channels.
+golden::Channels side(const golden::Channels& a, size_t channel) { return {a[channel], a[channel]}; }
+
+}  // namespace
+
+// Measured on Live's previews: Spread S % is a copy S / 10 cents down on the left and one as far up on the right; two
+// voices of Classic unison are 100 cents x Amount apart, the lower on the left. (At 40 cents the two sides are 5.1 Hz apart
+// at 220 Hz: over the last 2400 frames each one's own frequency is measured by the phase it turns by.)
+TEST_CASE("als playback: Operator's Spread and a Wavetable's unison are two detuned copies, left and right") {
+  auto hz = [](const golden::Channels& a) {  // the fundamental's frequency from its phase in two windows of whole periods of 220 Hz
+    constexpr size_t kWindow = 2400;
+    auto phase = [&](size_t from) {
+      double re = 0.0, im = 0.0;
+      for (size_t i = 0; i < kWindow; ++i) {
+        const double w = 2.0 * 3.14159265358979323846 * 220.0 * static_cast<double>(from + i) / kRate;
+        re += a[0][from + i] * std::cos(w), im -= a[0][from + i] * std::sin(w);
+      }
+      return std::atan2(im, re);
+    };
+    const size_t last = a[0].size() - kWindow;
+    double turn = phase(last) - phase(last - kWindow);
+    turn -= 2.0 * 3.14159265358979323846 * std::round(turn / (2.0 * 3.14159265358979323846));
+    return 220.0 + turn / (2.0 * 3.14159265358979323846) * kRate / static_cast<double>(kWindow);
+  };
+  auto cents = [](double f) { return 1200.0 * std::log2(f / 220.0); };
+  std::map<std::string, double> op{{"Operator.0/Volume", 1.0}, {"Operator.0/Envelope/SustainLevel", 1.0}, {"Globals/Volume", 0.5},
+                                   {"Globals/SpreadAmount", 100.0}};
+  const golden::Channels spread = play({device("Operator", op)}, false);
+  CHECK(cents(hz(side(spread, 0))) == doctest::Approx(-10.0).epsilon(0.05));
+  CHECK(cents(hz(side(spread, 1))) == doctest::Approx(10.0).epsilon(0.05));
+
+  std::map<std::string, double> wt{{"Voice_Modulators_AmpEnvelope_Sustain", 1.0}, {"Voice_Modulators_AmpEnvelope_Times_Attack", 0.001},
+                                   {"Volume", 0.5}, {"Voice_Unison_Mode", 1.0}, {"Voice_Unison_VoiceCount", 2.0}, {"Voice_Unison_Amount", 0.4}};
+  const golden::Channels unison = play({device("InstrumentVector", wt)}, false);
+  CHECK(cents(hz(side(unison, 0))) == doctest::Approx(-20.0).epsilon(0.05));
+  CHECK(cents(hz(side(unison, 1))) == doctest::Approx(20.0).epsilon(0.05));
+  // Three voices end the note as one does (the envelope is the last block): there is sound, and in both ears.
+  wt["Voice_Unison_VoiceCount"] = 3.0;
+  const golden::Channels three = play({device("InstrumentVector", wt)}, false);
+  CHECK(level(side(three, 0)) > -30.0);
+  CHECK(level(side(three, 1)) > -30.0);
+}
+
+TEST_CASE("als playback: a Wavetable's Basic Shapes — a sine, a triangle, a saw and a square along its position") {
+  constexpr size_t kPeriods = 2400;  // 11 periods of 220 Hz
+  auto harmonic = [&](double position, int h) {
+    const golden::Channels a = play({device("InstrumentVector", {{"Voice_Modulators_AmpEnvelope_Sustain", 1.0},
+                                                                 {"Voice_Modulators_AmpEnvelope_Times_Attack", 0.001},
+                                                                 {"Volume", 0.5},
+                                                                 {"Voice_Oscillator1_Wavetables_WavePosition", position}})}, false);
+    return toneAt(a, 220.0 * h, kPeriods) / toneAt(a, 220.0, kPeriods);
+  };
+  CHECK(harmonic(0.0, 3) < 1e-3);
+  CHECK(harmonic(1.0 / 3.0, 3) == doctest::Approx(1.0 / 9.0).epsilon(0.05));
+  CHECK(harmonic(2.0 / 3.0, 2) == doctest::Approx(1.0 / 2.0).epsilon(0.05));
+  CHECK(harmonic(1.0, 3) == doctest::Approx(1.0 / 3.0).epsilon(0.05));
+  CHECK(harmonic(1.0, 2) < 1e-2);
 }
 
 TEST_CASE("als playback: a set in 15 equal steps — a plug-in off the tuning gets Live's key numbers and no pitch, one on it the "

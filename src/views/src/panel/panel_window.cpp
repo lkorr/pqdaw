@@ -21,6 +21,7 @@
 #include "pq/ui/overlay.h"
 #include "pq/ui/text.h"
 #include "pq/ui/theme.h"
+#include "pq/views/browser/preset_menu.h"
 #include "pq/views/devices/device_model.h"
 #include "pq/views/panel/style_schemas.h"
 #include "pq/views/view_context.h"
@@ -1293,7 +1294,16 @@ void PanelWindow::paint(ui::PaintContext& ctx) {
   if (ctx.res.uiFonts != nullptr) {
     const ui::IRect tb{static_cast<int32_t>(r.x0 + 8.0f * us), static_cast<int32_t>(r.y0), static_cast<int32_t>(r.x1 - r.x0 - 150.0f * us),
                        static_cast<int32_t>(tbar)};
-    paint::text(ctx, ctx.res.uiFonts->small, tb, title(), th.device.titleText, ui::TextAlign::Left);
+    const int32_t adv = paint::text(ctx, ctx.res.uiFonts->small, tb, title(), th.device.titleText, ui::TextAlign::Left);
+    presetSlot_ = {0.0f, 0.0f, 0.0f, 0.0f};
+    if (const std::string preset = presetSlotText(ctx_, group_); !preset.empty() && adv > 0 && ctx.res.text != nullptr) {  // PS.1
+      const int32_t x = tb.x + adv + static_cast<int32_t>(std::round(10.0f * us)), w = std::min(ctx.res.text->measure(ctx.res.uiFonts->small, preset) + 2, tb.right() - x);
+      if (w >= static_cast<int32_t>(24.0f * us)) {
+        paint::text(ctx, ctx.res.uiFonts->small, {x, tb.y, w, tb.h}, preset,
+                    preset == "Presets" ? ui::mulAlpha(th.device.titleText, 0.55f) : th.accent.primary, ui::TextAlign::Left);
+        presetSlot_ = {static_cast<float>(x) - 4.0f * us, r.y0, static_cast<float>(x + w) + 4.0f * us, r.y0 + tbar};
+      }
+    }
   }
   const Rgba border = drop_ ? th.accent.primary : active_ ? th.circuit.selected : th.device.border;
   dl.addRoundedRectStroke(r, rad, border, drop_ ? std::max(2.0f, std::round(2.0f * us)) : 1.0f);
@@ -1310,6 +1320,10 @@ bool PanelWindow::onPointer(const ui::PointerEvent& e) {
   const float us = tree() != nullptr ? tree()->scale() : 1.0f;
   if (e.type == T::Down && e.button == ui::PointerButton::Left) {
     if (e.pos.y < static_cast<float>(rect().y) + kTitleH * us) {
+      if (e.pos.x >= presetSlot_.x0 && e.pos.x < presetSlot_.x1) {  // PS.1: the preset list, under its name
+        (void)openPresetMenu(ctx_, *this, {presetSlot_.x0, presetSlot_.y1}, group_);
+        return true;
+      }
       if (e.clickCount >= 2) {
         setMinimised(!state_.minimised);
         return true;
@@ -1372,6 +1386,7 @@ void PanelWindow::onCaptureLost() {
 
 ui::Cursor PanelWindow::cursorAt(Vec2 p) const {
   const float us = tree() != nullptr ? tree()->scale() : 1.0f;
+  if (p.x >= presetSlot_.x0 && p.x < presetSlot_.x1 && p.y < presetSlot_.y1) return ui::Cursor::Pointer;  // PS.1
   return p.y < static_cast<float>(rect().y) + kTitleH * us ? ui::Cursor::Move : ui::Cursor::Arrow;
 }
 
@@ -1379,6 +1394,7 @@ ui::InfoText PanelWindow::info() const {
   return {title(), state_.edit ? "Edit mode: click / Shift+click / drag a frame to select, drag to move (snaps; Alt: free), handles resize, "
                                  "Delete removes; the inspector edits the selected element. Every gesture is one undo step."
                                : "Play mode: the panel's controls edit the group. Drag a mod source onto a control for a cable. "
+                                 "The preset's name on the title bar opens the list of presets. "
                                  "Edit (title bar) arranges the panel; + sends the control selected in the circuit (P)."};
 }
 

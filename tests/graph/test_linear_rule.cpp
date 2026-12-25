@@ -59,7 +59,7 @@ TEST_CASE("VS.46 linear atoms: in which input") {
   CHECK(rule("mul")->sums == 0);
   CHECK(rule("mul")->product == 3);
   CHECK(rule("muladd")->sums == 4);
-  for (const std::string_view none : {"abs", "min", "max", "shaper", "curve", "follow", "window", "samplehold", "latch", "band_dynamics", "transient", "plugin", "noise", "sample_read_linear", "phasor"})
+  for (const std::string_view none : {"abs", "min", "max", "shaper", "curve", "follow", "window", "samplehold", "latch", "band_dynamics", "level_gain", "transient", "plugin", "noise", "sample_read_linear", "phasor"})
     CHECK_MESSAGE(rule(none) == nullptr, std::string(none));
 }
 

@@ -712,6 +712,7 @@ void Menu::choose(int32_t i) {
   const std::string action = it.action;
   const std::function<void()> cb = it.onChoose;
   UiTree* t = tree();
+  chosen_ = i;
   if (OverlayLayer* layer = OverlayLayer::of(*this)) layer->close(*root());
   if (t && !action.empty() && t->actions()) {
     const ActionIndex a = t->actions()->find(action);
@@ -765,6 +766,12 @@ void Menu::onTimer(uint32_t id) {
   if (pendingOpen_ == hi_) openSubmenu();
 }
 
+bool Menu::keyMove(int32_t to) {
+  setHighlighted(to);
+  if (const auto f = keyStep_; f && to >= 0) f(to);  // (a copy: it may close the menu)
+  return true;
+}
+
 bool Menu::onKey(const KeyEvent& e) {
   if (!e.down) return true;
   OverlayLayer* layer = OverlayLayer::of(*this);
@@ -784,10 +791,10 @@ bool Menu::onKey(const KeyEvent& e) {
   }
   if (!isModifierKey(e.key)) clearTyped();  // any other key (the arrows, Enter, opening a submenu) ends the buffer
   switch (e.key) {
-    case key::kDown: setHighlighted(step(hi_, +1)); return true;
-    case key::kUp: setHighlighted(step(hi_, -1)); return true;
-    case key::kHome: setHighlighted(step(-1, +1)); return true;
-    case key::kEnd: setHighlighted(step(-1, -1)); return true;
+    case key::kDown: return keyMove(step(hi_, +1));
+    case key::kUp: return keyMove(step(hi_, -1));
+    case key::kHome: return keyMove(step(-1, +1));
+    case key::kEnd: return keyMove(step(-1, -1));
     case key::kRight:
       if (Menu* sub = openSubmenu()) {
         if (tree()) tree()->setFocus(sub, true);

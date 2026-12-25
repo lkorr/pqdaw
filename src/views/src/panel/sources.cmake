@@ -23,6 +23,7 @@ set(PQ_VIEWS_PANEL_SOURCES
   src/panel/matrix_route.cpp  # LV.2: the Matrix's routing view
   src/panel/conv_ir.cpp  # CV.2: the Convolution Reverb's IR display and IR menu
   src/panel/crossover_element.cpp  # MB.2: the Multiband Split's filter display and band rows
+  src/panel/level_strip_element.cpp  # MC.1: the Multiband Compressor's level strip per band, a band's remove button
   src/panel/pan_curve.cpp  # SI.2: the pan curve drawn on a Stereo Image display (the Stereo Imager's face)
   src/panel/mono_edge.cpp  # SI.7: the handles of Mono Low / Mono High on it
   src/panel/spread_element.cpp  # FD.3: the Spread module's line (ticks between Min / Max handles) and shape cells
@@ -35,5 +36,6 @@ set(PQ_VIEWS_PANEL_SOURCES
   src/panel/group_panel_face.cpp
   src/panel/doc_target.cpp
   src/panel/block_frame.cpp  # GU.13: a leaf block's panel (and a rack's macros) in its Device-view frame
+  src/panel/preset_element.cpp  # PS.1: a module's preset on its strip
   src/panel/style_schemas.cpp  # GU.8: named style sets per element kind
   src/panel/panel_window.cpp)  # GU.5: the panel window, its editor and inspector

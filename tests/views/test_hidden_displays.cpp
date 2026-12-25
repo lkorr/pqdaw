@@ -376,7 +376,7 @@ TEST_CASE("AQ.9: a steady signal repaints no display and frees no feed; when it 
 
 TEST_CASE("AQ.9: a panel's displays keep it polled while their signals stream, rest when they have settled, and are woken by "
           "the next sound") {
-  for (const std::string module : {"eq", "multiband_split", "compressor"}) {
+  for (const std::string module : {"eq", "multiband_split", "multiband_compressor", "compressor"}) {
     CAPTURE(module);
     Rig r;
     r.showModule(module);
@@ -505,4 +505,106 @@ TEST_CASE("TB.4: the analysis hub of a project in the background: no feed's work
   CHECK(wakes(two, w2));
   one->release();
   two->release();
+}
+
+TEST_CASE("a panel's own state (an unbound tab) goes from a face to the one made in its place") {
+  Rig r;
+  auto p = std::make_shared<doc::Panel>();
+  p->width = 200.0f;
+  p->height = 40.0f;
+  doc::PanelElement tabs = el(3, "tabs", 8, 8, 120, 16, {});
+  tabs.setField(doc::styleText("items", "Osc|Env|Amp"));
+  p->elements = {el(1, "label", 140, 8, 50, 16, {}), tabs};
+  r.showPanel(p);
+  panel::GroupPanelFace& a = *r.host->panelFace();
+  a.element(1).setLocalSelection(2.0);
+  std::vector<std::pair<uint32_t, double>> kept;
+  a.saveLocal(kept);
+  REQUIRE(kept.size() == 1);
+  CHECK(kept[0] == std::pair<uint32_t, double>{3u, 2.0});
+  panel::GroupPanelFace b([&] { return doc::PanelPtr(p); }, panel::makeDocPanelTarget(r.ctx, r.group, {}));
+  (void)b.sync();
+  CHECK(b.element(1).selection(b.target()).value_or(-1.0) == 0.0);
+  b.restoreLocal(kept);
+  CHECK(b.element(1).selection(b.target()).value_or(-1.0) == 2.0);
+}
+
+// A hidden display's feed kept its thread and buffers for as long as its tap lived: hundreds of them in a big circuit.
+TEST_CASE("the analysis hub: a feed's thread and buffers end once nobody has shown it for a while, not while a second display does; "
+          "shown again it delivers") {
+  const auto ring = std::make_shared<TapRing>(4u, 1u << 15, 4096);
+  const auto write = [&](float v) {
+    const std::vector<float> x(4096, v);
+    const float* ch[4] = {x.data(), x.data(), x.data(), x.data()};
+    ring->write(ch, 4, 4096);
+  };
+  const auto within5s = [](const std::function<bool()>& ok) {
+    for (int i = 0; i < 500 && !ok(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    return ok();
+  };
+  devices::AnalysisHub hub({}, kSr, {});
+  hub.setPathSource([&](doc::DeviceId, std::string_view) { return ring; });
+  hub.setEndAfter(0.3);
+  const auto feed = [&] { return hub.feed(doc::DeviceId{1}, "#signal:out"); };
+  devices::SpectrumFeed* f = feed();
+  REQUIRE(f != nullptr);
+  CHECK(hub.workers() == 0);  // (asked for, not shown yet)
+  devices::SpectrumTuning tuned = f->tuning();
+  tuned.fMin = 40.0f;
+  f->setTuning(tuned);
+  constexpr uint32_t kBoth = devices::kWantScope | devices::kWantOutput;
+  f->acquire(kBoth);
+  f->acquire(kBoth);  // two displays
+  CHECK(hub.workers() == 1);
+  bool settled = false;
+  devices::SpectrumSnapshot s;
+  const auto delivers = [&](float v) {  // the history's newest frames read v, and a new spectrum is on the tuned axis
+    const uint64_t from = f->scopeEnd(settled), seq = f->snapshot(0, s, settled);
+    return within5s([&] {
+      write(v);
+      const uint64_t end = f->scopeEnd(settled);
+      float x[4] = {};
+      float* ch[4] = {&x[0], &x[1], &x[2], &x[3]};
+      return end > from && f->scopeRead(end - 1, 1, ch) == 1 && x[2] == v && f->snapshot(seq, s, settled) > seq &&
+             s.axis.fMin() == 40.0f;
+    });
+  };
+  CHECK(delivers(0.25f));
+  CHECK(f->historyBytes() > 0);
+
+  f->release(kBoth);
+  std::this_thread::sleep_for(std::chrono::milliseconds(900));
+  CHECK(hub.workers() == 1);  // the second display still shows it
+  CHECK(delivers(0.5f));
+
+  f->release(kBoth);
+  CHECK(within5s([&] { return hub.workers() == 0; }));
+  CHECK(f->historyBytes() == 0);
+  CHECK_FALSE(f->analysersMade());
+  CHECK_FALSE(ring->wanted());  // the audio thread's side: the tap is there and writes for nobody
+  write(0.1f);
+  CHECK(feed() == f);  // (the same feed for a display that kept its address)
+  CHECK(f->pointHz(0) > 0.0f);
+
+  f->acquire(kBoth);
+  CHECK(hub.workers() == 1);
+  CHECK(delivers(0.75f));
+  f->release(kBoth);
+}
+
+TEST_CASE("an analysis feed hidden for a moment keeps its thread and its history") {
+  const auto ring = std::make_shared<TapRing>(4u, 1u << 15, 4096);
+  devices::AnalysisHub hub([&](doc::DeviceId) { return ring; }, kSr, {});
+  devices::SpectrumFeed* f = hub.feed(doc::DeviceId{1});
+  REQUIRE(f != nullptr);
+  f->acquire(devices::kWantScope);
+  const size_t held = f->historyBytes();
+  for (int i = 0; i < 5; ++i) {  // scrolled out of the view and back
+    f->release(devices::kWantScope);
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    CHECK(f->running());
+    CHECK(f->historyBytes() == held);
+    f->acquire(devices::kWantScope);
+  }
+  f->release(devices::kWantScope);
 }

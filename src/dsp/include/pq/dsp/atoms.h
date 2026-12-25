@@ -139,6 +139,19 @@
 //                                     xL … release any rate, all but the sound read at the steps (times in samples: the
 //                                     compiler multiplies seconds by sr); mode Spl (structural). 1 or 8 lanes. Silence: a
 //                                     Memory atom whose state decays (hasDecayState): flushed, the share is 0.
+//   level_gain (xL, xR, input, above, aboveSlope, below, belowSlope, attack, release, amount, knee, detector)
+//              → (out, right, level, change)
+//                                     MC.1 (kernels_level_gain.cpp; pq/dsp/level_gain.h: the level, the two stages, the
+//                                     followers): one band of the Multiband Compressor. x · input (a linear gain) by a gain
+//                                     that follows the louder channel's level: over `above` dB aboveSlope dB per dB, under
+//                                     `below` dB belowSlope dB per dB (a soft knee of `knee` dB), times `amount`; at most
+//                                     kLevelGainMaxDb, nothing under kLevelGainFloorDb. `level`: what it hears (linear, after
+//                                     input), `change`: the dB it applies; both of the last control step. xL, xR,
+//                                     input … knee any rate (all but input read once per kLevelGainStep frames; attack and
+//                                     release in samples); detector Spl (structural: 0 Peak, 1 RMS). One lane only. Any split
+//                                     of the frames into calls gives the same bits. With both slopes 0 (or amount 0) out is
+//                                     exactly x · input. Silence: a Memory atom whose state decays (hasDecayState): flushed,
+//                                     every output is 0.
 // Generators:
 //   phasor (hz, reset)                uint32 phase; output phase/2^32 in [0, 1) (top 24 bits, truncated);
 //                                     increment = round(hz · 2^32 / sr) with hz clamped to [−sr/2, sr/2]
@@ -531,6 +544,8 @@ enum class Atom : uint16_t {
   BandDynamics,
   // SI.7: the side of a stereo pair between two frequencies (see "Stereo" above; appended)
   SideBand,
+  // MC.1: a band of the Multiband Compressor (see "Dynamics" above; appended)
+  LevelGain,
   Count_
 };
 inline constexpr uint32_t kAtomCount = static_cast<uint32_t>(Atom::Count_);

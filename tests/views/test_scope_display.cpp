@@ -623,3 +623,49 @@ TEST_CASE("scope face: a slow wave — one steady gain, no phantom pitch, the ne
   rig.paint();
   for (int k = 0; k < 60; ++k) CHECK(rig.play(1.0 / 60.0, 0.0f, slowLevel).pitchHz == 0.0f);
 }
+
+// A feed's analysers (0.4 MB each) are made for a spectrum, its history (1 MB a channel) goes once nobody has shown it.
+TEST_CASE("scope feed: no analysers for a scope alone; the history is given back when idle and allocated again") {
+  TapRing tap(4, 32768, 4096);
+  SpectrumFeed feed(tap, AnalysisHub::config(kSr), SpectrumFeed::Manual{});
+  CHECK(feed.pointHz(0) > 0.0f);  // (the axis is there from the start)
+  CHECK(feed.historyBytes() == 0);
+  feed.acquire(kWantScope);
+  uint64_t at = 0;
+  writeScope(tap, 0.25, 196.0f, bright220, at);
+  feed.step(1.0);
+  CHECK_FALSE(feed.analysersMade());
+  const size_t full = feed.historyBytes();
+  CHECK(full >= 4u * SpectrumFeed::kScopeFrames * sizeof(float));
+  CHECK_FALSE(feed.trim(1e12, 0.0));  // shown: kept
+  feed.release(kWantScope);
+  CHECK_FALSE(feed.trim(0.0, 1.0));  // not for long enough
+  CHECK(feed.trim(1e12, 1.0));
+  CHECK(feed.historyBytes() == 0);
+  CHECK_FALSE(feed.trim(1e12, 1.0));
+  // Read while it has none: nothing is held.
+  std::vector<float> c[4];
+  for (auto& v : c) v.resize(64, 1.0f);
+  float* out[4] = {c[0].data(), c[1].data(), c[2].data(), c[3].data()};
+  (void)feed.scopeRead(at - 64, 64, out);
+  CHECK(std::isnan(c[0][10]));
+  CHECK(c[2][10] == 0.0f);
+  // Shown again: it works as before.
+  feed.acquire(kWantScope);
+  CHECK(feed.historyBytes() == full);
+  writeScope(tap, 0.25, 196.0f, bright220, at);
+  feed.step(1.3);
+  bool settled = true;
+  const uint64_t end = feed.scopeEnd(settled);
+  CHECK_FALSE(settled);
+  CHECK(feed.scopeRead(end - 64, 64, out) == 64);
+  CHECK(c[1][10] == 196.0f);
+  // A spectrum wanted beside it: its analysers now.
+  feed.acquire(kWantOutput);
+  writeScope(tap, 0.25, 196.0f, bright220, at);
+  feed.step(1.6);
+  CHECK(feed.analysersMade());
+  CHECK(feed.hopsAnalysed() > 0);
+  feed.release(kWantOutput);
+  feed.release(kWantScope);
+}

@@ -114,6 +114,13 @@ struct DocDerived {
   // instead of the whole project's.
   std::unordered_map<uint32_t, std::vector<const doc::Wire*>> trackWires;
   std::unordered_map<uint32_t, uint32_t> groupOf;  // a grouped device's group (device ids)
+  // Pointer tables beside trackWires (not carried): the devices by id and the groups' Mix blocks; each group's own contents
+  // in list order (doc::groupMembers); and, a track at a time, the wires that touch a group or a device inside it at any
+  // depth, in trackWires' order (Builder::wiresTouching).
+  std::optional<doc::GroupMixIndex> devices;
+  std::unordered_map<uint32_t, std::vector<const doc::Device*>> inside;
+  std::unordered_map<uint32_t, std::vector<const doc::Wire*>> touching;
+  std::unordered_set<uint32_t> touched;  // the tracks `touching` has
   // SW.P3: doc::groupMembers of each group the build drew (by group id; pointers into this snapshot: not carried).
   std::unordered_map<uint32_t, std::vector<const doc::Device*>> members;
   // SW.P3: panelBlock's fold layout and outline of each block drawn as a panel (by device id), for the panel object and
@@ -123,6 +130,7 @@ struct DocDerived {
     // BR21.B: a closed group's face panel (its panel with the strip), kept while its source panel and Mix block stay
     doc::PanelPtr faceOf;  // (held: no address reused by another panel)
     doc::DeviceId faceMix;
+    doc::StripPreset facePreset = doc::StripPreset::None;  // PS.1
     std::shared_ptr<const doc::Panel> face;
     std::vector<std::pair<uint32_t, bool>> folds;
     doc::FoldLayout layout;
@@ -296,10 +304,55 @@ struct Builder {
     const auto [it, made] = derived->wiresWithin.try_emplace(g.value);
     if (made) {
       auto in = [&](doc::DeviceId d) { return d == g || (d.valid() && childOf(d, g).valid()); };
-      for (const doc::Wire* wp : wiresOn(t))
+      for (const doc::Wire* wp : wiresTouching(g, t))
         if (!wp->fromNoteSource() && in(wp->from) && in(wp->to)) it->second.push_back(wp);
     }
     return it->second;
+  }
+  // Of track `t`'s wires (wiresOn order) those with an end on group `g` or on a device inside it, any depth. Made for all
+  // of the track's groups at once: each wire goes to the groups round its two ends (each group looked through all of the
+  // track's wires: groups x wires).
+  const std::vector<const doc::Wire*>& wiresTouching(doc::DeviceId g, const doc::Track& t) const {
+    static const std::vector<const doc::Wire*> none;
+    if (derived->touched.insert(t.id.value).second)
+      for (const doc::Wire* wp : wiresOn(t)) {
+        auto round = [&](doc::DeviceId d) {
+          if (!d.valid()) return;
+          uint32_t x = d.value;
+          for (uint32_t depth = 0; depth <= doc::kMaxGroupDepth; ++depth) {
+            if (const doc::Device* at = deviceOf(doc::DeviceId{x}); at != nullptr && doc::isGroupDevice(*at)) {
+              std::vector<const doc::Wire*>& v = derived->touching[x];
+              if (v.empty() || v.back() != wp) v.push_back(wp);  // (the other end had it)
+            }
+            const auto up = derived->groupOf.find(x);
+            if (up == derived->groupOf.end()) return;
+            x = up->second;
+          }
+        };
+        if (!wp->fromNoteSource()) round(wp->from);
+        if (!wp->toMixer()) round(wp->to);
+      }
+    const auto it = derived->touching.find(g.value);
+    return it == derived->touching.end() ? none : it->second;
+  }
+  const doc::Device* deviceOf(doc::DeviceId d) const noexcept { return derived->devices->find(d).device; }
+  // doc::groupMembersDeep, as ids (list order), without reading the list.
+  std::vector<doc::DeviceId> insideOf(doc::DeviceId g) const {
+    std::vector<std::pair<uint32_t, doc::DeviceId>> in;  // place in the list, device
+    auto add = [&](auto&& self, doc::DeviceId group, uint32_t depth) -> void {
+      const auto it = derived->inside.find(group.value);
+      if (it == derived->inside.end() || depth > doc::kMaxGroupDepth) return;
+      for (const doc::Device* d : it->second) {
+        in.emplace_back(derived->devices->find(d->id).place, d->id);
+        if (doc::isGroupDevice(*d)) self(self, d->id, depth + 1);
+      }
+    };
+    add(add, g, 0);
+    std::sort(in.begin(), in.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+    std::vector<doc::DeviceId> ids;
+    ids.reserve(in.size());
+    for (const auto& [place, d] : in) ids.push_back(d);
+    return ids;
   }
   bool closedGroup(doc::DeviceId g) const noexcept {
     // BR.H: a group panel (scope) shows the groups inside its group as the circuit does (closed ones closed): one place
@@ -337,16 +390,16 @@ struct Builder {
     }
     {
       auto& trackWires = derived->trackWires;
-      std::unordered_map<uint32_t, uint32_t> trackOf;  // device id → track id
+      derived->devices.emplace(p);
       for (const auto& [id, t] : trackById)
         for (const doc::DevicePtr& d : t->devices) {
-          trackOf.emplace(d->id.value, id);
-          if (d->group.valid() && !kept) derived->groupOf.emplace(d->id.value, d->group.value);
+          if (!d->group.valid()) continue;
+          derived->inside[d->group.value].push_back(d.get());
+          if (!kept) derived->groupOf.emplace(d->id.value, d->group.value);
         }
       auto find = [&](doc::DeviceId d) -> uint32_t {
-        if (!d.valid()) return 0xFFFFFFFFu;
-        const auto it = trackOf.find(d.value);
-        return it == trackOf.end() ? 0xFFFFFFFFu : it->second;
+        const doc::Track* t = d.valid() ? derived->devices->find(d).track : nullptr;
+        return t == nullptr ? 0xFFFFFFFFu : t->id.value;
       };
       for (const doc::Wire& w : doc::wiresOf(p)) {
         const uint32_t a = w.fromNoteSource() ? 0xFFFFFFFFu : find(w.from), b = find(w.to);
@@ -747,7 +800,7 @@ struct Builder {
     const bool pluginBlock = !n.expanded && !n.missing && own == nullptr && doc::isPluginDevice(d);
     std::vector<uint32_t> strip;
     if (pluginBlock)
-      if (const doc::DeviceLoc loc = doc::findDevice(p, d.id); loc.track != nullptr) strip = doc::pluginStripParams(p, *loc.track, d);
+      if (const doc::Track* on = derived->devices->find(d.id).track; on != nullptr) strip = doc::pluginStripParams(p, *on, d);
     // Marks the wired params among `shown` anchored (before the pin rows are counted); place(i) gives shown[i]'s point.
     auto anchorShown = [&](const std::vector<uint32_t>& shown, bool mark, auto&& place) {
       if (!opt.controlAnchor) return;
@@ -956,7 +1009,7 @@ struct Builder {
   // Accumulator: In -> `hz + freq` <- Frequency), while a wire enters that main input. "" when nothing is wired into it
   // (its port stays to be plugged) or the signal does anything else inside (it keeps its pin).
   std::string addedControl(const doc::Device& g, const doc::Track& t, const Node& c) const {
-    const std::vector<const doc::Wire*>& wires = wiresOn(t);  // PF.2: every wire here touches g or a device inside it
+    const std::vector<const doc::Wire*>& wires = wiresTouching(g.id, t);  // PF.2: every wire here touches g or a device inside it
     if (std::none_of(wires.begin(), wires.end(), [&](const doc::Wire* w) {
           return !w->toMixer() && w->to == g.id && w->param.empty() && statusOf(w->id) != doc::WireStatus::Invalid;
         }))
@@ -965,16 +1018,16 @@ struct Builder {
     for (const doc::Wire* wp : wires) {
       const doc::Wire& w = *wp;
       if (w.fromNoteSource() || w.from != g.id || w.port != doc::kGroupInPort || statusOf(w.id) == doc::WireStatus::Invalid) continue;
-      const doc::Device* d = doc::findDevice(p, w.to).device;
+      const doc::Device* d = deviceOf(w.to);
       if (d == nullptr || doc::atomDeviceName(*d) != "add" || (sum != nullptr && sum != d)) return {};
       sum = d;
     }
     if (sum == nullptr) return {};
     const doc::Device* value = nullptr;
-    for (const doc::Wire* wp : wires) {
+    for (const doc::Wire* wp : within(sum->id, g.id) ? wires : wiresOn(t)) {  // (a cable out of its In to a block elsewhere)
       const doc::Wire& w = *wp;
       if (w.to != sum->id || statusOf(w.id) == doc::WireStatus::Invalid || (w.from == g.id && w.port == doc::kGroupInPort)) continue;
-      const doc::Device* d = w.fromNoteSource() ? nullptr : doc::findDevice(p, w.from).device;
+      const doc::Device* d = w.fromNoteSource() ? nullptr : deviceOf(w.from);
       if (d == nullptr || !doc::isValueDevice(*d) || !(w.port.empty() || w.port == doc::kValueOutput) || value != nullptr) return {};
       value = d;
     }
@@ -989,14 +1042,14 @@ struct Builder {
     DocDerived::Closed& cd = derived->closed[g.id.value];
     if (cd.made) return cd;
     cd.made = true;
-    for (const doc::Device* d : doc::groupMembersDeep(t.devices, g.id)) cd.inner.push_back(d->id);
+    cd.inner = insideOf(g.id);
     auto inside = [&](doc::DeviceId d) { return d.valid() && within(d, g.id); };  // g or in cd.inner
     auto has = [](const std::vector<Port>& v, const std::string& key) {
       return std::any_of(v.begin(), v.end(), [&](const Port& q) { return q.name == key; });
     };
     Node probe;  // (portKey's reading of the group's own block)
     probe.device = g.id;
-    for (const doc::Wire* wp : wiresOn(t)) {
+    for (const doc::Wire* wp : wiresTouching(g.id, t)) {
       const doc::Wire& w = *wp;
       if (statusOf(w.id) == doc::WireStatus::Invalid) continue;
       // BR.F: g's own main output / params are its outside (a wire from them back into a block inside crosses its edge,
@@ -1224,9 +1277,9 @@ struct Builder {
   }
 
   // BR22.B: the strip of group `g` (node `host`: opened, or closed without a panel; Node::strip).
-  void addStrip(uint32_t host, const doc::Device& g, const doc::Track& t) {
+  void addStrip(uint32_t host, const doc::Device& g) {
     if (inArea != 0) return;  // (a circuit area's blocks are placed and shown by its own scale)
-    const doc::Device* mix = doc::groupMixBlockOf(t, g.id);
+    const doc::Device* mix = derived->devices->mixBlock(g.id);
     Node s;
     s.kind = NodeKind::Strip;
     s.band = out.nodes[host].band;
@@ -1235,7 +1288,7 @@ struct Builder {
     s.groupPanel = true;
     s.h = doc::kStripH;
     s.w = 1.0f;  // (placeStrips)
-    s.mixBar = mix != nullptr || doc::offersGroupMix(p, t, g);
+    s.mixBar = mix != nullptr || derived->devices->offers(g);
     if (mix != nullptr) {
       s.inputs.push_back({std::string(doc::kValueParam) + "@" + std::to_string(mix->id.value), "", true});
       s.inputs.back().anchored = true;
@@ -1299,7 +1352,7 @@ struct Builder {
     const std::vector<const doc::Device*>& members = [&]() -> const std::vector<const doc::Device*>& {
       const auto [it, made] = derived->members.try_emplace(g.id.value);
       if (made) {
-        it->second = doc::groupMembers(t.devices, g.id);
+        if (const auto in = derived->inside.find(g.id.value); in != derived->inside.end()) it->second = in->second;
         std::erase_if(it->second, [](const doc::Device* d) { return doc::isGroupMixBlock(*d); });  // BR22.B: the strip is it
       }
       return it->second;
@@ -1462,14 +1515,15 @@ struct Builder {
         c.miniWires.clear();
         // BR21.B: with the strip, as its face draws it (made once per panel / Mix block: panelBlock keys on its address)
         DocDerived::PanelGeo& geo = derived->panelGeo[g.id.value];
-        const doc::Device* mix = doc::groupMixBlockOf(t, g.id);
+        const doc::Device* mix = derived->devices->mixBlock(g.id);
         const doc::DeviceId mixId = mix != nullptr ? mix->id : doc::DeviceId{};
         const bool round = doc::roundFace(*g.panel, &t.devices);
         if (round) {
           geo.face = g.panel;  // (no strip)
           geo.faceOf = nullptr;
-        } else if (!geo.face || geo.faceOf != g.panel || geo.faceMix != mixId) {
-          geo.face = std::make_shared<const doc::Panel>(doc::withStrip(*g.panel, g.id, mixId));  // (an offered Mix bar moves nothing)
+        } else if (!geo.face || geo.faceOf != g.panel || geo.faceMix != mixId || geo.facePreset != doc::stripPresetOf(g)) {
+          geo.facePreset = doc::stripPresetOf(g);
+          geo.face = std::make_shared<const doc::Panel>(doc::withStrip(*g.panel, g.id, mixId, false, geo.facePreset));  // (an offered Mix bar moves nothing)
           geo.faceOf = g.panel;
           geo.faceMix = mixId;
         }
@@ -1478,7 +1532,7 @@ struct Builder {
       }
       c.circuit = area != nullptr;
       const uint32_t ci = addNode(scaled(std::move(c)));
-      if (!g.hasPanel()) addStrip(ci, g, t);
+      if (!g.hasPanel()) addStrip(ci, g);
       if (area != nullptr) areaContents(ci, band, g, t, tp, *area, members, shown, left);
       return ci;
     }
@@ -1570,7 +1624,7 @@ struct Builder {
     // bug-spawn-resize: the members at their stored scales now, in place (the circuit was laid out at their own sizes).
     for (const uint32_t k : cn.members) applyScale(out.nodes[k]);
     if (const float k = storedScale(g.id); k != 1.0f) scaleCapsule(ci, k);  // TX.group-resize
-    addStrip(ci, g, t);
+    addStrip(ci, g);
     return ci;
   }
 
@@ -2021,7 +2075,7 @@ struct Builder {
       // keeps TX.groups' drawing.)
       const uint32_t cap = out.nodes[a].capsule;
       auto chainInput = [&] {  // into the target meta module's chain input by name (a member taking the notes)
-        const doc::Device* d = doc::findDevice(p, w.to).device;
+        const doc::Device* d = deviceOf(w.to);
         const meta::Type* t = d != nullptr && doc::isMetaDevice(*d) ? meta::findType(doc::metaDeviceType(*d)) : nullptr;
         const int32_t ci = t != nullptr ? doc::metaChainInput(*d, *t) : -1;
         return ci >= 0 && w.param == t->inputs[static_cast<size_t>(ci)].name;

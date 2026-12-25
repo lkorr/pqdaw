@@ -386,6 +386,21 @@ struct alignas(32) BandDynamicsState {
   float sampleRate[8];
 };
 
+// MC.1: level_gain (1 lane; kernels_level_gain.cpp, pq/dsp/level_gain.h): the running control step's powers, the followers (dB:
+// the stage above, the stage below), the level (power) and what the outputs show, the gain's line over the step, and the followers'
+// steps with the times (frames) they are for.
+struct alignas(32) LevelGainState {
+  float power[8];         // of the step's frames so far
+  float env[2];
+  float level;            // the mean (RMS) or the largest (Peak) power
+  float shown, change;    // `level` as an amplitude, the applied dB
+  float from, to, slope;  // the gain at the step's start and end, its slope per frame
+  float attack, release;  // the inputs seen
+  float up, down;         // their steps
+  float mean;             // the RMS mean's step
+  uint32_t phase;         // frames into the control step
+};
+
 // TMM.6: oversample_up / oversample_down (pq/dsp/oversample.h): per allpass of the half-band cascade its previous
 // output, per stage and path the path's previous input (18 allpasses over 4 stages; a lower factor uses the first
 // stages). Every field is per lane.
@@ -554,6 +569,7 @@ static_assert(sizeof(TransientState) == 224);
 static_assert(sizeof(CrossoverState) == 672);
 static_assert(sizeof(BandDynamicsState) == 31 * 32);
 static_assert(sizeof(SideBandState) == 256);
+static_assert(sizeof(LevelGainState) == 96);
 static_assert(std::is_trivially_copyable_v<DelayState> && std::is_trivially_copyable_v<PhasorState>);
 
 }  // namespace pq::dsp

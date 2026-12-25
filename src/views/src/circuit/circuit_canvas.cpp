@@ -366,9 +366,22 @@ struct CircuitCanvas::Impl final : FaceHost {
     uint64_t tileSalt = 0;  // TX.resize: a scaled face's tiles are its own (0: shared by its type at scale 1)
     int8_t shown = -1;      // SM.10: what Face::setShown last said (−1: nothing yet)
     bool redraw = false;    // AQ.6: a layer of it was drawn without a tile of its scale (redrawFaces)
+    bool waits = false;     // its face is not made (sparse: ensureFace makes it)
+    double seenAt = 0.0;    // sparse: when it was last on screen, as sweepFaces and showFace saw it (or made)
+    std::vector<std::pair<uint32_t, double>> local;  // … and what the face dropped kept (Face::saveLocal)
+    const meta::Type* type = nullptr;                // SceneFace::type
     MetaFace* meta() const noexcept { return panel ? nullptr : static_cast<MetaFace*>(face.get()); }
   };
-  std::vector<Hosted> faces;
+  mutable std::vector<Hosted> faces;  // (mutable: a const question about one block makes its face, ensureFace)
+  size_t eagerFaces = kEagerFaces;
+  bool sparse = false;         // this scene's faces are made when seen (buildFaces decides)
+  bool facesWait = false;      // the last paint left blocks on screen without their faces: the next goes on
+  bool facesNew = false;       // faces were made since onFacesMade
+  bool plainNode = false;      // a maker had no face for its block after all: the chunks draw that block now
+  size_t facesKept = kFacesKept;
+  uint32_t facesInFrame = 0;   // made in the frame `facesFrame` (ui::PaintContext::frame)
+  uint64_t facesFrame = 0;
+  uint32_t sweepTimer = 0;
   std::vector<int32_t> faceOf;  // per scene node: index into faces, or -1
   std::vector<uint32_t> controlWires;  // TX.mod-all: the scene wires that end on a face's control (SceneWire::control)
   std::vector<uint32_t> metaIdx, panelIdx;  // TX.panel-faces: faces' indices by kind (faceAt / panelAt)
@@ -403,7 +416,7 @@ struct CircuitCanvas::Impl final : FaceHost {
     if (faceTiles.size() <= 32 + 4 * faces.size()) return;
     std::unordered_map<uint64_t, ui::LayerTile> keep;
     for (const Hosted& h : faces)
-      for (uint32_t layer = 0; layer < h.face->staticLayerCount(); ++layer) {
+      for (uint32_t layer = 0; h.face && layer < h.face->staticLayerCount(); ++layer) {
         const uint64_t k = faceKey(*h.face, layer, h.tileSalt);
         auto it = faceTiles.find(k);
         if (it != faceTiles.end()) keep.emplace(k, it->second);
@@ -417,6 +430,7 @@ struct CircuitCanvas::Impl final : FaceHost {
   // are retired, not destroyed, until the next paint, so a handler that caused the rebuild returns into a live object.
   std::vector<std::unique_ptr<Face>> retired;
   int32_t indexOf(const Face* f) const noexcept {
+    if (f == nullptr) return -1;  // (a face not made)
     for (size_t i = 0; i < faces.size(); ++i)
       if (faces[i].face.get() == f) return static_cast<int32_t>(i);
     return -1;
@@ -438,6 +452,7 @@ struct CircuitCanvas::Impl final : FaceHost {
     rescaled = false;
     std::vector<Hosted> old;
     old.swap(faces);
+    sparse = scene != nullptr && scene->faces.size() > eagerFaces;
     auto ptrAt = [&](int32_t i) -> const Face* {
       return i >= 0 && static_cast<size_t>(i) < old.size() ? old[static_cast<size_t>(i)].face.get() : nullptr;
     };
@@ -459,10 +474,15 @@ struct CircuitCanvas::Impl final : FaceHost {
       std::vector<FaceJack> jacks;
       std::string path;
       auto same = [&](const Hosted& o) {
-        return o.face && o.panel == f.panel && (f.panel || o.face->metaType() == f.type) && o.owner == f.owner && o.path == f.path;
+        return (o.face || o.waits) && o.panel == f.panel && (f.panel || o.type == f.type) && o.owner == f.owner && o.path == f.path;
       };
+      double seenAt = 0.0;
+      std::vector<std::pair<uint32_t, double>> local;
       auto take = [&](Hosted& o) {
         face = std::move(o.face);
+        o.waits = false;
+        seenAt = o.seenAt;
+        local = std::move(o.local);
         reused = true;
         prevScale = o.scale;
         jacks = std::move(o.jacks);  // SW.P3: its buffers (refilled below)
@@ -480,13 +500,18 @@ struct CircuitCanvas::Impl final : FaceHost {
             break;
           }
       }
-      if (!face) {
-        if (f.panel) face = self.panelMaker ? self.panelMaker(f) : nullptr;  // TX.panel-faces
-        else face = makeFace(*f.type);
+      const bool wasThere = face != nullptr;
+      if (!face && !sparse) {
+        face = makeFaceOf(f);
+        if (face && !local.empty()) face->restoreLocal(local);  // (a scene that has become small again)
+        if (!face) continue;
       }
-      if (!face) continue;
-      face->attach(this);
+      if (face) face->attach(this);
       Hosted h;
+      h.waits = !face;
+      h.type = f.type;
+      h.seenAt = seenAt;
+      if (!face) h.local = std::move(local);
       h.node = f.node;
       h.entry = e;
       h.owner = f.owner;
@@ -494,7 +519,7 @@ struct CircuitCanvas::Impl final : FaceHost {
       h.jacks = std::move(jacks);
       h.jacks.clear();
       h.jacks.reserve(scene->nodes[f.node].pinCount);
-      h.bound = reused;
+      h.bound = wasThere;
       h.panel = f.panel;
       h.face = std::move(face);
       const SceneNode& n = scene->nodes[f.node];
@@ -503,7 +528,7 @@ struct CircuitCanvas::Impl final : FaceHost {
         h.tileSalt = (static_cast<uint64_t>(h.owner) * 0x9E3779B97F4A7C15ull ^ std::hash<std::string>()(h.path) * 0xC2B2AE3D27D4EB4Full) | 8ull;
       // A kept face whose block was rescaled (an S-drag step): its tiles and a panel's layout wait until the scale
       // settles, as for a zoom (stretched meanwhile).
-      if (reused && h.scale != prevScale) rescaled = true;
+      if (wasThere && h.scale != prevScale) rescaled = true;
       for (uint32_t k = 0; k < n.pinCount; ++k) {
         const ScenePin& pin = scene->pins[n.firstPin + k];
         FaceJack j;
@@ -538,14 +563,120 @@ struct CircuitCanvas::Impl final : FaceHost {
 
   // Binds the faces through the host's binder (all: the host's state moved; else only the faces new to this scene).
   void bindFaces(bool all) {
-    for (Hosted& h : faces) {
-      if ((h.bound && !all) || h.panel) continue;  // TX.panel-faces: a panel is bound by its maker
-      CircuitCanvas::FaceBinding b;
-      if (self.faceBinder) b = self.faceBinder(scene->faces[h.entry]);
-      h.meta()->bind(std::move(b.target), b.voices);
-      if (h.meta()->wantsAnalysis()) h.meta()->setAnalysis(std::move(b.analysis), [this] { self.wakeFaces(); });  // TX.spectrum
-      h.bound = true;
+    for (Hosted& h : faces)
+      if (h.face && (all || !h.bound) && !h.panel) bindFace(h);  // TX.panel-faces: a panel is bound by its maker
+  }
+  void bindFace(Hosted& h) {
+    CircuitCanvas::FaceBinding b;
+    if (self.faceBinder) b = self.faceBinder(scene->faces[h.entry]);
+    h.meta()->bind(std::move(b.target), b.voices);
+    if (h.meta()->wantsAnalysis()) h.meta()->setAnalysis(std::move(b.analysis), [this] { self.wakeFaces(); });  // TX.spectrum
+    h.bound = true;
+  }
+
+  // ---- sparse faces (circuit_canvas.h) ----
+  std::unique_ptr<Face> makeFaceOf(const SceneFace& f) const {
+    if (f.panel) return self.panelMaker ? self.panelMaker(f) : nullptr;  // TX.panel-faces
+    return makeFace(*f.type);
+  }
+  double clock() const noexcept { return self.tree() != nullptr ? self.tree()->now() : 0.0; }
+  // Face `i`, made now if it was not (null: its maker has none — the node is a plain block from here on).
+  Face* ensureFace(size_t i) const {
+    if (i >= faces.size()) return nullptr;
+    if (faces[i].face || !faces[i].waits || !scene) return faces[i].face.get();
+    Impl& me = const_cast<Impl&>(*this);
+    const uint64_t built = facesBuilt;
+    std::unique_ptr<Face> made = makeFaceOf(scene->faces[faces[i].entry]);
+    if (built != facesBuilt) return nullptr;  // (its making rebuilt the faces)
+    Hosted& h = faces[i];
+    h.waits = false;
+    if (!made) {
+      me.faceOf[h.node] = -1;
+      me.plainNode = me.facesWait = true;  // (onFrame: this may be a paint)
+      self.requestFrame();
+      return nullptr;
     }
+    made->attach(&me);
+    if (!h.local.empty()) made->restoreLocal(h.local);
+    h.local.clear();
+    h.face = std::move(made);
+    h.seenAt = clock();
+    if (!h.panel) me.bindFace(h);
+    me.facesNew = true;
+    me.armSweep();
+    self.requestFrame();  // (onFacesMade)
+    return h.face.get();
+  }
+  bool tooSmall(const Hosted& h) const noexcept {
+    const SceneNode& n = scene->nodes[h.node];
+    return std::max(n.w, n.h) * s() < kLeastFacePx * uiScale();
+  }
+  // paintFaces at a block without its face: true: it has it now. Else the block is drawn plain here, if it is in `clip`.
+  bool faceForPaint(size_t i, ui::PaintContext& ctx, const ui::IRect& clip) {
+    const Hosted& h = faces[i];
+    const SceneNode& n = scene->nodes[h.node];
+    if (!h.waits || n.hidden || !showNode(h.node)) return false;
+    const float x0 = devX(n.x), y0 = devY(n.y), x1 = devX(n.x + n.w), y1 = devY(n.y + n.h);
+    if (x1 < static_cast<float>(clip.x) - 2.0f || x0 > static_cast<float>(clip.right()) + 2.0f ||
+        y1 < static_cast<float>(clip.y) - 2.0f || y0 > static_cast<float>(clip.bottom()) + 2.0f)
+      return false;
+    const ui::Theme& th = *ctx.res.theme;
+    if (boxed(h.node)) {
+      boxOutline(ctx.dl, h.node, ui::mulAlpha(th.circuit.symbolStroke, 0.8f), th, ctx.res.text);
+      return false;
+    }
+    if (ctx.frame == 0 || ctx.frame != facesFrame) {
+      facesFrame = ctx.frame;
+      facesInFrame = 0;
+    }
+    if (!tooSmall(h) && !zooming && facesInFrame < kFacesPerFrame) {
+      ++facesInFrame;
+      return ensureFace(i) != nullptr;
+    }
+    if (!tooSmall(h) && !zooming) facesWait = true;  // (zooming: the settled frame paints again)
+    const bool sel = h.node < nodeSel.size() && nodeSel[h.node] != 0;
+    const ui::Rect r{std::round(x0), std::round(y0), std::max(std::round(x0) + 1.0f, std::round(x1)), std::max(std::round(y0) + 1.0f, std::round(y1))};
+    ctx.dl.addRectFilled(r, sel ? th.circuit.selected : th.face.frame);
+    if (r.x1 - r.x0 > 2.0f && r.y1 - r.y0 > 2.0f) ctx.dl.addRectFilled({r.x0 + 1.0f, r.y0 + 1.0f, r.x1 - 1.0f, r.y1 - 1.0f}, th.face.body);
+    return false;
+  }
+  void armSweep() {
+    if (sparse && sweepTimer == 0 && self.tree() != nullptr) sweepTimer = self.requestTimer(kFaceKeepSeconds);
+  }
+  // On the sweep's timer: drops the faces long out of sight (circuit_canvas.h), oldest first; armed again while any is.
+  void sweepFaces() {
+    if (!sparse || !scene) return;
+    const double now = clock();
+    const bool away = !facesShown || shownRect().empty();
+    std::vector<std::pair<double, size_t>> out;  // since when, which
+    for (size_t i = 0; i < faces.size(); ++i) {
+      Hosted& h = faces[i];
+      if (!h.face) continue;
+      const auto at = static_cast<int32_t>(i);
+      const bool busy = at == faceCapture || at == faceFocus || at == faceHover || at == faceWheel || h.face->dragging() || h.face->popupRect();
+      if (busy || (!away && faceVisible(h) && !tooSmall(h))) h.seenAt = now;
+      else out.emplace_back(h.seenAt, i);
+    }
+    if (out.size() > facesKept && painting == 0) {
+      std::sort(out.begin(), out.end());
+      size_t left = out.size();
+      for (const auto& [since, i] : out) {
+        if (left <= facesKept || now - since < kFaceKeepSeconds) break;
+        --left;
+        Hosted& h = faces[i];
+        h.local.clear();
+        h.face->saveLocal(h.local);
+        h.face->setShown(false);
+        h.face->attach(nullptr);
+        h.face.reset();
+        h.waits = true;
+        h.bound = h.redraw = false;
+        h.shown = -1;
+      }
+    }
+    // (Again while one is not yet out of sight for long: its face may go then, and its feed's history.)
+    if (painting != 0 || std::any_of(out.begin(), out.end(), [&](const auto& o) { return now - o.first < kFaceKeepSeconds; })) armSweep();
+    if (self.onFacesDropped) self.onFacesDropped();
   }
 
   // The face whose block is under a device point (-1: none). TX.orbit-ports: a face's floating panel first (over all).
@@ -567,7 +698,7 @@ struct CircuitCanvas::Impl final : FaceHost {
         if (n.minZoom > 0.0f ? view.zoom < n.minZoom : miniatureFace(faces[i].scale, view.zoom)) continue;
         const Point2 o = shiftOf(faces[i].node);
         const float x = w.x - o.x, y = w.y - o.y;
-        if (!n.hidden && x >= n.x && x <= n.x + n.w && y >= n.y && y <= n.y + n.h) return static_cast<int32_t>(i);
+        if (!n.hidden && x >= n.x && x <= n.x + n.w && y >= n.y && y <= n.y + n.h && ensureFace(i) != nullptr) return static_cast<int32_t>(i);
       }
     }
     return -1;
@@ -606,10 +737,20 @@ struct CircuitCanvas::Impl final : FaceHost {
            devY(n.y + n.h) >= static_cast<float>(r.y) && devY(n.y) <= static_cast<float>(r.bottom());
   }
 
-  // SM.10: tells a face whether it is on screen when that changes (Face::setShown).
-  static void showFace(Hosted& h, bool on) {
+  // SM.10: tells a face whether it is on screen when that changes (Face::setShown) — on it at a size worth it
+  // (Face::leastShownPx).
+  void showFace(Hosted& h, bool on) {
+    if (!h.face) return;
+    if (const float least = on ? h.face->leastShownPx() : 0.0f; least > 0.0f) {
+      const ui::Vec2 ws = h.face->worldSize();
+      on = std::min(ws.x, ws.y) * s() * h.scale >= least * uiScale();
+    }
     const int8_t v = on ? 1 : 0;
-    if (h.shown == v || !h.face) return;
+    if (h.shown == v) return;
+    if (!on && sparse) {
+      h.seenAt = clock();
+      armSweep();
+    }
     h.shown = v;
     h.face->setShown(on);
   }
@@ -636,6 +777,7 @@ struct CircuitCanvas::Impl final : FaceHost {
     const uint64_t built = facesBuilt;
     for (size_t i = 0; i < faces.size() && built == facesBuilt; ++i) {
       Hosted& h = faces[i];
+      if (!h.face) continue;
       VoiceTapReader* rd = h.face->voices();
       const bool vis = faceVisible(h);
       showFace(h, vis);  // SM.10
@@ -701,6 +843,13 @@ struct CircuitCanvas::Impl final : FaceHost {
       Hosted& h = faces[i];
       const SceneNode& n = scene->nodes[h.node];
       if (level >= 0 && n.level != level) continue;
+      if (!h.face && !faceForPaint(i, ctx, clip)) {
+        if (built != facesBuilt) {  // BR.B (see below)
+          facesRebuiltInPaint = true;
+          return;
+        }
+        continue;
+      }
       const bool on = faceVisible(h), came = on && h.shown != 1;
       showFace(h, on);  // SM.10 (a compare when unchanged; every pass: the same answer)
       if (came) (void)h.face->frameTick();  // CP.13a: (as PanelHost::paint)
@@ -774,6 +923,7 @@ struct CircuitCanvas::Impl final : FaceHost {
       env.hovered = hover.kind == CanvasHit::Kind::Node && hover.index == h.node;
       env.jacks = h.jacks;
       env.frame = ctx.frame;
+      env.sparse = sparse;
       ui::FacePainter p(ctx.dl, {o, sc});
       p.setText(ctx.res.text);
       p.setImages(ctx.res.images);  // TX.spectrogram: a face with its own texture
@@ -805,7 +955,7 @@ struct CircuitCanvas::Impl final : FaceHost {
     if (!facesShown) return false;
     bool built = false;
     for (const Hosted& h : faces) {
-      if (!faceVisible(h)) continue;
+      if (!h.face || !faceVisible(h)) continue;
       const Face& f = *h.face;
       const float sc = s() * h.scale;  // TX.resize
       const uint32_t layers = f.staticAt(sc) ? f.staticLayerCount() : 0;  // TX.panel-faces
@@ -831,7 +981,7 @@ struct CircuitCanvas::Impl final : FaceHost {
   // tile holds it: a layer's shapes that overlap blend twice drawn directly, once in its tile.)
   void redrawFaces() {
     for (Hosted& h : faces) {
-      if (!std::exchange(h.redraw, false) || !faceVisible(h)) continue;
+      if (!std::exchange(h.redraw, false) || !h.face || !faceVisible(h)) continue;
       const ui::Vec2 ws = h.face->worldSize();
       faceRects.assign(1, ui::Rect{0.0f, 0.0f, ws.x, ws.y});
       damageFaceRects(h, faceRects);
@@ -874,6 +1024,7 @@ struct CircuitCanvas::Impl final : FaceHost {
     double due = std::numeric_limits<double>::infinity();
     const uint64_t built = facesBuilt;
     for (size_t i = 0; i < faces.size(); ++i) {
+      if (!faces[i].face) continue;
       const bool changed = faces[i].face->update(now);
       if (built != facesBuilt) {  // BR.B: a face's update rebuilt the faces: again next frame
         pumpWanted = true;
@@ -905,7 +1056,7 @@ struct CircuitCanvas::Impl final : FaceHost {
     for (size_t i = 0; i < faces.size() && built == facesBuilt; ++i) {
       Hosted& h = faces[i];
       const float sc = s() * h.scale;  // TX.resize
-      if (!faceVisible(h) || !h.face->needsPrepare(sc) || !h.face->prepare(sc)) continue;
+      if (!h.face || !faceVisible(h) || !h.face->needsPrepare(sc) || !h.face->prepare(sc)) continue;
       faceRects.clear();
       if (h.face->preparedRects(faceRects)) damageFaceRects(h, faceRects);  // AQ.6: what it changed, not the canvas
       else any = true;
@@ -1189,8 +1340,8 @@ struct CircuitCanvas::Impl final : FaceHost {
     if (oa >= 0) a = orbitPos(orbits[static_cast<size_t>(oa)], true);
     if (ob >= 0) b = orbitPos(orbits[static_cast<size_t>(ob)], true);
     if (sw.control != UINT32_MAX && c.toNode != UINT32_MAX && faced(c.toNode)) {
-      const Hosted& h = faces[static_cast<size_t>(faceOf[c.toNode])];
-      if (const std::optional<ControlAnchor> an = h.face->controlAnchor(scene->strings[sw.control])) {
+      const Hosted& h = faces[static_cast<size_t>(faceOf[c.toNode])];  // (not made: the scene's end, the control's place)
+      if (const std::optional<ControlAnchor> an = h.face ? h.face->controlAnchor(scene->strings[sw.control]) : std::nullopt) {
         const SceneNode& n = scene->nodes[c.toNode];
         const Point2 centre{n.x + an->at.x * h.scale, n.y + an->at.y * h.scale};
         const float dx = a.x - centre.x, dy = a.y - centre.y, len = std::sqrt(dx * dx + dy * dy);
@@ -1997,6 +2148,7 @@ struct CircuitCanvas::Impl final : FaceHost {
   bool facePart(uint32_t node, Point2 w) const {
     if (!facesShown || node >= faceOf.size() || faceOf[node] < 0) return false;
     const Hosted& h = faces[static_cast<size_t>(faceOf[node])];
+    if (ensureFace(static_cast<size_t>(&h - faces.data())) == nullptr) return false;
     return h.face->hitTest(localOf(h, w), s() * h.scale) >= 0;
   }
   // Whether device point d is on a face's control (a press there goes to it; cables there yield but for their ends).
@@ -2043,7 +2195,7 @@ struct CircuitCanvas::Impl final : FaceHost {
     if (!facesShown || !scene || !self.rect().contains(d)) return -1;
     const Point2 w = self.toWorld(d);
     for (size_t i = faces.size(); i-- > 0;) {
-      const std::optional<ui::Rect> r = faces[i].face->popupRect();
+      const std::optional<ui::Rect> r = faces[i].face ? faces[i].face->popupRect() : std::nullopt;
       if (!r || scene->nodes[faces[i].node].hidden) continue;
       const ui::Vec2 l = localOf(faces[i], w);
       if (l.x >= r->x0 && l.x <= r->x1 && l.y >= r->y0 && l.y <= r->y1) return static_cast<int32_t>(i);
@@ -3121,7 +3273,7 @@ void CircuitCanvas::Impl::paintPorts(ui::PaintContext& ctx, Point2 w0, Point2 w1
 void CircuitCanvas::Impl::paintPopups(ui::PaintContext& ctx) {
   if (!facesShown || faces.empty() || !scene) return;
   for (Hosted& h : faces) {
-    if (!h.face->popupRect() || scene->nodes[h.node].hidden) continue;
+    if (!h.face || !h.face->popupRect() || scene->nodes[h.node].hidden) continue;
     const SceneNode& n = scene->nodes[h.node];
     const Point2 sh = shiftOf(h.node);
     FaceEnv env;
@@ -3577,6 +3729,7 @@ void CircuitCanvas::paint(ui::PaintContext& ctx) {
       const SceneNode& n = sc.nodes[v];
       if (n.hidden || n.x > w1.x + pad || n.x + n.w < w0.x - pad || n.y > w1.y + pad || n.y + n.h < w0.y - pad) continue;
       const auto& hosted = m.faces[static_cast<size_t>(m.faceOf[v])];
+      if (!hosted.face) continue;  // (a plain plate now)
       const Face& f = *hosted.face;
       const float fk = hosted.scale;  // TX.resize: the face's units on a scaled node
       const Point2 e = sc.points[sw.firstPoint + sw.pointCount - 1];
@@ -3671,7 +3824,7 @@ void CircuitCanvas::paint(ui::PaintContext& ctx) {
   if (m.facesShown && !m.faces.empty()) {
     float tallest = 0.0f;
     for (const auto& h : m.faces)
-      if (h.face && !h.panel) tallest = std::max(tallest, h.face->worldSize().y * h.scale * s);
+      if (!h.panel) tallest = std::max(tallest, h.face ? h.face->worldSize().y * h.scale * s : static_cast<float>(sc.nodes[h.node].h * s));
     facesTiny = tallest > 0.0f && tallest < 3.0f * ctx.scale.exact(13.0f);
   }
   if (lod != Lod::Near && !facesTiny && m.view.zoom >= m.pillMinZoom && ctx.res.text && ctx.res.uiFonts) {
@@ -3786,6 +3939,7 @@ void CircuitCanvas::paint(ui::PaintContext& ctx) {
     if (atlas) m.tilesWanted = true;
     requestFrame();  // TX.panel-faces: also a panel's layout at this zoom (onFrame, without an atlas too)
   }
+  if (m.facesWait) requestFrame();
 }
 
 void CircuitCanvas::onFrame(double now) {
@@ -3794,6 +3948,12 @@ void CircuitCanvas::onFrame(double now) {
     m.repaintNext = false;
     markDirty();
   }
+  if (std::exchange(m.plainNode, false)) {
+    m.chunks.clear();
+    m.chunkScale = 0.0f;
+  }
+  if (std::exchange(m.facesWait, false)) markDirty();  // sparse: the next kFacesPerFrame faces
+  else if (std::exchange(m.facesNew, false) && onFacesMade) onFacesMade();
   m.stepOrbits(now);  // TX.orbit-ports: the ports' slides (frames only while one slides); before the cables' step
   m.stepCables(now);  // TX.cables: the swing (frames only while a cable is awake)
   m.stepLoose(now);   // TX.node-menu-fix1: the cable being drawn out
@@ -3825,6 +3985,11 @@ void CircuitCanvas::onTimer(uint32_t id) {
     m.pumpTimer = 0;
     m.pumpDue = std::numeric_limits<double>::infinity();
     m.pumpFaces();
+    return;
+  }
+  if (id == m.sweepTimer && id != 0) {
+    m.sweepTimer = 0;
+    m.sweepFaces();
     return;
   }
   if (id != m.settleTimer) return;
@@ -4106,7 +4271,7 @@ bool CircuitCanvas::focusFaceControls(uint32_t node) {
     m.faceFocus = -1;
     m.blurFace(before);
   }
-  if (!m.faces[static_cast<size_t>(i)].face->focusControl(false, true)) return false;
+  if (m.ensureFace(static_cast<size_t>(i)) == nullptr || !m.faces[static_cast<size_t>(i)].face->focusControl(false, true)) return false;
   m.faceFocus = i;
   if (tree() != nullptr) tree()->setFocus(this, true);
   m.syncTextInput();
@@ -4230,13 +4395,30 @@ void CircuitCanvas::rebindFaces() {
   markDirty();
 }
 
-MetaFace* CircuitCanvas::faceOn(uint32_t node) const noexcept {
-  const Impl& m = *impl_;
-  return node < m.faceOf.size() && m.faceOf[node] >= 0 ? m.faces[static_cast<size_t>(m.faceOf[node])].meta() : nullptr;
-}
 Face* CircuitCanvas::hostedFace(uint32_t node) const noexcept {
   const Impl& m = *impl_;
+  return node < m.faceOf.size() && m.faceOf[node] >= 0 ? m.ensureFace(static_cast<size_t>(m.faceOf[node])) : nullptr;
+}
+MetaFace* CircuitCanvas::faceOn(uint32_t node) const noexcept {
+  const Impl& m = *impl_;
+  if (node >= m.faceOf.size() || m.faceOf[node] < 0 || m.faces[static_cast<size_t>(m.faceOf[node])].panel) return nullptr;
+  return static_cast<MetaFace*>(hostedFace(node));
+}
+Face* CircuitCanvas::madeFaceOn(uint32_t node) const noexcept {
+  const Impl& m = *impl_;
   return node < m.faceOf.size() && m.faceOf[node] >= 0 ? m.faces[static_cast<size_t>(m.faceOf[node])].face.get() : nullptr;
+}
+MetaFace* CircuitCanvas::madeFaceAt(size_t i) const noexcept { return impl_->faces[impl_->metaIdx[i]].meta(); }
+Face* CircuitCanvas::madePanelAt(size_t i) const noexcept { return impl_->faces[impl_->panelIdx[i]].face.get(); }
+void CircuitCanvas::setEagerFaces(size_t n, size_t kept) {
+  impl_->eagerFaces = n;
+  impl_->facesKept = kept;
+}
+bool CircuitCanvas::sparse() const noexcept { return impl_->sparse; }
+size_t CircuitCanvas::facesMade() const noexcept {
+  size_t n = 0;
+  for (const auto& h : impl_->faces) n += h.face ? 1 : 0;
+  return n;
 }
 bool CircuitCanvas::focusFaceText(uint32_t node, uint32_t element) {
   Impl& m = *impl_;
@@ -4247,7 +4429,7 @@ bool CircuitCanvas::focusFaceText(uint32_t node, uint32_t element) {
     m.faceFocus = -1;
     m.blurFace(before);
   }
-  if (!m.faces[static_cast<size_t>(i)].face->focusText(element)) return false;
+  if (m.ensureFace(static_cast<size_t>(i)) == nullptr || !m.faces[static_cast<size_t>(i)].face->focusText(element)) return false;
   m.faceFocus = i;
   if (tree() != nullptr) tree()->setFocus(this);
   m.syncTextInput();
@@ -4255,17 +4437,18 @@ bool CircuitCanvas::focusFaceText(uint32_t node, uint32_t element) {
   return true;
 }
 size_t CircuitCanvas::faceCount() const noexcept { return impl_->metaIdx.size(); }
-MetaFace& CircuitCanvas::faceAt(size_t i) const noexcept { return *impl_->faces[impl_->metaIdx[i]].meta(); }
+// (sparse, and the maker has no face for it after all: no such scene comes from a host that asks — the project patch's
+// makers make every face its scene lists)
+MetaFace& CircuitCanvas::faceAt(size_t i) const noexcept { return *static_cast<MetaFace*>(impl_->ensureFace(impl_->metaIdx[i])); }
 uint32_t CircuitCanvas::faceNode(size_t i) const noexcept { return impl_->faces[impl_->metaIdx[i]].node; }
 // TX.panel-faces
 size_t CircuitCanvas::panelCount() const noexcept { return impl_->panelIdx.size(); }
-Face& CircuitCanvas::panelAt(size_t i) const noexcept { return *impl_->faces[impl_->panelIdx[i]].face; }
+Face& CircuitCanvas::panelAt(size_t i) const noexcept { return *impl_->ensureFace(impl_->panelIdx[i]); }
 uint32_t CircuitCanvas::panelNode(size_t i) const noexcept { return impl_->faces[impl_->panelIdx[i]].node; }
 Face* CircuitCanvas::panelOn(uint32_t node) const noexcept {
   const Impl& m = *impl_;
   if (node >= m.faceOf.size() || m.faceOf[node] < 0) return nullptr;
-  const auto& h = m.faces[static_cast<size_t>(m.faceOf[node])];
-  return h.panel ? h.face.get() : nullptr;
+  return m.faces[static_cast<size_t>(m.faceOf[node])].panel ? hostedFace(node) : nullptr;
 }
 std::optional<ui::Vec2> CircuitCanvas::faceLocal(uint32_t node, ui::Vec2 pos) const noexcept {
   const Impl& m = *impl_;
@@ -4611,6 +4794,7 @@ std::optional<graph::Point2> CircuitCanvas::faceControlPoint(uint32_t node, std:
   const Impl& m = *impl_;
   if (!m.scene || node >= m.scene->nodes.size() || !m.faced(node)) return std::nullopt;
   const auto& h = m.faces[static_cast<size_t>(m.faceOf[node])];
+  if (hostedFace(node) == nullptr) return std::nullopt;
   const std::optional<ControlAnchor> an = h.face->controlAnchor(param);
   if (!an) return std::nullopt;
   const SceneNode& n = m.scene->nodes[node];
