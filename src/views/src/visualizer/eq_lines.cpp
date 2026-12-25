@@ -109,9 +109,8 @@ void EqLines::setTarget(const doc::PaintTarget& t) {
 }
 
 void EqLines::documentChanged() {
-  std::optional<doc::PaintEq> now = target_.track.valid() ? doc::paintEq(*ctx_.doc(), target_) : std::nullopt;
-  const auto ids = [](const std::optional<doc::PaintEq>& e) { return e ? e->id : doc::DeviceId{}; };
-  if (now == eq_ && ids(now) == ids(eq_)) return;
+  const doc::PaintEq* now = ctx_.paintEq(target_);
+  if (now == nullptr ? !eq_ : eq_ && *now == *eq_ && now->id == eq_->id) return;
   // What is held is gone, undone or taken away elsewhere: a line, a filter (not one that the hand itself has pulled out), what the strip changes.
   // Before anything here is made of it: a control of the strip that is put away under the hand keeps what it was turned to.
   if (const doc::DeviceId held = dragged_.valid() ? dragged_ : pulling_ ? (gone_ ? doc::DeviceId{} : held_) : open_ ? selected_ : doc::DeviceId{};
@@ -120,7 +119,8 @@ void EqLines::documentChanged() {
     (void)cancel();
     return documentChanged();
   }
-  eq_ = std::move(now);
+  if (now != nullptr) eq_ = *now;
+  else eq_.reset();
   if (band(hover_) == nullptr) hover_ = {};
   if (selected_.valid()) select(selected_);  // (its values may be others; or it is gone)
   redraw();

@@ -67,9 +67,29 @@ ArrangementView* arrangementNear(const ProjectPatchView& self) {
   return area ? dynamic_cast<ArrangementView*>(area->find("arrangement")) : nullptr;
 }
 
-const graph::PatchLibrary& emptyLibrary() {
-  static const graph::PatchLibrary lib;
-  return lib;
+// VS.27: no block of the track is off its main path and in no group: the free rack has nothing in it (buildProjectPatch's pruneFree).
+bool nothingFree(const doc::Project& p, doc::TrackId track) {
+  const doc::Track* t = track.valid() ? doc::findTrackPtr(p, track) : nullptr;
+  if (t == nullptr || t->devices.empty()) return true;
+  const doc::MainPath path = doc::mainPath(p, *t);
+  return std::all_of(t->devices.begin(), t->devices.end(), [&](const doc::DevicePtr& d) {
+    return path.contains(d->id) || (d->group.valid() && t->deviceIndex(d->group) >= 0);
+  });
+}
+// … what is built of it: the rack's band, without a block.
+ProjectPatch emptyRack(const doc::Project& p, doc::TrackId track) {
+  doc::Project lone;
+  if (const doc::Track* t = track.valid() ? doc::findTrackPtr(p, track) : nullptr; t != nullptr) {
+    auto bare = std::make_shared<doc::Track>(*t);
+    std::unordered_map<uint32_t, bool> active;  // (as its band is in the project: off in a group that is)
+    doc::forEachTrack(p, [&](const doc::Track& x, const doc::Track* parent) { active[x.id.value] = x.active && (parent == nullptr || active[parent->id.value]); });
+    bare->active = active[track.value];
+    bare->devices.clear(), bare->children.clear(), bare->clips.clear(), bare->lanes.clear();
+    lone.tracks.push_back(std::move(bare));
+  }
+  LayoutOptions o;
+  o.freeTrack = track.valid() ? track : doc::TrackId{0xFFFFFFFFu};
+  return buildProjectPatch(lone, {}, nullptr, o);
 }
 
 float smooth(float t) noexcept {
@@ -674,31 +694,33 @@ void ProjectPatchView::rebuild() {
   rebuildDeferred_ = false;
   const doc::Snapshot snap = ctx_.doc();
   const doc::DeviceLibrary* devlib = ctx_.deviceLibrary();
-  doc::LowerOptions lo;
-  lo.library = devlib != nullptr ? &devlib->library() : &emptyLibrary();
-  lo.devices = devlib;
   // A nudge, an opened device or (TL.1) a cable's tap moved: the same graph.
   // PF.2 (survey #9): the playback link's lowering of this very snapshot when it has handed one over (shown after edits
   // made while hidden, the link already compiled them): no second lowering here. After an edit while shown the link's
   // comes a debounce later, so the view lowers itself then (a model of the new document over the old graph would
-  // mismatch for that while).
+  // mismatch for that while). VS.27: one for all circuits that are shown (ViewContext::viewLowering).
   doc::Snapshot sharedFrom;
   std::shared_ptr<const doc::LoweredProject> shared =
       ctx_.loweringProvided() ? ctx_.currentLowering(&sharedFrom) : nullptr;
-  const bool needLower = !lowered_ || loweredFor_ != snap || loweredWith_ != devlib;
+  const bool bare = freeRack_ && nothingFree(*snap, rackTrack_);
+  const bool needLower = !bare && (!lowered_ || loweredFor_ != snap || loweredWith_ != devlib);
   stats_.lastLowerMs = 0.0;
+  if (bare) {  // (it stays behind: made anew when there is something to show)
+    lowered_ = nullptr, loweredFor_ = nullptr;
+  }
   if (needLower && shared && sharedFrom == snap) {
     lowered_ = std::move(shared);
+    ctx_.setViewLowering(lowered_);
     loweredWith_ = devlib;
     loweredFor_ = snap;
     ++stats_.sharedLowerings;
   } else if (needLower) {
-    auto low = doc::lower(*snap, lo, lowered_.get(), ctx_.cablePlan().get());  // (VS.27: the plan the cable layer and the playback link read)
+    const Result<std::shared_ptr<const doc::LoweredProject>> low = ctx_.viewLowering(lowered_.get());
     if (!low) {
       ctx_.setStatus("Project patch: " + low.error().message);
       lowered_ = std::make_shared<doc::LoweredProject>();
     } else {
-      lowered_ = std::make_shared<doc::LoweredProject>(std::move(*low));
+      lowered_ = *low;
     }
     loweredWith_ = devlib;
     loweredFor_ = snap;
@@ -829,7 +851,7 @@ void ProjectPatchView::rebuild() {
   restored_.clear();
   for (int pass = 0; pass < 2; ++pass) {
     layoutCache_.placed.clear();
-    patch_ = buildProjectPatch(*snap, *lowered_, devlib, opt);
+    patch_ = bare ? emptyRack(*snap, rackTrack_) : buildProjectPatch(*snap, *lowered_, devlib, opt);
     pendingPlaces_.clear();
     auto& nudges = ctx_.store().view().patchNudges;
     for (const ModelCache::Placed& pl : layoutCache_.placed) {

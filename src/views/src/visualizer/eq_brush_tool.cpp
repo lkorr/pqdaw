@@ -80,16 +80,16 @@ void EqBrushTool::setTime(const LaneTime& t) {
 }
 
 void EqBrushTool::documentChanged() {
-  std::optional<doc::PaintEq> now = target_.track.valid() ? doc::paintEq(*ctx_.doc(), target_) : std::nullopt;
-  if (now == eq_ && (!now || (now->id == eq_->id && std::equal(now->bands.begin(), now->bands.end(), eq_->bands.begin(), eq_->bands.end(),
-                                                               [](const doc::PaintBand& a, const doc::PaintBand& b) { return a.id == b.id && a.strokes == b.strokes; }))))
-    return;
+  const doc::PaintEq* now = ctx_.paintEq(target_);
+  const auto one = [](const doc::PaintBand& a, const doc::PaintBand& b) { return a.id == b.id && a.strokes == b.strokes; };
+  if (now == nullptr ? !eq_ : eq_ && *now == *eq_ && now->id == eq_->id && std::equal(now->bands.begin(), now->bands.end(), eq_->bands.begin(), eq_->bands.end(), one)) return;
   if (open_ && !own_ && eq_ && (!now || now->id != eq_->id)) {  // the EQ is gone with the stroke that the strip is changing (as EqLines has it)
     if (lost) lost();
     (void)cancel();
     return documentChanged();
   }
-  eq_ = std::move(now);
+  if (now != nullptr) eq_ = *now;
+  else eq_.reset();
   strokes_ = eq_ ? doc::paintedStrokes(*eq_) : std::vector<doc::PaintedStroke>{};
   // The same strokes as before, with the values they have now; gone: none.
   const auto again = [&](std::optional<doc::PaintedStroke>& s) {
@@ -160,8 +160,8 @@ bool EqBrushTool::dispatch(const doc::ops::EditResult& r, const char* label, con
 // the user's own bands and automation stay as they are.
 void EqBrushTool::letStrokesOn(const doc::PaintTarget& t) {
   if (!ctx_.anyAutomationOverridden()) return;
-  const std::optional<doc::PaintEq> eq = doc::paintEq(*ctx_.doc(), t);
-  if (!eq) return;
+  const doc::PaintEq* eq = ctx_.paintEq(t);
+  if (eq == nullptr) return;
   std::vector<doc::ParamRef> lanes;
   for (const doc::PaintBand& b : eq->bands)
     if (b.strokes)
@@ -694,7 +694,7 @@ void EqBrushTool::took(doc::DeviceId eq, doc::PaintTarget& t) {
 
 void EqBrushTool::made(const doc::PaintTarget& t) {
   for (Waiting& w : waiting_)  // (fresh: only the EQ it names itself will do)
-    if (w.target.track == t.track && w.target.fresh == t.fresh && !doc::paintEqOf(*ctx_.doc(), {t.track, w.target.eq, true}).valid()) w.target = t;
+    if (w.target.track == t.track && w.target.fresh == t.fresh && ctx_.paintEq({t.track, w.target.eq, true}) == nullptr) w.target = t;
 }
 
 void EqBrushTool::dropLate() {

@@ -102,6 +102,8 @@ class DeviceLibrary;  // pq/document/devices.h
 struct LoweredProject;  // pq/document/lower.h
 class CablePlan;
 class CablePlans;
+struct PaintEq;         // pq/document/paint_eq.h
+struct PaintTarget;
 struct RackInfo;        // pq/document/racks.h
 struct VoiceContexts;   // pq/document/instrument_groups.h
 }  // namespace pq::doc
@@ -884,6 +886,16 @@ public:
   // VS.27: the cable plan of doc() with deviceLibrary() (doc::CablePlan), made when someone asks and shared by all who do: the
   // cable layer and the playback link, whichever hears of an edit first. Null without a library.
   std::shared_ptr<const doc::CablePlan> cablePlan();
+  // VS.27: the circuits' lowering of doc() with deviceLibrary() (no slots, tables or cuts of a player's), made when the first of them asks
+  // and shared by all that are shown. Every track that is as it was in the lowering before keeps its patch (PF.6); `before`: one to
+  // go on from when there is none here yet.
+  Result<std::shared_ptr<const doc::LoweredProject>> viewLowering(const doc::LoweredProject* before = nullptr);
+  // … one that is there already: the playback link's of this document (currentLowering).
+  void setViewLowering(std::shared_ptr<const doc::LoweredProject> lowered);
+  // VS.27: the EQs of a track (doc::paintEqs) of doc(), worked out once per document however many ask: the Visualizer does several times
+  // at every move of the brush. Good until the document changes. paintEq: the one `t` names (doc::paintEq), null: none.
+  const std::vector<doc::PaintEq>& paintEqs(doc::TrackId track) const;
+  const doc::PaintEq* paintEq(const doc::PaintTarget& t) const;
   VoiceTapReader* faceVoices(doc::DeviceId device, std::string_view path) const { return faceVoices_ ? faceVoices_(device, path) : nullptr; }
   // EQ.4: the sample rate the analysis source runs at (48 kHz until one is set): the response displays evaluate at it.
   double sampleRate() const noexcept { return sampleRate_; }
@@ -1850,6 +1862,10 @@ private:
   std::deque<std::function<void()>> waitingEdits_;      // BR25: applyFromBackground
   Subscription waitingSub_;                             // ... while some wait: the ends of gestures
   std::shared_ptr<doc::CablePlans> cablePlans_;  // VS.27: cablePlan (null: nobody asked with this library)
+  std::shared_ptr<const doc::LoweredProject> viewLowering_;  // VS.27: … of viewLoweringOf_
+  doc::Snapshot viewLoweringOf_;
+  struct TrackEqs;                          // VS.27: paintEqs, per snapshot
+  mutable std::shared_ptr<TrackEqs> eqs_;
 };
 
 }  // namespace pq::views

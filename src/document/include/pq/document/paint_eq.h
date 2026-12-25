@@ -158,6 +158,8 @@ void playKnobs(std::vector<PaintEq>& eqs, std::span<const ParamRef> overridden);
 // The one that is painted on (invalid: none yet, the next line makes it).
 DeviceId paintEqOf(const Project& p, const PaintTarget& target);
 std::optional<PaintEq> paintEq(const Project& p, const PaintTarget& target);
+// … among `all`, that track's (paintEqs). Null: none.
+const PaintEq* paintEqIn(const std::vector<PaintEq>& all, const PaintTarget& target) noexcept;
 // VS.46: where a new line or stroke for `target` ends up: in that one, or in the EQ it is put into then (ops::gatherPaintEqs).
 struct PaintHome {
   PaintEq eq;                   // as it is now
@@ -176,6 +178,7 @@ std::optional<PaintEq> paintEqSide(const Project& p, DeviceId eq, uint32_t chain
 // Why nothing can be painted there ("": it can): the track is gone, frozen, or a MIDI track without an instrument (there is no
 // sound yet, and an EQ would take the notes); the chosen EQ is no plain one.
 std::string paintRefusal(const Project& p, const PaintTarget& target);
+std::string paintRefusal(const Project& p, const PaintTarget& target, const PaintEq* eq);  // (`eq`: that target's)
 
 // A new band's controls: units ↔ knob position (Frequency: Hz, Q, Gain: dB, Threshold: dB; any other role: 0).
 double paintPosition(BandRole role, double units) noexcept;

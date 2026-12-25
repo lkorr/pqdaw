@@ -705,7 +705,9 @@ const Device* endLimiter(const Cables& c, const MainPath& path) {
   return off;
 }
 
-const PaintEq* chosen(const std::vector<PaintEq>& all, const PaintTarget& target) noexcept {
+}  // namespace
+
+const PaintEq* paintEqIn(const std::vector<PaintEq>& all, const PaintTarget& target) noexcept {
   const PaintEq *last = nullptr, *drawn = nullptr;
   for (const PaintEq& e : all) {
     if (target.eq.valid() && e.id == target.eq) return &e;
@@ -716,6 +718,7 @@ const PaintEq* chosen(const std::vector<PaintEq>& all, const PaintTarget& target
   return target.fresh ? nullptr : drawn != nullptr ? drawn : last;
 }
 
+namespace {
 std::vector<PaintEq> eqsOf(const Cables& cables);
 // Whether there is an EQ on the track: asked before all else, a track without one costs a look at its blocks.
 bool anyEq(const Track* t) { return t != nullptr && std::any_of(t->devices.begin(), t->devices.end(), [](const DevicePtr& d) { return bandChainOf(*d) == 1; }); }
@@ -836,13 +839,13 @@ void playKnobs(std::vector<PaintEq>& eqs, std::span<const ParamRef> overridden) 
 
 DeviceId paintEqOf(const Project& p, const PaintTarget& target) {
   const std::vector<PaintEq> all = paintEqs(p, target.track);
-  const PaintEq* e = chosen(all, target);
+  const PaintEq* e = paintEqIn(all, target);
   return e != nullptr ? e->id : DeviceId{};
 }
 
 std::optional<PaintEq> paintEq(const Project& p, const PaintTarget& target) {
   const std::vector<PaintEq> all = paintEqs(p, target.track);
-  const PaintEq* e = chosen(all, target);
+  const PaintEq* e = paintEqIn(all, target);
   return e != nullptr ? std::optional<PaintEq>(*e) : std::nullopt;
 }
 
@@ -851,7 +854,7 @@ std::optional<PaintHome> paintHome(const Project& p, const PaintTarget& target) 
   if (!anyEq(t)) return std::nullopt;
   const Cables c(p, *t);
   const std::vector<PaintEq> all = eqsOf(c);
-  const PaintEq* e = chosen(all, target);
+  const PaintEq* e = paintEqIn(all, target);
   if (e == nullptr) return std::nullopt;
   const std::vector<const PaintEq*> one = together(c, all, *e);
   PaintHome out{*one.front(), {}};
@@ -886,10 +889,15 @@ std::optional<PaintEq> paintEqSide(const Project& p, DeviceId eq, uint32_t chain
 }
 
 std::string paintRefusal(const Project& p, const PaintTarget& target) {
+  const std::vector<PaintEq> all = paintEqs(p, target.track);
+  return paintRefusal(p, target, paintEqIn(all, target));
+}
+
+std::string paintRefusal(const Project& p, const PaintTarget& target, const PaintEq* e) {
   const Track* t = findTrackPtr(p, target.track);
   if (t == nullptr) return "This track is gone.";
   if (t->frozen) return "This track is frozen: unfreeze it first.";
-  if (const std::optional<PaintEq> e = paintEq(p, target)) {
+  if (e != nullptr) {
     if (e->form == EqForm::Split) return "This EQ works on left and right, or mid and side, apart. Set its Mode to Stereo to draw on it or to change what is drawn, or choose another one.";
     if (e->form == EqForm::Rebuilt) return "This EQ was rebuilt inside, so nothing can be drawn into it. Choose another one.";
     return {};
@@ -1124,7 +1132,7 @@ std::optional<GatheredEqs> gatherPaintEqs(const Project& p, IdSource& ids, const
   if (t == nullptr || t->frozen || std::count_if(t->devices.begin(), t->devices.end(), [](const DevicePtr& d) { return bandChainOf(*d) == 1; }) < 2) return std::nullopt;
   const Cables c(p, *t);
   const std::vector<PaintEq> all = eqsOf(c);
-  const PaintEq* e = chosen(all, target);
+  const PaintEq* e = paintEqIn(all, target);
   if (e == nullptr) return std::nullopt;
   const std::vector<const PaintEq*> one = together(c, all, *e);
   if (one.size() < 2) return std::nullopt;

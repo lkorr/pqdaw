@@ -13,11 +13,13 @@
 #include <cmath>
 #include <memory>
 #include <string>
+#include <tuple>
 #include <vector>
 
 #include "all_free_helpers.h"
 #include "pq/document/edit_devices.h"
 #include "pq/document/edit_tracks.h"
+#include "pq/document/lower.h"
 #include "pq/document/main_path.h"
 #include "pq/ui/gpu.h"
 #include "pq/ui/image.h"
@@ -199,6 +201,92 @@ TEST_CASE("free rack: free devices are not frames of the chain; the rack holds e
   u.d.step();
   CHECK(u.rack().rackTrack() == other);
   CHECK(u.rack().patch().nodes.empty());
+}
+
+TEST_CASE("VS.27 free rack: with nothing in it nothing is lowered or laid out; what is shown is what would be built" * doctest::test_suite("shelved")) {
+  Ui u;
+  u.open();
+  // As it would be built the long way: the whole project lowered and laid out, all but the rack's blocks thrown away (the groups closed,
+  // as the view has them).
+  const auto same = [&] {
+    const auto low = doc::lower(*u.ctx.doc(), doc::LowerOptions{&library().library(), &library()});
+    REQUIRE(low.ok());
+    LayoutOptions o;
+    o.freeTrack = u.rack().rackTrack();
+    std::vector<doc::DeviceId> groups;
+    doc::forEachTrack(*u.ctx.doc(), [&](const doc::Track& t, const doc::Track*) {
+      for (const doc::DevicePtr& d : t.devices)
+        if (d->group.valid()) groups.push_back(d->group);
+    });
+    o.closedGroups = groups;
+    const ProjectPatch a = u.rack().patch(), b = buildProjectPatch(*u.ctx.doc(), *low, &library(), o);
+    CHECK(a.scoped == b.scoped);
+    CHECK(a.nodes.size() == b.nodes.size());
+    CHECK(a.edges.size() == b.edges.size());
+    REQUIRE(a.bands.size() == b.bands.size());
+    for (size_t i = 0; i < a.bands.size(); ++i) {
+      CHECK(a.bands[i].track == b.bands[i].track);
+      CHECK(a.bands[i].kind == b.bands[i].kind);
+      CHECK(a.bands[i].name == b.bands[i].name);
+      CHECK(a.bands[i].colour == b.bands[i].colour);
+      CHECK(a.bands[i].active == b.bands[i].active);
+      CHECK(a.bands[i].devices.size() == b.bands[i].devices.size());
+      if (b.nodes.empty()) CHECK((std::tie(a.bands[i].x0, a.bands[i].x1, a.bands[i].y, a.bands[i].h) == std::tie(b.bands[i].x0, b.bands[i].x1, b.bands[i].y, b.bands[i].h)));
+    }
+    if (b.nodes.empty()) CHECK((std::tie(a.x0, a.x1, a.y0, a.y1) == std::tie(b.x0, b.x1, b.y0, b.y1)));
+    return b.nodes.empty();
+  };
+  const auto step = [&] { u.d.tree().layoutNow(), u.d.step(); };
+  CHECK_FALSE(same());
+  CHECK(u.rack().stats().lastLowerMs > 0.0);
+  const doc::Snapshot full = u.ctx.doc();
+  // A track without a device, one in a group that is off, the master, the returns; then with a device in the chain.
+  auto made = doc::ops::createTrack(*u.ctx.doc(), u.ctx.store().ids(), doc::TrackKind::Midi, u.ids.lead, "Other");
+  REQUIRE(made.ok());
+  REQUIRE(u.ctx.store().dispatch(made->command).ok());
+  std::vector<doc::TrackId> tracks{made->tracks.at(0), u.ctx.doc()->master->id};
+  made = doc::ops::createTrack(*u.ctx.doc(), u.ctx.store().ids(), doc::TrackKind::Audio, tracks[0], "In a group");
+  REQUIRE(made.ok());
+  REQUIRE(u.ctx.store().dispatch(made->command).ok());
+  tracks.push_back(made->tracks.at(0));
+  const auto group = doc::ops::groupTracks(*u.ctx.doc(), u.ctx.store().ids(), std::span(&tracks.back(), 1));
+  REQUIRE(group.ok());
+  REQUIRE(u.ctx.store().dispatch(group->command).ok());
+  REQUIRE(u.ctx.store().dispatch(doc::SetTrackActive{group->tracks.at(0), false}).ok());
+  for (const doc::TrackPtr& t : u.ctx.doc()->returns) tracks.push_back(t->id);
+  for (const doc::TrackId t : tracks) {
+    u.ctx.setSelectedTrack(t);
+    step();
+    CHECK(same());
+    REQUIRE(u.ctx.store().dispatch(doc::RenameTrack{t, "Renamed"}).ok());
+    step();
+    CHECK(same());
+    // A block on the way, not off it: the circuit has another structure, the rack is empty still.
+    const uint64_t before = u.rack().stats().rebuilds;
+    (void)test_blocks::addModule(u.ctx.store(), t, "utility");
+    step();
+    CHECK(u.rack().stats().rebuilds > before);
+    CHECK(u.rack().stats().lastLowerMs == 0.0);
+    CHECK(same());
+  }
+  // Blocks that come and go while it is shown.
+  u.ctx.setSelectedTrack(u.ids.lead);
+  step();
+  CHECK_FALSE(same());
+  std::vector<doc::DeviceId> free = u.ids.lfos;
+  free.push_back(u.ids.acc);
+  for (const doc::DeviceId d : free) {
+    REQUIRE(u.ctx.store().dispatch(doc::RemoveDevice{d}).ok());
+    step();
+    CHECK(same() == (d == free.back()));
+  }
+  CHECK(u.rack().stats().lastLowerMs == 0.0);
+  while (u.ctx.doc() != full) {
+    REQUIRE(u.ctx.store().undo());
+    step();
+    (void)same();
+  }
+  CHECK(u.rack().patch().nodes.size() == 4);
 }
 
 TEST_CASE("free rack: collapse / expand grows and shrinks the detail area by the rack; its edge resizes it; both remembered" * doctest::test_suite("shelved")) {

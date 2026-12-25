@@ -549,7 +549,7 @@ void VisualizerWindow::takeBack() {
 void VisualizerWindow::applyTool() {
   const uint32_t mine = ++applied_;
   const doc::PaintTarget t = target();
-  const std::string refusal = t.track.valid() ? doc::paintRefusal(*ctx_.doc(), t) : on_.refusal;
+  const std::string refusal = t.track.valid() ? doc::paintRefusal(*ctx_.doc(), t, ctx_.paintEq(t)) : on_.refusal;
   if (!refusal.empty()) {
     takeBack();  // (first: a control of the strip that is put away under the hand keeps what it was turned to)
     if (mine != applied_) return applyTool();  // (what is refused here went back with it: a freeze in the hand's own gesture)
@@ -570,7 +570,7 @@ void VisualizerWindow::applyTool() {
   if (mine != applied_) return applyTool();
   const LaneTime time = drawnTime();
   brush_->setTime(time);
-  const std::optional<doc::PaintEq> eq = t.track.valid() ? doc::paintEq(*ctx_.doc(), t) : std::nullopt;
+  const doc::PaintEq* eq = ctx_.paintEq(t);
   if (line || brush) {
     const bool there = eq && std::any_of(eq->bands.begin(), eq->bands.end(), [](const doc::PaintBand& b) { return b.dynamic; });
     tools_->setDynamicThere(there, std::exchange(roomOf_, t.track) != t.track);
@@ -855,8 +855,7 @@ void VisualizerWindow::cut(doc::TrackId track, const CutPlace& place, Cut how, c
 
 void VisualizerWindow::followBands() {
   const doc::PaintTarget t = target();
-  const std::optional<doc::PaintEq> eq = open_ && looking_ && t.track.valid() ? doc::paintEq(*ctx_.doc(), t) : std::nullopt;
-  bands_.follow(numberOf(t.track), eq ? &*eq : nullptr, timeOf(t.track));
+  bands_.follow(numberOf(t.track), open_ && looking_ ? ctx_.paintEq(t) : nullptr, timeOf(t.track));
   if (bands_.following() && bandTimer_ == 0) bandTimer_ = requestReadoutTimer();
 }
 
@@ -885,10 +884,11 @@ std::optional<Loudness> VisualizerWindow::loudAt(const doc::PaintTarget& t, cons
     for (const VisualizerSource& s : port_.sources())
       if (s.track == t.track) own.push_back({s.source, nullptr, nullptr});
   if (track == nullptr || (!shown && own.empty())) return std::nullopt;
-  const doc::DeviceId before = doc::paintEqOf(*ctx_.doc(), t);
+  const doc::PaintEq* const eq = ctx_.paintEq(t);
+  const doc::DeviceId before = eq != nullptr ? eq->id : doc::DeviceId{};
   // The print is behind the EQ and, VS.46, behind those that come after it.
   std::vector<RowGainPtr> behind;
-  for (bool reached = false; const doc::PaintEq& e : doc::paintEqs(*ctx_.doc(), t.track)) {
+  for (bool reached = false; const doc::PaintEq& e : ctx_.paintEqs(t.track)) {
     reached = reached || e.id == before;
     if (reached && e.active && (e.id == before || e.exact())) behind.push_back(std::make_shared<const EqShape>(e, ctx_.sampleRate()));
   }
@@ -1261,8 +1261,8 @@ void VisualizerWindow::applySources() {
     }
   // VS.25: the plane is of the EQ in the front edge alone.
   EqMarks::Layer its = marked.empty() ? EqMarks::Layer{} : on_.what == PaintedOn::What::One ? marked.front() : through.valid() ? marked.back() : EqMarks::Layer{};
-  const std::optional<doc::PaintEq> eq = its.gain != nullptr ? doc::paintEq(*ctx_.doc(), target()) : std::nullopt;
-  its.gain = plane::gainOf(its.gain, eq ? eq->id : doc::DeviceId{});
+  const doc::PaintEq* eq = its.gain != nullptr ? ctx_.paintEq(target()) : nullptr;
+  its.gain = plane::gainOf(its.gain, eq != nullptr ? eq->id : doc::DeviceId{});
   turn().setPlane(std::move(its));
   print_->setMarked(std::move(marked));
   // VS.34: over them the mixers of the groups they are in.

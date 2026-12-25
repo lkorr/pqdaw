@@ -1650,6 +1650,38 @@ TEST_CASE("VS.5 brush tool: put away in the middle of a stroke, or its track gon
   CHECK(s.w->tools().settings().size == doctest::Approx(50.0));
 }
 
+TEST_CASE("VS.27: the EQs of a track are worked out once per document, and are those of that document") {
+  Stage s;
+  const auto fresh = [&] {
+    for (const doc::TrackId t : {s.a, s.b, s.ctx.doc()->master->id}) {
+      const std::vector<doc::PaintEq>& eqs = s.ctx.paintEqs(t);
+      const std::vector<doc::PaintEq> now = doc::paintEqs(*s.ctx.doc(), t);
+      CHECK(eqs == now);
+      REQUIRE(eqs.size() == now.size());
+      for (size_t i = 0; i < now.size(); ++i) CHECK(eqs[i].id == now[i].id);
+      CHECK(&s.ctx.paintEqs(t) == &eqs);
+      const doc::PaintEq* e = s.ctx.paintEq(t);
+      CHECK((e != nullptr ? e->id : doc::DeviceId{}) == doc::paintEqOf(*s.ctx.doc(), t));
+    }
+  };
+  fresh();
+  s.settings(6.0, 24.0, 1.0);
+  s.d.drag(s.at(1, 300), s.at(2, 900));
+  fresh();
+  s.d.drag(s.at(6, 300), s.at(7, 900));
+  fresh();
+  const doc::DeviceId eq = s.ctx.paintEq(s.a)->id;
+  REQUIRE(s.ctx.store().dispatch(doc::SetDeviceActive{eq, false}).ok());
+  fresh();
+  CHECK(s.ctx.paintEq(s.a) == nullptr);
+  CHECK(s.ctx.paintEq({s.a, eq}) != nullptr);
+  while (s.ctx.store().undo()) fresh();
+  CHECK(s.ctx.paintEq(s.a) == nullptr);
+  CHECK(s.ctx.paintEq(doc::PaintTarget{}) == nullptr);
+  s.ctx.newProject();
+  CHECK(s.ctx.paintEqs(s.a).empty());  // (that track is gone)
+}
+
 TEST_CASE("VS.5 eq brush pictures") {
   Stage s;
   const auto save = [&](const char* name) {

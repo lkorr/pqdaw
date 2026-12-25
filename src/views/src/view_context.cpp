@@ -27,6 +27,7 @@
 #include "pq/document/instrument_groups.h"
 #include "pq/document/lanes.h"
 #include "pq/document/lower.h"
+#include "pq/document/paint_eq.h"
 #include "pq/document/pitch_resolve.h"
 #include "pq/document/racks.h"
 #include "pq/document/samples.h"
@@ -433,6 +434,7 @@ void ViewContext::setDeviceLibrary(const doc::DeviceLibrary* lib) {
   if (devices_ == lib) return;
   devices_ = lib;
   cablePlans_ = nullptr;  // VS.27: they point into the one before
+  viewLowering_ = nullptr, viewLoweringOf_ = nullptr;
   ++structural_;  // EQ.4
   structuralSerial_ = docSerial_;  // EQ.4b: (the current document starts the new revision: a lowering of it with this library is current)
   notify(view_change::kDevices);
@@ -2907,6 +2909,37 @@ std::shared_ptr<const doc::CablePlan> ViewContext::cablePlan() {
   if (cablePlans_ == nullptr) cablePlans_ = std::make_shared<doc::CablePlans>();
   return cablePlans_->of(*doc(), *devices_);
 }
+
+Result<std::shared_ptr<const doc::LoweredProject>> ViewContext::viewLowering(const doc::LoweredProject* before) {
+  if (viewLowering_ != nullptr && viewLoweringOf_ == doc()) return viewLowering_;
+  static const graph::PatchLibrary kNone;
+  doc::LowerOptions o;
+  o.library = devices_ != nullptr ? &devices_->library() : &kNone;
+  o.devices = devices_;
+  Result<doc::LoweredProject> low = doc::lower(*doc(), o, viewLowering_ != nullptr ? viewLowering_.get() : before, cablePlan().get());
+  if (!low) return std::move(low).error();
+  setViewLowering(std::make_shared<const doc::LoweredProject>(std::move(low).value()));
+  return viewLowering_;
+}
+
+void ViewContext::setViewLowering(std::shared_ptr<const doc::LoweredProject> lowered) {
+  viewLowering_ = std::move(lowered);
+  viewLoweringOf_ = doc();
+}
+
+struct ViewContext::TrackEqs {
+  doc::Snapshot of;
+  std::vector<std::pair<doc::TrackId, std::unique_ptr<const std::vector<doc::PaintEq>>>> tracks;
+};
+
+const std::vector<doc::PaintEq>& ViewContext::paintEqs(doc::TrackId track) const {
+  if (eqs_ == nullptr || eqs_->of != doc()) eqs_ = std::make_shared<TrackEqs>(TrackEqs{doc(), {}});
+  for (const auto& [id, list] : eqs_->tracks)
+    if (id == track) return *list;
+  return *eqs_->tracks.emplace_back(track, std::make_unique<const std::vector<doc::PaintEq>>(doc::paintEqs(*doc(), track))).second;
+}
+
+const doc::PaintEq* ViewContext::paintEq(const doc::PaintTarget& t) const { return t.track.valid() ? doc::paintEqIn(paintEqs(t.track), t) : nullptr; }
 
 const doc::LaneWidths& ViewContext::laneWidths() const {
   static const doc::LaneWidths kNone;
