@@ -10,6 +10,73 @@
 
 namespace pq::views {
 
+namespace {
+doc::TrackId ownerOf(const doc::Project& p, doc::DeviceId device) {
+  const doc::Track* t = doc::findDevice(p, device).track;
+  return t != nullptr ? t->id : doc::TrackId{};
+}
+
+// VS.53: whether frozen tracks have in `now` the blocks, the automation and the cables they had in an earlier snapshot. The snapshots
+// share what an edit did not touch, so that is asked by address: what was made anew counts as changed. What else a track holds (clips,
+// mixer) is in no group's response. A track and a snapshot are looked at once; the cables of a snapshot too.
+class FrozenSince {
+public:
+  explicit FrozenSince(doc::Snapshot now) : now_(std::move(now)) {}
+  bool same(doc::TrackId track, const doc::Snapshot& since) {
+    if (!now_ || !since || !track.valid()) return false;
+    for (const Asked& a : asked_)
+      if (a.track == track && a.since == since.get()) return a.same;
+    const doc::Track* t = doc::findTrackPtr(*now_, track);
+    const doc::Track* was = t != nullptr && t->frozen ? doc::findTrackPtr(*since, track) : nullptr;
+    const bool same = was != nullptr && (was == t || (was->devices == t->devices && sameAutomation(*was, *t))) && sameCables(*t, *since);
+    asked_.push_back({track, since.get(), same});
+    return same;
+  }
+
+private:
+  static bool sameAutomation(const doc::Track& a, const doc::Track& b) {
+    const auto next = [](const doc::Track& t, size_t i) {
+      while (i < t.lanes.size() && !doc::isDeviceParamKind(t.lanes[i]->param.kind)) ++i;
+      return i;
+    };
+    size_t i = next(a, 0), j = next(b, 0);
+    for (; i < a.lanes.size() && j < b.lanes.size(); i = next(a, i + 1), j = next(b, j + 1))
+      if (a.lanes[i] != b.lanes[j]) return false;
+    return i == a.lanes.size() && j == b.lanes.size();
+  }
+  bool sameCables(const doc::Track& t, const doc::Project& since) {
+    if (since.wires == now_->wires) return true;
+    if (!walked_ || since.wires != from_) {
+      walked_ = true;
+      from_ = since.wires;
+      moved_.clear();
+      const doc::WireList &a = doc::wiresOf(since), &b = doc::wiresOf(*now_);
+      auto x = a.begin(), y = b.begin();
+      while (x != a.end() || y != b.end()) {
+        if (y == b.end() || (x != a.end() && x->id < y->id)) moved_.push_back(&*x), ++x;
+        else if (x == a.end() || y->id < x->id) moved_.push_back(&*y), ++y;
+        else {
+          if (&*x != &*y && !(*x == *y)) moved_.push_back(&*x), moved_.push_back(&*y);
+          ++x, ++y;
+        }
+      }
+    }
+    return std::none_of(moved_.begin(), moved_.end(), [&](const doc::Wire* w) { return doc::ownedByFrozen(t, *w); });
+  }
+
+  struct Asked {
+    doc::TrackId track;
+    const doc::Project* since;
+    bool same;
+  };
+  doc::Snapshot now_;
+  std::vector<Asked> asked_;
+  bool walked_ = false;
+  std::shared_ptr<const doc::WireList> from_;  // whose cables moved_ compares with now_'s
+  std::vector<const doc::Wire*> moved_;        // new, gone or changed
+};
+}  // namespace
+
 GroupResponses::GroupResponses(ViewContext& ctx) : ctx_(ctx) {}
 GroupResponses::~GroupResponses() = default;
 
@@ -55,9 +122,46 @@ void GroupResponses::sync() {
 }
 
 void GroupResponses::clear() {
-  entries_.clear();
+  // VS.53: a frozen track that plays its render is not in the app's lowering, and nothing in it can change: what was prepared of it
+  // while it was, or by itself (want), stays.
+  FrozenSince frozen(ctx_.loweringProvided() ? doc() : nullptr);
+  const auto keep = [&](auto& list) {
+    for (auto& e : list) e.of = frozen.same(e.track, e.of) ? doc() : nullptr;  // (asked again after the next edit, it is one step away)
+    std::erase_if(list, [](const auto& e) { return e.of == nullptr; });
+  };
+  std::erase_if(entries_, [](const Entry& e) { return !e.error.empty(); });
+  std::erase_if(transfers_, [](const TransferEntry& e) { return !e.error.empty(); });
+  keep(entries_);
+  keep(transfers_);
+  keep(alone_);
   series_.clear();
-  transfers_.clear();
+}
+
+const doc::LoweredProject* GroupResponses::aloneOf(doc::TrackId track) {
+  const doc::Snapshot& now = doc();
+  const doc::Track* t = ctx_.loweringProvided() && now && track.valid() ? doc::findTrackPtr(*now, track) : nullptr;
+  if (t == nullptr || !t->frozen) return nullptr;
+  // (clear() has looked at it for the structure there is now)
+  const auto a = std::find_if(alone_.begin(), alone_.end(), [&](const Alone& x) { return x.track == track; });
+  if (a != alone_.end()) return a->lowered.get();
+  if (!askTrack_) return nullptr;
+  alone_.push_back({track, now, now, nullptr});
+  askTrack_(now, track);
+  return nullptr;
+}
+
+void GroupResponses::setTrackLowering(const doc::Snapshot& of, doc::TrackId track, std::shared_ptr<const doc::LoweredProject> lowered) {
+  const auto a = std::find_if(alone_.begin(), alone_.end(), [&](const Alone& x) { return x.track == track && x.asked != nullptr && x.asked == of; });
+  if (a == alone_.end()) return;  // (it was unfrozen meanwhile)
+  a->asked = nullptr;
+  a->lowered = std::move(lowered);
+  if (a->lowered != nullptr) {  // what was not prepared is, when it is drawn
+    const auto its = [&](const auto& e) { return !e.error.empty() && e.track == track; };
+    std::erase_if(entries_, its);
+    std::erase_if(transfers_, its);
+  }
+  series_.clear();  // (a band not known then was waited for: now it is there, or left out)
+  ctx_.responsesArrived();
 }
 
 bool GroupResponses::lowerHere() {
@@ -97,6 +201,7 @@ void GroupResponses::want(std::span<const doc::DeviceId> groups) {
   for (const doc::DeviceId g : missing) {
     Entry e;
     e.group = g;
+    if (snap) e.track = ownerOf(*snap, g);
     e.response = std::make_unique<doc::GroupResponse>();
     entries_.push_back(std::move(e));
   }
@@ -112,7 +217,24 @@ void GroupResponses::want(std::span<const doc::DeviceId> groups) {
   for (size_t k = 0; k < st.size(); ++k) {
     Entry& e = entries_[first + k];
     if (!st[k]) e.error = st[k].error().message;
-    else e.updated = snap;  // (prepare read the controls of this snapshot)
+    else e.updated = e.of = snap;  // (prepare read the controls of this snapshot)
+  }
+  // VS.53: those of frozen tracks, each track once (one inference for all of its groups).
+  std::vector<doc::TrackId> seen;
+  for (size_t k = first; k < entries_.size(); ++k) {
+    const doc::TrackId track = entries_[k].track;
+    if (entries_[k].error.empty() || std::find(seen.begin(), seen.end(), track) != seen.end()) continue;
+    seen.push_back(track);
+    const doc::LoweredProject* alone = aloneOf(track);
+    if (alone == nullptr) continue;
+    std::vector<Entry*> own;
+    std::vector<doc::DeviceId> ids;
+    out.clear();
+    for (size_t j = k; j < entries_.size(); ++j)
+      if (Entry& e = entries_[j]; !e.error.empty() && e.track == track) own.push_back(&e), ids.push_back(e.group), out.push_back(e.response.get());
+    const std::vector<Status> theirs = doc::GroupResponse::prepareMany(*snap, *alone, *lib, ids, out);
+    for (size_t j = 0; j < own.size(); ++j)
+      if (theirs[j]) own[j]->error.clear(), own[j]->updated = own[j]->of = snap;
   }
 }
 
@@ -129,6 +251,7 @@ doc::GroupResponse* GroupResponses::get(doc::DeviceId group) {
   if (snap && e->updated != snap) {
     e->response->update(*snap);
     e->updated = snap;
+    if (!waiting_) e->of = snap;  // (its values moved; a structure the compile is behind of may be another than it was prepared from)
   }
   holdDriven(*e->response);
   return e->response.get();
@@ -342,25 +465,23 @@ const GroupResponses::Curve* GroupResponses::series(doc::DeviceId name, std::spa
   std::vector<uint64_t>& vs = scratchVersions_;
   cs.clear();
   vs.clear();
-  Series* s = nullptr;
-  const uint64_t skey = modeKey(key);  // bug-mod-ghost
-  for (Series& x : series_)
-    if (x.name == name && x.key == skey) s = &x;
+  bool unknown = false;
   for (size_t i = 0; i < members.size(); ++i) {
     const Curve* c = curve(members[i], hz, key);
-    if (c == nullptr && !(i < passes.size() && passes[i] != 0)) {
-      // EQ.4b: a member new in a structural edit the compile has not caught up with passes through until it is here
-      // (the others' knobs still move the curve).
-      if (!waiting_) return nullptr;
-      vs.push_back(0);
-      continue;
-    }
+    if (c != nullptr && c->kind == graph::ResponseKind::Unavailable) c = nullptr;
+    // EQ.4b: a member new in a structural edit the compile has not caught up with passes through until it is here (the
+    // others' knobs still move the curve). VS.53: one whose response is not known is left out, and the rest is Approximate.
+    if (c == nullptr && !waiting() && !(i < passes.size() && passes[i] != 0)) unknown = true;
     if (c != nullptr) cs.push_back(c);
     vs.push_back(c != nullptr ? c->version : 0);
   }
-  if (waiting_ && cs.empty() && !members.empty()) return nullptr;  // (nothing prepared yet: no curve, not a flat one)
+  if ((waiting() || unknown) && cs.empty() && !members.empty()) return nullptr;  // (nothing prepared yet, or known: no curve, not a flat one)
   for (size_t i = 0; i + 1 < cs.size(); ++i)
     if (cs[i]->out != cs[i + 1]->in) return nullptr;
+  Series* s = nullptr;  // (looked for now: the first member may have found a new structure, and nothing prepared before it is left)
+  const uint64_t skey = modeKey(key);  // bug-mod-ghost
+  for (Series& x : series_)
+    if (x.name == name && x.key == skey) s = &x;
   if (s == nullptr) {
     series_.push_back({});
     s = &series_.back();
@@ -376,10 +497,9 @@ const GroupResponses::Curve* GroupResponses::series(doc::DeviceId name, std::spa
   out.in = cs.empty() ? 1 : cs.front()->in;
   out.out = cs.empty() ? 1 : cs.back()->out;
   out.diagonal = false;
-  out.kind = graph::ResponseKind::Exact;
+  out.kind = unknown ? graph::ResponseKind::Approximate : graph::ResponseKind::Exact;
   for (const Curve* c : cs)
-    if (c->kind == graph::ResponseKind::Unavailable) out.kind = graph::ResponseKind::Unavailable;
-    else if (c->kind == graph::ResponseKind::Approximate && out.kind == graph::ResponseKind::Exact) out.kind = graph::ResponseKind::Approximate;
+    if (c->kind == graph::ResponseKind::Approximate) out.kind = graph::ResponseKind::Approximate;
   const size_t n = hz.size();
   out.h.resize(n * out.in * out.out);  // (every branch below writes all of it)
   using Cx = std::complex<double>;
@@ -456,13 +576,16 @@ doc::GroupTransfer* GroupResponses::transfer(doc::DeviceId group) {
     transfers_.push_back({});
     e = &transfers_.back();
     e->group = group;
+    if (doc()) e->track = ownerOf(*doc(), group);
     e->transfer = std::make_unique<doc::GroupTransfer>();
     if (!lowerHere()) {
       e->error = lowerError_.empty() ? std::string("no document or device library") : lowerError_;
     } else {
-      const Status st = e->transfer->prepare(*ctx_.doc(), *lowered_, *ctx_.deviceLibrary(), group);
+      Status st = e->transfer->prepare(*ctx_.doc(), *lowered_, *ctx_.deviceLibrary(), group);
+      if (!st)
+        if (const doc::LoweredProject* alone = aloneOf(e->track)) st = e->transfer->prepare(*ctx_.doc(), *alone, *ctx_.deviceLibrary(), group);  // VS.53
       if (!st) e->error = st.error().message;
-      else e->updated = ctx_.doc();  // (prepare read the controls of this snapshot)
+      else e->updated = e->of = ctx_.doc();  // (prepare read the controls of this snapshot)
     }
   }
   if (!e->error.empty()) return nullptr;
@@ -470,6 +593,7 @@ doc::GroupTransfer* GroupResponses::transfer(doc::DeviceId group) {
   if (snap && e->updated != snap) {
     e->transfer->update(*snap);
     e->updated = snap;
+    if (!waiting_) e->of = snap;  // (as in get)
   }
   holdDriven(*e->transfer);
   return e->transfer.get();
@@ -501,7 +625,7 @@ const GroupResponses::TransferCurve* GroupResponses::transferCurve(doc::DeviceId
 std::string GroupResponses::why(doc::DeviceId group) const {
   for (const Entry& e : entries_)
     if (e.group == group) return e.error;
-  return waiting_ ? "waiting for the compile" : "not asked for";
+  return waiting() ? "waiting for the compile" : "not asked for";
 }
 
 }  // namespace pq::views

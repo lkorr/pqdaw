@@ -2162,6 +2162,15 @@ private:
   doc::Snapshot playedDoc_;                 // its document (mutex_ too)
   std::atomic<uint64_t> heldMeanwhile_{0};  // while a compile has compileMutex_: played_ where something is in jitHeld_, else max; 0: none has
   void notePlayed();                        // compileMutex_ held
+
+  // VS.53: a frozen track that plays its render, lowered by itself for the response displays (GroupResponses::setAskTrack): on the compile
+  // path when nothing waits to be compiled.
+  struct AloneJob {
+    doc::Snapshot of;
+    doc::TrackId track;
+  };
+  std::vector<AloneJob> aloneJobs_;  // mutex_
+  void runAloneJobs(std::unique_lock<std::mutex>& lock);  // mutex_ held, not while they run
 };
 
 }  // namespace pq::app

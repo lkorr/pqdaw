@@ -34,10 +34,12 @@
 //
 // UI thread only. Not RT code.
 
+#include <algorithm>
 #include <array>
 #include <complex>
 #include <deque>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <span>
 #include <string>
@@ -137,8 +139,14 @@ public:
   double sampleRate() const noexcept;
   // Tests: lowerings made here so far (one per structural revision a display asked at; none with the app's).
   uint32_t lowerings() const noexcept { return lowerings_; }
-  // A structural edit's compile has not arrived yet (the entries are the previous structure's).
-  bool waiting() const noexcept { return waiting_; }
+  // A structural edit's compile has not arrived yet (the entries are the previous structure's), or a frozen track's lowering.
+  bool waiting() const noexcept { return waiting_ || std::any_of(alone_.begin(), alone_.end(), [](const Alone& a) { return a.asked != nullptr; }); }
+
+  // VS.53: a frozen track that plays its render is not in the app's lowering. The app lowers it by itself (doc::lowerTrackAlone) when a
+  // display asks for one of its groups: `ask` is called once while the track stays as it is, and its answer is given here (null: it does
+  // not lower), later and on the UI thread.
+  void setAskTrack(std::function<void(const doc::Snapshot& of, doc::TrackId track)> ask) { askTrack_ = std::move(ask); }
+  void setTrackLowering(const doc::Snapshot& of, doc::TrackId track, std::shared_ptr<const doc::LoweredProject> lowered);
 
 private:
   static constexpr size_t kFitEntries = 4;  // In × Out channels of a group that is fitted (stereo)
@@ -165,6 +173,8 @@ private:
     std::unique_ptr<doc::GroupResponse> response;
     std::string error;            // empty: prepared
     doc::Snapshot updated;        // the snapshot its controls were read from
+    doc::TrackId track;           // VS.53: the group's
+    doc::Snapshot of;             // VS.53: the last snapshot known to have the structure it was prepared from (not one the compile is still behind)
     Cached cached[kKeys];
   };
   struct TransferEntry {  // DY.3
@@ -172,6 +182,8 @@ private:
     std::unique_ptr<doc::GroupTransfer> transfer;
     std::string error;      // empty: prepared
     doc::Snapshot updated;  // the snapshot its controls were read from
+    doc::TrackId track;     // VS.53: as Entry's
+    doc::Snapshot of;
     struct Cached {
       TransferCurve curve;
       uint64_t stamp = 0, key = 0;
@@ -191,6 +203,7 @@ private:
   };
   void sync();  // a new structural revision: drop what was prepared
   void clear();
+  const doc::LoweredProject* aloneOf(doc::TrackId track);  // VS.53: a frozen track's own lowering; null: not frozen, none, or it is asked for now
   // Without an app: the document lowered here (once per structural revision); false: no lowering (lowerError_).
   bool lowerHere();
   Entry* find(doc::DeviceId g) noexcept;
@@ -228,6 +241,14 @@ private:
   uint64_t solved_ = 0;
   std::vector<uint8_t> scratchRested_;   // per member of a series
   std::vector<uint32_t> scratchPlace_;  // per member with a curve: its place in the series
+  struct Alone {  // VS.53: a frozen track lowered by itself
+    doc::TrackId track;
+    doc::Snapshot of;     // as Entry's
+    doc::Snapshot asked;  // what the app was asked with; null: it has answered
+    std::shared_ptr<const doc::LoweredProject> lowered;
+  };
+  std::vector<Alone> alone_;
+  std::function<void(const doc::Snapshot&, doc::TrackId)> askTrack_;
 };
 
 }  // namespace pq::views

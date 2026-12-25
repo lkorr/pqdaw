@@ -927,6 +927,7 @@ public:
   uint64_t docSerial() const noexcept { return docSerial_; }
   void setLowering(uint64_t serial, doc::Snapshot from, std::shared_ptr<const doc::LoweredProject> lowered);
   std::shared_ptr<const doc::LoweredProject> currentLowering(doc::Snapshot* from = nullptr) const;
+  void responsesArrived() { notify(view_change::kResponses); }  // VS.53: those of a frozen track (GroupResponses::setTrackLowering)
   // WI.2 (ARCHITECTURE "Cut wires"): the wires the playback link cut from its last compile — their signal failed type
   // inference — with the compiler's message (UI thread; notifies kWireErrors). The cable views draw them Refused / Type
   // (doc::WireRefusal::Type: the error colour, the message as tooltip / readout). wireError: null when `w` is not cut.

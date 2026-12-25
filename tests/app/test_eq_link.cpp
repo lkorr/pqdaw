@@ -6,21 +6,32 @@
 //   gestures   VS.53: a gesture that adds something and then turns knobs (an EQ line drawn on the Visualizer and moved, a
 //              group's Mix pulled for the first time): an EQ first looked at after it has its curves, in the Device view and
 //              in the circuit; so it has after the undo, the redo, an Esc
+//   frozen     VS.53: strokes painted on the waterfall, the track frozen, the EQ looked at only then, and before
 #include <doctest/doctest.h>
 
+#include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <complex>
+#include <filesystem>
+#include <functional>
+#include <mutex>
+#include <thread>
 #include <memory>
 #include <optional>
 #include <string>
 #include <vector>
 
+#include "../../src/views/src/visualizer/eq_brush_tool.h"
+#include "../../src/views/src/visualizer/turn_view.h"
 #include "../../src/views/src/visualizer/visualizer_window.h"
 #include "../support/blocks.h"
+#include "../views/led_to.h"
 #include "../views/visualizer_fixture.h"
 #include "pq/app/project_link.h"
 #include "pq/document/edit_devices.h"
+#include "pq/document/edit_eq_brush.h"
 #include "pq/document/edit_modules.h"
 #include "pq/document/edit_panels.h"
 #include "pq/document/edit_tracks.h"
@@ -28,6 +39,8 @@
 #include "pq/document/group_response.h"
 #include "pq/document/lower.h"
 #include "pq/document/paint_eq.h"
+#include "pq/ui/controls.h"
+#include "pq/ui/image.h"
 #include "pq/ui/test_driver.h"
 #include "pq/views/device_chain/device_chain.h"
 #include "pq/views/panel/group_panel_face.h"
@@ -58,14 +71,22 @@ struct EqApp {
   doc::DeviceId eq;
 
   // `shown`: with an EQ, in the Device view from the start; else an empty track, nothing shown below.
-  explicit EqApp(bool shown = true) {
+  // `freeze`: tracks can be frozen, into that folder. `thread`: the link compiles on its worker, its answers come at frame().
+  explicit EqApp(bool shown = true, const std::string& freeze = {}, bool thread = false) {
     app::LinkConfig c;
-    c.compileThread = false;
+    c.compileThread = thread;
+    c.freeze = !freeze.empty();
+    c.projectDir = freeze;
     c.sleepAfterMs = 0.0f;
     doc::IdSource ids;
     auto l = app::ProjectLink::create(c, doc::makeDefaultProject(ids));
     REQUIRE_MESSAGE(l.ok(), (l.ok() ? std::string() : l.error().message));
     link = std::move(*l);
+    if (thread)
+      link->setUiPoster([this](std::function<void()> f) {
+        std::lock_guard lock(postsMutex);
+        posts.push_back(std::move(f));
+      });
     ctx = std::make_unique<views::ViewContext>(*link);
     link->attach(*ctx);
     ctx->setDeviceLibrary(&link->devices());
@@ -97,8 +118,19 @@ struct EqApp {
     link.reset();
   }
   doc::EqInfo info() const { return *doc::eqInfo(*ctx->doc(), eq); }
+  std::mutex postsMutex;
+  std::vector<std::function<void()>> posts;  // (thread)
+  void takePosts() {
+    std::vector<std::function<void()>> now;
+    {
+      std::lock_guard lock(postsMutex);
+      now.swap(posts);
+    }
+    for (auto& f : now) f();
+  }
   void frame() {
     link->flush();
+    takePosts();
     d.advance(0.5);
     d.tree().layoutNow();
     d.step();
@@ -116,15 +148,16 @@ struct EqApp {
     return nullptr;
   }
   // |H| (dB) of the active chain on a fresh lowering of the current document.
-  std::vector<double> want(const std::vector<double>& hz) {
+  std::vector<double> want(const std::vector<double>& hz) { return want(*ctx->doc(), hz); }
+  std::vector<double> want(const doc::Project& of, const std::vector<double>& hz) {
     doc::LowerOptions lo;
     lo.library = &link->devices().library();
     lo.devices = &link->devices();
     lo.clipSlotOf = [](doc::TrackId) { return 0u; };
-    auto low = doc::lower(*ctx->doc(), lo);
+    auto low = doc::lower(of, lo);
     REQUIRE(low.ok());
     doc::GroupResponse r;
-    REQUIRE(r.prepare(*ctx->doc(), *low, link->devices(), info().chain[0]).ok());
+    REQUIRE(r.prepare(of, *low, link->devices(), info().chain[0]).ok());
     std::vector<Cx> h(hz.size() * r.inChannels() * r.outChannels());
     r.evaluate(hz, ctx->sampleRate(), h);
     std::vector<double> db(hz.size());
@@ -135,18 +168,42 @@ struct EqApp {
     frame();
     checkCurve(response());
   }
-  void checkCurve(const views::panel::Element* r) {
-    REQUIRE(r != nullptr);
+  void checkCurve(const views::panel::Element* r) { checkCurve(r, want(places()), 1e-4); }
+  static constexpr std::array<uint32_t, 6> kPlaces = {60, 200, 330, 400, 523, 700};
+  static std::vector<double> places() {
     std::vector<double> hz;
-    const std::vector<uint32_t> ks = {60, 200, 400, 523, 700};
-    for (const uint32_t k : ks) hz.push_back(views::panel::test::responseHz(k));
-    const std::vector<double> w = want(hz);
-    for (size_t i = 0; i < ks.size(); ++i) {
+    for (const uint32_t k : kPlaces) hz.push_back(views::panel::test::responseHz(k));
+    return hz;
+  }
+  void checkCurve(const views::panel::Element* r, const std::vector<double>& w, double epsilon) {
+    REQUIRE(r != nullptr);
+    const std::vector<double> hz = places();
+    for (size_t i = 0; i < hz.size(); ++i) {
       CAPTURE(hz[i]);
-      const std::optional<float> got = views::panel::test::drawnDb(*r, views::panel::test::responseX(*r, ks[i]));
+      const std::optional<float> got = views::panel::test::drawnDb(*r, views::panel::test::responseX(*r, kPlaces[i]));
       REQUIRE(got.has_value());
-      CHECK(*got == doctest::Approx(w[i]).epsilon(1e-4).scale(1.0));
+      CHECK(*got == doctest::Approx(w[i]).epsilon(epsilon).scale(1.0));
     }
+  }
+  // VS.53: |H| (dB) of a painted EQ with what its lanes have at `tick`: of a copy with these values.
+  std::vector<double> wantAt(Ticks tick, const std::vector<double>& hz) {
+    const std::optional<doc::PaintEq> e = doc::paintEq(*ctx->doc(), {track, eq});
+    REQUIRE(e.has_value());
+    doc::DocumentStore copy;
+    copy.reset(ctx->doc());
+    if (doc::findTrackPtr(*ctx->doc(), track)->frozen) REQUIRE(copy.dispatch(doc::SetTrackFrozen{track, false}).ok());
+    for (const doc::PaintBand& b : e->bands)
+      for (const doc::PaintParam* p : {&b.frequency, &b.q, &b.gain})
+        if (p->lane) run(copy, doc::ops::setDeviceParam(*copy.current(), p->block, std::string(doc::kValueParam), p->positionAt(static_cast<double>(tick))));
+    return want(*copy.current(), hz);
+  }
+  // The playhead put there; the curve in the Device view, or in the circuit.
+  void checkAt(Ticks tick, bool circuit) {
+    CAPTURE(tick);
+    CAPTURE(circuit);
+    ctx->placeStart(tick);
+    frame();
+    checkCurve(circuit ? inCircuit() : response(), wantAt(tick, places()), 0.02);
   }
   // VS.53: the EQ looked at: in the Device view, then in the circuit.
   void look() {
@@ -177,6 +234,92 @@ void setUnits(doc::DocumentStore& st, doc::DeviceId block, double v) {
   REQUIRE(c != nullptr);
   run(st, doc::ops::setDeviceParam(*st.current(), block, std::string(doc::kValueParam), dsp::curvePosition(*c, dsp::curveOutput(*c, v), 0.5)));
 }
+
+// VS.53: the Visualizer with the track alone in it, as one has it while drawing on its picture.
+struct Drawing {
+  EqApp& a;
+  views::visualizer::VisualizerWindow* w = nullptr;
+  explicit Drawing(EqApp& app) : a(app) {
+    if (a.prints.list.empty()) {
+      views::VisualizerSource s;
+      s.source = 0, s.track = a.track, s.name = "Pad", s.rgb = 0x8499F0;
+      s.paint = std::make_shared<const views::PaintLog>(views::PaintLog{{1, {}}});
+      a.prints.list.push_back(s);
+      views::vtest::print(a.prints.store, 0, 1, "Pad", 0.0, 16.0);
+    }
+    views::toggleVisualizer(*a.d.tree().root(), *a.ctx);
+    w = views::visualizer::findVisualizer(*a.d.tree().root());
+    REQUIRE(w != nullptr);
+    a.d.tree().layoutNow();
+    w->print().setTimeView(0.0, w->print().plotRect().w / (16.0 * kPpq));
+    if (!w->tools().find("eq-line")->enabled()) a.d.click(centre(w->legend().itemRect(0)));
+    a.d.advance(0.1);
+  }
+  static ui::Vec2 centre(const ui::IRect& r) { return {static_cast<float>(r.x) + 0.5f * static_cast<float>(r.w), static_cast<float>(r.y) + 0.5f * static_cast<float>(r.h)}; }
+  void take(const char* tool) { a.d.click(centre(w->tools().find(tool)->rect())); }
+  ui::Vec2 at(double hz) const { return {centre(w->print().plotRect()).x, w->print().yOfRow(dsp::sourceRowOf(static_cast<float>(hz)))}; }
+  void close() { views::toggleVisualizer(*a.d.tree().root(), *a.ctx); }
+  void settle() {
+    a.d.advance(0.8);
+    for (int i = 0; i < 4; ++i) {  // (what is spread over frames)
+      REQUIRE(a.d.render().ok());
+      a.d.advance(0.02);
+    }
+  }
+  // The waterfall over all of the window, 16 beats of it behind the playhead, the brush in hand.
+  void waterfall() {
+    a.ctx->placeStart(16 * kPpq);
+    auto* stereo = dynamic_cast<ui::Toggle*>(w->find("show-stereo"));
+    REQUIRE(stereo != nullptr);
+    if (stereo->on()) a.d.click(centre(stereo->rect()));
+    settle();
+    REQUIRE(w->find("turned") != nullptr);
+    if (!w->turn().covers()) a.d.click(centre(w->find("turned")->rect()));
+    settle();
+    REQUIRE(w->turn().covers());
+    if (w->tools().mode() != views::visualizer::PlotMode::EqBrush) take("eq-brush");
+    settle();
+  }
+  // Nothing of the land stands before that place: a pointer there is on it.
+  bool inSight(double beat, double hz) const {
+    const auto at = w->turn().spotAt(w->turn().onLand(beat * static_cast<double>(kPpq), hz));
+    return at && std::fabs(at->tick / static_cast<double>(kPpq) - beat) < 0.1 && std::fabs(std::log2(at->hz / hz)) < 0.03;
+  }
+  // One stroke over the land from about beat to beat, let go; it is in the document.
+  void stroke(double from, double to, double hz, double db) {
+    views::visualizer::PaintSettings p = w->tools().settings();
+    p.strength = std::fabs(db), p.boost = db > 0.0, p.size = 24.0, p.softness = 0.3, p.dynamic = false;
+    w->tools().setSettings(p);
+    const views::visualizer::TurnView& t = w->turn();
+    CAPTURE(t.window().t0 / kPpq);
+    CAPTURE(t.window().t1 / kPpq);
+    CAPTURE(t.window().now / kPpq);
+    double begin = -1.0, row = hz;  // (pressed where the land is seen: near there)
+    for (double b = from; b < from + 1.0 && begin < 0.0; b += 0.05)
+      for (int k = 0; k < 20 && begin < 0.0; ++k)
+        if (const double f = hz * std::exp2((k % 2 != 0 ? 1.0 : -1.0) * k / 48.0); inSight(b, f)) begin = b, row = f;
+    if (begin < 0.0)
+      if (auto img = a.d.render(); img.ok()) (void)ui::writePng("stroke_not_in_sight.png", *img);
+    REQUIRE(begin >= 0.0);
+    const ui::Vec2 press = t.onLand(begin * static_cast<double>(kPpq), row);
+    const auto place = t.ground().under(press);
+    REQUIRE(place.has_value());
+    const size_t steps = a.ctx->store().history().cursor();
+    a.d.move(press);
+    a.d.down(press);
+    ui::Vec2 hand = press;
+    for (int i = 1; i <= 12; ++i) {
+      hand = views::vtest::ledTo(t, press, *place, (begin + (to - begin) * i / 12.0) * static_cast<double>(kPpq), row);
+      a.d.move(hand);
+      a.d.advance(1.0 / 60.0);
+    }
+    a.d.up(hand);
+    for (int i = 0; i < 100000 && w->brush().waiting() != 0; ++i) a.takePosts(), a.d.advance(0.016);
+    REQUIRE(w->brush().waiting() == 0);
+    CHECK(a.ctx->store().history().cursor() == steps + 1);
+    settle();
+  }
+};
 
 }  // namespace
 
@@ -231,33 +374,19 @@ TEST_CASE("EQ.4b app: the response displays draw from the link's lowering (none 
 
 TEST_CASE("VS.53 app: an EQ line drawn on the Visualizer and moved before it is let go: the new EQ's panel has its curve") {
   EqApp a(false);
-  // The track is on the Visualizer, alone.
-  views::VisualizerSource s;
-  s.source = 0, s.track = a.track, s.name = "Pad", s.rgb = 0x8499F0;
-  s.paint = std::make_shared<const views::PaintLog>(views::PaintLog{{1, {}}});
-  a.prints.list.push_back(s);
-  views::vtest::print(a.prints.store, 0, 1, "Pad", 0.0, 16.0);
-  views::toggleVisualizer(*a.d.tree().root(), *a.ctx);
-  views::visualizer::VisualizerWindow* w = views::visualizer::findVisualizer(*a.d.tree().root());
-  REQUIRE(w != nullptr);
-  a.d.tree().layoutNow();
-  w->print().setTimeView(0.0, w->print().plotRect().w / (16.0 * kPpq));
-  const auto centre = [](const ui::IRect& r) { return ui::Vec2{static_cast<float>(r.x) + 0.5f * static_cast<float>(r.w), static_cast<float>(r.y) + 0.5f * static_cast<float>(r.h)}; };
-  const auto at = [&](double hz) { return ui::Vec2{centre(w->print().plotRect()).x, w->print().yOfRow(dsp::sourceRowOf(static_cast<float>(hz)))}; };
-  if (!w->tools().find("eq-line")->enabled()) a.d.click(centre(w->legend().itemRect(0)));
-  a.d.advance(0.1);
-  a.d.click(centre(w->tools().find("eq-line")->rect()));
+  Drawing v(a);
+  v.take("eq-line");
   const size_t steps = a.ctx->store().history().cursor();
   // Pressed: the EQ and a bell are made. Moved: knobs turn. Let go: one step. The link compiles between them, as it does in the app.
-  a.d.move(at(2000.0));
-  a.d.down(at(2000.0));
+  a.d.move(v.at(2000.0));
+  a.d.down(v.at(2000.0));
   REQUIRE(a.ctx->store().inGesture());
   a.link->flush();
   for (const double hz : {1700.0, 1300.0, 1000.0}) {
-    a.d.move(at(hz));
+    a.d.move(v.at(hz));
     a.d.advance(1.0 / 60.0);
   }
-  a.d.up(at(1000.0));
+  a.d.up(v.at(1000.0));
   REQUIRE_FALSE(a.ctx->store().inGesture());
   CHECK(a.ctx->store().history().cursor() == steps + 1);
   const std::optional<doc::PaintEq> made = doc::paintEq(*a.ctx->doc(), {a.track});
@@ -265,7 +394,7 @@ TEST_CASE("VS.53 app: an EQ line drawn on the Visualizer and moved before it is 
   REQUIRE(made->bands.size() == 1);
   CHECK(std::fabs(made->bands[0].frequency.at(0.0) / 1000.0 - 1.0) < 0.05);
   a.eq = made->id;
-  views::toggleVisualizer(*a.d.tree().root(), *a.ctx);
+  v.close();
   // Nothing of it was looked at before: its curves are made now.
   a.look();
   CHECK_FALSE(a.ctx->groupResponses().waiting());
@@ -355,4 +484,132 @@ TEST_CASE("VS.53 app: a gesture's commit starts no revision; its steps, its canc
   steps();
   starts([&] { REQUIRE(st.cancelGesture().ok()); });
   a.checkCurve();
+}
+
+namespace {
+std::string freezeDir(const std::string& name) {
+  const std::filesystem::path d = std::filesystem::temp_directory_path() / ("pq_test_eq_link_" + name);
+  std::filesystem::create_directories(d);
+  return d.string();
+}
+void setFrozen(EqApp& a, bool on) {
+  REQUIRE(a.ctx->store().dispatch(doc::SetTrackFrozen{a.track, on}).ok());
+  a.link->flush();
+  if (on) {
+    REQUIRE(a.link->waitForFreeze());
+    a.link->flush();
+    REQUIRE_MESSAGE(a.link->freezeStatus(a.track).state == app::FreezeState::Ready, a.link->freezeStatus(a.track).error);
+    REQUIRE(a.link->frozenSlot(a.track) != app::ProjectLink::kNoSlot);
+  }
+  a.takePosts();
+}
+}  // namespace
+
+namespace {
+// Two strokes over the waterfall: a cut and a boost. Where to look: in each of them, and between them.
+std::vector<Ticks> paintTwoStrokes(EqApp& a) {
+  Drawing v(a);
+  v.waterfall();
+  v.stroke(4.0, 7.0, 600.0, -12.0);
+  v.stroke(10.0, 13.0, 2500.0, 9.0);
+  v.close();
+  const std::optional<doc::PaintEq> e = doc::paintEq(*a.ctx->doc(), {a.track});
+  REQUIRE(e.has_value());
+  a.eq = e->id;
+  const std::vector<doc::PaintedStroke> s = doc::paintedStrokes(*e);
+  REQUIRE(s.size() == 2);
+  REQUIRE(s[0].to < s[1].from);
+  const std::vector<Ticks> at = {(s[0].from + s[0].to) / 2, (s[0].to + s[1].from) / 2, (s[1].from + s[1].to) / 2};
+  // (They do something, each at its time and where it was painted: there is something to follow.)
+  const auto strongest = [](const doc::PaintedStroke& x) {
+    return std::max_element(x.parts.begin(), x.parts.end(), [](const auto& m, const auto& n) { return std::fabs(m.db) < std::fabs(n.db); })->hz;
+  };
+  const std::vector<double> hz = {strongest(s[0]), strongest(s[1])};
+  CHECK(std::fabs(std::log2(hz[0] / 600.0)) < 0.5);
+  CHECK(std::fabs(std::log2(hz[1] / 2500.0)) < 0.5);
+  CHECK(a.wantAt(at[0], hz)[0] < a.wantAt(at[1], hz)[0] - 3.0);
+  CHECK(a.wantAt(at[2], hz)[1] > a.wantAt(at[1], hz)[1] + 3.0);
+  return at;
+}
+void lookAt(EqApp& a, bool circuit) {
+  a.ctx->setSelectedTrack(a.track);
+  if (circuit) {
+    REQUIRE(a.ctx->openProjectCircuit(a.track, a.eq));
+    a.d.advance(1.0);
+  } else {
+    a.ctx->setDetailVisible(true);
+    a.ctx->setDetailMode(views::DetailMode::Device);
+  }
+  a.frame();
+}
+// What was asked for is here: at the next flush, or when the link's worker has it.
+void answered(EqApp& a) {
+  for (int k = 0; k < 5000 && a.ctx->groupResponses().waiting(); ++k) {
+    a.link->flush();
+    a.takePosts();
+    if (a.ctx->groupResponses().waiting()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  REQUIRE_FALSE(a.ctx->groupResponses().waiting());
+}
+}  // namespace
+
+TEST_CASE("VS.53 app: strokes painted on the waterfall, the track frozen, its EQ looked at for the first time after that: its curve is there and follows the playhead") {
+  bool worker = false, circuit = false;
+  SUBCASE("compiled at flush, in the Device view") {}
+  SUBCASE("compiled at flush, in the circuit") { circuit = true; }
+  SUBCASE("compiled by the link's worker, in the Device view") { worker = true; }
+  SUBCASE("compiled by the link's worker, in the circuit") { worker = true, circuit = true; }
+  EqApp a(false, freezeDir(std::string(worker ? "worker" : "flush") + (circuit ? "_circuit" : "_device")), worker);
+  const std::vector<Ticks> at = paintTwoStrokes(a);
+  setFrozen(a, true);
+  lookAt(a, circuit);
+  if (!circuit) CHECK(a.ctx->groupResponses().waiting());  // (nobody had looked at it: the link was asked; in the circuit it may have answered by now)
+  answered(a);
+  for (const Ticks t : at) a.checkAt(t, circuit);
+  CHECK_FALSE(a.ctx->groupResponses().waiting());
+  CHECK(a.ctx->groupResponses().lowerings() == 0);
+}
+
+TEST_CASE("VS.53 app: an EQ that was looked at before its track was frozen keeps its curves; unfrozen, painted on and frozen again it has the new strokes") {
+  EqApp a(false, freezeDir("before"));
+  doc::DocumentStore& st = a.ctx->store();
+  views::GroupResponses& gr = a.ctx->groupResponses();
+  const std::vector<Ticks> at = paintTwoStrokes(a);
+  const auto both = [&](const std::vector<Ticks>& there) {
+    for (const bool circuit : {false, true})
+      for (const Ticks t : there) a.checkAt(t, circuit);
+  };
+  lookAt(a, false);
+  lookAt(a, true);
+  both(at);
+  setFrozen(a, true);
+  a.frame();
+  CHECK_FALSE(gr.waiting());  // (nothing is asked for)
+  both(at);
+  // A structure on another track: nor now.
+  const auto other = doc::ops::createTrack(*st.current(), st.ids(), doc::TrackKind::Audio, {}, "Other");
+  run(st, other);
+  (void)test_blocks::addModule(st, other->tracks.at(0), "eq");
+  a.frame();
+  CHECK_FALSE(gr.waiting());
+  both(at);
+  // One stroke more, and frozen before the link has compiled it.
+  setFrozen(a, false);
+  a.frame();
+  {
+    Drawing v(a);
+    v.waterfall();
+    v.stroke(8.0, 9.5, 5000.0, -15.0);
+    v.close();
+  }
+  const std::vector<doc::PaintedStroke> now = doc::paintedStrokes(*doc::paintEq(*st.current(), {a.track, a.eq}));
+  REQUIRE(now.size() == 3);
+  setFrozen(a, true);
+  lookAt(a, false);
+  lookAt(a, true);
+  answered(a);
+  std::vector<Ticks> there = at;
+  for (const doc::PaintedStroke& x : now) there.push_back((x.from + x.to) / 2);
+  both(there);
+  CHECK(gr.lowerings() == 0);
 }

@@ -35,6 +35,7 @@
 #include "pq/document/clip_time.h"
 #include "pq/document/meta.h"
 #include "pq/document/lanes.h"
+#include "pq/document/group_response.h"
 #include "pq/document/lower.h"
 #include "pq/dsp/frame_table_build.h"
 #include "pq/dsp/sampler_stretch.h"
@@ -48,6 +49,7 @@
 #include "pq/tuning/mos_regions.h"
 #include "pq/tuning/tuning.h"
 #include "pq/ui/theme.h"
+#include "pq/views/panel/group_responses.h"
 #include "project_link_ji.h"
 #include "pq/document/racks.h"
 
@@ -869,6 +871,13 @@ void ProjectLink::attach(views::ViewContext& ctx) {
   // EQ.4b: the response displays read this link's lowerings (ViewContext::setLowering) instead of lowering themselves.
   ctx.setLoweringProvided(true);
   ctx.setBackgroundEdits(cfg_.compileThread);  // VS.27
+  ctx.groupResponses().setAskTrack([this](const doc::Snapshot& of, doc::TrackId track) {  // VS.53
+    {
+      std::lock_guard lock(mutex_);
+      aloneJobs_.push_back({of, track});
+    }
+    cv_.notify_all();  // (without a worker: at the next flush())
+  });
   // T6.7 / M6 review C1: the untitled document's recordings folder (moved into the project on its first save), a fresh
   // one per New, and the delete when an untitled document is discarded.
   ctx.setUnsavedRecordings({unsavedRoot(), unsavedDir_, [this] { return freshUnsavedDir(); },
@@ -951,6 +960,7 @@ void ProjectLink::detach() {
   sub_ = views::ViewContext::Subscription();
   if (ctx_ != nullptr) ctx_->setLoweringProvided(false);
   if (ctx_ != nullptr) ctx_->setBackgroundEdits(false);
+  if (ctx_ != nullptr) ctx_->groupResponses().setAskTrack({});  // VS.53
   if (ctx_ != nullptr) ctx_->setFreezeSource({});  // FZ.3
   if (ctx_ != nullptr) {  // AF.5
     ctx_->renders()->setRefresh({});
@@ -2138,6 +2148,10 @@ void ProjectLink::workerMain() {
       lock.lock();
       continue;
     }
+    if (!pending_ && !quit_ && !aloneJobs_.empty()) {  // VS.53
+      runAloneJobs(lock);
+      continue;
+    }
     const bool deferred = deferredDue();
     if (!pending_ && !quit_ && (deferred || collects > 0)) {
       cv_.wait_for(lock, std::chrono::milliseconds(deferred ? 20 : 100));
@@ -2158,7 +2172,7 @@ void ProjectLink::workerMain() {
       }
     }
     // M4 review M1: a parked JIT image (or a held topology whose image arrived) wakes the worker too.
-    cv_.wait(lock, [&] { return quit_ || pending_ || settleAsked_ || deferredDue() || !sleepJobs_.empty(); });
+    cv_.wait(lock, [&] { return quit_ || pending_ || settleAsked_ || deferredDue() || !sleepJobs_.empty() || !aloneJobs_.empty(); });
     if (quit_) return;
     if (!pending_) continue;  // deferred work only: the branch above publishes it
     // Debounce: compile once nothing structural happened for debounceMs (flush() skips the wait). SW.J5: an edit after
@@ -2276,6 +2290,8 @@ void ProjectLink::flush() {
       replanLatency();  // T6.6: a Track Delay edit
     }
     takeLatencyShifts();  // T6.2 (compiled on the calling thread: the UI thread)
+    std::unique_lock lock(mutex_);
+    runAloneJobs(lock);  // VS.53
     return;
   }
   std::unique_lock lock(mutex_);
@@ -3060,6 +3076,21 @@ void ProjectLink::handWireErrors(const CutSet& cut, std::string status) {
     if (!status.empty()) ctx_->setStatus(status);
   };
   toUi(std::move(give));
+}
+
+void ProjectLink::runAloneJobs(std::unique_lock<std::mutex>& lock) {  // VS.53
+  while (!aloneJobs_.empty() && !pending_ && !quit_) {  // (a compile asked for meanwhile goes first)
+    const AloneJob j = std::move(aloneJobs_.front());
+    aloneJobs_.erase(aloneJobs_.begin());
+    lock.unlock();
+    // (without compileMutex_ and busy_: it touches nothing of the link's but devices_, which stays, and nobody waits for it)
+    std::shared_ptr<const doc::LoweredProject> lowered;
+    if (auto low = doc::lowerTrackAlone(*j.of, j.track, *devices_)) lowered = std::make_shared<const doc::LoweredProject>(std::move(*low));
+    toUi([this, j, lowered = std::move(lowered)] {
+      if (ctx_ != nullptr) ctx_->groupResponses().setTrackLowering(j.of, j.track, lowered);
+    });
+    lock.lock();
+  }
 }
 
 void ProjectLink::toUi(std::function<void()> fn) {  // compile path

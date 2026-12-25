@@ -151,4 +151,9 @@ private:
   graph::StaticTransfer transfer_;
 };
 
+// VS.53: MIDI or audio track `track` lowered by itself, live, with nothing around it but a master without devices: what the groups of a
+// frozen track that plays its render are prepared from (the app's lowering does not have them). Its automation stays (a control with a
+// lane is driven: GroupEvaluator::driven); its clips, sends, mixer lanes and the cables to and from other tracks are left out.
+Result<LoweredProject> lowerTrackAlone(const Project& p, TrackId track, const DeviceLibrary& devices);
+
 }  // namespace pq::doc

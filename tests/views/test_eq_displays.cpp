@@ -29,12 +29,14 @@
 #include <chrono>
 #include <cmath>
 #include <complex>
+#include <filesystem>
 #include <functional>
 #include <map>
 #include <memory>
 #include <optional>
 #include <random>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "../../src/views/src/device_chain/internal.h"
@@ -46,6 +48,7 @@
 #include "pq/dsp/svf_design.h"
 #include "pq/document/edit_devices.h"
 #include "pq/document/edit_eq_brush.h"
+#include "pq/document/edit_eq_path.h"
 #include "pq/document/edit_modules.h"
 #include "pq/document/edit_panels.h"
 #include "pq/document/edit_tracks.h"
@@ -1926,3 +1929,368 @@ TEST_CASE("EQ.4 perf: a drag on a 32-band EQ re-evaluates and draws the curve wi
 #endif
 }
 
+TEST_CASE("VS.53 response: a band whose response is not known is left out of the total; the others are drawn, Approximate") {
+  EqUi u;
+  const doc::EqInfo e = u.info();
+  const doc::BandInfo known = e.bands[0][1], other = e.bands[0][2];
+  setUnits(u.st(), known.gain, 9.0);
+  setUnits(u.st(), other.gain, -6.0);
+  const std::vector<uint32_t> ks = {60, 200, 330, 400, 523, 700};
+  std::vector<double> hz;
+  for (const uint32_t k : ks) hz.push_back(panel::test::responseHz(k));
+  const auto check = [&](const std::vector<double>& want) {
+    u.host().notifyChanged();
+    u.d.step();
+    const panel::Element& r = u.element("response");
+    for (size_t i = 0; i < ks.size(); ++i) {
+      CAPTURE(hz[i]);
+      CHECK(*panel::test::drawnDb(r, panel::test::responseX(r, ks[i])) == doctest::Approx(want[i]).epsilon(1e-4).scale(1.0));
+    }
+  };
+  const auto kind = [&] {
+    std::vector<doc::DeviceId> all;
+    for (const doc::BandInfo& b : u.info().bands[0]) all.push_back(b.group);
+    const auto* c = u.ctx.groupResponses().series(u.info().chain[0], all, std::vector<uint8_t>(all.size(), 0), hz, 53);
+    return c == nullptr ? graph::ResponseKind::Unavailable : c->kind;
+  };
+  check(groupDb(u.doc(), e.chain[0], hz, u.ctx.sampleRate()));
+  CHECK(kind() == graph::ResponseKind::Exact);
+  // |x| in the wire to the band's Out: no response rule has it.
+  const auto without = [&](const doc::BandInfo& b) {
+    doc::DocumentStore p;
+    p.reset(u.ctx.doc());
+    setUnits(p, b.gain, 0.0);
+    return groupDb(*p.current(), e.chain[0], hz, u.ctx.sampleRate());
+  };
+  const std::vector<double> want = without(other), none = without(known);
+  const auto breakBand = [&](const doc::BandInfo& b) {
+    const doc::DeviceId mag = run(u.st(), doc::ops::addDevice(u.doc(), u.st().ids(), u.track, "atom:abs", doc::DeviceKind::AudioEffect, doc::ops::kOffPath)).devices.at(0);
+    doc::WireId out;
+    for (const doc::Wire& w : doc::wiresOf(u.doc()))
+      if (w.to == b.group && w.param == doc::kGroupOutPort) out = w.id;
+    REQUIRE(out.valid());
+    run(u.st(), doc::ops::spliceIntoWire(u.doc(), u.st().ids(), &devLib(), mag, out));
+  };
+  breakBand(other);
+  check(want);
+  CHECK(std::fabs(want[2] - none[2]) > 0.5);  // (it is the known band's bell that is drawn)
+  CHECK(kind() == graph::ResponseKind::Approximate);
+  REQUIRE(u.st().undo());
+  REQUIRE(u.st().undo());
+  check(groupDb(u.doc(), e.chain[0], hz, u.ctx.sampleRate()));
+  CHECK(kind() == graph::ResponseKind::Exact);
+}
+
+namespace {
+// The dB of the shown chain at `hz` with every control where its lane has it at tick `at`; a dynamic band at its Gain.
+std::vector<double> chainAt(const EqUi& u, Ticks at, const std::vector<double>& hz) {
+  doc::DocumentStore p;
+  p.reset(u.ctx.doc());
+  if (doc::findTrackPtr(u.doc(), u.track)->frozen) REQUIRE(p.dispatch(doc::SetTrackFrozen{u.track, false}).ok());  // (its values cannot be set else)
+  const doc::EqInfo e = u.info();
+  for (const doc::BandInfo& b : e.bands[0])
+    for (const doc::DeviceId d : {b.frequency, b.q, b.gain})
+      if (d.valid())
+        if (const std::optional<double> v = laneAt(u, d, at)) setUnits(p, d, *v);
+  return groupDb(*p.current(), e.chain[0], hz, u.ctx.sampleRate());
+}
+}  // namespace
+
+TEST_CASE("VS.53 EQ panel: strokes, a drawn filter and a dynamic band have their curve: just painted, stopped, playing, undone, redone, reopened") {
+  EqUi u;
+  constexpr double kBeat = static_cast<double>(kPpq);
+  const std::vector<uint32_t> ks = {60, 200, 330, 400, 523, 700};
+  std::vector<double> hz;
+  for (const uint32_t k : ks) hz.push_back(panel::test::responseHz(k));
+  const auto open = [&] {
+    u.ctx.setSelectedTrack(u.track);
+    u.ctx.setDetailVisible(true);
+    u.ctx.setDetailMode(DetailMode::Device);
+    REQUIRE(u.ctx.openProjectCircuit(u.track, u.eq));
+    u.d.advance(1.0);
+  };
+  const auto inCircuit = [&]() -> const panel::Element& {
+    project_patch::ProjectPatchView* v = findProjectPatch(*u.shell);
+    REQUIRE(v != nullptr);
+    v->applyAutomation();
+    u.d.step();
+    for (size_t i = 0; i < v->canvas().panelCount(); ++i)
+      if (auto* g = dynamic_cast<panel::GroupPanelFace*>(&v->canvas().panelAt(i)); g != nullptr && g->owner() == u.eq)
+        if (const panel::Element* e = elementOf(*g, "response")) return *e;
+    FAIL("the EQ's panel is not in the circuit");
+    return u.element("response");
+  };
+  const auto check = [&](const char* when, Ticks at) {
+    CAPTURE(when);
+    CAPTURE(static_cast<double>(at) / kPpq);
+    const std::vector<double> want = chainAt(u, at, hz);
+    u.view().applyAutomation();
+    u.d.step();
+    for (const bool there : {false, true}) {
+      CAPTURE(there);
+      const panel::Element& e = there ? inCircuit() : u.element("response");
+      for (size_t i = 0; i < ks.size(); ++i) {
+        CAPTURE(hz[i]);
+        CHECK(*panel::test::drawnDb(e, panel::test::responseX(e, ks[i])) == doctest::Approx(want[i]).epsilon(0.02).scale(3.0));
+      }
+    }
+  };
+  const auto stopped = [&](const char* when) {
+    for (const double beat : {0.0, 10.0, 18.0, 26.0, 34.0}) {
+      u.port.setPlayheadTick(static_cast<Ticks>(beat * kPpq));
+      check(when, static_cast<Ticks>(beat * kPpq));
+    }
+  };
+  open();
+  u.port.setPlayheadTick(10 * kPpq);
+  (void)paintTwo(u.st(), u.track, u.eq);
+  check("strokes painted", 10 * kPpq);
+  doc::EqPath line;
+  line.type = 0;  // Low Pass
+  line.pieces = {{{8.0 * kBeat, 8000.0}, {12.0 * kBeat, 900.0}, {28.0 * kBeat, 4000.0}}};
+  run(u.st(), doc::ops::paintPath(u.doc(), u.st().ids(), doc::PaintTarget{u.track, u.eq}, line));
+  check("a filter drawn", 10 * kPpq);
+  const doc::DeviceId own = u.info().bands[0][1].group;
+  setUnits(u.st(), doc::bandInfo(u.doc(), own)->gain, 6.0);
+  run(u.st(), doc::ops::setBandDynamic(u.doc(), u.st().ids(), own, true, -30.0));
+  check("a band made dynamic", 10 * kPpq);
+  stopped("stopped");
+  u.ctx.togglePlay();
+  for (const double beat : {8.5, 11.0, 25.0}) {
+    u.port.setPlayheadTick(static_cast<Ticks>(beat * kPpq));
+    u.d.advance(0.1);
+    check("playing", u.port.playhead().tick);
+  }
+  u.ctx.togglePlay();
+  u.port.setPlayheadTick(10 * kPpq);
+  for (int k = 0; k < 3; ++k) REQUIRE(u.st().undo());  // (the dynamics, the gain, the filter)
+  check("undone", 10 * kPpq);
+  for (int k = 0; k < 3; ++k) REQUIRE(u.st().redo());
+  check("redone", 10 * kPpq);
+  const std::filesystem::path dir = std::filesystem::temp_directory_path() / "pq_test_vs53_reopen";
+  std::filesystem::create_directories(dir);
+  REQUIRE(u.ctx.saveProjectAs(dir.string()).ok());
+  u.ctx.newProject();
+  REQUIRE(u.ctx.openProject(dir.string()).ok());
+  open();
+  stopped("reopened");
+}
+
+namespace {
+// VS.53: the app's part for an EqUi: its compiles, in which a frozen track plays its render, and what it says when it is asked for such
+// a track by itself. The test says when each of them comes.
+struct AppPart {
+  EqUi& u;
+  std::vector<std::pair<doc::Snapshot, doc::TrackId>> asked;
+  explicit AppPart(EqUi& ui) : u(ui) {
+    u.ctx.setLoweringProvided(true);
+    responses().setAskTrack([this](const doc::Snapshot& of, doc::TrackId t) { asked.emplace_back(of, t); });
+  }
+  ~AppPart() { responses().setAskTrack({}); }
+  GroupResponses& responses() { return u.ctx.groupResponses(); }
+  void compile() {
+    doc::LowerOptions lo;
+    lo.library = &devLib().library();
+    lo.devices = &devLib();
+    lo.clipSlotOf = [](doc::TrackId) { return 0u; };
+    lo.frozenSlotOf = [](doc::TrackId) { return 9u; };
+    auto low = doc::lower(u.doc(), lo);
+    REQUIRE(low.ok());
+    u.ctx.setLowering(u.ctx.docSerial(), u.ctx.doc(), std::make_shared<const doc::LoweredProject>(std::move(*low)));
+  }
+  void answer() {
+    for (const auto& [of, t] : std::exchange(asked, {})) {
+      auto low = doc::lowerTrackAlone(*of, t, devLib());
+      REQUIRE_MESSAGE(low.ok(), (low.ok() ? std::string() : low.error().message));
+      responses().setTrackLowering(of, t, std::make_shared<const doc::LoweredProject>(std::move(*low)));
+    }
+  }
+  void freeze(doc::TrackId t) { REQUIRE(u.st().dispatch(doc::SetTrackFrozen{t, true}).ok()); }
+};
+
+// The curve the EQ's panel draws with the playhead at `beat`, against the song's own values there.
+void checkAt(EqUi& u, double beat) {
+  const std::vector<uint32_t> ks = {60, 200, 330, 400, 523, 700};
+  std::vector<double> hz;
+  for (const uint32_t k : ks) hz.push_back(panel::test::responseHz(k));
+  CAPTURE(beat);
+  locate(u, static_cast<Ticks>(beat * kPpq));
+  const std::vector<double> want = chainAt(u, static_cast<Ticks>(beat * kPpq), hz);
+  const panel::Element& e = u.element("response");
+  for (size_t i = 0; i < ks.size(); ++i) {
+    CAPTURE(hz[i]);
+    CHECK(*panel::test::drawnDb(e, panel::test::responseX(e, ks[i])) == doctest::Approx(want[i]).epsilon(0.02).scale(3.0));
+  }
+}
+void addLane(EqUi& u, doc::DeviceId block, float from, float to) {
+  auto l = std::make_shared<doc::AutomationLane>();
+  l->id = u.st().ids().lane(), l->param = doc::ParamRef::device(block, std::string(doc::kValueParam)), l->paramName = std::string(doc::kValueParam);
+  l->points.push_back({0, from, 0.0f, u.st().ids().breakpoint()});
+  l->points.push_back({64 * kPpq, to, 0.0f, u.st().ids().breakpoint()});
+  REQUIRE(u.st().dispatch(doc::AddAutomationLane{u.track, l}).ok());
+}
+}  // namespace
+
+TEST_CASE("VS.53 frozen: strokes and a drawn filter first looked at after the freeze follow the playhead") {
+  EqUi u;
+  AppPart app(u);
+  (void)paintTwo(u.st(), u.track, u.eq);
+  constexpr double kBeat = static_cast<double>(kPpq);
+  doc::EqPath line;
+  line.type = 0;  // Low Pass
+  line.pieces = {{{8.0 * kBeat, 8000.0}, {12.0 * kBeat, 900.0}, {28.0 * kBeat, 4000.0}}};
+  run(u.st(), doc::ops::paintPath(u.doc(), u.st().ids(), doc::PaintTarget{u.track, u.eq}, line));
+  app.freeze(u.track);
+  app.compile();  // (the first one that has them: they are not in it)
+  u.d.step();
+  REQUIRE(app.asked.size() == 1);
+  CHECK(app.responses().waiting());
+  app.answer();
+  CHECK_FALSE(app.responses().waiting());
+  for (const double beat : {10.0, 11.5, 26.0, 40.0}) checkAt(u, beat);
+  const std::vector<double> hz = {500.0};
+  CHECK(chainAt(u, 10 * kPpq, hz)[0] < chainAt(u, 40 * kPpq, hz)[0] - 3.0);  // (there is something to follow)
+  CHECK(app.asked.empty());
+}
+
+TEST_CASE("VS.53 frozen: what was prepared before the freeze stays only when it is of the structure that was frozen") {
+  EqUi u;
+  AppPart app(u);
+  const doc::BandInfo band = u.info().bands[0][1];
+  setUnits(u.st(), band.gain, 9.0);
+  app.compile();
+  checkAt(u, 0.0);
+  GroupResponses& gr = app.responses();
+  const auto settle = [&] {
+    app.compile();
+    u.d.step();
+    app.answer();
+    REQUIRE_FALSE(gr.waiting());
+  };
+  SUBCASE("nothing changed: it stays, and nobody is asked") {
+    app.freeze(u.track);
+    app.compile();
+    checkAt(u, 0.0);
+    CHECK(app.asked.empty());
+  }
+  SUBCASE("the band's type turned and drawn, frozen before the compile is here") {
+    REQUIRE(band.type.valid());
+    setUnits(u.st(), band.type, 0.0);  // (a bell until now: a low pass)
+    (void)gr.curve(band.group, std::vector<double>{100.0}, 1);
+    CHECK(gr.waiting());
+    app.freeze(u.track);
+    settle();
+    checkAt(u, 0.0);
+  }
+  SUBCASE("its Gain automated, frozen before anything is drawn") {
+    addLane(u, band.gain, 0.2f, 0.9f);
+    app.freeze(u.track);
+    settle();
+    for (const double beat : {0.0, 30.0, 60.0}) checkAt(u, beat);
+  }
+}
+
+TEST_CASE("VS.53 frozen: a band the answer does not know either is left out, and the total says so") {
+  EqUi u;
+  AppPart app(u);
+  const doc::BandInfo band = u.info().bands[0][1];
+  setUnits(u.st(), band.gain, 9.0);
+  const std::vector<double> hz = {200.0, 1000.0};
+  const std::vector<doc::DeviceId> members = {band.group, band.gain};  // (a value block is no group: nobody has its response)
+  const auto total = [&] { return app.responses().series(u.eq, members, std::vector<uint8_t>(2, 0), hz, 53); };
+  app.compile();
+  REQUIRE(total() != nullptr);
+  CHECK(total()->kind == graph::ResponseKind::Approximate);
+  app.freeze(u.track);
+  app.compile();
+  REQUIRE(total() != nullptr);  // (the band's own is still there)
+  REQUIRE(app.asked.size() == 1);
+  app.answer();
+  REQUIRE(total() != nullptr);
+  CHECK_FALSE(app.responses().waiting());
+  CHECK(total()->kind == graph::ResponseKind::Approximate);
+  CHECK(app.asked.empty());
+}
+
+TEST_CASE("VS.53 perf: five frozen tracks, the 32-band EQs of three of them looked at; what an edit on another track costs their responses" * doctest::test_suite("perf")) {
+  EqUi u;
+  AppPart app(u);
+  doc::DocumentStore& st = u.st();
+  std::vector<doc::TrackId> tracks = {u.track};
+  std::vector<doc::DeviceId> eqs = {u.eq};
+  const auto track = [&](const char* name) { return run(st, doc::ops::createTrack(u.doc(), st.ids(), doc::TrackKind::Audio, {}, name)).tracks.at(0); };
+  for (int k = 0; k < 4; ++k) {
+    tracks.push_back(track("Frozen"));
+    eqs.push_back(test_blocks::addModule(st, tracks.back(), "eq"));
+  }
+  std::vector<doc::DeviceId> groups;
+  for (size_t k = 0; k < eqs.size(); ++k) {
+    while (eqOf(u.doc(), eqs[k]).bands[0].size() < 32)
+      run(st, doc::ops::addBand(u.doc(), st.ids(), eqs[k], 0, 4, 60.0 * std::pow(1.2, static_cast<double>(eqOf(u.doc(), eqs[k]).bands[0].size())), 3.0));
+    if (k >= 3) continue;
+    const doc::EqInfo e = eqOf(u.doc(), eqs[k]);
+    groups.push_back(e.chain[0]);
+    for (const doc::BandInfo& b : e.bands[0]) groups.push_back(b.group);
+  }
+  const doc::TrackId other = track("Other");
+  for (const doc::TrackId t : tracks) app.freeze(t);
+  app.compile();
+  GroupResponses& gr = app.responses();
+  gr.want(groups);
+  CHECK(app.asked.size() == 3);
+  app.answer();
+  gr.want(groups);
+  REQUIRE_FALSE(gr.waiting());
+  for (const doc::DeviceId g : groups) REQUIRE(gr.get(g) != nullptr);
+  double ms[3] = {};
+  for (double& m : ms) {
+    (void)test_blocks::addModule(st, other, "utility");  // (blocks and cables)
+    app.compile();
+    const double t0 = pq::test::threadCpuUs();
+    gr.want(groups);
+    m = (pq::test::threadCpuUs() - t0) / 1000.0;
+  }
+  CHECK(app.asked.empty());
+  for (const doc::DeviceId g : groups) CHECK(gr.get(g) != nullptr);
+  MESSAGE(groups.size() << " groups kept, " << doc::wiresOf(u.doc()).size() << " cables: " << ms[0] << ", " << ms[1] << ", " << ms[2] << " ms (thread CPU) an edit");
+#if defined(PQ_OPTIMIZED)
+  CHECK(std::min({ms[0], ms[1], ms[2]}) < 1.0);
+#endif
+}
+
+TEST_CASE("VS.53 perf: a frame of an EQ whose bands all move under the playhead, 3 and 32 of them; nothing is computed while nothing moves" * doctest::test_suite("perf")) {
+  for (const size_t count : {size_t{3}, size_t{32}}) {
+    EqUi u;
+    while (u.info().bands[0].size() < count)
+      run(u.st(), doc::ops::addBand(u.doc(), u.st().ids(), u.eq, 0, 4, 60.0 * std::pow(1.2, static_cast<double>(u.info().bands[0].size())), 3.0));
+    for (size_t i = 0; i < count; ++i) {
+      const doc::DeviceId gain = u.info().bands[0][i].gain;
+      auto l = std::make_shared<doc::AutomationLane>();
+      l->id = u.st().ids().lane(), l->param = doc::ParamRef::device(gain, std::string(doc::kValueParam)), l->paramName = std::string(doc::kValueParam);
+      l->points.push_back({0, 0.2f, 0.0f, u.st().ids().breakpoint()});
+      l->points.push_back({64 * kPpq, 0.8f, 0.0f, u.st().ids().breakpoint()});
+      REQUIRE(u.st().dispatch(doc::AddAutomationLane{u.track, l}).ok());
+    }
+    (void)u.element("response");
+    u.d.step();
+    const auto frame = [&](Ticks at) {
+      u.port.setPlayheadTick(at);
+      const double t0 = pq::test::threadCpuUs();
+      u.view().applyAutomation();
+      u.d.step();
+      return (pq::test::threadCpuUs() - t0) / 1000.0;
+    };
+    (void)frame(kPpq);
+    double sum = 0.0;
+    constexpr int kFrames = 200;
+    const uint64_t e0 = u.ctx.groupResponses().evaluations();
+    for (int k = 0; k < kFrames; ++k) sum += frame(2 * kPpq + k * (kPpq / 8));
+    const uint64_t e1 = u.ctx.groupResponses().evaluations();
+    CHECK(e1 > e0);
+    const Ticks rest = u.port.playhead().tick;
+    double still = 0.0;
+    for (int k = 0; k < kFrames; ++k) still += frame(rest);
+    CHECK(u.ctx.groupResponses().evaluations() == e1);
+    MESSAGE(count << " moving bands: " << sum / kFrames << " ms a frame (thread CPU), " << static_cast<double>(e1 - e0) / kFrames << " evaluations; at rest " << still / kFrames << " ms, none");
+  }
+}

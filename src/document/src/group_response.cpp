@@ -8,7 +8,10 @@
 #include <algorithm>
 #include <charconv>
 #include <cmath>
+#include <memory>
+#include <string>
 #include <unordered_map>
+#include <unordered_set>
 
 #include "pq/graph/atoms.h"
 #include "pq/graph/infer.h"
@@ -298,6 +301,43 @@ void GroupEvaluator::update(const Project& project) noexcept {
     hold(c, held);
   }
   if (changed) ++stamp_;
+}
+
+Result<LoweredProject> lowerTrackAlone(const Project& p, TrackId track, const DeviceLibrary& devices) {
+  const Track* t = findTrackPtr(p, track);
+  if (t == nullptr || (t->kind != TrackKind::Midi && t->kind != TrackKind::Audio))
+    return Error{ErrorCode::NotFound, "lower track: no MIDI or audio track " + std::to_string(track.value), {}};
+  Project q = p;
+  const auto alone = [](const Track& x) {
+    auto n = std::make_shared<Track>(x);
+    n->clips.clear(), n->takes.clear(), n->auditionTake = {}, n->mixer.sends.clear();
+    std::erase_if(n->lanes, [](const LanePtr& l) { return !isDeviceParamKind(l->param.kind); });
+    return n;
+  };
+  q.tracks.clear();
+  q.tracks.push_back(alone(*t));
+  q.returns.clear();
+  if (p.master != nullptr) {
+    auto m = alone(*p.master);
+    m->devices.clear(), m->lanes.clear();
+    q.master = std::move(m);
+  }
+  if (p.wires != nullptr) {
+    std::unordered_set<uint32_t> own;
+    for (const DevicePtr& d : t->devices) own.insert(d->id.value);
+    const auto here = [&](DeviceId d) { return own.count(d.value) != 0; };
+    WireList rest = p.wires->without([&](const Wire& w) {
+      const bool from = w.from.valid() ? here(w.from) : w.fromNoteSource() && w.noteSource == track;
+      const bool to = w.to.valid() ? here(w.to) : w.toMixer() && w.mixer == track;
+      return !from || !to;
+    });
+    q.wires = rest.empty() ? nullptr : std::make_shared<const WireList>(std::move(rest));
+  }
+  LowerOptions o;
+  o.library = &devices.library();
+  o.devices = &devices;
+  o.clipSlotOf = [](TrackId) { return 0u; };
+  return lower(q, o);
 }
 
 }  // namespace pq::doc

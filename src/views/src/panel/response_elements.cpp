@@ -989,6 +989,7 @@ private:
       band_.clear();
       now_.clear();
       nowTotal_.clear();
+      waiting_ = false;
       phaseTotal_.clear();
       phaseSel_.clear();
       delayTotal_.clear();
@@ -1008,6 +1009,7 @@ private:
         }
     shown_.groups(want_, true);
     r->want(want_);
+    waiting_ = r->waiting();  // VS.53
     const uint16_t lane = laneOf(t);
     const std::vector<double>& hz = grid();
     const uint32_t act = shown_.active;
@@ -1168,9 +1170,8 @@ private:
       } else {
         paintTotalLine(p, pts_, m);
       }
-    } else {
-      p.text({w * 0.5f, A.y0 + 12.0f}, "no curve", 6.5f, th.device.displayText);
     }
+    if (const std::string s = unknownText(tot); !s.empty()) p.text({w * 0.5f, A.y0 + 12.0f}, s, 6.5f, th.device.displayText);
     paintNodes(p, th, t);
     // dB labels on the right, frequency labels along the bottom.
     paintDbLabels(p, th, w, zoom_, y);
@@ -1196,6 +1197,20 @@ private:
     }
     dl.popClip();
     outlineRect(p, {0.5f, A.y0 + 0.5f, w - 0.5f, A.y1 - 0.5f}, 4.0f, 1.0f, ui::mulAlpha(th.device.responseGrid, 1.6f));
+  }
+
+  // VS.53: what the total does not have, in words: "" when it has every band, and while the compile of a new structure is on its way
+  // (nothing is wrong then, and it is here in a moment).
+  std::string unknownText(const Derived& total) const {
+    if (waiting_) return {};
+    if (!total.valid()) return "no curve";
+    const auto& bands = shown_.bands[shown_.active];
+    std::string which;
+    size_t n = 0;
+    if (shown_.series[shown_.active])
+      for (size_t i = 0; i < bands.size() && i < band_.size(); ++i)
+        if (!bands[i]->off && !band_[i].valid()) which += (n++ == 0 ? "" : ", ") + std::to_string(bands[i]->index + 1);
+    return n == 0 ? std::string() : (n == 1 ? "without band " : "without bands ") + which + ": no curve known";
   }
 
   // The phase / delay areas' value → y.
@@ -1237,7 +1252,7 @@ private:
         if (tot.kind == graph::ResponseKind::Approximate) p.dashed(pts_, 1.2f, 4.0f, 3.0f, ui::mulAlpha(m, 0.9f));
         else p.series(pts_, 1.2f, ui::mulAlpha(m, 0.9f));
       }, ui::mulAlpha(m, 0.4f), true);
-    } else {
+    } else if (!waiting_) {
       p.text({desc_.w * 0.5f, (s.y0 + s.y1) * 0.5f}, "no curve", 6.0f, th.device.displayText);
     }
   }
@@ -1619,6 +1634,7 @@ private:
 
   Shown shown_;
   bool open_ = false;  // VS.11: the button is offered (last layout)
+  bool waiting_ = false;  // VS.53: the app's compile of this structure is not here yet (last refresh)
   std::vector<doc::DeviceId> want_;
   Span area_[kAreas];
   Derived total_[2];
