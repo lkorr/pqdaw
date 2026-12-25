@@ -5450,3 +5450,10 @@ stripes), and the Display tab golden with the new rows. Not checked live.
 - **An LFO, a Spread or another block without a sound** put on a track no longer silences it: it stands beside the path, ready to be cabled.
 - **The panel of an EQ on a frozen track** shows its curve.
 - Not tried in the live app.
+
+## MC.1, BIGSET-2 👁 The Multiband Compressor, and the big Ableton set
+- **Multiband Compressor**: Tab menu or browser; presets OTT and Flatline. Three bands; in each band's strip you drag the edge of the block above or below for the threshold and the block itself for the amount.
+- **To judge by ear**: OTT and Flatline beside Ableton's. Their numbers are Ableton's; the timing between them is not documented and is a guess.
+- **The set**: import the .als again, then see what the report says is lost. Plug-ins load one after the other with their name at the bottom; one that is switched off loads when you switch it on.
+- Far zoomed out, blocks of a few pixels are plain boxes.
+- Not tried in the live app.
