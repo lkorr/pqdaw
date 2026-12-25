@@ -342,7 +342,7 @@ public:
   // bug-wire-cut: Cut (a cable cut with X: its halves hang on the pointer, no button held).
   enum class Drag : uint8_t {
     None, Wire, MaybeMoveDevice, MoveDevice, Nudge, MaybeMoveMixer, MoveMixer, Resize, Lane, BackWire, MaybeMoveAlone, Port,
-    LaneSize, Tap, LaneRuler, Stretch, Cut, MaybeRoute, Route
+    LaneSize, Tap, LaneRuler, Stretch, Cut, MaybeRoute, Route, MoveTrack
   };
   // FD.5 / FD.10 / FD.11: the LANE TABS of a module on a lane cable (Node::maskLanes), drawn from the mid level on a
   // closed and on an opened block alike: the module sits on the FRONT PAGE of a stack (a plate a few px around its
@@ -535,7 +535,30 @@ public:
   WorldRect containerNow(uint32_t band) const noexcept;  // a group band's container as drawn now
   WorldRect frameNow(uint32_t node) const noexcept;      // a node's rect as drawn now (an opened capsule: its frame)
   // The layer the canvas draws model node `node` in (CircuitCanvas::nodeLayer: 0 in place, 1 lifted, ≥ 2 shifted).
-  uint8_t liftLayerOf(uint32_t node) const noexcept { return node < liftModel_.size() ? liftModel_[node] : 0; }
+  uint8_t liftLayerOf(uint32_t node) const noexcept {
+    const uint8_t k = node < liftModel_.size() ? liftModel_[node] : uint8_t{0};
+    return k == 1 && dragCopies() && paintLayer() != 1 ? uint8_t{0} : k;  // (IS.7a: a copy is dragged: it stands there)
+  }
+  // ---- IS.7a: drags where the layout has the places (ProjectPatch::nudged off; island_drag.cpp) ----
+  // A block, a selection, an opened group (by its title strip) is dragged as anywhere: into the path where the drop is lit
+  // (seriesDrop), else onto the island under the pointer: another track's, an opened group's, out of its group. With Ctrl held a
+  // copy of it goes there. A track is dragged by its island's name: into the group whose island it is over, onto the master's
+  // ground out of it, beside the track it is over or nearest to. Where a release would change something the island that takes it
+  // is lit; where not, what was dragged goes back to its place, without an edit. One undo step, by the same edits as in Classic.
+  struct IslandDrop {
+    uint32_t region = kNone;  // the island that takes it (ProjectPatch::regions); kNone: a release here changes nothing
+    doc::TrackId track;       // … a block's: the track, and the opened group in it (none: the track itself)
+    doc::DeviceId group;      // … a track's: the group track (none: the song), there before `before` (none: at the end)
+    doc::TrackId before;
+    uint32_t beside = kNone;  // a dragged track: the band it goes next to (its mark), under or over it
+    bool under = false;
+    bool refused = false;     // the edit does not take it (its message at the release)
+    friend bool operator==(const IslandDrop&, const IslandDrop&) = default;
+  };
+  const IslandDrop& islandDrop() const noexcept { return target_; }
+  bool copying() const noexcept { return copying_; }  // the drag puts down a copy
+  bool bandCarried(uint32_t band) const noexcept;     // its island moves with the track being dragged (or goes back)
+  bool settling() const noexcept { return settle_.on; }
   // CI.2 (ProjectPatch::mixerColumn): how far left of its place the header column is drawn and hit now (world units, ≤ 0),
   // so that it stays at the canvas's right edge when its own place is past it (CI.3: only with
   // ViewPrefs::circuitPinMixers; else it is always in its place, 0); 0 while it is in view, and zoomed in so
@@ -590,14 +613,40 @@ private:
   void endLift();
   void pickDragDevices(uint32_t pressed);  // the pressed block, or the selection it is in
   bool fixedNode(uint32_t node) const noexcept;  // IS.5: the layout has its place
-  bool heldPress(Drag d) const noexcept;         // … a press on such a one: no drag comes of it
+  bool dragsNode(uint32_t node) const noexcept;  // IS.7a: … but a block can be dragged to where it changes something
+  bool dragsBand(uint32_t band) const noexcept;  // … and a track by its island's name
+  bool heldPress(Drag d) const noexcept;         // … a press on what cannot: no drag comes of it
+  // IS.7a (island_drag.cpp).
+  void updateIslandDrop(ui::Vec2 pos);
+  void updateTrackDrop(ui::Vec2 pos);
+  std::vector<doc::DeviceId> finishIslandMove(ui::Vec2 pos);  // … what goes to its place now: the blocks, their copies, or nothing
+  void finishTrackMove();
+  // What was let go goes from where it was held to where it stands now (nothing is laid out for it: the lifted picture moves).
+  // Between heldNow() and settleFrom() the edit is made.
+  struct Settle {
+    bool on = false;
+    doc::DeviceId device;  // it, or (none) the track
+    doc::TrackId track;
+    std::vector<doc::DeviceId> devices;
+    graph::Point2 from;       // the middle of it, or of the track's node, as it was held: device px …
+    graph::Point2 off, v;     // … and from its place now, on its way: world units
+    double last = -1.0;
+  };
+  Settle settle_;
+  Settle heldNow() const;
+  void settleFrom(Settle s);
+  bool settleLift();             // lifts it at settle_.off; false: it is not there (its group is closed)
+  void stepSettle(double now);
+  void endSettle();
+  IslandDrop target_;
+  bool copying_ = false;
   uint32_t stillNode() const;                    // … laid out anew, the block that stays on its place on the screen (kNone: any)
   std::vector<doc::DeviceId> dragDevices_;
   std::vector<uint8_t> liftModel_;  // per model node: its canvas layer (1 lifted, ≥ 2 shifted by the growth)
   std::vector<uint32_t> liftScene_;
   bool liftBuilt_ = false;
   bool liftDragging() const noexcept {
-    return drag_ == Drag::MoveDevice || drag_ == Drag::Nudge || drag_ == Drag::MoveMixer;
+    return drag_ == Drag::MoveDevice || drag_ == Drag::Nudge || drag_ == Drag::MoveMixer || drag_ == Drag::MoveTrack;
   }
   void finishMixerMove(ui::Vec2 pos);  // TX.mixer-look: a mixer dropped (placed there)
 
@@ -872,6 +921,8 @@ public:
   bool canZoomOut() const;
   // Moves the view no more than it takes to have these blocks in it (one just made may stand anywhere on its track).
   void reveal(std::span<const doc::DeviceId> devices);
+  void reveal(doc::TrackId track);  // … its island (IS.7a: dropped above another track it stood out of view)
+  void reveal(double x0, double y0, double x1, double y1);
   void setRackTrack(doc::TrackId track);
   doc::TrackId rackTrack() const noexcept { return rackTrack_; }
   // TX.free-rack hooks (set by the host): a block of the canvas dragged out of it (`drop` false while moving: show
@@ -1491,6 +1542,15 @@ public:
   // below kFitMinScale (the group grows to hold them then) nor above their own size. Their cables to blocks outside
   // become crossings of its frame, as any cable into a group. False + the reason in the status line when refused.
   bool moveIntoGroup(std::span<const doc::DeviceId> devices, doc::DeviceId group, float dx, float dy);
+  // IS.7a: `devices` (blocks, opened groups) onto `track` and there into the opened `group` (none: the track itself), each with its
+  // middle at at[i] where the user has the places; out of the groups they are in. One undo step.
+  bool moveToIsland(std::span<const doc::DeviceId> devices, doc::TrackId track, doc::DeviceId group, std::span<const graph::Point2> at);
+  // … copies of them: into the path at `at` when that is valid, else onto `track`, into `group`, `dx`, `dy` from the originals. What
+  // was made (the top-level blocks), selected; empty: nothing (the status line says why).
+  std::vector<doc::DeviceId> copyToIsland(std::span<const doc::DeviceId> devices, const doc::ops::SeriesPlace& at, doc::TrackId track,
+                                          doc::DeviceId group, float dx, float dy);
+  // Whether they are taken there (tried on a copy of the document, kept per place while the document and the blocks are the same).
+  bool fitsOnIsland(std::span<const doc::DeviceId> devices, doc::TrackId track, doc::DeviceId group, bool copies) const;
   // BR.H / BR.J: of a dropped block's size before — the user's "the smallest shrink should be 0.1x" (Q?-BR.H-a).
   static constexpr float kFitMinScale = 0.1f;
   // ---- GU.2: copy / paste of blocks (doc::ops::copyBlocks / pasteBlocks; ViewContext::blockClipboard) and group
@@ -1826,6 +1886,24 @@ private:
     bool ends = false;
   };
   mutable SeriesFits seriesFits_;
+  struct IslandFits {  // IS.7a: fitsOnIsland, and fitsInSeries of a copy: tried on `with`, the document with the copies beside them
+    std::weak_ptr<const doc::Project> doc;
+    std::vector<doc::DeviceId> devices;
+    struct Known {
+      doc::TrackId track;
+      doc::DeviceId group;
+      bool copies = false, fits = false;
+    };
+    std::vector<Known> known;
+    doc::Snapshot with;
+    doc::IdSource ids;
+    std::vector<doc::DeviceId> copies;
+    bool copied = false;
+  };
+  mutable IslandFits islandFits_;
+  IslandFits& islandFits(std::span<const doc::DeviceId> devices) const;
+  const IslandFits& withCopies(std::span<const doc::DeviceId> devices) const;
+  bool copyFitsInSeries(std::span<const doc::DeviceId> devices, const doc::ops::SeriesPlace& at) const;
   std::vector<uint32_t> restored_;  // the blocks the next rebuild does not hold where they are shown (restorePlaces)
   void restorePlaces(const doc::StoreEvent& e);
   void movedByHand(uint32_t entity);
@@ -2096,6 +2174,13 @@ private:
     double off;           // how far its middle is from the view's; -1: turning_, the canvas's stillNode
   };
   doc::DeviceId turning_;  // the group being opened or closed
+  // IS.7a: while a drop is made: what it takes elsewhere holds nothing; what is next to the pointer (device px) does.
+  struct Dropping {
+    ui::Vec2 at{0.0f, 0.0f};
+    std::vector<doc::DeviceId> devices;
+    doc::TrackId track;
+  };
+  std::optional<Dropping> dropping_;
   std::vector<Anchor> anchors() const;
   circuit::CircuitCanvas::View heldBy(std::span<const Anchor> anchors, const circuit::CircuitCanvas::View& v) const;
   std::vector<Level> levels_;

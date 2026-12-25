@@ -289,6 +289,10 @@ public:
   // host lifts the new scene's nodes again if the drag goes on); clearNodeDrag: back in place (a cancelled drag).
   void setNodeDrag(std::span<const uint32_t> nodes, graph::Point2 offset);
   void clearNodeDrag();
+  // IS.7a: `on`: what is dragged is a copy. The lifted nodes stand where they are with all their cables (hit, plugged and drawn
+  // there), and the lifted pass draws them once more at the offset, with the cables between them. Off again with the lift.
+  void setDragCopies(bool on);
+  bool dragCopies() const noexcept;
   std::span<const uint32_t> draggedNodes() const noexcept;
   graph::Point2 nodeDragOffset() const noexcept;
   // The lifted pass is being painted (paintUnderlay / paintNodeOverlay and what they call draw only the lifted parts).

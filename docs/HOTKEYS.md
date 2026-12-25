@@ -296,7 +296,9 @@ T4.4-fix1 (SPEC §15 2026-10-26): the editor works on the project's devices — 
 | drag an export pin (right side of a device, under its output) onto a device or a param pin | canvas | modulation wire (a menu of the device's params when dropped on its body); one undo step |
 | drag a mixer's `out` pin onto a group's, return's or the master's Σ | canvas | route the track there (a return: its send to 0 dB); one undo step |
 | drag a send pin (A, B …) onto its return | canvas | turn the send on (0 dB) |
-| drag a device block along its band or onto another band | canvas | move it (reorder / to that track); one undo step. Not in the Islands layout (IS.5: a track's blocks, mixers and islands have fixed places there until IS.7; `Ctrl+X`, `Ctrl+V` over a cable) |
+| drag a device block along its band or onto another band | canvas | move it (reorder / to that track); one undo step. In the Islands layout (IS.7a): onto a cable or a block's half into the path, onto another track's island, into an opened group or out of it; the island that takes it is lit; dropped where nothing changes it goes back to its place |
+| `Ctrl`+drag a block, a selection or an opened group's title strip | canvas, Islands layout | IS.7a: a copy goes there (Classic: moves the block without rewiring it); one undo step |
+| drag a track by its island's name | canvas, Islands layout | IS.7a: into the group whose island it is over, onto the master's ground out of its group, over or under another track to that place in the order (a bar marks it); one undo step |
 | `Delete` / `Backspace` | a selection | delete the selected devices; wires: a modulation wire is removed, a send goes to −∞, a route becomes Sends Only (one undo step for all) |
 | `Ctrl+X` | the cable under the pointer, else a selection | CX.1: as `Delete` (the neighbours joined; one undo step), and the blocks stay for `Ctrl+V` |
 | `0` | selected devices | toggle their activators |

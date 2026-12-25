@@ -1642,7 +1642,11 @@ Lanes: w2 = Math (pqdaw-w2), w3 = everything else (pqdaw-w3). Ticket 2026-11-28_
 - [x] IS.4 👁 Islands on screen (`ProjectPatchView::setCircuitLayout`; nothing in the app calls it before IS.5): track nodes, arranger, outlines, names, cables in the gutters
 - [x] IS.5 👁 Layout switch Classic | Islands (Circuit window, View > Circuit Layout), camera by levels, path bar: the first version for the user; Classic stays the default
 - [ ] IS.4 leftovers: big sets have an empty lower middle and small track names; a modulator far below its rack gives the outline a thin finger; a rebuild of the big imported set costs 108 ms (Strips 59)
-- [ ] IS.7 👁 Islands: drags that change the circuit (7a), places by hand with undo and Reset Layout (7b). Until then nothing lifts outside an opened group
+- [x] IS.7a 👁 Islands: drags that change the circuit: blocks onto a cable, before / after a block, onto another track's island, into and out of groups, with Ctrl a copy; tracks by their island's name
+- [ ] IS.7b 👁 Islands: places by hand with undo and Reset Layout. Until then a block dropped on open ground stands where the layout puts it
+- [ ] IS.7a leftover: a track is dragged by its name alone, which is too small to see in the whole song: its track node should be a handle too; undo of a drop leaves the picture as the drop made it (part of the track may be out of view)
+- [ ] IS.7a leftover: several selected tracks move one at a time; a step of a drag onto a new cable costs 0.7 s in the big imported set, the release 1.5 s (`crossTrackWiresInto` in `finishSidechains`)
+- [ ] Small blocks that are only a box with a name (gain, tanh ...) are empty boxes below the near zoom, in Classic too: their name should scale with the picture
 - [ ] IS.8 👁 Islands: an opened group's Mix / oversampling strip and preset name
 - [ ] Found beside IS.5: the Tab menu with a library of 120,000 samples opens in 22 to 39 ms, its perf case (AQ.13, test_node_menu_samples.cpp) allows 16; the same on 72bb823dd, so not from the islands. In no tier, seen by hand
 - [ ] IS.5 leftover: an edit in the big imported set costs about 1 s (Classic 0.7 + 0.6 s paint): find out of what, then propose

@@ -89,12 +89,13 @@ public:
 
   void paint(ui::PaintContext& ctx) override {
     inside_.clear();
-    if (paintLayer() != 0) return;  // (a track is not dragged yet: IS.7)
+    const uint8_t layer = paintLayer();
+    if (layer > 1) return;
     refresh();
     const ProjectPatch& pp = view_.patch();
-    if (pp.master < pp.islands.size()) paintIsland(ctx, pp.master);
+    if (pp.master < pp.islands.size() && layer == 0) paintIsland(ctx, pp.master);
     for (uint32_t b = 0; b < pp.bands.size(); ++b)  // (a group before those in it)
-      if (b != pp.master) paintIsland(ctx, b);
+      if (b != pp.master && c_.bandCarried(b) == (layer == 1)) paintIsland(ctx, b);
   }
   void paintPinned(ui::PaintContext&) override {}
   void paintGroups(ui::PaintContext& ctx) override {
@@ -111,7 +112,7 @@ public:
     }
     // Over all of them: a name may stand on its island's line.
     for (uint32_t r = 0; r < pp.regions.size() && r < pp.islands.size(); ++r)
-      if ((r < pp.bands.size() ? uint8_t{0} : liftLayerOf(pp.regions[r].node)) == layer) paintName(ctx, r);
+      if ((r < pp.bands.size() ? static_cast<uint8_t>(c_.bandCarried(r) ? 1 : 0) : liftLayerOf(pp.regions[r].node)) == layer) paintName(ctx, r);
   }
   // Half as strong as the ground it stands on, in its own shape.
   bool paintVeil(ui::PaintContext& ctx, uint32_t node) override {
@@ -184,7 +185,7 @@ public:
     return w.x >= r.x0 && w.x <= r.x1 && w.y >= r.y0 && w.y <= r.y1;
   }
 
-  void updateGrow() override { clearGrow(); }  // (the outlines follow a drag with IS.7)
+  void updateGrow() override { clearGrow(); }  // (the outlines make room when it is let go)
   void updateColumn(bool) override {}
 
 private:
@@ -242,7 +243,7 @@ private:
 
   struct Look {
     Rgba line, name;
-    bool dim = false, picked = false;
+    bool dim = false, picked = false, lit = false;  // `lit`: what is dragged goes there (IS.7a)
   };
   Look lookOf(const ui::Theme& th, uint32_t r) const {
     const ProjectPatch& pp = view_.patch();
@@ -262,6 +263,8 @@ private:
       l.dim = l.dim || !n.active;
       l.picked = view_.selectedGroup() == n.device;
     }
+    l.lit = r == c_.islandDrop().region;
+    if (l.lit) l.dim = false;
     return l;
   }
 
@@ -272,7 +275,7 @@ private:
     return i == 0 ? 1.0f : std::clamp((high - 18.0f) / 40.0f, 0.0f, 1.0f) * std::clamp((sh.apart[i] * px - 1.2f) / 2.6f, 0.0f, 1.0f);
   }
   static Rgba fillOf(const Island& is, const Look& l, uint32_t i, float apart) noexcept {
-    return ui::mulAlpha(l.line, (i == 0 ? styleOf(is.look).fill * (l.picked ? 1.5f : 1.0f) : kOuterFill * apart) * fadeOf(l));
+    return ui::mulAlpha(l.line, (i == 0 ? styleOf(is.look).fill * (l.lit ? 2.2f : l.picked ? 1.5f : 1.0f) : kOuterFill * apart) * fadeOf(l));
   }
   // The colour of the ground inside region `r`'s island: the fills of all around it over each other. Once per paint pass each.
   Rgba groundIn(const ui::Theme& th, uint32_t r, float us) {
@@ -336,7 +339,7 @@ private:
       const float w = std::min((i == 0 ? st.width : kOuterWidth) * is.grow * s, (i == 0 ? 3.0f : 1.3f) * us);
       const float pale = std::min(1.0f, std::sqrt(w / thinnest)) * (i == 0 ? drawn : 1.0f);
       if (pale <= 0.02f) continue;
-      paintLine(ctx.dl, line, clip, room, hole, ui::mulAlpha(look.line, st.line[i] * apart * fade * pale), std::max(w, thinnest) * (i == 0 && look.picked ? 1.5f : 1.0f));
+      paintLine(ctx.dl, line, clip, room, hole, ui::mulAlpha(look.line, st.line[i] * apart * fade * pale), std::max(w, thinnest) * (i > 0 ? 1.0f : look.lit ? 2.2f : look.picked ? 1.5f : 1.0f));
     }
   }
 

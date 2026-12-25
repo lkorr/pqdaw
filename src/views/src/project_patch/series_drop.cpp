@@ -69,7 +69,16 @@ SeriesDrop ProjectCanvas::pointedPlace(ui::Vec2 pos, std::span<const doc::Device
       return d;
     }
   }
-  const uint32_t e = edgeAt(pos);
+  uint32_t e = edgeAt(pos);
+  if (e == kNone)  // IS.7a: on the port a cable ends in (just before the next block): that cable, the only one there
+    if (const PinHit pin = pinAt(pos); pin.valid()) {
+      uint32_t there = 0;
+      for (uint32_t i = 0; i < pp.edges.size(); ++i)
+        if (pin.input ? pp.edges[i].to == pin.node && pp.edges[i].toPort == pin.port
+                      : pp.edges[i].from == pin.node && pp.edges[i].fromPort == pin.port)
+          e = i, ++there;
+      if (there != 1) e = kNone;
+    }
   if (!cuttableEdge(e) || !pp.edges[e].wire.valid() || among(pp, pp.edges[e].from, devices) || among(pp, pp.edges[e].to, devices)) return d;
   d.edge = e;
   d.at.wire = pp.edges[e].wire;
@@ -90,7 +99,7 @@ SeriesDrop ProjectCanvas::nearPlace(LaneRect box, graph::Point2 at, std::span<co
   doc::DeviceId group;
   uint32_t band = kNone;
   if (!scene() || !p || !view_.placeTarget(at, track, group, band)) return {};
-  while (group.valid() && among(pp, pp.nodeOf(group), devices)) group = doc::findDevice(*p, group).device->group;  // (dragged with them)
+  while (!copying_ && group.valid() && among(pp, pp.nodeOf(group), devices)) group = doc::findDevice(*p, group).device->group;  // (dragged with them)
   const float reach = nearReach();
   thread_local std::vector<uint32_t> wires;
   wires.clear();
@@ -100,7 +109,7 @@ SeriesDrop ProjectCanvas::nearPlace(LaneRect box, graph::Point2 at, std::span<co
     const uint32_t e = w < ps.modelEdge.size() ? ps.modelEdge[w] : kNone;
     if (!cuttableEdge(e)) continue;
     const Edge& edge = pp.edges[e];
-    if (!edge.wire.valid() || edge.wire == found.at.wire || among(pp, edge.from, devices) || among(pp, edge.to, devices)) continue;
+    if (!edge.wire.valid() || edge.wire == found.at.wire || (!copying_ && (among(pp, edge.from, devices) || among(pp, edge.to, devices)))) continue;
     if (std::find(except.begin(), except.end(), edge.wire) != except.end()) continue;
     const doc::Wire* wire = doc::findWire(*p, edge.wire);
     if (wire == nullptr) continue;
@@ -123,6 +132,7 @@ SeriesDrop ProjectCanvas::dropPlace(ui::Vec2 pos) {
   if (pp.scoped && !pp.rooted && pp.nodes[dragNode_].group) return {};  // TX.groups: a group panel holds the group itself still
   auto checked = [&](const SeriesDrop& d) { return v.fitsInSeries(dragDevices_, d.at) ? d : SeriesDrop{}; };
   const LaneRect rest = rectOf(pp.nodes[dragNode_]);  // the block held (a selection may lie far apart)
+  const std::span<const doc::DeviceId> held = copying_ ? std::span<const doc::DeviceId>{} : std::span<const doc::DeviceId>(dragDevices_);  // IS.7a: (a copy goes beside it, too)
   if (!dropRestKnown_) {  // blocks in the path stay there when they only move about beside the cables they were next to
     dropRestKnown_ = true;
     dropRest_.clear();
@@ -140,19 +150,24 @@ SeriesDrop ProjectCanvas::dropPlace(ui::Vec2 pos) {
   const LaneRect box{rest.x0 + dx, rest.y0 + dy, rest.x1 + dx, rest.y1 + dy};
   // What the pointer is on: a block's half, a mixer, a cable (not one that ran under a block of the path, which is still
   // about where it was).
-  if (const SeriesDrop d = pointedPlace(pos, dragDevices_); d.valid()) {
-    const bool under = d.edge != kNone && std::find(dropRest_.begin(), dropRest_.end(), d.at.wire) != dropRest_.end() && sameRow(box, rest) &&
+  if (const SeriesDrop d = pointedPlace(pos, held); d.valid()) {
+    const bool under = !copying_ && d.edge != kNone && std::find(dropRest_.begin(), dropRest_.end(), d.at.wire) != dropRest_.end() && sameRow(box, rest) &&
                        box.x0 < rest.x1 && rest.x0 < box.x1;
     return under ? SeriesDrop{} : checked(d);
   }
   // The dragged block's middle over a block (grabbed by its corner): on it as well.
-  if (const SeriesDrop d = pointedPlace(toDevice({0.5f * (box.x0 + box.x1), 0.5f * (box.y0 + box.y1)}), dragDevices_); d.node != kNone)
+  if (const SeriesDrop d = pointedPlace(toDevice({0.5f * (box.x0 + box.x1), 0.5f * (box.y0 + box.y1)}), held); d.node != kNone)
     return checked(d);
-  return nearPlace(box, w, dragDevices_, dropRest_);
+  return nearPlace(box, w, dragDevices_, copying_ ? std::span<const doc::WireId>{} : std::span<const doc::WireId>(dropRest_));
 }
 
 void ProjectCanvas::updateDrop(ui::Vec2 pos, uint32_t mods) {
-  setDrop(drag_ == Drag::MoveDevice && (mods & ui::mod::kCtrl) == 0 ? dropPlace(pos) : SeriesDrop{});
+  const bool ctrl = (mods & ui::mod::kCtrl) != 0, laid = !view_.patch().nudged;
+  copying_ = laid && ctrl && drag_ == Drag::MoveDevice;  // IS.7a: there Ctrl copies (it has no place to only move to)
+  setDrop(drag_ == Drag::MoveDevice && (!ctrl || laid) ? dropPlace(pos) : SeriesDrop{});
+  if (!laid) return;
+  updateIslandDrop(pos);
+  if (liftBuilt_) setDragCopies(copying_);
 }
 
 void ProjectCanvas::dragToPlace(ui::Vec2 pos, uint32_t mods) {
@@ -179,6 +194,13 @@ void ProjectCanvas::setDrop(const SeriesDrop& d) {
 
 void ProjectCanvas::paintDrop(ui::PaintContext& ctx) {
   const ProjectPatch& pp = view_.patch();
+  if (drag_ == Drag::MoveTrack && target_.beside < pp.islands.size() && target_.region != kNone) {  // IS.7a: next to that track: a bar
+    const IslandRect& o = pp.islands[target_.beside].outline.outerBounds;
+    const ui::Rect r = snapRect(deviceRect(o.x0, o.y0, o.x1 - o.x0, o.y1 - o.y0));
+    const float bar = std::max(3.0f, std::round(4.0f * ctx.scale.factor)), y = std::clamp(target_.under ? r.y1 : r.y0 - bar, static_cast<float>(rect().y), static_cast<float>(rect().bottom()) - bar);  // (in view)
+    ctx.dl.addRoundedRectFilled({r.x0, y, r.x1, y + bar}, 0.5f * bar, ctx.res.theme->circuit.selected);
+    return;
+  }
   if (drop_.node >= pp.nodes.size()) return;
   // The half it goes to: tinted, a bar along that edge.
   const Node& n = pp.nodes[drop_.node];
@@ -198,6 +220,7 @@ void ProjectCanvas::paintDrop(ui::PaintContext& ctx) {
 bool ProjectPatchView::fitsInSeries(std::span<const doc::DeviceId> devices, const SeriesPlace& at) const {
   const doc::Snapshot& now = ctx_.doc();
   if (!now) return false;
+  if (canvas_->copying()) return copyFitsInSeries(devices, at);  // IS.7a
   SeriesFits& f = seriesFits_;
   if (f.doc.lock() != now || !std::equal(f.devices.begin(), f.devices.end(), devices.begin(), devices.end())) {
     f.doc = now;

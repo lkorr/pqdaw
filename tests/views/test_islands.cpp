@@ -451,7 +451,7 @@ TEST_CASE("islands (IS.4): click, cable, drag and menus by window events") {
     for (const graph::Point2 p : e->points) CHECK(u.pp().islands[u.pp().bandOf(s.keys)].outline.contains(p));
     CHECK(wrong(u.pp()) == "");
   }
-  // (IS.5: such a drag does not lift them in the first place, test_islands_camera.cpp; IS.7 keeps where they are put.)
+  // (IS.7a: a block goes back to its place where nothing changes; with Ctrl it would be a copy: test_islands_drag.cpp.)
   SUBCASE("a drag of a block or of a mixer moves neither, in no layout, and is no edit") {
     const auto strips = [&] {
       const circuit::CircuitCanvas::View at = u.view().canvas().view();
@@ -473,6 +473,7 @@ TEST_CASE("islands (IS.4): click, cable, drag and menus by window events") {
       u.around({was.x + 0.5f * was.w, was.y + 0.5f * was.h}, 0.7);
       const Vec2 at = u.dev({was.x + 0.5f * was.w, was.y + 3.0f});
       for (const Mods m : {mod::kNone, mod::kCtrl}) {
+        if (!mixer && m == mod::kCtrl) continue;
         u.d.drag(at, {at.x + 60.0f, at.y + 90.0f}, 8, m);
         u.d.step();
         CHECK(now().x == was.x);

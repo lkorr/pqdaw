@@ -3308,6 +3308,12 @@ float ProjectPatchView::heldAtWall(std::span<const uint32_t> entities, float dx)
 }
 
 void ProjectPatchView::nudge(std::span<const uint32_t> entities, float dx, float dy) {
+  if (!patch_.nudged) {  // IS.7a: only what is in a group has a place of its own there
+    std::vector<uint32_t> inside;
+    for (const uint32_t e : entities)
+      if (const uint32_t n = patch_.nodeOf(doc::DeviceId{e}); n != kNone && patch_.nodes[n].device.value == e && patch_.nodes[n].capsule != kNone) inside.push_back(e);
+    if (inside.size() != entities.size()) return inside.empty() ? void() : nudge(inside, dx, dy);
+  }
   dx = heldAtWall(entities, dx);  // BR22.B
   if ((dx == 0.0f && dy == 0.0f) || entities.empty()) return;
   commitPlaces();  // BR.H: a move is from where the blocks are shown

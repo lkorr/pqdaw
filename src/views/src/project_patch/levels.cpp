@@ -301,9 +301,6 @@ bool ProjectPatchView::zoomOut(bool animate) {
 void ProjectPatchView::reveal(std::span<const doc::DeviceId> devices) {
   if (!wholeSong()) return;
   sync();
-  double lw = 0.0, lh = 0.0;
-  canvasSize(*this, lw, lh);
-  if (!(lw > 0.0) || !(lh > 0.0)) return;
   double x0 = 1e300, y0 = 1e300, x1 = -1e300, y1 = -1e300;
   for (const doc::DeviceId d : devices) {
     const uint32_t n = patch_.nodeOf(d);
@@ -313,7 +310,19 @@ void ProjectPatchView::reveal(std::span<const doc::DeviceId> devices) {
     x0 = std::min(x0, static_cast<double>(frame ? nd.frameX0 : nd.x)), x1 = std::max(x1, static_cast<double>(frame ? nd.frameX1 : nd.x + nd.w));
     y0 = std::min(y0, static_cast<double>(frame ? nd.frameY0 : nd.y)), y1 = std::max(y1, static_cast<double>(frame ? nd.frameY1 : nd.y + nd.h));
   }
-  if (x0 > x1) return;
+  if (x0 <= x1) reveal(x0, y0, x1, y1);
+}
+
+void ProjectPatchView::reveal(doc::TrackId track) {
+  if (!wholeSong()) return;
+  sync();
+  if (ui::Rect r; levelRect(levelOf(track), r)) reveal(r.x0, r.y0, r.x1, r.y1);
+}
+
+void ProjectPatchView::reveal(double x0, double y0, double x1, double y1) {
+  double lw = 0.0, lh = 0.0;
+  canvasSize(*this, lw, lh);
+  if (!(lw > 0.0) || !(lh > 0.0)) return;
   // From where the view is going, if it is.
   const View from = viewAnim_.active ? viewAnim_.to : canvas_->view();
   View v = from;
@@ -473,15 +482,23 @@ std::vector<ProjectPatchView::Anchor> ProjectPatchView::anchors() const {
   if (!(lw > 0.0) || !(lh > 0.0) || patch_.rooted) return out;
   const View v = canvas_->view();
   const double w = lw / v.zoom, h = lh / v.zoom, cx = v.x + 0.5 * w, cy = v.y + 0.5 * h;
-  const uint32_t still = turning_.valid() ? patch_.nodeOf(turning_) : canvas_->stillNode();
+  const uint32_t still = turning_.valid() ? patch_.nodeOf(turning_) : dropping_ ? kNone : canvas_->stillNode();
+  const graph::Point2 near = dropping_ ? canvas_->toWorld(dropping_->at) : graph::Point2{static_cast<float>(cx), static_cast<float>(cy)};
+  const auto carried = [&](uint32_t i) {  // IS.7a
+    if (!dropping_) return false;
+    if (dropping_->track.valid()) return canvas_->bandCarried(patch_.nodes[i].band);
+    for (uint32_t c = i, guard = 0; c != kNone && guard < 32; c = patch_.nodes[c].capsule, ++guard)
+      if (std::find(dropping_->devices.begin(), dropping_->devices.end(), patch_.nodes[c].device) != dropping_->devices.end() && patch_.nodes[c].device.valid()) return true;
+    return false;
+  };
   for (uint32_t i = 0; i < patch_.nodes.size(); ++i) {
     const Node& n = patch_.nodes[i];
     if (n.band >= patch_.bands.size() || (n.capsule != kNone && patch_.nodes[n.capsule].circuit)) continue;
     const bool frame = n.group && n.groupOpen;
     const ui::Rect r = boxOf(n, frame);
     if (r.x1 < v.x || r.x0 > v.x + w || r.y1 < v.y || r.y0 > v.y + h) continue;
-    const double off = i == still ? -1.0 : std::hypot(0.5 * (static_cast<double>(r.x0) + r.x1) - cx, 0.5 * (static_cast<double>(r.y0) + r.y1) - cy);
-    if (out.size() == kAnchors && off >= out.back().off) continue;
+    const double off = i == still ? -1.0 : std::hypot(0.5 * (static_cast<double>(r.x0) + r.x1) - near.x, 0.5 * (static_cast<double>(r.y0) + r.y1) - near.y);
+    if ((out.size() == kAnchors && off >= out.back().off) || carried(i)) continue;
     const Anchor a{n.kind, n.device.value, patch_.bands[n.band].track.value, frame, r, off};
     if (out.size() == kAnchors) out.pop_back();
     out.insert(std::upper_bound(out.begin(), out.end(), off, [](double o, const Anchor& b) { return o < b.off; }), a);
@@ -509,6 +526,8 @@ void ProjectPatchView::levelsChanged(bool wasFramed) {
     View to;
     const bool there = animTargetView(to);
     animTarget_ = {};
+    // IS.7a: some blocks or tracks changed places in it: it stands as a whole (not one of them, and then a flight back).
+    if (there && dropping_ && std::fabs(to.zoom / canvas_->view().zoom - 1.0) < 0.02) canvas_->setView(to);
     if (there && to == canvas_->view()) framedView_ = to;  // (as it was: no frames for nothing)
     else if (there && goTo(AnimTarget(framed_), true)) return showLevels();
   }

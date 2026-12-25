@@ -12,7 +12,8 @@ Pictures: `build/drafts/circuit-mockups/20-I1-Song.png` (whole song), `23-I4-Zoo
 | IS.4 | islands on screen: track nodes, arranger, outlines | done |
 | IS.5 | camera: levels, path bar, layout switch, all tracks in the model. **First version for the user** | done |
 | LOD.2 – LOD.5 | one look at every zoom | with IS.4 / IS.5 |
-| IS.7 | drags of blocks and islands, saved places, undo, Reset Layout | in work |
+| IS.7a | drags that change the circuit, blocks and tracks | done |
+| IS.7b | saved places, undo, Reset Layout | in work |
 | IS.8 – IS.10 | device groups as islands, stacked modules, lanes switched on | |
 | IS.11 – IS.13 | Free, Columns, Cards | |
 | IS.14, IS.15 | Islands as the default and the strips deleted: only after the user's yes | |

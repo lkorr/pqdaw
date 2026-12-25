@@ -3910,3 +3910,10 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: `check`: 288 cases of the islands, path bar, circuit window, shell and arrangement, 140 of the project patch, node menu and wiring: green, with a new one for this. Live (release, own settings, the 23-track song): switch there and back, flights, path menu, wheel, Tab insert and undo, double click into a group. Not played, not heard.
 - Perf / CPU-efficiency check: the app at rest with the islands open: 1.2 % of a core, engine included.
 - Notes: the first version the user can try: build/release, `pqdaw-0135.exe` beside it is the one before.
+
+## 2026-12-25 06:35 · IS.7a: drags in the islands; CD.1: the freeze of a drag in a large song · task/IS.7a-drags
+- Did: in Islands blocks, selections and opened groups go onto a cable, before / after a block, onto another track's island, into and out of groups, with Ctrl a copy; tracks go by their island's name into and out of groups and to another place. What takes it is lit, else it glides back. `intoSeries` searched the whole project for both ends of every cable: listed once now.
+- Verified: `check`: views, document default + slow green; app default + slow green (four plugin window cases needed the screen awake: they capture real windows and fail while Windows has it off, on an older build too). After two repairs of mine 237 cases of the islands and the circuit. Live (release, the 23-track song): a module to another track, copy, back from open ground, a track above another, undo.
+- Repaired after the live try: a track dropped above another one stood out of view (`reveal(TrackId)`); the bar that marks its place was never drawn (`paintDrop` was called for blocks alone).
+- Perf / CPU-efficiency check: big imported set, Islands: a drag step onto a new cable 24.9 -> 0.68 s, the release 13.5 -> 1.46 s (Classic had the same); over open ground at most 14 ms. Nothing runs at rest.
+- Notes: Classic changes in one thing: a cable takes a drop right up to the next block's port. Not played, not heard.

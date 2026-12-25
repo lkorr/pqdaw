@@ -1136,7 +1136,13 @@ struct CircuitCanvas::Impl final : FaceHost {
   // The paint pass: −1 everything (nothing moved), 0 the scene without the moved parts, k ≥ 1 the nodes of layer k only.
   int8_t paintPass = -1;
   bool anyLift() const noexcept { return !dragNodes.empty() || !shiftNodes.empty(); }
-  uint8_t layerOf(uint32_t v) const noexcept { return v < liftNode.size() ? liftNode[v] : 0; }
+  // IS.7a: what is dragged is a copy: the nodes stand where they are, and the lifted pass alone draws them moved (with the
+  // cables inside them).
+  bool dragCopies = false;
+  uint8_t layerOf(uint32_t v) const noexcept {
+    const uint8_t k = v < liftNode.size() ? liftNode[v] : uint8_t{0};
+    return k == 1 && dragCopies && paintPass != 1 ? uint8_t{0} : k;
+  }
   bool lifted(uint32_t v) const noexcept { return layerOf(v) != 0; }  // moved by the drag (lifted or shifted)
   bool showNode(uint32_t v) const noexcept { return paintPass < 0 || layerOf(v) == static_cast<uint8_t>(paintPass); }
   // MX.11 (SceneNode::minZoom / boxZoom): a node too small on screen now to take the pointer, to be drawn in full.
@@ -1215,7 +1221,7 @@ struct CircuitCanvas::Impl final : FaceHost {
   }
   bool showWire(uint32_t w) const noexcept {
     if (paintPass < 0 || liftWire.empty()) return paintPass <= 0;
-    return liftWire[w] == static_cast<uint8_t>(paintPass);
+    return liftWire[w] == static_cast<uint8_t>(paintPass) || (dragCopies && paintPass == 0 && liftWire[w] == 1);
   }
   Point2 layerOffset(uint8_t k) const noexcept {
     if (k == 0) return {0.0f, 0.0f};
@@ -1233,6 +1239,7 @@ struct CircuitCanvas::Impl final : FaceHost {
     return passNodes;
   }
   void clearLift() {
+    dragCopies = false;
     dragNodes.clear();
     dragOffset = {0.0f, 0.0f};
     shiftNodes.clear();
@@ -1276,9 +1283,10 @@ struct CircuitCanvas::Impl final : FaceHost {
     }
     for (uint32_t w = 0; w < sc.wires.size(); ++w) {
       const SceneWire& sw = sc.wires[w];
-      const uint8_t a = layerOf(wireEnd(sc, sw, false));
-      const uint8_t b = layerOf(wireEnd(sc, sw, true));
-      const uint8_t k = a == b ? a : kMixedLift;
+      const auto layerAt = [&](uint32_t v) { return v < liftNode.size() ? liftNode[v] : uint8_t{0}; };
+      const uint8_t a = layerAt(wireEnd(sc, sw, false));
+      const uint8_t b = layerAt(wireEnd(sc, sw, true));
+      const uint8_t k = a == b ? a : dragCopies ? uint8_t{0} : kMixedLift;
       liftWire[w] = k;
       if (k == 0 || sw.hidden) continue;
       liftArea.push_back({sw.x0 - 8.0f, sw.y0 - 8.0f, sw.x1 + 8.0f, sw.y1 + 8.0f});
@@ -2120,7 +2128,7 @@ struct CircuitCanvas::Impl final : FaceHost {
   // nor one moving with lifted blocks: what the user holds stays on top).
   bool cableUnder(uint32_t i) const noexcept {
     const CableRef& c = cables[i];
-    return c.ortho && !(routeDrag.on && routeDrag.cable == i) && !(c.wire < liftWire.size() && liftWire[c.wire] != 0);
+    return c.ortho && !(routeDrag.on && routeDrag.cable == i) && !(c.wire < liftWire.size() && liftWire[c.wire] != 0 && !dragCopies);
   }
   // Whether a block drawn over cable i covers world point w: a visible block of the cable's level or deeper (not one
   // being dragged: it is over everything, and what it is dragged onto still finds the cable). `ownA` / `ownB`: its
@@ -2697,7 +2705,7 @@ CanvasHit CircuitCanvas::hitTest(Vec2 d) const noexcept {
       for (uint32_t k = sc.grid.segBegin[cl]; k < sc.grid.segBegin[cl + 1]; ++k) {
         const SceneSegment& sg = sc.segments[sc.grid.segItems[k]];
         if (sc.wires[sg.wire].cable) continue;  // TX.cables: hit above, by the rope as it hangs now
-        if (!m.liftWire.empty() && m.liftWire[sg.wire] != 0) continue;  // TX.block-drag: re-routed by the drop
+        if (!m.liftWire.empty() && m.liftWire[sg.wire] != 0 && !m.dragCopies) continue;  // TX.block-drag: re-routed by the drop
         const Point2 a = sc.points[sg.point], b = sc.points[sg.point + 1];
         const float dx = std::max({std::min(a.x, b.x) - w.x, 0.0f, w.x - std::max(a.x, b.x)});
         const float dy = std::max({std::min(a.y, b.y) - w.y, 0.0f, w.y - std::max(a.y, b.y)});
@@ -2782,7 +2790,7 @@ void CircuitCanvas::Impl::paintCables(ui::PaintContext& ctx, Point2 w0, Point2 w
   const bool farLod = lod() == Lod::Far;
   const bool withLoose = anyLoose() && which != 0 && !underStage;
   auto picked = [&](const CableRef& c) {
-    return which < 0 || liftWire.empty() ? which <= 0 : (liftWire[c.wire] != 0) == (which == 1);
+    return which < 0 || liftWire.empty() ? which <= 0 : (liftWire[c.wire] != 0) == (which == 1) || (dragCopies && which == 0);
   };
   if (farLod && which == 1 && !cables.empty() && !underStage) {
     for (uint32_t i = 0; i < cables.size(); ++i) {
@@ -4015,7 +4023,10 @@ void CircuitCanvas::paint(ui::PaintContext& ctx) {
       crispSegment(dl, {mx, db.y}, db, col, t);
     }
     if (!m.dragNodes.empty()) layerPass(1);
-    m.paintCables(ctx, vis0, vis1, 1);  // their cables over everything (they plug into the moved blocks)
+    if (m.dragCopies) shift(m.dragOffset);  // IS.7a: the cables inside them, where the copies are
+    m.paintCables(ctx, m.dragCopies ? toWorld({static_cast<float>(clip.x), static_cast<float>(clip.y)}) : vis0,
+                  m.dragCopies ? toWorld({static_cast<float>(clip.right()), static_cast<float>(clip.bottom())}) : vis1, 1);  // their cables over everything (they plug into the moved blocks)
+    m.view = unshifted;
     for (uint8_t k = 0; k < m.shiftOffsets.size(); ++k) {
       m.paintPass = static_cast<int8_t>(kShiftLayer0 + k);
       m.paintPorts(ctx, vis0, vis1);  // TX.orbit-ports: the moved blocks' ports (at their offset)
@@ -4968,6 +4979,21 @@ void CircuitCanvas::clearNodeDrag() {
   m.refreshCableEnds(true);
   markDirty();
 }
+
+void CircuitCanvas::setDragCopies(bool on) {
+  Impl& m = *impl_;
+  if (m.dragCopies == on || m.dragNodes.empty()) return;
+  m.dragCopies = on;
+  m.buildLift();
+  // The ports on them and on their cables' other ends turn back to where the blocks stand, or after them again.
+  thread_local std::vector<uint32_t> live;
+  live = m.orbitLive;
+  m.buildOrbitLive();
+  m.retarget(on ? live : m.orbitLive);
+  m.refreshCableEnds(true);
+  markDirty();
+}
+bool CircuitCanvas::dragCopies() const noexcept { return impl_->dragCopies; }
 
 std::span<const uint32_t> CircuitCanvas::draggedNodes() const noexcept { return impl_->dragNodes; }
 graph::Point2 CircuitCanvas::nodeDragOffset() const noexcept { return impl_->dragOffset; }
