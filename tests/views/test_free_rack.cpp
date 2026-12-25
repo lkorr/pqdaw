@@ -18,6 +18,7 @@
 
 #include "all_free_helpers.h"
 #include "pq/document/edit_devices.h"
+#include "pq/document/edit_eq_brush.h"
 #include "pq/document/edit_tracks.h"
 #include "pq/document/lower.h"
 #include "pq/document/main_path.h"
@@ -314,6 +315,34 @@ TEST_CASE("VS.27 free rack: with nothing in it nothing is lowered or laid out; w
     step();
     (void)same();
   }
+  CHECK(u.rack().patch().nodes.size() == 4);
+}
+
+TEST_CASE("VS.27 free rack: a stroke into bands that are there builds no circuit again, one that makes a band does") {
+  Ui u;
+  u.open();
+  const auto paint = [&](double beat) {  // (by hand: nothing else happens in the frame)
+    doc::BrushMask m(doc::EqBrush{static_cast<double>(kPpq), 0.5, 1.0, -9.0});
+    m.moveTo(beat * kPpq, 500.0), m.moveTo((beat + 4.0) * kPpq, 700.0);
+    const auto r = doc::ops::paintStroke(*u.ctx.doc(), u.ctx.store().ids(), u.ids.lead, doc::fitBrush(m));
+    REQUIRE(r.ok());
+    REQUIRE(u.ctx.store().dispatch(r->command).ok());
+    u.d.step();
+  };
+  const auto bands = [&] { return doc::paintEq(*u.ctx.doc(), u.ids.lead)->bands.size(); };
+  uint64_t rebuilds = u.rack().stats().rebuilds;
+  paint(4.0);
+  CHECK(u.rack().stats().rebuilds > rebuilds);
+  const size_t had = bands();
+  const doc::Snapshot before = u.ctx.doc();
+  rebuilds = u.rack().stats().rebuilds;
+  paint(20.0);
+  REQUIRE(bands() == had);
+  REQUIRE(u.ctx.doc() != before);
+  CHECK(u.rack().stats().rebuilds == rebuilds);
+  REQUIRE(u.ctx.store().undo());
+  u.d.step();
+  CHECK(u.rack().stats().rebuilds == rebuilds);
   CHECK(u.rack().patch().nodes.size() == 4);
 }
 

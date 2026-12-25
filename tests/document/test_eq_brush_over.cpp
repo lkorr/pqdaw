@@ -986,7 +986,7 @@ TEST_CASE("VS.16 eq strokes: what somebody set by hand is never written anew; a 
     s.paint(maskOf(b, moved));
     CHECK(s.bands() == (hand ? 2 : 1));
   }
-  // One mark a stroke, none of what is not there any more; a mark is nothing that is compiled.
+  // One mark a stroke, none of what is not there any more; a stroke into a band that is there, its mark too, is automation and nothing else.
   Song s;
   song(s);
   for (int i = 0; i < 5; ++i) s.paint(maskOf({kBeat, 0.5, 0.6, -0.5}, way));
@@ -1000,7 +1000,7 @@ TEST_CASE("VS.16 eq strokes: what somebody set by hand is never written anew; a 
   uint32_t flags = 0;
   (void)s.store.subscribe([&](const StoreEvent& e) { flags |= e.changes.flags; });
   s.paint(maskOf({kBeat, 0.5, 0.6, -0.5}, way));
-  CHECK((flags & kChangeStructural) == 0);
+  CHECK(flags == kChangeAutomation);
   CHECK(marks() == 1);
 }
 

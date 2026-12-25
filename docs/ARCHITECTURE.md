@@ -1515,7 +1515,7 @@ drew and repaints only on a change; `PanelTarget::transportPlaying`); the readou
   nothing audible the bells go, and with its last stroke a band. Never taken over: a band that no longer fits the brush (another
   type, more stages, a cable, an odd lane), one without an end, one with a sidechain (`suits`), and a stroke that somebody edited by
   hand; the new stroke is on top of those. To know the last kind a band has a mark for each of its strokes that is as the brush or
-  the strip left it, a hash of its points (`kStrokeMarkPrefix`, a Meta change). A dynamic one keeps the thresholds of the first
+  the strip left it, a hash of its points (`kStrokeMarkPrefix`; VS.27: an Automation change, as the stroke itself). A dynamic one keeps the thresholds of the first
   pass. Bells are never quite the paint; what a fit is off by (`BrushRest`) goes into the next one there, so twenty passes are as
   far off as one is, and the bells of a moment never add up to much more than the most that was painted then (`capAt`). Where many
   strokes, cuts and boosts, cross each other a few bells cannot always follow their sum: is one fit of it all poor

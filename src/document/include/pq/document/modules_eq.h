@@ -71,7 +71,7 @@ inline constexpr std::string_view kBandSoloSetting = "bandSolo", kSoloRestoreSet
 // user's own, whatever automation it has.
 inline constexpr std::string_view kBandStrokesSetting = "bandStrokes";
 // VS.16 (edit_eq_brush.h "AS PAINTED"): 1 on such a band for each of its strokes that is as the brush left it, eight hex digits of what the
-// stroke is behind the prefix. Nothing that plays reads it (a Meta change).
+// stroke is behind the prefix. Nothing that plays reads it and no view shows it (VS.27: an Automation change, as the stroke itself).
 inline constexpr std::string_view kStrokeMarkPrefix = "stroke_";
 constexpr bool strokeMarkSetting(std::string_view name) noexcept { return name.starts_with(kStrokeMarkPrefix); }
 inline constexpr const char* kBandTypeItems = "Low Pass|High Pass|Band Pass|Notch|Bell|Low Shelf|High Shelf|All Pass";

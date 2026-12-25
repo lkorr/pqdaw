@@ -2475,10 +2475,12 @@ Res apply_(const Snapshot& s, const SetDeviceSetting& c, ChangeSet& cs) {
   // SW-B-15: settings nothing compiles are Meta: a group's legato and glide (stored only, IG.4) and a plugin's pitch out
   // (PluginPool::sync applies it; the link syncs the pool on a Meta change of a plugin device).
   // MX.24: a Math face's settings too (finishMath rebuilds the face in the same step).
-  // VS.16: and which strokes of a band are as the brush left them.
-  const bool meta = (isGroupDevice(*loc.device) && (c.setting == kGroupLegato || c.setting == kGroupGlide || mathFaceSetting(c.setting) || strokeMarkSetting(c.setting))) ||
+  const bool meta = (isGroupDevice(*loc.device) && (c.setting == kGroupLegato || c.setting == kGroupGlide || mathFaceSetting(c.setting))) ||
                     (isPluginDevice(*loc.device) && c.setting == kPluginPitchOutSetting);
-  return editDeviceAt(s, c.device, cs, meta ? kChangeMeta : kChangeStructural, [&](Device& d) {
+  // VS.16: which strokes of a band are as the brush left them says something about its lanes, and changes with them. VS.27: so it is of
+  // their class: as Meta (a name, a look) it had every circuit that is shown built again when a stroke came into bands that were there.
+  const bool lanes = isGroupDevice(*loc.device) && strokeMarkSetting(c.setting);
+  return editDeviceAt(s, c.device, cs, meta ? kChangeMeta : lanes ? kChangeAutomation : kChangeStructural, [&](Device& d) {
     d.settings = std::move(settings);
     return ok();
   });

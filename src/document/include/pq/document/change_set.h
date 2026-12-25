@@ -10,7 +10,8 @@
 //   Sequence    clip/note data (T7.13: JI groups, written identities and note curves too): rebuild and publish the SequenceImage of the touched tracks (T3.16); T5.3: audio clips
 //               (every field, also a tempo edit that re-derives warp-Off lengths): the tracks' audio sequences.
 //   Automation  breakpoints of existing lanes: rebuild the AutomationImage of the touched lanes. Kept apart from
-//               Sequence so a breakpoint drag does not rebuild note sequences (and vice versa).
+//               Sequence so a breakpoint drag does not rebuild note sequences (and vice versa). With them the marks of painted strokes
+//               (modules_eq.h strokeMarkSetting).
 //   Timeline    tempo map, time signatures, loop region: transport update.
 //   Structural  graph shape (tracks, routing, sends' tap point, activation, lanes added/removed — an automated
 //               param becomes an audio-rate signal — tuning slots and assignments, discrete tuning shape; T4.1:
