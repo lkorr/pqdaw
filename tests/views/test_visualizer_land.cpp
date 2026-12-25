@@ -22,7 +22,6 @@
 #include <memory>
 #include <optional>
 #include <string>
-#include <thread>
 #include <vector>
 
 #include "../../src/views/src/visualizer/eq_brush_tool.h"
@@ -33,13 +32,13 @@
 #include "../../src/views/src/visualizer/highlight_readout.h"
 #include "../../src/views/src/visualizer/turn_land.h"
 #include "../ui/thread_cpu.h"
-#include "pq/core/tap_ring.h"
 #include "pq/document/paint_eq.h"
 #include "pq/document/panel.h"
 #include "pq/ui/overlay.h"
 #include "pq/ui/test_driver.h"
 #include "pq/views/fake_transport.h"
 #include "pq/views/visualizer.h"
+#include "band_tap.h"
 #include "visualizer_turned.h"
 
 using namespace pq;
@@ -104,36 +103,25 @@ double lighter(const Image& a, const Image& b, const IRect& r) {
     }
   return sum / (3.0 * r.w * r.h);
 }
-// The display tap of dynamic bands, written as the engine does (band_history.h).
+// The display tap of dynamic bands, written as the engine does (band_tap.h).
 struct Tapped {
-  std::shared_ptr<TapRing> ring = std::make_shared<TapRing>(4, 65536, 4096);
-  explicit Tapped(Turned& s) {
-    s.ctx.setAnalysisSource([](doc::DeviceId) -> std::shared_ptr<TapRing> { return nullptr; }, vtest::kRate);
-    s.ctx.setSignalTapSource([r = ring](doc::DeviceId, std::string_view path) -> std::shared_ptr<TapRing> {
-      return path == doc::tapPath(doc::ElementTap::Signal, doc::kBandShareOutput) ? r : nullptr;
-    });
-  }
+  vtest::BandTap tap;
+  explicit Tapped(Turned& s) : tap(s.ctx, vtest::kRate) {}
   // Played from one bar to another: that much of the band's Gain.
   void play(Turned& s, doc::DeviceId band, double from, double to, float share) const {
     constexpr uint32_t kEach = 1600;
     REQUIRE(s.w->bands().following());
-    std::string path = doc::tapPath(doc::ElementTap::Signal, doc::kBandShareOutput);
     const doc::PaintEq eq = *doc::paintEq(*s.ctx.doc(), s.w->target());
     const auto b = std::find_if(eq.bands.begin(), eq.bands.end(), [&](const doc::PaintBand& x) { return x.id == band; });
     REQUIRE(b != eq.bands.end());
-    devices::SpectrumFeed* f = s.ctx.analysisFeed(b->share, path);
-    REQUIRE(f != nullptr);
-    bool settled = false;
-    uint64_t end = f->scopeEnd(settled);
-    const std::vector<float> none(kEach, 0.0f), v(kEach, share);
+    for (int k = 0; k < 8 && !tap.watched(b->share); ++k) s.d.advance(kEach / vtest::kRate);  // (a band that was just made: at the window's next look)
+    REQUIRE(tap.watched(b->share));
+    const std::vector<float> v(kEach, share);
     std::vector<float> beat(kEach);
     const double perFrame = vtest::kBpm / 60.0 / vtest::kRate;
     for (double at = from * vtest::kBeatsPerBar; at < to * vtest::kBeatsPerBar; at += kEach * perFrame) {
       for (uint32_t i = 0; i < kEach; ++i) beat[i] = static_cast<float>(at + i * perFrame);
-      const float* ch[4] = {beat.data(), none.data(), v.data(), v.data()};
-      ring->write(ch, 4, kEach);
-      end += kEach;
-      for (int k = 0; k < 2000 && f->scopeEnd(settled) < end; ++k) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      REQUIRE(tap.write(beat.data(), v.data(), kEach) >= 1);
       s.d.advance(kEach / vtest::kRate);
     }
   }

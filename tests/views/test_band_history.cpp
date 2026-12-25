@@ -1,5 +1,5 @@
 // VS.11 (src/views/src/visualizer/band_history.h): what the dynamic bands of the EQ that is painted on did, by the place in the song
-// where it is heard. A band's tap is written by hand as the engine writes it: the engine's beat, and at each frame the share for
+// where it is heard. A band's tap is written by hand (band_tap.h) as the engine writes it: the engine's beat, and at each frame the share for
 // the sound that is there, which is `late` frames older than the beat.
 //   place      for a latency, none and a Track Delay ahead of time: every column of a loop holds what the band did to the sound
 //              of that column, over the loop's end too; before anything was played, and past the loop, nothing is known
@@ -14,25 +14,21 @@
 
 #include <algorithm>
 #include <array>
-#include <chrono>
 #include <cmath>
 #include <functional>
-#include <memory>
 #include <string>
-#include <thread>
 #include <vector>
 
 #include "../../src/views/src/visualizer/band_history.h"
-#include "pq/core/tap_ring.h"
 #include "pq/document/commands.h"
 #include "pq/document/edit_devices.h"
 #include "pq/document/edit_modules.h"
 #include "pq/document/edit_panels.h"
 #include "pq/document/edit_tracks.h"
 #include "pq/document/modules_eq.h"
-#include "pq/document/panel.h"
 #include "pq/dsp/band_dynamics.h"
 #include "pq/views/fake_transport.h"
+#include "band_tap.h"
 
 using namespace pq;
 using namespace pq::views;
@@ -46,7 +42,7 @@ constexpr uint32_t kSource = 3;
 struct Played {
   FakeTransport port;
   ViewContext ctx{port};
-  std::shared_ptr<TapRing> ring = std::make_shared<TapRing>(4, 65536, 4096);
+  vtest::BandTap tap{ctx};
   doc::TrackId track;
   doc::DeviceId band, eq;
   BandHistory h{ctx};
@@ -57,10 +53,6 @@ struct Played {
   std::function<double(double)> share = [](double beat) { return 0.15 + 0.2 * beat; };
 
   Played() {
-    ctx.setAnalysisSource([](doc::DeviceId) -> std::shared_ptr<TapRing> { return nullptr; }, 48000.0);
-    ctx.setSignalTapSource([this](doc::DeviceId, std::string_view path) -> std::shared_ptr<TapRing> {
-      return path == doc::tapPath(doc::ElementTap::Signal, doc::kBandShareOutput) ? ring : nullptr;
-    });
     doc::DocumentStore& st = ctx.store();
     const auto t = doc::ops::createTrack(*st.current(), st.ids(), doc::TrackKind::Audio, {}, "Pad");
     REQUIRE(t.ok());
@@ -81,15 +73,13 @@ struct Played {
   void follow(const LaneTime& time = {}) {
     const std::optional<doc::PaintEq> e = doc::paintEq(*ctx.doc(), doc::PaintTarget{track});
     REQUIRE(e.has_value());
-    for (const doc::PaintBand& b : e->bands)
-      if (b.id == band) share_ = b.share;
     h.follow(kSource, &*e, time);
     REQUIRE(h.following());
     (void)h.poll();
   }
   // The engine for `n` frames, a tap that is `late`, the poll after every `each` frames.
   void run(int64_t n, int64_t late, bool playing = true, uint32_t each = 1600) {
-    ring->setLatency(static_cast<float>(late));
+    tap.ring().setLatency(static_cast<float>(late));
     const auto beatOf = [&](int64_t f) { return beats[static_cast<size_t>(std::clamp<int64_t>(f, 0, static_cast<int64_t>(beats.size()) - 1))]; };
     double at = beats.empty() ? 0.0 : beats.back() + (playing ? perSecond(static_cast<double>(frame) / 48000.0) / 48000.0 : 0.0);
     for (int64_t f = frame; f < frame + n + 48000; ++f) {  // (a second ahead: what a negative latency looks into)
@@ -97,26 +87,18 @@ struct Played {
       if (static_cast<size_t>(f) >= beats.size()) beats.push_back(at);
       if (playing) at += perSecond(static_cast<double>(f) / 48000.0) / 48000.0;
     }
-    std::vector<float> beat(each), none(each, 0.0f), s(each);
+    std::vector<float> beat(each), s(each);
     for (const int64_t end = frame + n; frame < end;) {
       for (uint32_t i = 0; i < each; ++i) {
         beat[i] = static_cast<float>(beatOf(frame + i));
         s[i] = frame + i - late < 0 ? 0.0f : static_cast<float>(share(beatOf(frame + i - late)));
       }
-      const float* ch[4] = {beat.data(), none.data(), s.data(), s.data()};
-      ring->write(ch, 4, each);
+      REQUIRE(tap.write(beat.data(), s.data(), each) == 1);
       frame += each;
-      devices::SpectrumFeed* f = ctx.analysisFeed(share_, doc::tapPath(doc::ElementTap::Signal, doc::kBandShareOutput));
-      REQUIRE(f != nullptr);
-      bool settled = false;
-      const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-      while (ring->wanted() && f->scopeEnd(settled) < static_cast<uint64_t>(frame) && std::chrono::steady_clock::now() < until) std::this_thread::sleep_for(std::chrono::milliseconds(1));
-      if (ring->wanted()) REQUIRE(f->scopeEnd(settled) >= static_cast<uint64_t>(frame));  // (all of it, also while the feed rests)
       (void)h.poll();
     }
     beats.resize(static_cast<size_t>(frame));
   }
-  doc::DeviceId share_;
   // What is kept at a beat; NaN: nothing.
   float at(double beat, uint32_t source = kSource, bool heard = false) const {
     std::array<BandMove, 8> out;
@@ -339,14 +321,14 @@ TEST_CASE("VS.15 band history: behind a Track Delay it is what the band did to t
 
 TEST_CASE("VS.11 band history: the tap is read only while a dynamic band is followed; what was kept is there again") {
   Played x;
-  CHECK_FALSE(x.ring->wanted());
+  CHECK_FALSE(x.tap.wanted());
   x.follow();
-  CHECK(x.ring->wanted());
+  CHECK(x.tap.wanted());
   x.run(24000, 0);
   const float was = x.at(0.5);
   CHECK_FALSE(std::isnan(was));
   x.h.follow(kSource, nullptr);
-  CHECK_FALSE(x.ring->wanted());
+  CHECK_FALSE(x.tap.wanted());
   CHECK_FALSE(x.h.following());
   CHECK(std::isnan(x.at(0.5)));
   x.follow();
@@ -358,7 +340,7 @@ TEST_CASE("VS.11 band history: the tap is read only while a dynamic band is foll
   const std::optional<doc::PaintEq> eq = doc::paintEq(*x.ctx.doc(), doc::PaintTarget{x.track});
   x.h.follow(kSource, &*eq);
   CHECK_FALSE(x.h.following());
-  CHECK_FALSE(x.ring->wanted());
+  CHECK_FALSE(x.tap.wanted());
   x.h.clear();
   CHECK(std::isnan(x.at(0.5)));
 }

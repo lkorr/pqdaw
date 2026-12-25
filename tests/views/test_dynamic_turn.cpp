@@ -17,7 +17,6 @@
 #include <memory>
 #include <optional>
 #include <string>
-#include <thread>
 #include <vector>
 
 #include "../../src/views/src/visualizer/eq_lines.h"
@@ -26,7 +25,6 @@
 #include "../../src/views/src/visualizer/turn_view.h"
 #include "../../src/views/src/visualizer/visualizer_window.h"
 #include "pq/core/aligned_buffer.h"
-#include "pq/core/tap_ring.h"
 #include "pq/document/commands.h"
 #include "pq/document/edit_devices.h"
 #include "pq/document/edit_modules.h"
@@ -36,6 +34,7 @@
 #include "pq/document/panel.h"
 #include "pq/dsp/atoms.h"
 #include "pq/dsp/band_dynamics.h"
+#include "band_tap.h"
 #include "visualizer_stage.h"
 
 using namespace pq;
@@ -63,13 +62,8 @@ struct Moves final : BandMotion {
 
 struct Turning : vtest::Stage {
   VisualizerWindow* w = nullptr;
-  std::shared_ptr<TapRing> ring = std::make_shared<TapRing>(4, 65536, 4096);
-  explicit Turning(uint32_t wide = 1100, uint32_t high = 560) : vtest::Stage(wide, high) {
-    ctx.setAnalysisSource([](doc::DeviceId) -> std::shared_ptr<TapRing> { return nullptr; }, vtest::kRate);
-    ctx.setSignalTapSource([this](doc::DeviceId, std::string_view path) -> std::shared_ptr<TapRing> {
-      return path == doc::tapPath(doc::ElementTap::Signal, doc::kBandShareOutput) ? ring : nullptr;
-    });
-  }
+  vtest::BandTap tap{ctx, vtest::kRate};
+  explicit Turning(uint32_t wide = 1100, uint32_t high = 560) : vtest::Stage(wide, high) {}
   void show(double a, double b) {
     w = &open({0, 0, static_cast<float>(d.tree().width()), static_cast<float>(d.tree().height())});
     bars(*w, a, b);
@@ -413,9 +407,7 @@ TEST_CASE("VS.11 3D view pictures" * doctest::test_suite("slow")) {
   const doc::DeviceId id = s.line(150.0);
   s.d.press({key::kEscape});
   s.d.leave();
-  const std::vector<float> none(kEach, 0.0f);
   std::vector<float> beat(kEach);
-  int64_t frame = 0;
   double least = 0.0;
   for (const double db : {-3.0, -9.0}) {
     CAPTURE(db);
@@ -425,15 +417,9 @@ TEST_CASE("VS.11 3D view pictures" * doctest::test_suite("slow")) {
     const std::vector<float> share = shareOf(sound, eq.bands[0]);
     // Played once, as the engine writes the tap.
     REQUIRE(s.w->bands().following());
-    devices::SpectrumFeed* f = s.ctx.analysisFeed(eq.bands[0].share, doc::tapPath(doc::ElementTap::Signal, doc::kBandShareOutput));
-    REQUIRE(f != nullptr);
     for (size_t at = 0; at + kEach <= share.size(); at += kEach) {
       for (uint32_t i = 0; i < kEach; ++i) beat[i] = static_cast<float>(kFrom * vtest::kBeatsPerBar + static_cast<double>(at + i) / vtest::kRate * vtest::kBpm / 60.0);
-      const float* ch[4] = {beat.data(), none.data(), share.data() + at, share.data() + at};
-      s.ring->write(ch, 4, kEach);
-      frame += kEach;
-      bool settled = false;
-      for (int k = 0; k < 2000 && f->scopeEnd(settled) < static_cast<uint64_t>(frame); ++k) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      REQUIRE(s.tap.write(beat.data(), share.data() + at, kEach) == 1);
       s.d.advance(1.0 / 25.0);
     }
     std::array<BandMove, 4> out;
