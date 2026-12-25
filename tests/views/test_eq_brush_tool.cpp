@@ -1941,8 +1941,8 @@ struct Away : Stage {
   }
   // Frames of real time until only so many wait.
   bool arrive(size_t left = 0, double seconds = 60.0) {
-    const auto from = std::chrono::steady_clock::now();
-    while (brush().waiting() > left && std::chrono::duration<double>(std::chrono::steady_clock::now() - from).count() < seconds) {
+    const auto since = std::chrono::steady_clock::now();
+    while (brush().waiting() > left && std::chrono::duration<double>(std::chrono::steady_clock::now() - since).count() < seconds) {
       std::this_thread::sleep_for(std::chrono::milliseconds(1));
       d.advance(0.016);
     }
