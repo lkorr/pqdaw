@@ -349,6 +349,31 @@ TEST_CASE("VS.27 device automation: an edit of the mixers alone leaves the devic
   link->detach();
 }
 
+TEST_CASE("VS.27 device automation: the link knows the cable plan it wrote from again and does not keep it") {
+  Song s;
+  const DeviceId gain = s.control(s.add("utility"), "Gain");
+  auto link = makeLink(s.store.current());
+  views::ViewContext ctx(*link);
+  ctx.store().reset(s.store.current());
+  ctx.setDeviceLibrary(&link->devices());
+  link->attach(ctx);
+  link->flush();
+  REQUIRE(ctx.store().dispatch(SetDeviceParam{gain, std::string(kValueParam), 0.25}).ok());  // (a knob position)
+  std::shared_ptr<const CablePlan> plan = ctx.cablePlan();
+  REQUIRE(plan != nullptr);
+  CHECK(plan.use_count() == 2);  // the view context's, and this one
+  // The mixers' numbers change nothing it was made from: the link writes them from the same one.
+  REQUIRE(ctx.store().dispatch(SetTrackVolume{s.t, -6.0f}).ok());
+  CHECK(ctx.cablePlan() == plan);
+  CHECK(plan.use_count() == 2);
+  // Another one takes its place: who replaced it is the last to have it.
+  REQUIRE(ctx.store().dispatch(SetDeviceParam{gain, std::string(kValueParam), 0.5}).ok());
+  CHECK(ctx.cablePlan() != plan);
+  CHECK(plan.use_count() == 1);
+  CHECK(link->lastError().empty());
+  link->detach();
+}
+
 TEST_CASE("VS.27 device automation: a mixer's number and a device's that are taken back in one step are both written again") {
   Song s;
   const DeviceId gain = s.control(s.add("utility"), "Gain");

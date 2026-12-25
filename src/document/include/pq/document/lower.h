@@ -1235,12 +1235,15 @@ private:
 Result<LoweredProject> lower(const Project& project, const LowerOptions& options, const LoweredProject* previous, const CablePlan* plan);
 // A view's options (a circuit): the library, and nothing of a player's.
 LowerOptions viewLowerOptions(const DeviceLibrary* devices);
+// How many plans this thread has taken apart: tests count it.
+uint64_t cablePlansFreed() noexcept;
 // The plan of the project asked about last: the same object while it serves.
 class CablePlans {
 public:
   std::shared_ptr<const CablePlan> of(const Project& project, const DeviceLibrary& devices);
-  // One that is there already (made on another thread): of() gives it out for as long as it serves.
-  void take(std::shared_ptr<const CablePlan> plan, const DeviceLibrary& devices);
+  // One that is there already (made on another thread): of() gives it out for as long as it serves. Gives back the one before it: the
+  // last who lets go of a plan takes it apart (1 to 2 ms at 4,000 blocks), and that need not be the thread it is replaced on.
+  std::shared_ptr<const CablePlan> take(std::shared_ptr<const CablePlan> plan, const DeviceLibrary& devices);
 
 private:
   std::shared_ptr<const CablePlan> last_;

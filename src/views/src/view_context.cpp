@@ -2910,13 +2910,15 @@ std::shared_ptr<const doc::CablePlan> ViewContext::cablePlan() {
   return cablePlans_->of(*doc(), *devices_);
 }
 
-void ViewContext::setNext(const doc::Snapshot& next, const doc::DeviceLibrary* devices, std::shared_ptr<const doc::CablePlan> plan, std::shared_ptr<const doc::LoweredProject> lowered) {
-  if (devices == nullptr || devices != devices_) return;
+std::shared_ptr<const doc::CablePlan> ViewContext::setNext(const doc::Snapshot& next, const doc::DeviceLibrary* devices, std::shared_ptr<const doc::CablePlan> plan, std::shared_ptr<const doc::LoweredProject> lowered) {
+  if (devices == nullptr || devices != devices_) return nullptr;
+  std::shared_ptr<const doc::CablePlan> before;
   if (plan != nullptr) {
     if (cablePlans_ == nullptr) cablePlans_ = std::make_shared<doc::CablePlans>();
-    cablePlans_->take(std::move(plan), *devices);
+    before = cablePlans_->take(std::move(plan), *devices);
   }
   if (lowered != nullptr) viewLowering_ = std::move(lowered), viewLoweringOf_ = next;  // (viewLoweringAt_: when a circuit takes it)
+  return before;
 }
 
 Result<std::shared_ptr<const doc::LoweredProject>> ViewContext::viewLowering(const doc::LoweredProject* before) {

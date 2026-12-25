@@ -6352,7 +6352,11 @@ bool sameButTuningValues(const TuningList& a, const TuningList& b) {
 }  // namespace
 
 CablePlan::CablePlan(const Project& p, const DeviceLibrary& devices) : impl_(std::make_unique<const Impl>(p, devices)) {}
-CablePlan::~CablePlan() = default;
+namespace {
+thread_local uint64_t plansFreed = 0;  // cablePlansFreed()
+}
+CablePlan::~CablePlan() { ++plansFreed; }
+uint64_t cablePlansFreed() noexcept { return plansFreed; }
 
 bool CablePlan::serves(const Project& p) const {
   const Project& a = impl_->of;
@@ -6389,9 +6393,9 @@ std::shared_ptr<const CablePlan> CablePlans::of(const Project& p, const DeviceLi
   return last_;
 }
 
-void CablePlans::take(std::shared_ptr<const CablePlan> plan, const DeviceLibrary& devices) {
-  last_ = std::move(plan);
+std::shared_ptr<const CablePlan> CablePlans::take(std::shared_ptr<const CablePlan> plan, const DeviceLibrary& devices) {
   devices_ = &devices;
+  return std::exchange(last_, std::move(plan));
 }
 
 std::vector<LoweredParam> lowerParams(const Project& p, bool tuningNodes, const graph::PatchLibrary* library) {

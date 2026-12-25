@@ -1486,7 +1486,7 @@ drew and repaints only on a change; `PanelTarget::transportPlaying`); the readou
 - **Brush strokes (VS.5: `pq/document/eq_brush.h`, `edit_eq_brush.h`; `src/views/src/visualizer/eq_brush_tool.h`)**: a stroke is a
   mask of dB over time × frequency; `BrushFitJob` finds the fewest bells that sound like it, in the app on a
   worker (VS.27: `ViewContext::backgroundEdits`, set by `ProjectLink::attach`; `stroke_edit.h`: the fit (or what an eraser leaves), the edit, the document with
-  it and its `CablePlan`, all handed over at once; after two misses the stroke is brought in on the UI thread, and who needs it done
+  it and its `CablePlan`, all handed over at once, and the plan of the document before is taken apart on another thread too (`ViewContext::setNext` gives it back; `ProjectLink` only knows it again, it keeps none); after two misses the stroke is brought in on the UI thread, and who needs it done
   now waits for the worker no longer than `kFinishMs`), else in turns of 5 ms on the UI thread (`EqBrushTool::turn`), and `ops::paintStroke` writes them as gain, frequency and Q lanes into bands of the EQ that
   `PaintTarget` names. Such a band is marked (`kBandStrokesSetting`); nothing else about a stroke is stored: it is the stretch
   between two zeros of a marked band's gain (`paintedStrokes`). Strokes that do not overlap in time share bands. Until its

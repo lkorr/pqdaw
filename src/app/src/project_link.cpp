@@ -1259,7 +1259,7 @@ void ProjectLink::applyParams(const doc::Project& p, bool forceAll) {
   // VS.27: while the plan stays the same one only numbers of the mixers and tunings have changed (doc::CablePlan::serves) since every
   // param was written: theirs are all there is to write.
   const std::shared_ptr<const doc::CablePlan> plan = cablePlan(*q);
-  const bool liveOnly = !forceAll && plan == paramsPlan_;
+  const bool liveOnly = !forceAll && plan == paramsPlan_.lock();
   const std::vector<doc::LoweredParam> params = liveOnly ? plan->liveParams(*q, listening()) : plan->params(*q, listening());
   bool all = true;  // every one of them reached the engine
   if (!liveOnly) {
@@ -1306,7 +1306,7 @@ std::shared_ptr<const doc::CablePlan> ProjectLink::cablePlan(const doc::Project&
 void ProjectLink::applyDeviceParams(const doc::Project& p, std::span<const doc::ParamRef> params) {
   // VS.27: from here on the engine has other values than the project of that plan. (An undo may take this back together with a mixer's number,
   // as one change: then the plan of before serves again, and would write the mixer's alone. A ring that is full is retried the same way.)
-  paramsPlan_ = nullptr;
+  paramsPlan_.reset();
   for (const doc::ParamRef& ref : params) {
     if (ref.kind == doc::ParamKind::WireAmount) {  // T4.7; MD.1: a depth or a polarity (the normalisation follows)
       const doc::Wire* w = doc::findWire(p, doc::WireId{ref.owner});
@@ -1497,7 +1497,7 @@ void ProjectLink::publishSequences(const doc::Project& p, bool onlyIfChanged) {
   if (!img.ok()) {
     setError(img.error().message);
     for (const engine::Engine::ParamWrite& w : movedParams_) written_[w.index] = std::numeric_limits<float>::quiet_NaN();
-    if (!movedParams_.empty()) paramsPlan_ = nullptr;
+    if (!movedParams_.empty()) paramsPlan_.reset();
     movedParams_.clear();  // (tablesMoved_ stays: the next publish brings the tables, with what applyParams writes again)
     return;
   }
@@ -1506,7 +1506,7 @@ void ProjectLink::publishSequences(const doc::Project& p, bool onlyIfChanged) {
   for (const engine::Engine::ParamWrite& w : movedParams_)
     written_[w.index] = sent ? w.value : std::numeric_limits<float>::quiet_NaN();  // ring full: retried at the next change
   if (sent) stats_.paramWrites += movedParams_.size();
-  else paramsPlan_ = nullptr;
+  else paramsPlan_.reset();
   movedParams_.clear();
   tablesMoved_ = false;
   if (engine_->timeline().publishSequence(std::move(img.value())).ok()) ++stats_.sequencePublishes;

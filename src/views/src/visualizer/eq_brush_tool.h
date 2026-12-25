@@ -244,6 +244,7 @@ private:
   void landed(Waiting w, const doc::ops::EditResult& r, StrokeMade* made);
   void ask(Waiting& w);
   bool take();
+  void freeAway(std::shared_ptr<const doc::CablePlan> plan);  // VS.27: lets go of it on another thread
   void letGo(Waiting& w);
   void recall();
   // This EQ was made: the strokes that wait for a new one on that track go into it, so that one is made.
@@ -343,7 +344,7 @@ private:
     Rests rest;
   };
   std::vector<Left> lefts_;                // what the last strokes left over, by what the EQ was after each (an undo goes back to one)
-  std::vector<std::future<StrokeMade>> dropped_;  // VS.27: not wanted any more while they were being made: told to stop, not waited for
+  std::vector<std::future<StrokeMade>> dropped_;  // VS.27: not wanted any more while they were being made: told to stop, not waited for (and freeAway's)
   ViewContext::Subscription devices_;
   double now_ = 0.0, waitsSince_ = 0.0;    // of turn(): the last one, and when the first of waiting_ was begun (0: not since a frame)
   float breath_ = 1.0f;                    // how strong the tint of what waits is

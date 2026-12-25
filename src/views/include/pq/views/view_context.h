@@ -888,8 +888,9 @@ public:
   // cable layer and the playback link, whichever hears of an edit first. Null without a library.
   std::shared_ptr<const doc::CablePlan> cablePlan();
   // … and what was made on another thread, with this device library, of the document that is dispatched next: its cable plan, and the
-  // circuits' lowering of it (null: not made). They are there when the views hear of it.
-  void setNext(const doc::Snapshot& next, const doc::DeviceLibrary* devices, std::shared_ptr<const doc::CablePlan> plan, std::shared_ptr<const doc::LoweredProject> lowered);
+  // circuits' lowering of it (null: not made). They are there when the views hear of it. Gives back the cable plan it had until now (null:
+  // none was given, or there was none): whoever has another thread at hand lets go of it there, once the document is dispatched.
+  std::shared_ptr<const doc::CablePlan> setNext(const doc::Snapshot& next, const doc::DeviceLibrary* devices, std::shared_ptr<const doc::CablePlan> plan, std::shared_ptr<const doc::LoweredProject> lowered);
   // VS.27: an edit that takes long may be made on another thread and dispatched in a later frame (a stroke of the EQ brush): the app,
   // whose link compiles on one too (ProjectLink::attach). False: tests, scenes; everything is made where it is asked for.
   // (What comes of it is a late edit, doc::LateEdits, not one of applyFromBackground: the user has done it already.)

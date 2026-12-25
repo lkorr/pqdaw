@@ -154,7 +154,8 @@ bool EqBrushTool::dispatch(const doc::ops::EditResult& r, const char* label, con
   const bool had = target_.eq.valid() && doc::findDevice(*ctx_.doc(), target_.eq).device != nullptr;
   const ViewContext::NoTouch still(ctx_);  // (a new band's knobs, while automation is recorded: no lanes but the stroke's)
   own_ = true;
-  if (made != nullptr) ctx_.setNext(made->applied->after, ctx_.deviceLibrary(), std::move(made->plan), std::move(made->lowered));  // (recall(): that library made them)
+  std::shared_ptr<const doc::CablePlan> before;  // of the document as it is
+  if (made != nullptr) before = ctx_.setNext(made->applied->after, ctx_.deviceLibrary(), std::move(made->plan), std::move(made->lowered));  // (recall(): that library made them)
   const Status st = made != nullptr     ? ctx_.store().dispatchLate(std::move(*made->applied), waited->place)
                     : waited != nullptr ? ctx_.store().dispatchLate(r->command, waited->place)
                                         : ctx_.store().dispatch(r->command);
@@ -167,8 +168,20 @@ bool EqBrushTool::dispatch(const doc::ops::EditResult& r, const char* label, con
     documentChanged();  // (the window tells it too; not everybody has a window)
   }
   own_ = false;
+  if (before != nullptr) freeAway(std::move(before));  // (nobody asks for it any more)
   if (!st.ok()) refuse(label, st.error().message, {}, waited);
   return st.ok();
+}
+
+// A plan is as many small objects as the song has cables and blocks: 1 to 2 ms, in the very frame the stroke lands in.
+void EqBrushTool::freeAway(std::shared_ptr<const doc::CablePlan> plan) {
+  try {
+    dropped_.push_back(std::async(std::launch::async, [plan = std::move(plan)]() mutable {
+      plan.reset();  // (here: what the future keeps of this goes where that does)
+      return StrokeMade{};
+    }));
+  } catch (const std::system_error&) {  // no thread to be had: it went here
+  }
 }
 
 // VS.24: who paints a stroke, or moves or changes one, is to hear it: where a control of a painted band was moved by hand (in the circuit,

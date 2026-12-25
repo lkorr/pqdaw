@@ -2074,6 +2074,32 @@ TEST_CASE("VS.27 brush tool: with a circuit on the screen the stroke brings that
   x.ctx.setDeviceLibrary(nullptr);
 }
 
+TEST_CASE("VS.27 brush tool: the cable plan of the document before a stroke is taken apart on another thread, not in the frame it lands in") {
+  const auto lib = doc::loadDeviceLibrary(std::string(PQ_TEST_DATA_DIR) + "/../stdlib");
+  REQUIRE(lib.ok());
+  Away x(true);
+  x.ctx.setDeviceLibrary(lib->get());
+  x.settings(6.0, 24.0, 1.0);
+  std::weak_ptr<const doc::CablePlan> was = x.ctx.cablePlan();
+  for (const double beat : {1.0, 6.0, 6.0}) {  // a new EQ, the next stroke, one over it
+    CAPTURE(beat);
+    REQUIRE(!was.expired());
+    const doc::Snapshot before = x.ctx.doc();
+    const uint64_t here = doc::cablePlansFreed();
+    x.d.drag(x.at(beat, 300), x.at(beat + 1.0, 900));
+    REQUIRE(x.arrive());
+    CHECK(x.ctx.doc() != before);
+    const std::shared_ptr<const doc::CablePlan> now = x.ctx.cablePlan();
+    CHECK(doc::cablePlansFreed() == here);
+    CHECK(now != nullptr);
+    // It is gone all the same.
+    for (int i = 0; i < 10000 && !was.expired(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    CHECK(was.expired());
+    was = now;
+  }
+  x.ctx.setDeviceLibrary(nullptr);
+}
+
 TEST_CASE("VS.27 brush tool: a dynamic stroke made on another thread has its Thresholds from the picture") {
   Away x(true), y(false);
   for (Away* s : {&x, &y}) {

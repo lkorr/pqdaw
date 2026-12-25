@@ -2149,9 +2149,9 @@ private:
     std::vector<Held> held;
   } overlayNotes_;
   std::vector<doc::TrackId> resampleTakes_;  // BR22.Q (holdResampling); mutex_, written on the UI thread
-  // VS.27: the cable plan every param was last written from (null: one of them waits for room in the ring), and those of the
-  // projects the view context does not have.
-  std::shared_ptr<const doc::CablePlan> paramsPlan_;
+  // VS.27: the cable plan every param was last written from (none: one of them waits for room in the ring), only to know it again: the
+  // link does not keep it, so who replaces it says where it is taken apart. And those of the projects the view context does not have.
+  std::weak_ptr<const doc::CablePlan> paramsPlan_;
   doc::CablePlans cablePlans_;
 
   // ---- VS.54: compilesAsked(), landedUpTo() ----
