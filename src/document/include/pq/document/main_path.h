@@ -47,6 +47,9 @@ struct MainPorts {
 MainPorts mainPortsOf(const graph::SubcircuitRef& sig, const graph::Patch* callee, bool instrument);
 // The main ports of `d` as `lib` resolves the patch it plays (racks and groups by their kind; null lib: none known).
 MainPorts mainPortsOf(const Device& d, const DeviceLibrary* lib);
+// BR25.E: the same without a library, for every block whose patch is fixed (all but one that names no patch): what an edit
+// builder that is given none asks.
+MainPorts builtinMainPorts(const Device& d);
 
 struct MainPath {
   std::vector<const Device*> blocks;  // on the path, in signal order

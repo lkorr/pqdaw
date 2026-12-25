@@ -127,8 +127,8 @@ struct Rig {
         for (const Device* d : mainPath(*store.current(), *findTrackPtr(*store.current(), track)).blocks) heads.push_back(d->id);
         if (!heads.empty()) run(ops::deleteDevices(*store.current(), heads));
         mod = test_blocks::addModule(store, track, mi.key, 0);
-      } else {
-        mod = test_blocks::addModule(store, track, mi.key);
+      } else {  // (wired onto the path: one that gives no sound would stand beside it unplayed)
+        mod = test_blocks::appendAfter(store, track, std::string(kModuleItemPrefix) + std::string(mi.key));
       }
       mods.push_back(mod);
       IdSource& ids = store.ids();

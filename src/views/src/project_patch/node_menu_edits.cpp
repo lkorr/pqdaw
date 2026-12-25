@@ -922,10 +922,14 @@ bool ProjectPatchView::insertImpl(uint32_t edge, const NodeChoice& c, bool vca, 
   const circuit::MainPorts mp = doc::mainPortsOf(*made, ctx_.deviceLibrary());
   const bool hasIn = !mp.in.empty() || made->kind == doc::DeviceKind::Instrument;
   const bool hasOut = !mp.out.empty();
+  // BR25.E: into a cable of a signal path goes only what lets the sound there out again; the cable stays as it is, the block beside it.
+  std::optional<doc::ops::EditResult> splice;
+  if (!onPath) splice = doc::ops::spliceIntoWire(k.doc(), k.ids(), ctx_.deviceLibrary(), id, old.id);
+  const bool beside = splice && splice->ok() && !(*splice)->beside.empty();
   if (onPath) {
     // (wired by the add)
-  } else if (hasIn && hasOut) {
-    if (!k.add(doc::ops::spliceIntoWire(k.doc(), k.ids(), ctx_.deviceLibrary(), id, old.id))) {
+  } else if ((hasIn && hasOut) || beside) {
+    if (!k.add(*splice)) {
       ctx_.setStatus(label + ": " + k.why);
       return false;
     }
@@ -970,7 +974,8 @@ bool ProjectPatchView::insertImpl(uint32_t edge, const NodeChoice& c, bool vca, 
     return false;
   }
   gesture.commit();
-  if (!hasIn || !hasOut) ctx_.setStatus(name + (!hasIn ? " has no input: only its output is wired" : " has no output: only its input is wired"));
+  if (beside) ctx_.setStatus(besideNote(ctx_, id));
+  else if (!hasIn || !hasOut) ctx_.setStatus(name + (!hasIn ? " has no input: only its output is wired" : " has no output: only its input is wired"));
   if (onPath) {
     // AR.1: a note device on the notes link — the cable out of the tuning block is short and at the band's left end, and
     // the block is wide: inside its band's left edge (it hung out over the tuning block), then the free spot as ever.

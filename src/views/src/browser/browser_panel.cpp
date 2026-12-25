@@ -1179,7 +1179,9 @@ bool BrowserPanel::loadSelection() {
         ctx_.setStatus("Select a track to load " + name + " into");
         return false;
       }
-      auto d = loadDeviceItem(ctx_, item, DeviceSlot{track, doc::kAppend});
+      std::vector<doc::DeviceId> beside;
+      auto d = loadDeviceItem(ctx_, item, DeviceSlot{track, doc::kAppend, {}, &beside});
+      if (d && showBeside(ctx_, beside)) return true;
       ctx_.setStatus(d ? name + " loaded" : "Could not load " + name + ": " + d.error().message);
       return d.ok();
     }

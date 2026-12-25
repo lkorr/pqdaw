@@ -71,7 +71,8 @@ DeviceId atomIn(const Project& p, TrackId track, DeviceId group, std::string_vie
   return {};
 }
 
-// An audio track: the source group (a level schedule times DC or a 1 kHz sine), the Envelope Follower, the probe.
+// An audio track: the source group (a level schedule times DC or a 1 kHz sine), the Envelope Follower (wired onto the path: added there it
+// stands beside it), the probe.
 struct Rig {
   DocumentStore store;
   TrackId track;
@@ -81,7 +82,7 @@ struct Rig {
     track = run(store, ops::createTrack(*store.current(), store.ids(), TrackKind::Audio, {}, "A")).tracks.at(0);
     const DeviceId src = run(store, ops::pasteBlocks(*store.current(), store.ids(), track, sourceBlocks(store.ids(), a0, steps, sine))).devices.at(0);
     run(store, ops::insertOnPath(*store.current(), store.ids(), src, 0));
-    mod = test_blocks::addModule(store, track, "envelope_follower");
+    mod = test_blocks::appendAfter(store, track, "module:envelope_follower");
     env = test_blocks::member(*store.current(), mod, "Env");
     REQUIRE(env.valid());
     const DeviceId probe = run(store, ops::pasteBlocks(*store.current(), store.ids(), track, probeBlocks(store.ids()))).devices.at(0);

@@ -203,12 +203,14 @@ std::vector<ui::MenuItem> DeviceChainView::Impl::deviceMenu(doc::TrackId trackId
   DeviceChainView* v = &view;
   // T5.11: a new device applies its default preset (the User Library's Defaults/<Device>.pqpreset) when there is one.
   auto add = [v, trackId, chain, index](std::string patch, doc::DeviceKind kind) {
-    auto r = addCatalogDevice(v->ctx_, patch, kind, DeviceSlot{trackId, index, chain});
-    if (!r) v->ctx_.setStatus("Add Device: " + r.error().message);
-    else {
-      const doc::DeviceId one[1] = {*r};
-      v->select(one);
+    std::vector<doc::DeviceId> beside;
+    auto r = addCatalogDevice(v->ctx_, patch, kind, DeviceSlot{trackId, index, chain, &beside});
+    if (!r) {
+      v->ctx_.setStatus("Add Device: " + r.error().message);
+      return;
     }
+    const doc::DeviceId one[1] = {*r};
+    if (!showBeside(v->ctx_, beside)) v->select(one);  // BR25.E (beside the path: in the free rack; the path's selection stays)
   };
   // AP.2 (pq/document/note_devices.h): the note effects — on a MIDI track's notes link (ops::addDevice puts them after
   // the note effects there, before the instrument), never in a rack chain.
@@ -1245,6 +1247,7 @@ DeviceChainView::~DeviceChainView() {
   if (impl_->fitTree != nullptr) impl_->fitTree->removeObserver(&impl_->fitObserver);
   impl_->retiredFrames.clear();  // before the rest of Impl (templates, maps) a frame may still reach
   for (std::string_view id : ViewContext::kDeviceChainActions) ctx_.clearViewAction(id);
+  ctx_.setFreeBlockShower({});
 }
 
 doc::TrackId DeviceChainView::wantedTrack() const {
@@ -1596,13 +1599,14 @@ bool DeviceChainView::addDevice(const doc::DeviceInfo& info) {
   uint32_t index = doc::kAppend;
   index = slotAfterSelection(index);  // TX.all-free: on the main path
   // T5.11: with its default preset when the User Library has one.
-  auto r = addCatalogDevice(ctx_, info.patch, info.kind, DeviceSlot{track_, index, {}});
+  std::vector<doc::DeviceId> beside;
+  auto r = addCatalogDevice(ctx_, info.patch, info.kind, DeviceSlot{track_, index, {}, &beside});
   if (!r) {
     ctx_.setStatus("Add Device: " + r.error().message);
     return false;
   }
   const doc::DeviceId one[1] = {*r};
-  select(one);
+  if (!showBeside(ctx_, beside)) select(one);
   return true;
 }
 
@@ -1628,18 +1632,20 @@ ui::DropEffect DeviceChainView::drop(const ui::DragPayload& p, ui::Vec2, ui::Mod
   uint32_t index = doc::kAppend;
   if (const doc::Track* t = impl_->track())
     index = slotAfterSelection(index);  // TX.all-free: on the main path
-  std::vector<doc::DeviceId> made;
+  std::vector<doc::DeviceId> made, beside;
   for (const std::string& s : p.paths) {
-    auto r = loadDeviceItem(ctx_, s, DeviceSlot{track_, index, {}});
+    const size_t before = beside.size();
+    auto r = loadDeviceItem(ctx_, s, DeviceSlot{track_, index, {}, &beside});
     if (!r) {
       ctx_.setStatus("Could not load " + s + ": " + r.error().message);
       continue;
     }
     made.push_back(*r);
-    if (index != doc::kAppend) ++index;
+    if (index != doc::kAppend && beside.size() == before) ++index;
   }
   if (made.empty()) return ui::DropEffect::None;
-  select(made);
+  if (showBeside(ctx_, beside)) std::erase_if(made, [&](doc::DeviceId d) { return impl_->frameOf(d) == nullptr; });  // BR25.E
+  if (!made.empty()) select(made);
   return ui::DropEffect::Copy;
 }
 
@@ -1745,6 +1751,7 @@ bool DeviceChainView::paste() {
   const doc::ops::EditResult e = ctx_.pasteBlockClipboard(
       [&](const doc::Project& p, const doc::DeviceSet& set) { return doc::ops::pasteDevices(p, ctx_.store().ids(), track_, set, index, chain); }, &note);
   if (!impl_->run(e)) return false;
+  (void)showBeside(ctx_, e->beside);
   if (!note.empty()) ctx_.setStatus("Pasted: " + note);
   return true;
 }
@@ -1754,7 +1761,9 @@ bool DeviceChainView::duplicateSelected() {
   if (blocks.empty()) return false;
   const doc::ops::EditResult e = doc::ops::duplicateDevices(*ctx_.doc(), ctx_.store().ids(), blocks);
   if (e) ctx_.seedPluginCopies(*e);
-  return impl_->run(e);
+  if (!impl_->run(e)) return false;
+  (void)showBeside(ctx_, e->beside);
+  return true;
 }
 
 bool DeviceChainView::toggleSelectedActive() {
@@ -1962,6 +1971,7 @@ DeviceChainView& installDeviceChain(Shell& shell) {
   ctx.setViewAction("device.copy", [p] { p->copySelected(); }, has);
   ctx.setViewAction("device.cut", [p] { p->cutSelected(); }, has);
   ctx.setViewAction("device.paste", [p] { p->paste(); }, [p] { return p->track().valid(); });
+  ctx.setFreeBlockShower([p](doc::DeviceId d) { return p->showFreeBlock(d); });  // BR25.E
   ctx.setViewAction("device.duplicate", [p] { p->duplicateSelected(); }, has);
   ctx.setViewAction("device.toggleActive", [p] { p->toggleSelectedActive(); }, has);
   ctx.setViewAction("device.group", [p] { p->groupSelected(); }, has);  // T4.8
@@ -2036,6 +2046,10 @@ DeviceChainView& installDeviceChain(Shell& shell) {
 
 // ---- TX.free-rack: the rack, and the ends of the cables of the signal path --------------------------------------------
 
+namespace {
+bool shownNow(const ui::Widget& w) noexcept;  // below (the T4.7 hooks)
+}
+
 bool DeviceChainView::freeRackOpen() const noexcept { return impl_->freeRack != nullptr && impl_->freeRack->open(); }
 void DeviceChainView::setFreeRackOpen(bool open) {
   if (impl_->freeRack != nullptr) impl_->freeRack->setOpen(open);
@@ -2054,6 +2068,19 @@ bool DeviceChainView::addFreeDevice(const std::string& patch) {
   return impl_->freeRack->view().addFreeDevice(track_, patch);
 }
 
+bool DeviceChainView::showFreeBlock(doc::DeviceId device) {
+  if (!inFreeRack(device) || !shownNow(*this)) return false;  // (hidden behind a clip, the rack would only make the clip's editor taller)
+  setFreeRackOpen(true);
+  tree()->layoutNow();
+  project_patch::ProjectPatchView& v = impl_->freeRack->view();
+  v.sync();
+  const uint32_t n = v.patch().nodeOf(device), s = n < v.scene().sceneNode.size() ? v.scene().sceneNode[n] : project_patch::kNone;
+  if (s == project_patch::kNone) return false;
+  const uint32_t one[1] = {s};
+  v.canvas().select(one, {});
+  return true;
+}
+
 bool DeviceChainView::takeIntoRack(doc::DeviceId device) {
   // TX.all-free: off the main path (its neighbours joined), so into the free rack. One step.
   const doc::DeviceId one[1] = {device};
@@ -2064,9 +2091,17 @@ bool DeviceChainView::takeIntoRack(doc::DeviceId device) {
 
 bool DeviceChainView::putIntoChainAt(doc::DeviceId device, uint32_t slot) {
   if (impl_->track() == nullptr) return false;
-  // TX.all-free: spliced into the main path at the slot (the frames are the path). One step.
-  if (!impl_->run(doc::ops::insertOnPath(*ctx_.doc(), ctx_.store().ids(), device, slot), false)) return false;
+  // TX.all-free: spliced into the main path at the slot (the frames are the path). One step. BR25.E: what does not pass the sound
+  // on stays in the rack, with a cable from the path when it listens to one.
+  const doc::ops::EditResult e = doc::ops::dropOnPath(*ctx_.doc(), ctx_.store().ids(), ctx_.deviceLibrary(), device, slot);
   const doc::DeviceId one[1] = {device};
+  const bool done = impl_->run(e, false);
+  if (e && !e->beside.empty()) {
+    (void)showFreeBlock(device);
+    ctx_.setStatus(besideNote(ctx_, device));
+    return done;
+  }
+  if (!done) return false;
   select(one);
   return true;
 }
@@ -2112,8 +2147,7 @@ void DeviceChainView::Impl::refreshPorts() {
 
 namespace {
 constexpr float kSocketRow = 12.0f, kSocketPitch = 14.0f, kSocketR = 5.0f;  // logical px
-bool shownNow(const ui::Widget& w) noexcept;                    // below (the T4.7 hooks)
-ui::Vec2 clampInto(ui::Vec2 p, const ui::IRect& r, bool& inside);
+ui::Vec2 clampInto(ui::Vec2 p, const ui::IRect& r, bool& inside);  // below (the T4.7 hooks)
 }  // namespace
 
 bool DeviceChainView::isInput(doc::DeviceId device, std::string_view port) const {

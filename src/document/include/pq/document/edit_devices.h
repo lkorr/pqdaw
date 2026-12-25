@@ -32,6 +32,23 @@ EditResult wireSeries(const Project& p, IdSource& ids);
 // Inserts block `device` (of a track, off its path) into its track's main path at `slot`: the link into that slot (the
 // source's or a block's main output → the next block or the mixer) becomes link.from → device → link.to.
 EditResult insertOnPath(const Project& p, IdSource& ids, DeviceId device, uint32_t slot);
+// BR25.E, SOUND STAYS (2026-12-24: a module that is added never silences the track, nor puts a constant on the master). A block that is
+// ADDED to a signal path (a track's main path, a rack chain's series; by the Device view, the browser, a preset, a paste, Tab or a drop on
+// a cable of the path in the circuit, a drag from the free rack) where sound arrives goes in only when that sound comes out of it again:
+//   its main input is read as a signal (or as a phase: a waveshaper), not only as a jack that overrides a setting (the Noise's clock);
+//   and what comes out of its main output with sound at its main input swings below 0 (wire_depth.h rangeFromSound): a level, a gate, an
+//   envelope does not. The Envelope passes where there are voices: it is times its `in`; elsewhere its gate never opens.
+// Otherwise it stands BESIDE the path (Edit::beside): unwired, or, when it reads a signal (an Envelope Follower), with a cable from what
+// arrives there; its output is the user's to wire. The rule reads ports and declared ranges only, no block's name.
+// Where notes arrive (a MIDI track without an instrument, in front of one, what single modules make of the notes until it is sound)
+// nothing is asked: synths are built there by adding. Nor is a group with nothing in it, a plugin (its ports do not tell), an instrument
+// (it takes the notes), a cable drawn by hand, insertOnPath, and a block that is moved from one place of a path to another.
+// A block that takes another's place (replaceDevice, swapModule) and does not pass on what the old one did: the path closes round it.
+//
+// The free rack's drag onto the Device view's chain: insertOnPath by that rule (beside already: no commands, but Edit::beside).
+EditResult dropOnPath(const Project& p, IdSource& ids, const DeviceLibrary* lib, DeviceId device, uint32_t slot);
+// Whether nothing `device` gives goes anywhere: no cable out of it or of a block in it (what a view then says there is to do).
+bool outputUnwired(const Project& p, DeviceId device);
 // The Device view's reorder (and drag to another track's list): the device leaves its path where it is (its main
 // sources joined to its main targets: "dissolved there", the path stays connected) and is spliced into `track`'s path
 // (invalid: its own) at `slot` (counted with it in its old place, as the list shows it). `lib` names the main ports of

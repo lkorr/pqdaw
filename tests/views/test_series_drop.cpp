@@ -808,6 +808,83 @@ TEST_CASE("cut (CX.1): an instrument cut from in front of its effects leaves the
   CHECK(u.complete(u.keys));
 }
 
+// BR25.E (edit_devices.h "SOUND STAYS"): on a cable of the path what does not let the sound out again leaves the cable as it is.
+TEST_CASE("series drop: Tab or a drop on a cable of the path with a module that gives no sound: the cable stays, the module beside it") {
+  Ui u;
+  const Ids path = u.path(u.keys);
+  // Its cables to and from other blocks.
+  const auto outer = [&](doc::DeviceId d) {
+    const doc::WireList& ws = doc::wiresOf(u.now());
+    return std::count_if(ws.begin(), ws.end(), [&](const doc::Wire& w) {
+      return (w.from == d && w.port != doc::kGroupInPort) || (w.to == d && w.param != doc::kGroupOutPort);
+    });
+  };
+  size_t h = u.history();
+  const std::pair<const char*, const char*> mods[] = {
+      {"lfo", "module:lfo"}, {"noise", "module:noise"}, {"envelope f", "module:envelope_follower"}, {"spread", "module:spread"}};
+  for (const auto& [query, key] : mods) {
+    CAPTURE(std::string(key));
+    const bool listens = std::string_view(key) == "module:envelope_follower";
+    u.d.move(u.on(u.edge(u.a, u.b)));
+    REQUIRE(u.d.press("Tab") == KeyResult::Widget);
+    u.pick(query, key);
+    CHECK(u.history() == ++h);
+    CHECK(u.path(u.keys) == path);
+    CHECK(u.wired(u.a, u.newest()) == listens);
+    CHECK(outer(u.newest()) == (listens ? 1 : 0));
+    CHECK(u.ctx.status().find("does not pass the sound on") != std::string::npos);
+    CHECK(u.view().overlappingBlocks().empty());
+    REQUIRE(u.ctx.undo());
+    u.view().sync();
+    --h;
+  }
+  // Dragged onto the cable: a Noise is not lit there and only moves; an Envelope Follower gets a cable from what the cable carries and stays
+  // where it was dropped.
+  const doc::DeviceId noise = test_blocks::addModule(u.ctx.store(), u.keys, "noise", doc::ops::kOffPath);
+  const doc::DeviceId ef = test_blocks::addModule(u.ctx.store(), u.keys, "envelope_follower", doc::ops::kOffPath);
+  u.view().sync();
+  u.fit();
+  const doc::Snapshot start = u.ctx.doc();
+  u.hold(u.at(noise, 0.5f, 0.02f), u.on(u.edge(u.a, u.b)));
+  CHECK_FALSE(u.canvas().seriesDrop().valid());
+  u.drop(u.on(u.edge(u.a, u.b)));
+  CHECK(u.ctx.doc() == start);
+  REQUIRE(u.ctx.undo());  // (the two modules again, in their places)
+  REQUIRE(u.ctx.redo());
+  u.view().sync();
+  h = u.history();
+  const Vec2 to = u.on(u.edge(u.b, u.c));
+  u.hold(u.at(ef, 0.5f, 0.02f), to);
+  CHECK(u.canvas().seriesDrop().edge == u.edge(u.b, u.c));
+  u.drop(to);
+  CHECK(u.history() == h + 1);
+  CHECK(u.path(u.keys) == path);
+  CHECK(u.wired(u.b, ef));
+  CHECK(outer(ef) == 1);
+  u.checkSound();
+}
+
+// Beside a path is what the edit left there, not what has no cable out of it.
+TEST_CASE("series drop: a block dropped on the right half of a loose one is cabled to it and set down beside it; nothing is said of a path") {
+  Ui u;
+  const Ids path = u.path(u.keys);
+  const size_t h0 = u.history();
+  const Vec2 to = u.at(u.lfo, 0.75f, 0.9f);  // (low on it: level with it only if it is set down there)
+  u.hold(u.at(u.x), to);
+  CHECK(u.canvas().seriesDrop().node == u.pp().nodeOf(u.lfo));
+  CHECK(u.canvas().seriesDrop().at.kind == Kind::After);
+  u.drop(to);
+  CHECK(u.history() == h0 + 1);
+  CHECK(u.wired(u.lfo, u.x));
+  CHECK(u.cables(u.x) == 1);
+  CHECK(u.path(u.keys) == path);
+  CHECK(u.leftToRight({u.lfo, u.x}));
+  CHECK(u.node(u.x).x - (u.node(u.lfo).x + u.node(u.lfo).w) < 2.0f * metrics::kNodeGap);
+  CHECK(std::fabs(u.middle(u.x).y - u.middle(u.lfo).y) < 1.0f);
+  CHECK(u.ctx.status().find("does not pass the sound on") == std::string::npos);
+  u.checkSound();
+}
+
 TEST_CASE("series drop: the blocks glide to their places when the view animates") {
   Ui u;
   u.view().setPushAnimated(true);

@@ -10,6 +10,7 @@
 #include "pq/document/note_devices.h"
 #include "pq/document/racks.h"
 #include "pq/document/main_path.h"
+#include "pq/document/wire_depth.h"
 #include "pq/document/wire_types.h"
 #include "pq/document/edit_devices.h"
 #include "pq/meta/registry.h"
@@ -158,6 +159,19 @@ DeviceId unfedHead(const Project& p, const Track& t, DeviceId except) {
 }
 }  // namespace
 
+namespace {
+// GU.9 (racks.h): an end that is a rack's chain stands for every chain of it (they stay parallel: the same feeds, the same
+// sums; AQ.7: both ends, between two racks in a row).
+std::vector<End> endsLike(const Project& p, const Track& t, const End& e) {
+  std::vector<End> out;
+  if (e.device.valid())
+    if (const std::optional<RackInfo> r = rackOfChain(p, t, e.device))
+      for (const RackChain& c : r->chains) out.push_back(End{c.id, {}});
+  if (out.empty()) out.push_back(e);
+  return out;
+}
+}  // namespace
+
 Status splice(Steps& k, IdSource& ids, TrackId track, DeviceId device, uint32_t slot) {
   const Track* t = findTrackPtr(k.blocks(), track);
   if (t == nullptr) return notFound("track not found");
@@ -187,17 +201,7 @@ Status splice(Steps& k, IdSource& ids, TrackId track, DeviceId device, uint32_t 
   const size_t at = std::min<size_t>(slot, path.blocks.size());
   if (at < path.links.size()) {  // the link into that slot: link.from → it → link.to
     const Wire* l = findWire(k.blocks(), path.links[at]);
-    // GU.9 (racks.h): an end that is a rack's chain stands for every chain of it (they stay parallel: the same feeds, the
-    // same sums; AQ.7: both ends, between two racks in a row).
-    const auto endsLike = [&](const End& e) {
-      std::vector<End> out;
-      if (e.device.valid())
-        if (const std::optional<RackInfo> r = rackOfChain(k.blocks(), *t, e.device))
-          for (const RackChain& c : r->chains) out.push_back(End{c.id, {}});
-      if (out.empty()) out.push_back(e);
-      return out;
-    };
-    const std::vector<End> from = endsLike(endFrom(*l)), to = endsLike(endTo(*l));
+    const std::vector<End> from = endsLike(k.blocks(), *t, endFrom(*l)), to = endsLike(k.blocks(), *t, endTo(*l));
     const auto among = [](const std::vector<End>& v, const End& e) {
       return std::any_of(v.begin(), v.end(), [&](const End& x) { return x.device == e.device && x.track == e.track; });
     };
@@ -802,6 +806,8 @@ struct InputRead {
   meta::Reads reads = meta::Reads::Signal;
   bool processes() const noexcept { return wired && !overrides && reads == meta::Reads::Signal; }
 };
+// The main ports of `d`: a block's patch is fixed, so a caller without the library is told them too.
+MainPorts portsOf(const Device& d, const DeviceLibrary* lib) { return lib != nullptr ? mainPortsOf(d, lib) : builtinMainPorts(d); }
 // Followed through the circuit of a group: a signal when it gets through to the group's Out, or into something that takes
 // one (an engine's signal input, a control); a frequency when all it does is drive an oscillator (a synth's In → its
 // Phase Accumulator: sums and products on the way to the phasor).
@@ -810,7 +816,7 @@ public:
   InputReader(const Project& p, const DeviceLibrary* lib) : p_(p), lib_(lib) {}
   // `param` kMainPort: the block's main input. `inside`: the block is a step on the way through a group.
   InputRead of(const Device& d, std::string_view param, bool inside = false) {
-    const bool main = param.empty() || param == mainPortsOf(d, lib_).in;
+    const bool main = param.empty() || param == portsOf(d, lib_).in;
     constexpr InputRead kSignal{true, false, meta::Reads::Signal};
     if (isGroupDevice(d)) return main ? after(d.id, true) : kSignal;
     if (isMetaDevice(d)) {
@@ -822,7 +828,7 @@ public:
     }
     if (d.kind == DeviceKind::Instrument) return {true, false, meta::Reads::Gate};
     if (d.patch == "atom:phasor") return {true, false, main ? meta::Reads::Frequency : meta::Reads::Gate};
-    if (main && mainPortsOf(d, lib_).in.empty()) return {};
+    if (main && portsOf(d, lib_).in.empty()) return {};
     return inside && d.patch.starts_with(kAtomDevicePrefix) ? after(d.id, false) : kSignal;
   }
 
@@ -857,7 +863,7 @@ InputRead endRead(const Project& p, const DeviceLibrary* lib, const Wire& w) {
   return to != nullptr ? InputReader(p, lib).of(*to, w.param) : InputRead{true, false, meta::Reads::Signal};
 }
 bool hasMainOut(const Project& p, const DeviceLibrary* lib, const Device& d) {
-  if (!isGroupDevice(d)) return !mainPortsOf(d, lib).out.empty();
+  if (!isGroupDevice(d)) return !portsOf(d, lib).out.empty();
   const WireList& ws = wiresOf(p);
   return std::any_of(ws.begin(), ws.end(), [&](const Wire& w) { return feedsGroupOut(w, d.id); });
 }
@@ -875,6 +881,210 @@ bool carriesNotes(const Project& p, const Wire& w, uint32_t depth) {
   const WireList& ws = wiresOf(p);
   return std::any_of(ws.begin(), ws.end(), [&](const Wire& x) { return intoGroupMain(x, d->id) && carriesNotes(p, x, depth + 1); });
 }
+
+}  // namespace
+
+// ---- BR25.E: sound stays (edit_devices.h "Sound stays") -----------------------------------------------------------------
+
+namespace {
+
+// Whether what a cable carries is SOUND: a track's own signal (not a MIDI track's notes or their Hz), or what a block makes of its own
+// or of sound that reaches it, when it swings below 0. Notes, their Hz, a phase, a gate, an envelope are not, nor is what an effect
+// makes of them. Every block as if it were on: one switched off comes back. A way back to sound is looked for, through blocks that let it
+// out again: each is asked for itself first and for what feeds it last, so one met a second time has nothing new to say.
+class SoundFinder {
+public:
+  SoundFinder(const Project& p, const DeviceLibrary* lib) : p_(p), lib_(lib) {}
+  bool carries(const Wire& w) {
+    if (w.fromMixerOut()) return true;
+    if (w.fromNoteSource()) {
+      const Track* t = findTrackPtr(p_, w.noteSource);
+      return t != nullptr && t->kind != TrackKind::Midi && w.port.empty();
+    }
+    const DeviceLoc l = findDevice(p_, w.from);
+    if (l.device == nullptr || isNoteDevice(*l.device) || isValueDevice(*l.device)) return false;
+    const Device& d = *l.device;
+    const MainPorts mp = portsOf(d, lib_);
+    const bool in = w.port == kGroupInPort;
+    if (!in && !w.port.empty() && w.port != mp.out) return declaredRange(p_, w).lo < 0.0;
+    const std::pair<DeviceId, bool> key{d.id, in};
+    if (std::find(seen_.begin(), seen_.end(), key) != seen_.end()) return false;
+    seen_.push_back(key);
+    if (in) return fed(d, mp);
+    const InputRead r = mainRead(p_, lib_, d);
+    // (Nothing in it yet: an empty group, an Instrument Rack's chain that waits for its instrument.)
+    if (!hasMainOut(p_, lib_, d) || (!r.wired && holdsChainMixer(*l.track, d.id))) return false;
+    if (const std::optional<SourceRange> out = rangeFromSound(p_, d.id, true); out && out->lo >= 0.0) return false;
+    return !r.processes() || fed(d, mp);
+  }
+
+private:
+  bool fed(const Device& d, const MainPorts& mp) {
+    const WireList& ws = wiresOf(p_);
+    return std::any_of(ws.begin(), ws.end(), [&](const Wire& x) { return intoMain(x, d.id, mp) && carries(x); });
+  }
+  const Project& p_;
+  const DeviceLibrary* lib_;
+  std::vector<std::pair<DeviceId, bool>> seen_;
+};
+
+// Whether one of `cables` carries sound.
+bool soundIn(const Project& p, const DeviceLibrary* lib, const std::vector<Wire>& cables) {
+  SoundFinder finder(p, lib);
+  return std::any_of(cables.begin(), cables.end(), [&](const Wire& w) { return finder.carries(w); });
+}
+
+// Whether engine `d` plays the voices' notes itself: its gate is the voice's, and its main input is no signal (the Sampler).
+bool playsVoices(const Device& d) {
+  const meta::Type* t = isMetaDevice(d) ? meta::findType(metaDeviceType(d)) : nullptr;
+  const int32_t in = t != nullptr ? metaChainInput(d, *t) : -1;
+  return in >= 0 && t->inputs[static_cast<size_t>(in)].reads != meta::Reads::Signal &&
+         std::any_of(t->inputs.begin(), t->inputs.end(), [](const meta::InputSpec& i) { return i.def == meta::InputDefault::VoiceGate; });
+}
+
+// What feeds group `g` instead of a cable from its In terminal (which only its inside reads), through every group it starts in.
+void outside(const Project& p, const Wire& w, std::vector<Wire>& out, uint32_t depth = 0) {
+  if (!fromDevice(w) || w.port != kGroupInPort || depth > kMaxGroupDepth) {
+    out.push_back(w);
+    return;
+  }
+  for (const Wire& x : wiresOf(p))
+    if (intoMain(x, w.from, MainPorts{"x", "y"})) outside(p, x, out, depth + 1);
+}
+
+// Whether block `d`'s main output reaches a mixer along main cables (through the Out of the groups it is in too).
+bool reachesMixer(const Project& p, const DeviceLibrary* lib, DeviceId d) {
+  std::vector<DeviceId> todo{d};
+  for (size_t i = 0; i < todo.size(); ++i) {
+    const Device* dev = findDevice(p, todo[i]).device;
+    if (dev == nullptr) continue;
+    const MainPorts mp = portsOf(*dev, lib);
+    for (const Wire& w : wiresOf(p)) {
+      if (!outOfMain(w, todo[i], mp) || w.toRecordInput() || w.normal) continue;
+      if (w.toMixer()) {
+        if (w.param.empty()) return true;
+        continue;
+      }
+      const Device* to = findDevice(p, w.to).device;
+      if (to == nullptr || !(feedsGroupOut(w, w.to) || intoMain(w, w.to, portsOf(*to, lib)))) continue;
+      if (std::find(todo.begin(), todo.end(), w.to) == todo.end()) todo.push_back(w.to);
+    }
+  }
+  return false;
+}
+
+}  // namespace
+
+namespace detail {
+
+Arrival arrivesOnPath(const Project& p, const Track& t, uint32_t slot) {
+  Arrival out;
+  const MainPath path = mainPath(p, t);
+  const size_t at = std::min<size_t>(std::max(slot, noteRun(path)), path.blocks.size());
+  std::vector<DevicePtr> flow = flowOrder(t, path);
+  flow.resize(path.blocks.size());
+  out.voices = chainSignalAt(p, flow, t.kind == TrackKind::Midi, static_cast<uint32_t>(at)) == ChainSignal::Voices;
+  End from{{}, t.id};
+  if (at < path.links.size()) from = endFrom(*findWire(p, path.links[at]));
+  else if (!path.blocks.empty()) from = End{path.blocks.back()->id, {}};
+  for (const End& e : endsLike(p, t, from)) {
+    Wire w;
+    w.from = e.device;
+    w.noteSource = e.device.valid() ? TrackId{} : e.track;
+    out.from.push_back(std::move(w));
+  }
+  return out;
+}
+
+bool passesSound(const Project& p, const DeviceLibrary* lib, DeviceId d, bool voices) {
+  const DeviceLoc l = findDevice(p, d);
+  // What has no sound to pass on is not asked: a note device, an instrument (it takes the notes), a group with nothing in it yet.
+  if (l.device == nullptr || isNoteDevice(*l.device) || l.device->kind == DeviceKind::Instrument) return true;
+  if (voices && playsVoices(*l.device)) return true;
+  if (isGroupDevice(*l.device) && groupMembers(l.track->devices, d).empty()) return true;
+  const InputRead r = mainRead(p, lib, *l.device);
+  if (!r.wired || r.overrides || r.reads == meta::Reads::Frequency || r.reads == meta::Reads::Gate || !hasMainOut(p, lib, *l.device)) return false;
+  const std::optional<SourceRange> out = rangeFromSound(p, d, voices);
+  return !out || out->lo < 0.0;
+}
+
+bool staysBeside(const Project& p, const DeviceLibrary* lib, const Arrival& at, DeviceId d) {
+  return !passesSound(p, lib, d, at.voices) && soundIn(p, lib, at.from);
+}
+
+Status putBeside(Steps& k, IdSource& ids, const DeviceLibrary* lib, const Arrival& at, DeviceId d, Edit& e) {
+  if (std::find(e.beside.begin(), e.beside.end(), d) == e.beside.end()) e.beside.push_back(d);
+  const Device* dev = findDevice(k.doc(), d).device;
+  if (dev == nullptr) return notFound("device not found");
+  const MainPorts mp = portsOf(*dev, lib);
+  const WireList& ws = wiresOf(k.doc());
+  const bool fed = std::any_of(ws.begin(), ws.end(), [&](const Wire& w) { return intoMain(w, d, mp); });
+  std::vector<Command> steps;
+  if (dev->group.valid() && rackOfChain(k.doc(), *findDevice(k.doc(), d).track, dev->group)) steps.push_back(SetDeviceGroup{d, {}});
+  if (!fed && mainRead(k.doc(), lib, *dev).processes()) {
+    std::vector<Wire> from, taps;
+    for (const Wire& w : at.from) outside(k.doc(), w, from);
+    for (const Wire& w : from) {
+      Wire x = mainLink(ids, End{d, {}}, End{d, {}});
+      setFrom(x, w);
+      if (std::none_of(taps.begin(), taps.end(), [&](const Wire& t) { return t.sameEnds(x); }) && SoundFinder(k.doc(), lib).carries(x))
+        taps.push_back(std::move(x));
+    }
+    for (Wire& x : taps) steps.push_back(AddWire{std::move(x)});
+  }
+  return k.addAll(steps);
+}
+
+EditResult healed(const Project& p, IdSource& ids, DeviceId d, EditResult e) {
+  if (!e || e->empty()) return e;
+  const DeviceLoc l = findDevice(p, d);
+  if (l.device == nullptr) return e;
+  const DeviceId chain = l.device->group;
+  const int32_t slot = mainPath(p, *l.track).indexOf(d);
+  Arrival at;
+  if (slot >= 0) {
+    at = arrivesOnPath(p, *l.track, static_cast<uint32_t>(slot));
+  } else if (const std::optional<RackInfo> r = chain.valid() ? rackOfChain(p, *l.track, chain) : std::nullopt) {
+    const std::vector<const Device*>& in = r->findChain(chain)->devices;
+    const auto it = std::find_if(in.begin(), in.end(), [&](const Device* x) { return x->id == d; });
+    if (it == in.end() || playsTheNotes(p, *l.track, *l.device)) return e;
+    at = arrivesInChain(p, chain, static_cast<uint32_t>(it - in.begin()));
+  }
+  if (at.from.empty() || !passesSound(p, nullptr, d, at.voices)) return e;
+  Steps k(p);
+  PQ_DOC_TRY(k.add(e));
+  if (!staysBeside(k.doc(), nullptr, at, d)) return e;
+  PQ_DOC_TRY(slot >= 0 ? detach(k, ids, nullptr, d) : outOfChain(k, ids, chain, d));
+  PQ_DOC_TRY(putBeside(k, ids, nullptr, at, d, *e));
+  batchOf(*e).commands = std::move(k.commands);
+  return e;
+}
+
+}  // namespace detail
+
+bool outputUnwired(const Project& p, DeviceId device) {
+  const WireList& ws = wiresOf(p);
+  return std::none_of(ws.begin(), ws.end(), [&](const Wire& w) {
+    return !w.normal && fromDevice(w) && inOrIs(p, w.from, device) && !(toDevice(w) && inOrIs(p, w.to, device));
+  });
+}
+
+EditResult dropOnPath(const Project& p, IdSource& ids, const DeviceLibrary* lib, DeviceId device, uint32_t slot) {
+  const DeviceLoc l = findDevice(p, device);
+  if (l.device == nullptr) return notFound("device not found");
+  if (!mainPath(p, *l.track).contains(device))
+    if (const Arrival at = arrivesOnPath(p, *l.track, slot); staysBeside(p, lib, at, device)) {
+      Edit e = makeEdit("Insert on Path");
+      e.devices.push_back(device);
+      Steps k(p);
+      PQ_DOC_TRY(putBeside(k, ids, lib, at, device, e));
+      batchOf(e).commands = std::move(k.commands);
+      return e;
+    }
+  return insertOnPath(p, ids, device, slot);
+}
+
+namespace {
 
 // The blocks of `devices` that are not inside another one of them, once each.
 std::vector<DeviceId> topsOf(const Project& p, std::span<const DeviceId> devices) {
@@ -951,6 +1161,49 @@ EditResult intoSeries(const Project& p, IdSource& ids, const DeviceLibrary* lib,
   std::vector<Wire> cut;
   for (const Wire& w : wiresOf(k.doc()))
     if (taken(w) && !(fromDevice(w) && inSet(w.from)) && !(toDevice(w) && inSet(w.to))) cut.push_back(w);
+
+  // BR25.E: into a signal path (what leads to a mixer, a rack chain's series) only what lets the sound there out again. What was on a path
+  // goes as before, and so does everything on a cable to a knob or inside the user's own groups.
+  if (const std::optional<RackInfo> rack = home.group.valid() ? rackOfChain(k.doc(), *findTrackPtr(k.doc(), home.track), home.group) : std::nullopt;
+      !cut.empty() && (rack || !home.group.valid()) && !reachesMixer(p, lib, ends.out)) {
+    Arrival there;
+    for (const Wire& w : cut) {
+      const Device* to = toDevice(w) ? findDevice(k.doc(), w.to).device : nullptr;
+      if (feedsGroupOut(w, w.to) ? rack.has_value()
+          : w.toMixer()          ? w.param.empty()
+                                 : to != nullptr && intoMain(w, w.to, portsOf(*to, lib)) && reachesMixer(k.doc(), lib, w.to))
+        there.from.push_back(w);
+    }
+    if (rack) {
+      there.voices = voiceContexts(k.doc()).of(home.group) != nullptr;
+    } else if (!there.from.empty()) {
+      const Track& now = *findTrackPtr(k.doc(), home.track);
+      const int32_t i = mainPath(k.doc(), now).indexOf(there.from.front().from);
+      there.voices = i >= 0 && arrivesOnPath(k.doc(), now, static_cast<uint32_t>(i) + 1).voices;
+    }
+    // Several go as one: a way through them on which every block does. (Each is asked once: whether it does is the same on every way to it.)
+    std::vector<DeviceId> been;
+    const auto through = [&](const auto& self, DeviceId d) -> bool {
+      if (std::find(been.begin(), been.end(), d) != been.end()) return false;
+      been.push_back(d);
+      if (!passesSound(k.doc(), lib, d, there.voices)) return false;
+      if (d == ends.out) return true;
+      const MainPorts mp = portsOf(*findDevice(k.doc(), d).device, lib);
+      for (const Wire& w : wiresOf(k.doc()))
+        if (outOfMain(w, d, mp) && toDevice(w) && std::find(e.devices.begin(), e.devices.end(), w.to) != e.devices.end() &&
+            intoMain(w, w.to, portsOf(*findDevice(k.doc(), w.to).device, lib)) && self(self, w.to))
+          return true;
+      return false;
+    };
+    if (soundIn(k.doc(), lib, there.from) && !through(through, ends.in)) {
+      Steps b(p);  // (from the document as it is: they stay where they are)
+      e.beside = e.devices;
+      PQ_DOC_TRY(putBeside(b, ids, lib, there, ends.in, e));
+      if (care != Care::ByHand && b.commands.empty()) return invalid("the sound there would not come out of it again: wire its output onto a knob");
+      batchOf(e).commands = std::move(b.commands);
+      return e;
+    }
+  }
 
   // Whether it belongs there: whole notes go through a note device, or into what plays them when a signal is wanted after
   // it; a signal through what processes one. A generator (its main input is a phase, a frequency, a gate, a clock) would

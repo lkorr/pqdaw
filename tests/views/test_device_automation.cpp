@@ -84,8 +84,7 @@ struct Ui {
     inst = doc::mainPath(*st.current(), track(keys)).blocks.at(0)->id;
     lfo = test_blocks::addModule(st, keys, "lfo", doc::ops::kOffPath);
     util = test_blocks::addModule(st, keys, "utility");
-    // (after the Utility: appended to a path that holds only the instrument group, a native engine goes into it)
-    filter = run(doc::ops::addMetaDevice(*st.current(), st.ids(), keys, "envelope")).devices[0];
+    filter = test_blocks::appendEngineAfter(st, keys, "envelope");
     wire = run(doc::ops::connectDepthWire(*st.current(), st.ids(), lfo, "y", filter, "attack", 0.3)).wires[0];
     ctx.setShelved(kNothingShelved);  // SV.1: the shared code is reached through the Device view
     auto s = Shell::create(d.tree(), ctx);

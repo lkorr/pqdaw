@@ -316,6 +316,41 @@ Status detail::intoChain(Steps& k, IdSource& ids, DeviceId chain, const std::vec
   return ok();
 }
 
+Arrival detail::arrivesInChain(const Project& p, DeviceId chain, uint32_t index) {
+  Arrival out;
+  const DeviceLoc loc = findDevice(p, chain);
+  const std::optional<RackInfo> r = loc.track != nullptr ? rackOfChain(p, *loc.track, chain) : std::nullopt;
+  if (!r) return out;
+  const RackChain& c = *r->findChain(chain);
+  const bool fi = instrumentFirst(p, *r, c);
+  if (r->instrument && !fi) return out;  // (it has no instrument yet: nothing sounds in it)
+  out.voices = voiceContexts(p).of(chain) != nullptr;
+  const size_t at = std::clamp<size_t>(index == kAppend ? c.devices.size() : index, fi ? 1 : 0, c.devices.size());
+  if (at == 0) {
+    out.from = endsOf(p, chain).feeds;
+    return out;
+  }
+  const std::vector<Stage> before = stagesOf(p, *loc.track, {c.devices[at - 1]->id});
+  for (const DeviceId d : before.front()) {
+    Wire w;
+    w.from = d;
+    out.from.push_back(std::move(w));
+  }
+  return out;
+}
+
+Status detail::outOfChain(Steps& k, IdSource& ids, DeviceId chain, DeviceId d) {
+  const DeviceLoc loc = findDevice(k.doc(), chain);
+  const std::optional<RackInfo> r = loc.track != nullptr ? rackOfChain(k.doc(), *loc.track, chain) : std::nullopt;
+  if (!r) return invalid("the chain is gone");
+  const RackChain& c = *r->findChain(chain);
+  const bool fi = instrumentFirst(k.doc(), *r, c) && c.devices.front()->id != d;
+  std::vector<DeviceId> rest;
+  for (const Device* x : c.devices)
+    if (x->id != d) rest.push_back(x->id);
+  return relay(k, ids, chain, rest, r->instrument, fi, r->voiceChains);
+}
+
 namespace {
 
 Status addBlocks(Steps& k, TrackId track, const BlockSet& set) { return k.addBlocks(track, set); }
@@ -439,6 +474,14 @@ EditResult addToChain(const Project& p, IdSource& ids, DeviceId chain, std::stri
     d->group = chain;
     PQ_DOC_TRY(k.add(AddDevice{c->track->id, std::move(d), kAppend}));
   }
+  if (kind != DeviceKind::Instrument)  // BR25.E: what the chain's sound would not come out of stands beside the rack
+    if (const Arrival at = arrivesInChain(p, chain, index); staysBeside(k.doc(), nullptr, at, id)) {
+      PQ_DOC_TRY(putBeside(k, ids, nullptr, at, id, e));
+      e.devices.push_back(id);
+      e.tracks.push_back(c->track->id);
+      batchOf(e).commands = std::move(k.commands);
+      return e;
+    }
   std::vector<DeviceId> devs = idsOf(c->chain.devices);
   bool instFirst = instrumentFirst(p, c->rack, c->chain);
   if (kind == DeviceKind::Instrument) {  // first, replacing the chain's instrument (Live)
@@ -466,9 +509,11 @@ EditResult addChainWithDevice(const Project& p, IdSource& ids, DeviceId rack, st
   Steps k(p);
   PQ_DOC_TRY(k.add(*a));
   const DeviceId chain = a->devices.front();
-  const EditResult b = addToChain(k.doc(), ids, chain, std::move(patch), kind);
+  const EditResult b = addToChain(k.doc(), ids, chain, patch, kind);
   if (!b) return b;
   PQ_DOC_TRY(k.add(*b));
+  if (findDevice(k.doc(), b->devices.front()).device->group != chain)  // BR25.E: it stands beside the rack: no chain for it
+    return addToChain(p, ids, rackAt(p, rack)->rack.chains.front().id, std::move(patch), kind, 0);
   Edit e = makeEdit("Add Chain");
   e.devices = b->devices;
   e.tracks = b->tracks;
@@ -495,6 +540,16 @@ EditResult moveIntoChain(const Project& p, IdSource& ids, DeviceId device, uint3
   if (instrument && !c->rack.instrument) return invalid("An instrument goes into an Instrument Rack, not an Audio Effect Rack");
   Edit e = makeEdit("Move Device");
   Steps k(p);
+  // BR25.E: a block in no series yet (just added, from the free rack) by the rule of an added one.
+  const bool inSeries = movingRack || (d.device->group.valid() && rackOfChain(p, *d.track, d.device->group)) || mainPath(p, *d.track).contains(device);
+  if (!inSeries && !instrument)
+    if (const Arrival at = arrivesInChain(p, chain, index); staysBeside(p, nullptr, at, device)) {
+      PQ_DOC_TRY(putBeside(k, ids, nullptr, at, device, e));
+      e.devices.push_back(device);
+      e.tracks.push_back(c->track->id);
+      batchOf(e).commands = std::move(k.commands);
+      return e;
+    }
   // Out of where it is: another chain's series (re-laid without it), or a path / series (joined there).
   if (const std::optional<RackInfo> from = d.device->group.valid() ? rackOfChain(p, *d.track, d.device->group) : std::nullopt) {
     const RackChain& fc = *from->findChain(d.device->group);
@@ -527,6 +582,8 @@ EditResult moveDeviceToNewChain(const Project& p, IdSource& ids, DeviceId device
   const EditResult b = moveIntoChain(k.doc(), ids, device, kAppend, a->devices.front());
   if (!b) return b;
   PQ_DOC_TRY(k.add(*b));
+  if (findDevice(k.doc(), device).device->group != a->devices.front())  // BR25.E: it stands beside the rack: no chain for it
+    return moveIntoChain(p, ids, device, 0, rackAt(p, rack)->rack.chains.front().id);
   Edit e = makeEdit("Move Device");
   e.devices = {device};
   e.tracks = b->tracks;

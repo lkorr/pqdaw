@@ -52,10 +52,11 @@ Status dispatchEdit(ViewContext& ctx, const doc::ops::EditResult& e) {
   return ctx.store().dispatch(e->command);
 }
 
-// The new device's id in an edit that added one device (pasteDevices / addDevice / replaceDevice).
-Result<doc::DeviceId> firstDevice(ViewContext& ctx, const doc::ops::EditResult& e) {
+// The new device's id in an edit that added one device at `at` (pasteDevices / addDevice / replaceDevice).
+Result<doc::DeviceId> firstDevice(ViewContext& ctx, const doc::ops::EditResult& e, const DeviceSlot& at) {
   if (!e) return e.error();
   if (Status s = ctx.store().dispatch(e->command); !s) return std::move(s).error();
+  if (at.beside != nullptr) at.beside->insert(at.beside->end(), e->beside.begin(), e->beside.end());
   if (e->devices.empty()) return Error{ErrorCode::Unknown, "no device was added", {}};
   return e->devices.front();
 }
@@ -92,7 +93,7 @@ std::optional<doc::PluginRef> catalogPlugin(const ViewContext& ctx, std::string_
 // VP.7: a plugin device's preset (one device, its state): pasted at the slot, the state handed to its instance.
 Result<doc::DeviceId> pastePluginPreset(ViewContext& ctx, doc::DevicePtr d, std::vector<uint8_t> state, DeviceSlot at) {
   auto e = doc::ops::pasteDevices(*ctx.doc(), ctx.store().ids(), at.track, doc::ops::singleDevice(std::move(d)), at.index);
-  auto id = firstDevice(ctx, e);
+  auto id = firstDevice(ctx, e, at);
   if (id) ctx.seedPluginState(*id, std::move(state));
   return id;
 }
@@ -168,9 +169,9 @@ Result<doc::DeviceId> intoChain(ViewContext& ctx, DeviceSlot at, const std::func
   const bool own = !store.inGesture() && store.beginGesture("Add Device").ok();
   Result<doc::DeviceId> id = add(DeviceSlot{at.track, doc::ops::kOffPath, {}});
   if (id) {
-    const doc::ops::EditResult mv = doc::ops::moveIntoChain(*ctx.doc(), store.ids(), *id, at.index, at.chain);
-    Status st = mv ? store.dispatch(mv->command) : Status(mv.error());
-    if (!st) id = std::move(st).error();
+    const doc::ops::EditResult moved = doc::ops::moveIntoChain(*ctx.doc(), store.ids(), *id, at.index, at.chain);
+    if (Status st = dispatchEdit(ctx, moved); !st) id = std::move(st).error();
+    else if (at.beside != nullptr) at.beside->insert(at.beside->end(), moved->beside.begin(), moved->beside.end());
   }
   if (own) {
     if (id) (void)store.commitGesture();
@@ -179,6 +180,36 @@ Result<doc::DeviceId> intoChain(ViewContext& ctx, DeviceSlot at, const std::func
   return id;
 }
 }  // namespace
+
+namespace {
+// The one of `beside` to speak of (library_load.h besideNote); invalid: none.
+doc::DeviceId mainBeside(const ViewContext& ctx, std::span<const doc::DeviceId> beside) {
+  for (const doc::DeviceId id : beside)
+    if (doc::ops::outputUnwired(*ctx.doc(), id)) return id;
+  return beside.empty() ? doc::DeviceId{} : beside.front();
+}
+}  // namespace
+
+std::string besideNote(const ViewContext& ctx, doc::DeviceId id) {
+  const doc::Device* d = ctx.findDevice(id).device;
+  if (d == nullptr) return {};
+  const doc::WireList& ws = doc::wiresOf(*ctx.doc());
+  const bool listens = std::any_of(ws.begin(), ws.end(), [&](const doc::Wire& w) { return w.to == id && w.param.empty(); });
+  std::string s = (d->name.empty() ? deviceDisplayName(ctx, *d) : d->name) + " does not pass the sound on: it stands beside the path";
+  if (listens) s += " and listens to it";
+  if (doc::ops::outputUnwired(*ctx.doc(), id)) s += listens ? ". Drag its output onto a knob" : ". Wire its output onto a knob or into a block";
+  return s;
+}
+
+std::string besideNote(const ViewContext& ctx, std::span<const doc::DeviceId> beside) { return besideNote(ctx, mainBeside(ctx, beside)); }
+
+bool showBeside(ViewContext& ctx, std::span<const doc::DeviceId> beside) {
+  const doc::DeviceId id = mainBeside(ctx, beside);
+  if (!id.valid()) return false;
+  (void)ctx.showFreeBlock(id);
+  ctx.setStatus(besideNote(ctx, id));
+  return true;
+}
 
 std::string presetItemOf(const ViewContext& ctx, doc::DeviceId device) {
   const doc::Device* d = ctx.findDevice(device).device;
@@ -220,7 +251,7 @@ Result<doc::DeviceId> addCatalogDevice(ViewContext& ctx, std::string_view patch,
         // An instrument takes the instrument's place (addPluginDevice), then the default's values (one undo step).
         doc::DocumentStore& store = ctx.store();
         const bool own = !store.inGesture() && store.beginGesture("Add Device").ok();
-        auto id = firstDevice(ctx, doc::ops::addPluginDevice(p, store.ids(), at.track, *ref, true, at.index));
+        auto id = firstDevice(ctx, doc::ops::addPluginDevice(p, store.ids(), at.track, *ref, true, at.index), at);
         if (id) {
           Status st = dispatchEdit(ctx, doc::ops::replaceDevice(*ctx.doc(), store.ids(), *id, *f->device,
                                                                 deviceParamNames(ctx, *f->device)));
@@ -233,7 +264,7 @@ Result<doc::DeviceId> addCatalogDevice(ViewContext& ctx, std::string_view patch,
         if (id) ctx.seedPluginState(*id, std::move(f->pluginState));
         return id;
       }
-    return firstDevice(ctx, doc::ops::addPluginDevice(p, ctx.store().ids(), at.track, std::move(*ref), inst, at.index));
+    return firstDevice(ctx, doc::ops::addPluginDevice(p, ctx.store().ids(), at.track, std::move(*ref), inst, at.index), at);
   }
   if (patch.starts_with(doc::kModuleItemPrefix)) {  // GU.4: a built-in module: its group preset
     const doc::ModuleInfo* m = doc::findModule(patch.substr(doc::kModuleItemPrefix.size()));
@@ -243,14 +274,14 @@ Result<doc::DeviceId> addCatalogDevice(ViewContext& ctx, std::string_view patch,
       if (const doc::Track* t = doc::findTrackPtr(p, at.track); t == nullptr || t->kind != doc::TrackKind::Midi)
         return Error{ErrorCode::InvalidArgument, "instruments go on MIDI tracks", {}};
       if (!m->noteDevice.empty())  // DR.4: a preset with a note device (Drum Machine) goes on the path whole
-        return firstDevice(ctx, doc::ops::addDevice(p, ctx.store().ids(), at.track, std::string(patch), doc::DeviceKind::Instrument));
-      return firstDevice(ctx, doc::ops::pasteBlocksAtNotes(p, ctx.store().ids(), at.track, newModuleBlocks(ctx, *m)));
+        return firstDevice(ctx, doc::ops::addDevice(p, ctx.store().ids(), at.track, std::string(patch), doc::DeviceKind::Instrument), at);
+      return firstDevice(ctx, doc::ops::pasteBlocksAtNotes(p, ctx.store().ids(), at.track, newModuleBlocks(ctx, *m)), at);
     }
     // GU.11: an effect module goes onto the path at the slot (its group: one block of the chain). AQ.7: with its default
     // preset, that one's blocks.
     if (const auto def = m->noteDevice.empty() ? ctx.library().defaultBlocks(m->name, patch) : nullptr)
-      return firstDevice(ctx, doc::ops::pasteDevices(p, ctx.store().ids(), at.track, doc::ops::deviceSetOf(*def), at.index));
-    return firstDevice(ctx, doc::ops::addDevice(p, ctx.store().ids(), at.track, std::string(patch), doc::DeviceKind::AudioEffect, at.index));
+      return firstDevice(ctx, doc::ops::pasteDevices(p, ctx.store().ids(), at.track, doc::ops::deviceSetOf(*def), at.index), at);
+    return firstDevice(ctx, doc::ops::addDevice(p, ctx.store().ids(), at.track, std::string(patch), doc::DeviceKind::AudioEffect, at.index), at);
   }
   if (patch.starts_with(doc::kMetaDevicePrefix)) {  // TMM.10: a chain meta device, its kind from the slot
     const meta::Type* t = meta::findType(patch.substr(doc::kMetaDevicePrefix.size()));
@@ -260,14 +291,14 @@ Result<doc::DeviceId> addCatalogDevice(ViewContext& ctx, std::string_view patch,
     if (doc::DevicePtr def = ctx.library().defaultPreset(deviceDisplayName(ctx, patch), patch); def && def->patch == patch) {
       auto d = std::make_shared<doc::Device>(*def);
       d->kind = *k;
-      return firstDevice(ctx, doc::ops::pasteDevices(p, ctx.store().ids(), at.track, doc::ops::singleDevice(std::move(d)), at.index));
+      return firstDevice(ctx, doc::ops::pasteDevices(p, ctx.store().ids(), at.track, doc::ops::singleDevice(std::move(d)), at.index), at);
     }
     return firstDevice(ctx, doc::ops::addMetaDevice(p, ctx.store().ids(), at.track, std::string(patch.substr(doc::kMetaDevicePrefix.size())),
-                                                    at.index));
+                                                    at.index), at);
   }
   if (doc::DevicePtr def = ctx.library().defaultPreset(deviceDisplayName(ctx, patch), patch); def && def->kind == kind)
-    return firstDevice(ctx, doc::ops::pasteDevices(p, ctx.store().ids(), at.track, doc::ops::singleDevice(std::move(def)), at.index));
-  return firstDevice(ctx, doc::ops::addDevice(p, ctx.store().ids(), at.track, std::string(patch), kind, at.index));
+    return firstDevice(ctx, doc::ops::pasteDevices(p, ctx.store().ids(), at.track, doc::ops::singleDevice(std::move(def)), at.index), at);
+  return firstDevice(ctx, doc::ops::addDevice(p, ctx.store().ids(), at.track, std::string(patch), kind, at.index), at);
 }
 
 Result<doc::DeviceId> loadDeviceItem(ViewContext& ctx, std::string_view path, DeviceSlot at) {
@@ -276,7 +307,7 @@ Result<doc::DeviceId> loadDeviceItem(ViewContext& ctx, std::string_view path, De
   if (libraryItemOf(path) == LibraryItem::Preset)
     if (auto pf = presetOfFile(path); pf && pf->groupPreset()) {
       auto id = firstDevice(ctx, doc::ops::pasteDevices(*ctx.doc(), ctx.store().ids(), at.track,
-                                                        doc::ops::deviceSetOf(std::move(pf->blocks)), at.index, at.chain));
+                                                        doc::ops::deviceSetOf(std::move(pf->blocks)), at.index, at.chain), at);
       if (id && !pf->item.empty()) ctx.library().setPresetName(*id, stemOf(path));
       return id;
     }
@@ -303,12 +334,15 @@ Result<doc::DeviceId> loadDeviceItem(ViewContext& ctx, std::string_view path, De
       *d = std::move(c);
     }
   auto id = firstDevice(ctx, doc::ops::pasteDevices(*ctx.doc(), ctx.store().ids(), at.track, doc::ops::singleDevice(std::move(*d)),
-                                                    at.index));
+                                                    at.index), at);
   if (id && libraryItemOf(path) == LibraryItem::Preset) ctx.library().setPresetName(*id, stemOf(path));
   return id;
 }
 
 Status hotSwapDevice(ViewContext& ctx, doc::DeviceId target, std::string_view path, std::string* also) {
+  const auto tellBeside = [&](const doc::ops::Edit& e) {  // BR25.E: it does not pass on the sound the old one did
+    if (const std::string note = besideNote(ctx, e.beside); also != nullptr && !note.empty()) *also += (also->empty() ? "" : ". ") + note;
+  };
   if (const doc::Device* cur = ctx.findDevice(target).device; cur != nullptr && doc::isGroupDevice(*cur)) {  // AQ.7: a module
     const std::string item = presetItemOf(ctx, target);
     if (!item.starts_with(doc::kModuleItemPrefix))
@@ -326,8 +360,10 @@ Status hotSwapDevice(ViewContext& ctx, doc::DeviceId target, std::string_view pa
       name = stemOf(path);
     }
     if (with.empty()) return Error{ErrorCode::InvalidArgument, "a preset of another device cannot replace this device", {}};
-    Status s = dispatchEdit(ctx, doc::ops::swapModule(*ctx.doc(), ctx.store().ids(), target, std::move(with), also));
+    const doc::ops::EditResult e = doc::ops::swapModule(*ctx.doc(), ctx.store().ids(), target, std::move(with), also);
+    Status s = dispatchEdit(ctx, e);
     if (s) ctx.library().setPresetName(target, std::move(name));
+    if (s) tellBeside(*e);
     return s;
   }
   doc::DevicePtr with;
@@ -364,7 +400,9 @@ Status hotSwapDevice(ViewContext& ctx, doc::DeviceId target, std::string_view pa
     pluginState = std::move(f->pluginState);
   }
   const std::vector<std::string> params = deviceParamNames(ctx, *with);
-  Status s = dispatchEdit(ctx, doc::ops::replaceDevice(*ctx.doc(), ctx.store().ids(), target, *with, params));
+  const doc::ops::EditResult e = doc::ops::replaceDevice(*ctx.doc(), ctx.store().ids(), target, *with, params);
+  Status s = dispatchEdit(ctx, e);
+  if (s) tellBeside(*e);
   if (s) ctx.seedPluginState(target, std::move(pluginState));  // VP.7: a plugin preset's state, to the live instance
   if (s) ctx.library().setPresetName(target, catalogPatchOf(path).empty() ? stemOf(path) : std::string("Default"));
   return s;

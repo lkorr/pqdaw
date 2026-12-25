@@ -2,6 +2,7 @@
 #include <algorithm>
 
 #include "edit_common.h"
+#include "edit_paths.h"
 #include "pq/document/edit_panels.h"
 
 namespace pq::doc::ops {
@@ -16,7 +17,6 @@ EditResult replaceDevice(const Project& p, IdSource& ids, DeviceId device, const
   auto keepsParam = [&](std::string_view name) {
     return std::find(params.begin(), params.end(), name) != params.end();
   };
-  (void)ids;  // (nothing inside a device needs fresh ids)
   // The new device: the replaced device's id (its state key and wires follow it).
   auto top = std::make_shared<Device>(with);
   top->id = device;
@@ -39,7 +39,7 @@ EditResult replaceDevice(const Project& p, IdSource& ids, DeviceId device, const
   for (const LanePtr& l : loc.track->lanes)
     if (l->param.kind == ParamKind::DeviceParam && l->param.owner == device.value && !keepsParam(l->paramName))
       b.commands.push_back(RemoveAutomationLane{loc.track->id, l->id});
-  return e;
+  return healed(p, ids, device, std::move(e));  // BR25.E
 }
 
 EditResult placeClip(const Project& p, IdSource& ids, TrackId track, const ClipSlot& clip, Ticks start,

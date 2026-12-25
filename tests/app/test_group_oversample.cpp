@@ -642,7 +642,7 @@ TEST_CASE("BR22.M group-oversample: samples, convolvers, display taps and noise 
   for (const Case& c : {Case{"convolution", "convolve"}, Case{"tuner", "signal_tap"}, Case{"noise", "noise_step"}}) {
     CAPTURE(c.module);
     Doc d;
-    const DeviceId g = test_blocks::addModule(d.store, d.track, c.module);
+    const DeviceId g = test_blocks::appendAfter(d.store, d.track, std::string(kModuleItemPrefix) + c.module);
     REQUIRE(atomFactor(d.doc(), c.atom) == 1);
     d.oversample(g, 1);
     CHECK(atomFactor(d.doc(), c.atom) == 1);

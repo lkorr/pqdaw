@@ -222,7 +222,11 @@ public:
   bool heldByRack(doc::DeviceId device) const;  // TX.all-free: a listed device off the main path (one undo step)
   // The document the chain last synced to (heldByRack and the frames follow it; SW.P1: the cable layer's plan key).
   const doc::Snapshot& syncedFrom() const noexcept;
-  // A free device into the chain before the frame at `slot` (frames.size(): at the end; one undo step).
+  // BR25.E (ViewContext::showFreeBlock): the rack opened with free block `device` selected in it; false, nothing changed: it is not in
+  // the rack, or this view is not on screen.
+  bool showFreeBlock(doc::DeviceId device);
+  // A free device into the chain before the frame at `slot` (frames.size(): at the end; one undo step). BR25.E: one the sound there
+  // would not come out of again stays in the rack, and the status line says what to do with it (doc::ops::dropOnPath).
   bool putIntoChainAt(doc::DeviceId device, uint32_t slot);
   // The slot of the chain a device dropped at device point `pos` lands in (nullopt: not over the chain).
   std::optional<uint32_t> chainSlotAt(ui::Vec2 pos) const;

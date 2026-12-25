@@ -59,6 +59,13 @@ MainPorts mainPortsOf(const Device& d, const DeviceLibrary* lib) {
   return mainPortsOf(graph::subcircuitSignature(*p), p, d.kind == DeviceKind::Instrument);
 }
 
+MainPorts builtinMainPorts(const Device& d) {
+  MainPorts m = mainPortsOf(d, nullptr);
+  if (!m.in.empty() || !m.out.empty() || isMetaDevice(d)) return m;
+  const graph::Patch* p = builtinBlockPatch(d);
+  return p != nullptr ? mainPortsOf(graph::subcircuitSignature(*p), p, false) : m;
+}
+
 int32_t MainPath::indexOf(DeviceId d) const noexcept {
   for (size_t i = 0; i < blocks.size(); ++i)
     if (blocks[i]->id == d) return static_cast<int32_t>(i);

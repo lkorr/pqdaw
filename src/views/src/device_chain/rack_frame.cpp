@@ -22,6 +22,7 @@
 #include "pq/document/modules.h"
 #include "pq/document/racks.h"
 #include "pq/graph/parse.h"
+#include "pq/views/browser/library_load.h"
 #include "pq/ui/controls.h"
 #include "pq/ui/overlay.h"
 #include "pq/ui/theme.h"
@@ -1421,7 +1422,8 @@ bool ChainSlot::onPointer(const ui::PointerEvent& e) {
   for (const doc::ModuleInfo& m : doc::moduleInfos()) {  // GU.11: the built-in modules (group presets)
     const doc::DeviceKind kind = m.instrument ? doc::DeviceKind::Instrument : doc::DeviceKind::AudioEffect;
     ui::MenuItem it = ui::MenuItem::item(std::string(m.name), [im, rack, patch = std::string(doc::kModuleItemPrefix) + std::string(m.key), kind] {
-      im->run(doc::ops::addChainWithDevice(im->doc(), im->ctx().store().ids(), rack, patch, kind));
+      const doc::ops::EditResult made = doc::ops::addChainWithDevice(im->doc(), im->ctx().store().ids(), rack, patch, kind);
+      if (im->run(made)) (void)showBeside(im->ctx(), made->beside);  // BR25.E
     });
     it.enabled = !m.instrument || rack_.instrument();
     items.push_back(std::move(it));

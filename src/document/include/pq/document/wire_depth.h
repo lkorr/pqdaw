@@ -31,6 +31,7 @@
 // travel per octave — keytracking on any knob (a release, a cutoff on its log curve, a drive).
 
 #include <cstdint>
+#include <optional>
 #include <unordered_map>
 #include <vector>
 
@@ -53,6 +54,12 @@ SourceRange pitchRange() noexcept;
 
 // The declared range of what wire `w` carries (its source end; `w`'s target is not read).
 SourceRange declaredRange(const Project& p, const Wire& w);
+
+// BR25.E (edit_paths.h "Sound stays"): what block `d` gives at its main output while SOUND (−1 … 1) reaches its main input;
+// `voices`: it runs per voice there. As the declared range, but for what an engine declares about its inputs: one its main
+// input multiplies (InputDefault::One: the Envelope's `in`) gives that times its range, and one whose gate is the voice's
+// (InputDefault::VoiceGate) gives 0 where there is no voice and nothing is wired to it. Nullopt: the document cannot tell.
+std::optional<SourceRange> rangeFromSound(const Project& p, DeviceId d, bool voices);
 
 // n(s) = scale · s + offset for one unit of depth: unipolar maps [lo, hi] to [0, 1], bipolar to [−1, 1]. A degenerate
 // range (hi ≤ lo, or not finite) is treated as ±1. A pitch range: s is the source in CENTS from kPitchCentreHz.

@@ -165,7 +165,7 @@ Compiled compiled(const Doc& d) {
   for (uint32_t u = 0; u < compiler.numUnits(); ++u) c.ops += compiler.unit(u).schedule->ops.size();
   return c;
 }
-// On the path: a Lanes module of 3, a Merge of 3 when `byHand`, the module `key` ("": none).
+// On the path: a Lanes module of 3, a Merge of 3 when `byHand`, the module `key` ("": none), wired there whatever it gives.
 void onPath(Doc& d, bool byHand, std::string_view key) {
   const DeviceId fan = test_blocks::addModule(d.store, d.track, "lanes", 0);
   d.edit(ops::setLaneCount(d.doc(), d.store.ids(), fan, 3));
@@ -173,7 +173,7 @@ void onPath(Doc& d, bool byHand, std::string_view key) {
     const DeviceId merge = test_blocks::addModule(d.store, d.track, "merge", 1);
     if (laneModuleInfo(d.doc(), merge)->lanes != 3) d.edit(ops::setLaneCount(d.doc(), d.store.ids(), merge, 3));
   }
-  if (!key.empty()) (void)test_blocks::addModule(d.store, d.track, key, byHand ? 2 : 1);
+  if (!key.empty()) (void)test_blocks::appendAfter(d.store, d.track, std::string(kModuleItemPrefix) + std::string(key));
 }
 
 }  // namespace

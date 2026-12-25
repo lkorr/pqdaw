@@ -227,11 +227,12 @@ DropEffect FileDrop::drop(EditSurface& s, const DragPayload& p, Vec2 pos, Mods m
   if (deviceItems(p)) {  // VP.7: each item at the end of the track's chain; SW-A-26: all of them one undo step
     if (fb.effect == DropEffect::None) return DropEffect::None;
     uint32_t added = 0;
+    std::vector<doc::DeviceId> beside;
     std::string status;
     doc::DocumentStore& store = ctx.store();
     const bool own = p.paths.size() > 1 && !store.inGesture() && store.beginGesture("Add Devices").ok();
     for (const std::string& item : p.paths) {
-      auto r = loadDeviceItem(ctx, item, DeviceSlot{spot_.track, doc::kAppend, {}});
+      auto r = loadDeviceItem(ctx, item, DeviceSlot{spot_.track, doc::kAppend, {}, &beside});
       if (r) ++added;
       else status = "Could not add " + (p.label.empty() ? item : p.label) + ": " + r.error().message;
     }
@@ -241,6 +242,7 @@ DropEffect FileDrop::drop(EditSurface& s, const DragPayload& p, Vec2 pos, Mods m
     }
     if (added > 0) {
       ctx.workOnTrack(spot_.track);  // CV.2: one of several selected tracks: these stay selected
+      if (status.empty() && showBeside(ctx, beside)) return DropEffect::Copy;
       if (status.empty()) status = (p.paths.size() == 1 && !p.label.empty() ? p.label : plural(added, "device", "devices")) + " added";
     }
     ctx.setStatus(status);

@@ -972,6 +972,11 @@ public:
   using CircuitOpener = std::function<bool(doc::TrackId track, doc::DeviceId device)>;
   void setCircuitOpener(CircuitOpener f) { circuitOpener_ = std::move(f); }
   bool openProjectCircuit(doc::TrackId track, doc::DeviceId device = {});
+  // BR25.E: shows a block that was added but stands beside its track's path (library_load.h showBeside): the Device view opens
+  // its free rack, the block selected in it. installDeviceChain sets it; false: nobody shows it (the Device view is not on screen).
+  using FreeBlockShower = std::function<bool(doc::DeviceId device)>;
+  void setFreeBlockShower(FreeBlockShower f) { freeBlockShower_ = std::move(f); }
+  bool showFreeBlock(doc::DeviceId device) const { return freeBlockShower_ && freeBlockShower_(device); }
   // PR.1: the floating clip editor (ViewPrefs::floatingClipEditor; pq/views/piano_roll/clip_window.h). installClipView
   // sets the opener: it shows `clip` (a note clip) in the floating window — the unpinned one retargets, else a new one
   // opens — and with `focus` gives its notes the keys. setDetailClip calls it (focus false) for every note clip set in
@@ -1879,6 +1884,7 @@ private:
   uint64_t viewLoweringAt_ = 0;  // structuralRevision() then
   struct TrackEqs;                          // VS.27: paintEqs, per snapshot
   mutable std::shared_ptr<TrackEqs> eqs_;
+  FreeBlockShower freeBlockShower_;                     // BR25.E
 };
 
 }  // namespace pq::views

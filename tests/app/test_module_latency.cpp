@@ -59,7 +59,7 @@ Measured measure(std::string_view key) {
     REQUIRE(on.ok());
     REQUIRE(st.dispatch(on->command).ok());
   }
-  if (!key.empty()) (void)test_blocks::addModule(st, track, key, 1);
+  if (!key.empty()) (void)test_blocks::appendAfter(st, track, std::string(kModuleItemPrefix) + std::string(key));  // (whatever it gives)
   uint32_t latency = 0;
   const golden::Channels ch = dynamics_fixture::render(st.current(), 16384, false, &latency);
   std::vector<float> out(ch[0].size());

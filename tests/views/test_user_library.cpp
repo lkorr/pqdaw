@@ -13,6 +13,7 @@
 #include <chrono>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <string>
 #include <thread>
 
@@ -50,6 +51,7 @@
 #include "pq/views/browser/library_load.h"
 #include "pq/views/device_chain/device_chain.h"
 #include "pq/views/panel/block_frame.h"
+#include "pq/views/project_patch/project_patch_view.h"
 #include "pq/views/fake_transport.h"
 #include "pq/views/mos_wheel/mos_wheel.h"
 #include "pq/views/shell/shell.h"
@@ -332,6 +334,116 @@ TEST_CASE("user library (AQ.7): a rack and a group of your own save whole; neith
   REQUIRE(l.chain().savePreset(own, false));
   CHECK(l.exists("Groups\\" + safeStem(l.device(own)->name.empty() ? std::string("Group") : l.device(own)->name) + ".pqpreset"));
   CHECK_FALSE(l.chain().hotSwap(own));
+}
+
+// BR25.E (edit_devices.h "SOUND STAYS").
+TEST_CASE("user library: a module that does not pass the sound on stands beside the path, however it is added: the free rack shows it, the "
+          "status line says what to wire") {
+  Lib l("beside");
+  l.ctx.setSelectedTrack(l.audio);
+  const doc::DeviceId sat = l.run(doc::ops::addDevice(*l.ctx.doc(), l.ctx.store().ids(), l.audio, "module:saturator", doc::DeviceKind::AudioEffect)).devices[0];
+  l.d.tree().layoutNow();
+  l.d.step();
+  BrowserPanel& b = l.browser();
+  auto row = [&](const char* name, library::Category in = library::Category::MetaModules) {
+    b.setSource({BrowserSource::Kind::Category, static_cast<uint32_t>(in)});
+    const auto names = l.names();
+    const auto it = std::find(names.begin(), names.end(), name);
+    REQUIRE_MESSAGE(it != names.end(), std::string(name));
+    b.select(static_cast<int32_t>(it - names.begin()), false);
+  };
+  auto dropAt = [&](Vec2 at) {
+    const DragPayload p = b.selectionPayload();
+    l.d.tree().dragEnter(p, {at.x, at.y - 3.0f}, mod::kNone);
+    (void)l.d.tree().dragMove(at, mod::kNone);
+    CHECK(l.d.tree().dragDrop(at, mod::kNone) == DropEffect::Copy);
+  };
+  auto middle = [](const IRect& r) { return Vec2{static_cast<float>(r.x) + 0.5f * static_cast<float>(r.w), static_cast<float>(r.y) + 0.5f * static_cast<float>(r.h)}; };
+  // `name` was added by `way`: one undo step, the path as it was, the block in the free rack, open and selected there.
+  auto beside = [&](const char* way, const char* name, bool listens, const std::function<void()>& add) {
+    CAPTURE(std::string(way));
+    l.chain().setFreeRackOpen(false);
+    l.d.tree().layoutNow();
+    const size_t h = l.history();
+    add();
+    l.d.tree().layoutNow();
+    l.d.step();
+    CHECK(l.history() == h + 1);
+    const std::vector<const doc::Device*> path = doc::mainPath(*l.ctx.doc(), l.track(l.audio)).blocks;
+    REQUIRE(path.size() == 1);
+    CHECK(path[0]->id == sat);
+    doc::DeviceId d;
+    for (const doc::DevicePtr& x : l.track(l.audio).devices)
+      if (!x->group.valid() && x->name == name) d = x->id;
+    REQUIRE(d.valid());
+    const doc::WireList& ws = doc::wiresOf(*l.ctx.doc());
+    CHECK(std::any_of(ws.begin(), ws.end(), [&](const doc::Wire& w) { return w.from == sat && w.to == d; }) == listens);
+    CHECK(l.ctx.status() == std::string(name) + " does not pass the sound on: it stands beside the path" +
+                                (listens ? " and listens to it. Drag its output onto a knob" : ". Wire its output onto a knob or into a block"));
+    CHECK(l.chain().freeRackOpen());
+    const project_patch::ProjectPatchView& r = *l.chain().freeRackView();
+    const std::vector<uint32_t>& sel = r.canvas().selection().nodes;
+    REQUIRE(sel.size() == 1);
+    CHECK(sel[0] == r.scene().sceneNode[r.patch().nodeOf(d)]);
+    REQUIRE(l.ctx.undo());
+  };
+  beside("Enter in the browser", "Noise", false, [&] {
+    row("Noise");
+    REQUIRE(b.loadSelection());
+  });
+  beside("a drop on the Device view", "Envelope Follower", true, [&] {
+    row("Envelope Follower");
+    dropAt(middle(l.chain().rect()));
+  });
+  beside("a drop on the track", "Transient Detector", true, [&] {
+    row("Transient Detector");
+    auto* arr = dynamic_cast<ArrangementView*>(l.d.find("main/body/top/track-area/arrangement"));
+    REQUIRE(arr != nullptr);
+    int32_t lane = -1;
+    for (size_t i = 0; i < arr->rows().size(); ++i)
+      if (arr->rows()[i].id == l.audio) lane = static_cast<int32_t>(i);
+    REQUIRE(lane >= 0);
+    dropAt(middle(arr->rowLaneRect(lane)));
+  });
+  beside("the + menu", "LFO", false, [&] {
+    REQUIRE(l.chain().addSlot() != nullptr);
+    l.d.click(middle(l.chain().addSlot()->rect()));
+    views::test::clickMenuItem(l.d, l.shell->overlay(), "   LFO");
+  });
+  // What passes it goes in, and says so.
+  l.chain().setFreeRackOpen(false);
+  row("Utility", library::Category::AudioEffects);
+  REQUIRE(b.loadSelection());
+  CHECK(l.device(l.lastOnPath(l.audio))->name == "Utility");
+  CHECK(l.ctx.status() == "Utility loaded");
+  CHECK_FALSE(l.chain().freeRackOpen());
+  // With a clip in the detail area, and with that closed, the Device view is not on screen: the rack stays as it is, and so does the
+  // height of what is there; the status line says it alone.
+  const auto* body = dynamic_cast<const Splitter*>(l.d.find("main/body"));
+  REQUIRE(body != nullptr);
+  auto unseen = [&](const char* what) {
+    CAPTURE(std::string(what));
+    l.d.tree().layoutNow();
+    l.d.step();
+    const float at = body->position();
+    const size_t h = l.history(), n = l.track(l.audio).devices.size();
+    l.ctx.setStatus("");
+    row("LFO");
+    REQUIRE(b.loadSelection());
+    l.d.tree().layoutNow();
+    l.d.step();
+    CHECK(l.history() == h + 1);
+    CHECK(l.track(l.audio).devices.size() > n);
+    CHECK(l.ctx.status() == "LFO does not pass the sound on: it stands beside the path. Wire its output onto a knob or into a block");
+    CHECK_FALSE(l.chain().freeRackOpen());
+    CHECK(body->position() == at);
+    REQUIRE(l.ctx.undo());
+  };
+  l.ctx.setDetailMode(DetailMode::Clip);
+  unseen("a clip is shown there");
+  l.ctx.setDetailMode(DetailMode::Device);
+  l.ctx.setDetailVisible(false);
+  unseen("the detail area is closed");
 }
 
 TEST_CASE("user library: Instruments / Audio Effects list the modules and the rack; a row adds its module") {

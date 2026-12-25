@@ -7,6 +7,8 @@
 #include <vector>
 
 #include "pq/document/instrument_groups.h"
+#include "pq/document/main_path.h"
+#include "pq/document/meta.h"
 #include "pq/document/note_devices.h"
 #include "pq/meta/registry.h"
 #include "pq/meta/type.h"
@@ -22,12 +24,18 @@ constexpr uint32_t kMaxVisits = 48;
 struct Follow {
   const Project& p;
   uint32_t visits = 0;
+  // BR25.E (rangeFromSound): the block sound reaches at its main input, that input's name (a group: its In terminal), and
+  // whether it runs per voice. Not set: the declared range alone.
+  DeviceId sounding = {};
+  std::string soundIn = {};
+  bool voices = true;
 
   std::optional<SourceRange> output(DeviceId id, std::string_view port, uint32_t depth);
 
   // What input `name` of block `id` reads: the one cable into it that delivers (BR22.C: not a normal another cable
   // replaced), followed; none or several: unknown. `control`: whether that cable comes from a value block (a knob).
   std::optional<SourceRange> input(DeviceId id, std::string_view name, uint32_t depth, bool* control = nullptr) {
+    if (sounding.valid() && id == sounding && name == soundIn) return SourceRange{};
     const Wire* only = nullptr;
     for (const Wire& w : wiresOf(p)) {
       if (w.toMixer() || w.toRecordInput() || w.to != id || w.param != name || normalOverridden(p, w)) continue;
@@ -106,6 +114,36 @@ struct Follow {
     }
     return std::nullopt;
   }
+
+  // BR25.E: engine `d` of type `t`, whose output is declared `out`, with what its inputs say (wire_depth.h rangeFromSound).
+  std::optional<SourceRange> engine(const Device& d, const meta::Type& t, SourceRange out, uint32_t depth) {
+    const int32_t main = metaChainInput(d, t);
+    const auto isMain = [&](size_t i) { return main >= 0 && i == static_cast<size_t>(main); };
+    const auto into = [&](size_t i, const Wire& w) {
+      return !w.toMixer() && !w.toRecordInput() && w.to == d.id && (w.param == t.inputs[i].name || (isMain(i) && w.param.empty()));
+    };
+    for (size_t i = 0; i < t.inputs.size(); ++i) {
+      const meta::InputDefault def = t.inputs[i].def;
+      if (def != meta::InputDefault::VoiceGate && !(def == meta::InputDefault::One && isMain(i))) continue;
+      const Wire* only = nullptr;
+      size_t cables = 0;
+      for (const Wire& w : wiresOf(p))
+        if (into(i, w) && !normalOverridden(p, w)) only = &w, ++cables;
+      if (def == meta::InputDefault::VoiceGate) {
+        if (!voices && cables == 0) return SourceRange{0.0, 0.0};
+        continue;
+      }
+      SourceRange in;  // (several cables, or one that cannot be told: sound)
+      if (d.id != sounding) {
+        if (cables == 0) continue;
+        if (cables == 1 && !only->fromMixerOut() && only->raw())
+          if (const std::optional<SourceRange> r = only->fromNoteSource() ? note(*only) : output(only->from, only->port, depth + 1)) in = *r;
+      }
+      out = SourceRange{std::min({in.lo * out.lo, in.lo * out.hi, in.hi * out.lo, in.hi * out.hi}),
+                        std::max({in.lo * out.lo, in.lo * out.hi, in.hi * out.lo, in.hi * out.hi})};
+    }
+    return out;
+  }
 };
 
 std::optional<SourceRange> Follow::output(DeviceId id, std::string_view port, uint32_t depth) {
@@ -123,6 +161,7 @@ std::optional<SourceRange> Follow::output(DeviceId id, std::string_view port, ui
     // Its In terminal: whatever reaches the group — BR.AL: an instrument group's is the note (a knob reads its Hz).
     // BR22.C: any other group's (a VCA's): what its one main cable brings, so the note's Hz through it is still a pitch.
     if (port == kGroupInPort) {
+      if (id == sounding) return SourceRange{};
       if (depth == 0 && isInstrumentGroup(p, id)) return pitchRange();
       const Wire* only = nullptr;
       for (const Wire& w : wiresOf(p)) {
@@ -151,6 +190,7 @@ std::optional<SourceRange> Follow::output(DeviceId id, std::string_view port, ui
     const meta::OutputSpec* o = &t->outputs.front();
     for (const meta::OutputSpec& x : t->outputs)
       if (x.name == port) o = &x;
+    if (sounding.valid()) return engine(*d, *t, SourceRange{o->lo, o->hi}, depth);
     return SourceRange{o->lo, o->hi};
   }
   if (isAtomDevice(*d)) return atom(*d, depth);
@@ -174,6 +214,16 @@ SourceRange declaredRange(const Project& p, const Wire& w) {
     return o->pitch ? pitchRange() : SourceRange{0.0, 1.0};
   }
   return deviceOutput(p, w.from, w.port);
+}
+
+std::optional<SourceRange> rangeFromSound(const Project& p, DeviceId d, bool voices) {
+  const Device* dev = findDevice(p, d).device;
+  if (dev == nullptr) return std::nullopt;
+  Follow f{p};
+  f.sounding = d;
+  f.soundIn = builtinMainPorts(*dev).in;
+  f.voices = voices;
+  return f.output(d, {}, 0);
 }
 
 SourceRange pitchRange() noexcept {

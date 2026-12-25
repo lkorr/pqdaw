@@ -163,7 +163,7 @@ EditResult swapModule(const Project& p, IdSource& ids, DeviceId group, BlockSet 
   if (!isGroupDevice(*l.device) || l.device->module.empty()) return invalid("Hot-Swap: only a module takes a module's preset");
   if (with.empty() || !isGroupDevice(*with.devices.front()) || with.devices.front()->module != l.device->module)
     return invalid("Hot-Swap: this is another device's preset");
-  return withStrokes(p, ids, group, carryOut(p, ids, group, planSwap(l, std::move(with)), "Hot-Swap Preset"), also);
+  return healed(p, ids, group, withStrokes(p, ids, group, carryOut(p, ids, group, planSwap(l, std::move(with)), "Hot-Swap Preset"), also));
 }
 
 namespace {

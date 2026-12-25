@@ -2180,16 +2180,20 @@ bool ProjectPatchView::routeTo(doc::TrackId track, doc::TrackId target) {
 }
 
 bool ProjectPatchView::addDevice(doc::TrackId track, const std::string& patch, uint32_t index) {
+  const auto added = [&](const doc::ops::EditResult& e) {
+    if (!apply(e, "Add Device")) return false;
+    if (std::string note = besideNote(ctx_, e->beside); !note.empty()) ctx_.setStatus(std::move(note));  // BR25.E
+    return true;
+  };
   if (patch.starts_with(doc::kMetaDevicePrefix))  // TMM.10: a chain meta device (its kind follows the slot)
-    return apply(doc::ops::addMetaDevice(*ctx_.doc(), ctx_.store().ids(), track, patch.substr(doc::kMetaDevicePrefix.size()), index),
-                 "Add Device");
+    return added(doc::ops::addMetaDevice(*ctx_.doc(), ctx_.store().ids(), track, patch.substr(doc::kMetaDevicePrefix.size()), index));
   // GU.11: a module (its group preset on the path; an instrument module takes the notes), a rack, a block.
   doc::DeviceKind kind = doc::DeviceKind::AudioEffect;
   if (patch.starts_with(doc::kModuleItemPrefix))
     if (const doc::ModuleInfo* m = doc::findModule(std::string_view(patch).substr(doc::kModuleItemPrefix.size())); m && m->instrument)
       kind = doc::DeviceKind::Instrument;
   if (patch == doc::kInstrumentRack) kind = doc::DeviceKind::Instrument;
-  return apply(doc::ops::addDevice(*ctx_.doc(), ctx_.store().ids(), track, patch, kind, index), "Add Device");
+  return added(doc::ops::addDevice(*ctx_.doc(), ctx_.store().ids(), track, patch, kind, index));
 }
 
 bool ProjectPatchView::addFreeDevice(doc::TrackId track, const std::string& patch) {

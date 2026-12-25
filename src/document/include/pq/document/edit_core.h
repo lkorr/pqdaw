@@ -54,6 +54,8 @@ struct Edit {
   // TB.1: every device the edit made as a copy of one it was given: (the original's id, the copy's). What the document does
   // not hold — a plugin's state now — goes from the one to the other by it (ViewContext::seedPluginCopies).
   std::vector<std::pair<DeviceId, DeviceId>> copies;
+  // BR25.E: the blocks that were to go into a signal path and stand beside it instead (edit_devices.h "SOUND STAYS").
+  std::vector<DeviceId> beside;
 
   bool empty() const noexcept;    // the batch has no commands
   const Batch& batch() const noexcept;

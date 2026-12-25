@@ -9,6 +9,7 @@
 #include "pq/document/devices.h"
 #include "pq/document/edit_devices.h"
 #include "pq/ui/input.h"
+#include "pq/views/browser/library_load.h"
 
 namespace pq::views::project_patch {
 
@@ -262,6 +263,8 @@ bool ProjectPatchView::placeInSeries(std::span<const doc::DeviceId> devices, con
   const std::vector<doc::DeviceId> tops = e->devices;
   const doc::ops::SeriesEnds ends = *doc::ops::seriesEnds(*start, lib, tops);
   const std::string label = e->batch().label;
+  // BR25.E: what does not let the sound there out again gets a cable from it at most, and stays where it was put down.
+  const bool aside = !e->beside.empty();
   // The tracks whose blocks may move: the ones they leave and the one they go to.
   std::vector<doc::TrackId> tracks;
   for (const doc::DeviceId d : tops) tracks.push_back(ctx_.findDevice(d).track->id);
@@ -335,7 +338,7 @@ bool ProjectPatchView::placeInSeries(std::span<const doc::DeviceId> devices, con
     }
   };
   std::vector<std::pair<uint32_t, float>> closing;  // the blocks that close the space, by device: how far (their units)
-  if (shown && together) {
+  if (shown && together && !aside) {
     std::vector<Sibling> all = siblings(band, level);
     const auto next = std::find_if(all.begin(), all.end(), [&](const Sibling& s) { return s.r.x0 >= was.x1 - 1.0f && sameRow(s.r, was); });
     const float unit = patch_.nodes[patch_.nodeOf(tops.front())].frameScale, gap = metrics::kNodeGap * unit;
@@ -405,9 +408,11 @@ bool ProjectPatchView::placeInSeries(std::span<const doc::DeviceId> devices, con
     box = unite(box, rectOf(patch_.nodes[n]));
     level = patch_.nodes[n].capsule, band = patch_.nodes[n].band;
   }
-  if (box.x0 > box.x1 || band >= patch_.bands.size()) {
+  if (aside || box.x0 > box.x1 || band >= patch_.bands.size()) {
     (void)finish();
     (void)settleOverlaps();
+    if (aside)
+      ctx_.setStatus(tops.size() == 1 ? besideNote(ctx_, tops.front()) : "These blocks do not pass the sound on: they stand beside the path");
     return true;
   }
   const float unit = std::max(patch_.nodes[patch_.nodeOf(tops.front())].frameScale, 1e-6f), gap = metrics::kNodeGap * unit;

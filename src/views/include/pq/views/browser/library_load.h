@@ -16,6 +16,7 @@
 // UI thread only.
 
 #include <cstdint>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -53,6 +54,8 @@ struct DeviceSlot {
   // GU.9: valid: into this rack chain (a chain group) at `index` among its devices (added off the path, then moved in:
   // one undo step).
   doc::DeviceId chain;
+  // BR25.E: gets the blocks that were left beside the path (doc::ops::Edit::beside); null: not asked for.
+  std::vector<doc::DeviceId>* beside = nullptr;
 };
 
 // The device's display name: a module's ("Utility"), a native engine's type's ("Wavetable"), a rack's ("Audio Effect
@@ -75,6 +78,14 @@ std::vector<const meta::Type*> metaModuleTypes(bool project = false);
 Result<doc::DeviceId> addCatalogDevice(ViewContext& ctx, std::string_view patch, doc::DeviceKind kind, DeviceSlot at);
 // Loads a built-in item or a preset into a chain. Returns the new device's id.
 Result<doc::DeviceId> loadDeviceItem(ViewContext& ctx, std::string_view path, DeviceSlot at);
+// BR25.E (edit_devices.h "SOUND STAYS"): what the user is told about block `d`, which stands beside a signal path since the sound there
+// would not come out of it again: what to do with it, when its output goes nowhere yet.
+std::string besideNote(const ViewContext& ctx, doc::DeviceId d);
+// The same of several (what an edit left beside the path: doc::ops::Edit::beside): the first whose output goes nowhere yet, else the
+// first; "": none.
+std::string besideNote(const ViewContext& ctx, std::span<const doc::DeviceId> beside);
+// That as the status line, the block shown in the Device view (ViewContext::showFreeBlock). False, nothing done: there is none.
+bool showBeside(ViewContext& ctx, std::span<const doc::DeviceId> beside);
 // TX.node-menu: the device a preset file holds (its own ids: give it fresh ones, e.g. through
 // doc::ops::pasteDevices), for callers that place it themselves.
 Result<doc::DevicePtr> libraryDeviceOf(std::string_view path);

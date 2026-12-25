@@ -61,6 +61,11 @@ std::vector<std::string_view> stockModules() {
   return keys;
 }
 
+// Module `key` wired onto the path's end, whatever comes out of it (added there, an Envelope Follower stands beside it: edit_devices.h).
+bool wired(DocumentStore& s, TrackId t, std::string_view key) {
+  return test_blocks::appendAfter(s, t, std::string(kModuleItemPrefix) + std::string(key)).valid();
+}
+
 // Whether every unit is skipped in all of the last quarter of a second of `seconds`.
 bool sleeps(const std::vector<std::string_view>& chain, double seconds) {
   DocumentStore store;
@@ -68,7 +73,7 @@ bool sleeps(const std::vector<std::string_view>& chain, double seconds) {
   auto e = ops::createTrack(*store.current(), store.ids(), TrackKind::Audio);
   REQUIRE(e.ok());
   REQUIRE(store.dispatch(e->command).ok());
-  for (const std::string_view key : chain) REQUIRE(test_blocks::addModule(store, e->tracks.at(0), key).valid());
+  for (const std::string_view key : chain) REQUIRE(wired(store, e->tracks.at(0), key));
   const uint32_t frames = static_cast<uint32_t>(seconds * dyn::kRate) / dyn::kBlock * dyn::kBlock;
   const dyn::SleepRun r = dyn::sleepRender(store.current(), frames, true);
   const size_t last = static_cast<size_t>(0.25 * dyn::kRate) / dyn::kBlock;
@@ -88,7 +93,7 @@ struct ReturnRig {
     REQUIRE(e.ok());
     REQUIRE(s.dispatch(e->command).ok());
     ret = e->tracks.at(0);
-    for (const std::string_view key : modules) REQUIRE(test_blocks::addModule(s, ret, key).valid());
+    for (const std::string_view key : modules) REQUIRE(wired(s, ret, key));
     send(kMinVolumeDb);
   }
   void send(float db) { REQUIRE(notes.store.dispatch(SetSendLevel{notes.track, ret, db}).ok()); }

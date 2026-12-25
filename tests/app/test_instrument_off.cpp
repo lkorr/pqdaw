@@ -68,7 +68,7 @@ struct Song {
   void active(std::vector<DeviceId> d, bool on) { run(store, ops::setDevicesActive(doc(), d, on)); }
   void remove(DeviceId d) { run(store, ops::dissolveDevices(doc(), store.ids(), &library(), std::vector<DeviceId>{d})); }
   golden::Channels play(uint32_t frames = kFrames, bool jit = false) { return render(store.current(), frames, jit); }
-  // An instrument module on the path at `slot`, beside the one that is there.
+  // A module wired onto the path at `slot`: a second instrument, or what would stand beside the path if it were added (edit_devices.h).
   DeviceId second(std::string_view key, uint32_t slot) {
     const DeviceId d = add(key, ops::kOffPath);
     run(store, ops::insertOnPath(doc(), store.ids(), d, slot));
@@ -121,7 +121,7 @@ struct Song {
     if (how == "gone" || how == "moved") {  // (the block is there first: the instrument is what goes)
       if (m.instrument) return false;
       const DeviceId synth = head();
-      add(m.key);
+      second(m.key, kAppend);
       if (how == "gone") remove(synth);
       else {
         const TrackId other = run(store, ops::createTrack(doc(), store.ids(), TrackKind::Midi, {}, "U")).tracks.at(0);
@@ -139,7 +139,7 @@ struct Song {
         }
       if (m.instrument) return false;
       if (how == "chain") inChain(c[0], m.key);
-      else add(m.key);
+      else second(m.key, kAppend);
       active(off, false);
       return true;
     }
@@ -169,7 +169,7 @@ void behind(std::string_view how, bool jit, bool few) {
       plays += key + " " + std::to_string(static_cast<int>(std::lround(got))) + ", ";
       continue;
     }
-    alone.add(key);
+    alone.second(key, kAppend);
     const double ref = db(peak(alone.play(kFrames, jit)));
     if (ref > kSilent) own += key + " " + std::to_string(static_cast<int>(std::lround(got))) + ", ";
     else ++silent;

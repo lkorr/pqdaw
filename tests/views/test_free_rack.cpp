@@ -410,9 +410,18 @@ TEST_CASE("free rack: a chain device dragged onto the rack leaves the chain; a r
   u.d.step();
   CHECK_FALSE(u.isFree(u.ids.sat));
   CHECK(u.chain().frameOf(u.ids.sat) != nullptr);
-  // Into the chain: an LFO block dropped on the Utility's left half goes in before the Utility.
-  const doc::DeviceId lfo = u.ids.lfos[1];
-  const Vec2 from = u.rackBlockTop(lfo);
+  // Into the chain: the Saturator, taken off again, dropped on the Utility's left half goes in before the Utility.
+  REQUIRE(u.chain().takeIntoRack(u.ids.sat));
+  u.d.tree().layoutNow();
+  u.d.step();
+  const doc::DeviceId sat = u.ids.sat;
+  {  // (it lies under an LFO there: that one out of the way)
+    const Vec2 over = u.rackBlockTop(u.ids.lfos[0]);
+    u.d.drag(over, {over.x + 900.0f, over.y}, 10);
+    u.d.tree().layoutNow();
+    u.d.step();
+  }
+  const Vec2 from = u.rackBlockTop(sat);
   const IRect ur = u.chain().frameOf(u.ids.util)->rect();
   const Vec2 to{static_cast<float>(ur.x) + 10.0f, static_cast<float>(ur.y) + static_cast<float>(ur.h) * 0.5f};
   const size_t h1 = u.history();
@@ -420,17 +429,27 @@ TEST_CASE("free rack: a chain device dragged onto the rack leaves the chain; a r
   u.d.tree().layoutNow();
   u.d.step();
   CHECK(u.history() == h1 + 1);
-  CHECK_FALSE(u.isFree(lfo));
+  CHECK_FALSE(u.isFree(sat));
   {  // TX.all-free: spliced into the main path right before the Utility
     const doc::MainPath path = doc::mainPath(*u.ctx.doc(), u.lead());
-    CHECK(path.indexOf(lfo) == path.indexOf(u.ids.util) - 1);
+    CHECK(path.indexOf(sat) == path.indexOf(u.ids.util) - 1);
   }
-  CHECK(u.chain().frameOf(lfo) != nullptr);
-  CHECK(u.rack().patch().nodeOf(lfo) == kNone);
+  CHECK(u.chain().frameOf(sat) != nullptr);
+  CHECK(u.rack().patch().nodeOf(sat) == kNone);
   REQUIRE(u.ctx.undo());
   u.d.tree().layoutNow();
   u.d.step();
+  CHECK(u.isFree(sat));
+  // BR25.E: an LFO dropped there does not pass the synth's sound on: it stays in the rack, and the status line says what to do with it.
+  const doc::DeviceId lfo = u.ids.lfos[1];
+  const doc::Snapshot before = u.ctx.doc();
+  const IRect ur2 = u.chain().frameOf(u.ids.util)->rect();
+  u.d.drag(u.rackBlockTop(lfo), {static_cast<float>(ur2.x) + 10.0f, static_cast<float>(ur2.y) + static_cast<float>(ur2.h) * 0.5f}, 10);
+  u.d.tree().layoutNow();
+  u.d.step();
+  CHECK(u.ctx.doc() == before);
   CHECK(u.isFree(lfo));
+  CHECK(u.ctx.status().find("does not pass the sound on") != std::string::npos);
   // Moved inside the rack, a block only moves (a nudge: view state, no undo step).
   const Vec2 a = u.rackBlockTop(lfo);
   const size_t h2 = u.history();

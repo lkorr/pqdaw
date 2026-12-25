@@ -71,11 +71,8 @@ struct MapApp {
     REQUIRE(t.ok());
     REQUIRE(st.dispatch(t->command).ok());
     track = t->tracks[0];
-    (void)test_blocks::addModule(st, track, "utility");  // (then the Envelope goes on the path, not into the instrument)
-    auto env = doc::ops::addMetaDevice(*ctx->doc(), st.ids(), track, "envelope");
-    REQUIRE(env.ok());
-    REQUIRE(st.dispatch(env->command).ok());
-    envelope = env->devices[0];
+    (void)test_blocks::addModule(st, track, "utility");
+    envelope = test_blocks::appendEngineAfter(st, track, "envelope");  // (wired onto the path)
     link->setLivePorts({"Ctl"}, {2.0f});
     link->flush();
     ctx->setShelved(views::kNothingShelved);  // SV.1: the shared code is reached through the Device view

@@ -69,6 +69,28 @@ bool hasEnds(const Project& p, const Wire& w);  // a wire with the same two ends
 // Splices block `device` (of `track`, off its path) into the track's main path at `slot` (0: right after the source;
 // kAppend or past the end: last). No path at all: source → it → mixer.
 Status splice(Steps& k, IdSource& ids, TrackId track, DeviceId device, uint32_t slot);
+// ---- BR25.E "Sound stays" (edit_devices.h): the one place that decides whether an added block goes into a signal path. ----
+// What arrives where a block is to go.
+struct Arrival {
+  std::vector<Wire> from;  // a cable of each source, for where it starts (its end is not read); none: nothing arrives
+  bool voices = false;     // a block there runs per voice
+};
+// At slot `slot` of `t`'s main path, as splice would feed a block there.
+Arrival arrivesOnPath(const Project& p, const Track& t, uint32_t slot);
+// At position `index` of rack chain `chain`'s series, as intoChain would (edit_racks.cpp).
+Arrival arrivesInChain(const Project& p, DeviceId chain, uint32_t index);
+// Whether sound reaching block `d`'s main input comes out of it again, by its ports and what they are declared to be.
+bool passesSound(const Project& p, const DeviceLibrary* lib, DeviceId d, bool voices);
+// Whether block `d` is to stand beside the path there: sound arrives, and would not come out of it.
+bool staysBeside(const Project& p, const DeviceLibrary* lib, const Arrival& at, DeviceId d);
+// Block `d`, wired into no series, is left beside the path: at its track's top level (a rack chain shows what is in its series only)
+// and, when it reads its main input as a signal and nothing feeds that, with a cable from what arrives. `e`, the edit being made, names it.
+Status putBeside(Steps& k, IdSource& ids, const DeviceLibrary* lib, const Arrival& at, DeviceId d, Edit& e);
+// `e`, which made block `d` of a path or a rack chain another one in its place: when the sound came out of the old one and does
+// not come out of the new one, the series closes round it and it stands beside it.
+EditResult healed(const Project& p, IdSource& ids, DeviceId d, EditResult e);
+// Rack chain `chain`'s series once more, without its member `d` (whose cables in it go). edit_racks.cpp.
+Status outOfChain(Steps& k, IdSource& ids, DeviceId chain, DeviceId d);
 // Takes `device`'s main-port wires away, joining every wire into its main input to every wire out of its main output
 // (a path through it stays connected); the device and its other wires stay.
 Status detach(Steps& k, IdSource& ids, const DeviceLibrary* lib, DeviceId device);

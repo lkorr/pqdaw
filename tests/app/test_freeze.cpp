@@ -695,7 +695,8 @@ TEST_CASE("AF.0: clearing what cannot be heard changes no lowered patch (every s
     playback_fixture::wireSeries(f.store);
     if (m.instrument) playback_fixture::clearHead(f.store, t);
     CAPTURE(std::string(m.key));
-    (void)test_blocks::addModule(f.store, t, m.key);
+    if (m.instrument) (void)test_blocks::addModule(f.store, t, m.key);
+    else (void)test_blocks::appendAfter(f.store, t, std::string(kModuleItemPrefix) + std::string(m.key));  // (on the path, whatever it gives)
   }
   const auto plan = app::planDocument(f.snap(), 48000.0);
   REQUIRE(plan.ok());
