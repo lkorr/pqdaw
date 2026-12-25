@@ -1612,15 +1612,20 @@ void VisualizerService::painted(const doc::Project& before, uint64_t frame) {
   for (Row& r : rows_) {
     const doc::Track *a = doc::findTrackPtr(before, r.track), *b = doc::findTrackPtr(*doc_, r.track);
     if (a == nullptr || b == nullptr || (a == b && !hands && !cables.at(*b, r.beyond))) continue;
-    std::vector<doc::PaintEq> was = doc::paintEqs(before, r.track), is = doc::paintEqs(*doc_, r.track, r.beyond);
+    const std::shared_ptr<const doc::TrackEqs> old = link_.trackEqs(before, r.track), now = link_.trackEqs(*doc_, r.track);
+    r.beyond = now->beyond;
     const doc::PaintMixer fader = doc::paintMixer(*doc_, r.track, held);
+    bool same = false;
     if (hands) {
       // What an override changes is no difference of the documents.
-      std::vector<doc::PaintEq> then = is;
+      std::vector<doc::PaintEq> was = old->eqs, then = now->eqs, is = now->eqs;
       doc::playKnobs(then, overridden_), doc::playKnobs(was, overridden_), doc::playKnobs(is, held);
       if (!(then == is) || !(doc::paintMixer(*doc_, r.track, overridden_) == fader)) r.painted = landing_ = byHand = true;
+      same = was == is;
+    } else {
+      same = old->eqs == now->eqs;
     }
-    if (was == is && doc::paintMixer(before, r.track, overridden_) == fader) continue;
+    if (same && doc::paintMixer(before, r.track, overridden_) == fader) continue;
     moved.push_back(r.track.value);
     loosely(r);
   }
@@ -1651,8 +1656,10 @@ void VisualizerService::label(size_t row) {
   if (std::exchange(r.painted, false)) ++r.revision;
   if (r.labelled == r.revision) return;
   r.labelled = r.revision;
-  std::vector<doc::PaintEq> now = doc::paintEqs(*doc_, r.track);
-  doc::playKnobs(now, overridden_);
+  const std::shared_ptr<const doc::TrackEqs> read = link_.trackEqs(*doc_, r.track);
+  std::vector<doc::PaintEq> played;  // … by the knobs that are overridden
+  if (!overridden_.empty()) played = read->eqs, doc::playKnobs(played, overridden_);
+  const std::vector<doc::PaintEq>& now = overridden_.empty() ? read->eqs : played;
   // A state nothing was printed at (a step of a drag: only loosely until land()) says nothing about any column. This one takes
   // its place, else a drag of a few seconds would push out every state the song was printed at.
   const bool unused = r.paint != nullptr && !r.used(r.paint->back().revision);
@@ -1661,12 +1668,12 @@ void VisualizerService::label(size_t row) {
   std::vector<std::shared_ptr<const doc::PaintEq>> eqs;
   r.mixer = doc::paintMixer(*doc_, r.track, overridden_);
   bool same = last != nullptr && last->size() == now.size() && (*r.paint)[states - 1].mixer == r.mixer;
-  for (doc::PaintEq& e : now) {
+  for (const doc::PaintEq& e : now) {
     std::shared_ptr<const doc::PaintEq> kept;
     if (last != nullptr)
       for (const auto& x : *last)
         if (x->id == e.id && *x == e) kept = x;
-    if (kept == nullptr) kept = std::make_shared<const doc::PaintEq>(std::move(e));
+    if (kept == nullptr) kept = std::make_shared<const doc::PaintEq>(e);
     same = same && kept == (*last)[eqs.size()];
     eqs.push_back(std::move(kept));
   }

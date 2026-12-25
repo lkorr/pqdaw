@@ -135,7 +135,7 @@ void VisualizerWindow::weighCard() {
   if (std::any_of(k.shown.begin(), k.shown.end(), [&](uint32_t i) { return i >= all.size(); })) return;  // (as applySources())
   std::vector<PrintPicture::Source> whole(k.shown.size()), rows;
   for (size_t i = 0; i < k.shown.size(); ++i) whole[i].number = all[k.shown[i]].source;
-  k.eqs.apply(ctx_.doc(), ctx_.sampleRate(), ctx_.automationOverrides(), all, k.shown, k.after ? k.container : chainOf(paintedOn(all, k.shown, k.master)), whole);
+  k.eqs.apply(ctx_.doc(), [this](doc::TrackId t) { return ctx_.trackEqs(*ctx_.doc(), t); }, ctx_.sampleRate(), ctx_.automationOverrides(), all, k.shown, k.after ? k.container : chainOf(paintedOn(all, k.shown, k.master)), whole);
   k.eqs.applyThen(k.after ? k.chain.paint : nullptr);
   for (size_t i = 0; i < k.shown.size(); ++i)
     if (k.goesIn(all[k.shown[i]])) rows.push_back(std::move(whole[i]));

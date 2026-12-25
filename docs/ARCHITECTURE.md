@@ -1453,7 +1453,7 @@ drew and repaints only on a change; `PanelTarget::transportPlaying`); the readou
   -130 dB; automated ones behind an imager that widens (a side 8 ms late) as if they had moved by those 8 ms. A reported latency behind the
   EQ changes nothing (prints and lanes both have it taken out), but in a group all ways have to be equally late (`graph::lateFrames`). *One of two*:
   EQs that painting made (`kEqPaintedSetting`, or all bands the brush's; no name; not by "New EQ at the end") with nothing else between
-  them are put into the first by the next line or stroke, in its undo step (`ops::gatherPaintEqs`; `paintHome` says so before);
+  them are put into the first by the next line or stroke, in its undo step (`ops::gatherPaintEqs`; `doc::TrackEqs::home` says so before; an edit is news to the window, the service and the picture, and they share one reading per document: `ViewContext::trackEqs`);
   others by the menu's "Merge into the EQ Before" (`doc::eqMerge` has the reasons why not, `ops::mergeEqs`). A still band is a line, a band with lanes the brush's strokes
   (VS.5). `ops::paintBands` makes or finds the EQ and edits any number of bands in one step, as knobs also while automation is
   recorded (`ViewContext::NoTouch`). *Its two filters* (VS.35, `edge_filter.h`): with any tool in hand a high-pass is dragged in from the

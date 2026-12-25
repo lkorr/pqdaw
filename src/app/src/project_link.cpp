@@ -34,6 +34,7 @@
 #include "pq/document/audibility.h"
 #include "pq/document/clip_time.h"
 #include "pq/document/meta.h"
+#include "pq/document/paint_eq.h"
 #include "pq/document/lanes.h"
 #include "pq/document/group_response.h"
 #include "pq/document/lower.h"
@@ -1301,6 +1302,10 @@ void ProjectLink::applyParams(const doc::Project& p, bool forceAll) {
 std::shared_ptr<const doc::CablePlan> ProjectLink::cablePlan(const doc::Project& p) {
   if (ctx_ != nullptr && ctx_->doc().get() == &p && ctx_->deviceLibrary() == devices_.get()) return ctx_->cablePlan();
   return cablePlans_.of(p, *devices_);  // (without views, or without the cables that were cut)
+}
+
+std::shared_ptr<const doc::TrackEqs> ProjectLink::trackEqs(const doc::Project& p, doc::TrackId track) const {
+  return ctx_ != nullptr ? ctx_->trackEqs(p, track) : std::make_shared<const doc::TrackEqs>(doc::trackEqs(p, track));
 }
 
 void ProjectLink::applyDeviceParams(const doc::Project& p, std::span<const doc::ParamRef> params) {

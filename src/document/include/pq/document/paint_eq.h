@@ -153,9 +153,24 @@ struct PaintTarget {
 
 // Every EQ on `track`, in the order of the signal (an EQ inside a group where the group is; those off the chain last).
 std::vector<PaintEq> paintEqs(const Project& p, TrackId track);
-// VS.27: … `beyond`: that took the cables of other tracks, too: a control on this one is moved from there, and whether by a knob or by a
-// sound is decided by all that leads to it.
-std::vector<PaintEq> paintEqs(const Project& p, TrackId track, bool& beyond);
+// VS.46: where a new line or stroke ends up: in that EQ, or in the one it is put into then (ops::gatherPaintEqs).
+struct PaintHome {
+  PaintEq eq;                   // as it is now
+  std::vector<DeviceId> joins;  // the EQs that are put into it
+};
+// VS.27: all that one reading of a track says. It takes a look at every cable of the project and, at 20 bands, close to 1 ms, and an edit
+// is news to many: they share one per document (ViewContext::trackEqs).
+struct TrackEqs {
+  std::vector<PaintEq> eqs;                  // paintEqs
+  std::vector<std::vector<uint32_t>> homes;  // of each: the places in `eqs` of those it is one with once it is painted on, the one that is left first
+  // That took the cables of other tracks, too: a control on this one is moved from there, and whether by a knob or by a sound is decided
+  // by all that leads to it.
+  bool beyond = false;
+  std::optional<PaintHome> home(const PaintTarget& target) const;  // none: no EQ there, the next line makes one
+};
+TrackEqs trackEqs(const Project& p, TrackId track);
+// How often this thread has read the EQs of a track that has any (here, or for an edit of them): tests count it.
+uint64_t paintEqReads() noexcept;
 // VS.27: where the cables end that are not the same in two projects. paintEqs reads a track, and the cables at its blocks, its mixer and its
 // source: of one that is the same object in both and has none of the ends (`at`) it says the same of both, unless it looked `beyond` it.
 class MovedCables {
@@ -173,12 +188,6 @@ DeviceId paintEqOf(const Project& p, const PaintTarget& target);
 std::optional<PaintEq> paintEq(const Project& p, const PaintTarget& target);
 // … among `all`, that track's (paintEqs). Null: none.
 const PaintEq* paintEqIn(const std::vector<PaintEq>& all, const PaintTarget& target) noexcept;
-// VS.46: where a new line or stroke for `target` ends up: in that one, or in the EQ it is put into then (ops::gatherPaintEqs).
-struct PaintHome {
-  PaintEq eq;                   // as it is now
-  std::vector<DeviceId> joins;  // the EQs that are put into it
-};
-std::optional<PaintHome> paintHome(const Project& p, const PaintTarget& target);
 // VS.46: the EQ before `eq` on its way (invalid: none), and why the bands of `eq` cannot act there ("": they can, with the same sound).
 struct EqMerge {
   DeviceId into;

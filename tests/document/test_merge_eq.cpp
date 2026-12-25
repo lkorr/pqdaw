@@ -93,7 +93,7 @@ struct Doc {
     return {};
   }
   DeviceId home(const PaintTarget& t) const {
-    const std::optional<PaintHome> h = paintHome(doc(), t);
+    const std::optional<PaintHome> h = trackEqs(doc(), t.track).home(t);
     return h ? h->eq.id : DeviceId{};
   }
   std::vector<DeviceId> path() const {
@@ -345,7 +345,7 @@ TEST_CASE("VS.46 one EQ: two that painting made become one with the next stroke,
   CHECK(d.home(d.track) == a);
   CHECK(d.home({d.track, b}) == a);
   CHECK(d.home({d.track, a}) == a);
-  CHECK(paintHome(d.doc(), d.track)->joins == std::vector<DeviceId>{b});
+  CHECK(trackEqs(d.doc(), d.track).home(d.track)->joins == std::vector<DeviceId>{b});
   const Snapshot apart = d.store.current();
   for (const PaintTarget& t : {PaintTarget{d.track}, PaintTarget{d.track, a}, PaintTarget{d.track, b}}) {
     CHECK(d.dab(t, 6.0, 700.0) == a);

@@ -45,16 +45,18 @@ SourceEqs::Shape SourceEqs::shapeOf(std::shared_ptr<const doc::PaintEq> eq, doub
   return out;
 }
 
-bool SourceEqs::readNow(const doc::Project& p, doc::TrackId track, double rate, const LaneTime& time, bool again, Entry& e) const {
+bool SourceEqs::readNow(const doc::Project& p, const EqsOf& eqsOf, doc::TrackId track, double rate, const LaneTime& time, bool again, Entry& e) const {
   const doc::Track* t = doc::findTrackPtr(p, track);
   if (e.rate != rate || !(e.time == time)) e = {}, e.rate = rate, e.time = time, again = true;
   if (!again && t == e.track) return false;
   e.track = t;
   Shapes is;
   std::vector<RowGainPtr> gains, marks;
-  std::vector<doc::PaintEq> eqs = doc::paintEqs(p, track, e.beyond);
-  doc::playKnobs(eqs, overridden_);
-  for (doc::PaintEq& eq : eqs) {
+  const std::shared_ptr<const doc::TrackEqs> read = eqsOf(track);
+  e.beyond = read->beyond;
+  std::vector<doc::PaintEq> played;  // … by the knobs that are overridden
+  if (!overridden_.empty()) played = read->eqs, doc::playKnobs(played, overridden_);
+  for (const doc::PaintEq& eq : overridden_.empty() ? read->eqs : played) {
     const auto among = [&](const Shapes& list) -> const Shape* {
       for (const Shape& x : list)
         if (same(x.eq, eq)) return &x;
@@ -63,7 +65,7 @@ bool SourceEqs::readNow(const doc::Project& p, doc::TrackId track, double rate, 
     // (back to what it was once, an undo: that one's object)
     const Shape* had = among(e.is);
     if (had == nullptr) had = among(e.known);
-    is.push_back(had != nullptr ? *had : shapeOf(std::make_shared<const doc::PaintEq>(std::move(eq)), rate, time));
+    is.push_back(had != nullptr ? *had : shapeOf(std::make_shared<const doc::PaintEq>(eq), rate, time));
     Shape& now = is.back();
     if (now.mark == nullptr && now.eq->form == doc::EqForm::Plain) now.mark = std::make_shared<const EqShape>(*now.eq, rate);
     gains.push_back(now.gain), marks.push_back(now.mark);
@@ -142,7 +144,7 @@ void SourceEqs::readThen(const PaintLog& log, Entry& e) {
   if (e.then == nullptr || *e.then != *then) e.then = std::move(then);
 }
 
-void SourceEqs::apply(const doc::Snapshot& p, double sampleRate, std::span<const doc::ParamRef> overridden, std::span<const VisualizerSource> all,
+void SourceEqs::apply(const doc::Snapshot& p, const EqsOf& eqsOf, double sampleRate, std::span<const doc::ParamRef> overridden, std::span<const VisualizerSource> all,
                       std::span<const uint32_t> which, doc::TrackId container, std::span<PrintPicture::Source> out) {
   const bool every = doc_ == nullptr || !std::equal(overridden.begin(), overridden.end(), overridden_.begin(), overridden_.end());
   // (VS.27: a stroke that makes a band, or a depth, moves cables of one track. The EQs of the others are what they were.)
@@ -158,7 +160,7 @@ void SourceEqs::apply(const doc::Snapshot& p, double sampleRate, std::span<const
     if (s.paint == nullptr) continue;
     const auto was = of_.find(s.track.value);
     Entry e = was != of_.end() ? std::move(was->second) : Entry{};
-    const bool others = readNow(*p, s.track, sampleRate, LaneTime(p->timeline, s.late), again(s.track, e) || was == of_.end(), e);
+    const bool others = readNow(*p, eqsOf, s.track, sampleRate, LaneTime(p->timeline, s.late), again(s.track, e) || was == of_.end(), e);
     if (others || e.log != s.paint || e.then == nullptr) readThen(*s.paint, e), e.log = s.paint;
     out[i].now = e.now, out[i].then = e.then;
     next.emplace(s.track.value, std::move(e));
@@ -168,7 +170,7 @@ void SourceEqs::apply(const doc::Snapshot& p, double sampleRate, std::span<const
   for (size_t i = 0; i < which.size(); ++i) out[i].over = faders_.of(all[which[i]].track);
   if (container != whole_) container_ = {};
   whole_ = container;
-  containerMoved_ = container.valid() && readNow(*p, container, sampleRate, {}, again(container, container_), container_);
+  containerMoved_ = container.valid() && readNow(*p, eqsOf, container, sampleRate, {}, again(container, container_), container_);
   doc_ = p;
 }
 

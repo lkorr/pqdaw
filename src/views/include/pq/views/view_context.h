@@ -104,6 +104,8 @@ class CablePlan;
 class CablePlans;
 struct PaintEq;         // pq/document/paint_eq.h
 struct PaintTarget;
+struct PaintHome;
+struct TrackEqs;
 struct RackInfo;        // pq/document/racks.h
 struct VoiceContexts;   // pq/document/instrument_groups.h
 }  // namespace pq::doc
@@ -905,10 +907,14 @@ public:
   // The last one, while a circuit is shown: it was made since the structure changed last (null: none is). What somebody who makes the
   // next document on another thread goes on from, to hand over that one's lowering with it.
   std::shared_ptr<const doc::LoweredProject> viewLoweringShown() const noexcept { return viewLoweringAt_ == structural_ ? viewLowering_ : nullptr; }
-  // VS.27: the EQs of a track (doc::paintEqs) of doc(), worked out once per document however many ask: the Visualizer does several times
-  // at every move of the brush. Good until the document changes. paintEq: the one `t` names (doc::paintEq), null: none.
+  // VS.27: the EQs of a track (doc::trackEqs), read once per document however many ask: the Visualizer does several times at every move of
+  // the brush, and its window, its service and the picture's sources (source_eq.h) at every edit, the service of the document before it
+  // too. So those of doc() and of the document it was asked about before are kept; of any other project they are read. Never null.
+  std::shared_ptr<const doc::TrackEqs> trackEqs(const doc::Project& p, doc::TrackId track) const;
+  // … of doc(): all of them, good until the document changes; the one `t` names (doc::paintEq), null: none; and doc::TrackEqs::home.
   const std::vector<doc::PaintEq>& paintEqs(doc::TrackId track) const;
   const doc::PaintEq* paintEq(const doc::PaintTarget& t) const;
+  std::optional<doc::PaintHome> paintHome(const doc::PaintTarget& t) const;
   VoiceTapReader* faceVoices(doc::DeviceId device, std::string_view path) const { return faceVoices_ ? faceVoices_(device, path) : nullptr; }
   // EQ.4: the sample rate the analysis source runs at (48 kHz until one is set): the response displays evaluate at it.
   double sampleRate() const noexcept { return sampleRate_; }
@@ -1885,8 +1891,8 @@ private:
   std::shared_ptr<const doc::LoweredProject> viewLowering_;  // VS.27: … of viewLoweringOf_
   doc::Snapshot viewLoweringOf_;
   uint64_t viewLoweringAt_ = 0;  // structuralRevision() then
-  struct TrackEqs;                          // VS.27: paintEqs, per snapshot
-  mutable std::shared_ptr<TrackEqs> eqs_;
+  struct KeptEqs;                           // VS.27: trackEqs, of two snapshots
+  mutable std::shared_ptr<KeptEqs> eqs_;
   FreeBlockShower freeBlockShower_;                     // BR25.E
 };
 

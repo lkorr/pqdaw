@@ -643,8 +643,11 @@ TEST_CASE("VS.27 paint EQ: an edit moves the EQs of no track that is the same ob
     const bool rewired = !(wiresOf(*was) == wiresOf(*is));
     if (was->wires != is->wires) ++cables;
     forEachTrack(*is, [&](const Track& t, const Track*) {
-      bool beyond = false, still = false;
-      const std::vector<PaintEq> then = paintEqs(*was, t.id, beyond), now = paintEqs(*is, t.id, still);
+      const TrackEqs old = trackEqs(*was, t.id), fresh = trackEqs(*is, t.id);
+      const std::vector<PaintEq>& then = old.eqs;
+      const std::vector<PaintEq>& now = fresh.eqs;
+      const bool beyond = old.beyond, still = fresh.beyond;
+      CHECK(now == paintEqs(*is, t.id));
       const bool same = now == then && std::equal(now.begin(), now.end(), then.begin(), [](const PaintEq& x, const PaintEq& y) { return x.id == y.id; });
       if (findTrackPtr(*was, t.id) == &t && !moved.at(t, beyond)) {
         CHECK(same);
@@ -675,8 +678,7 @@ TEST_CASE("VS.27 paint EQ: an edit moves the EQs of no track that is the same ob
   const Wire plays = wire(sound, times, "a", WireLaw::Raw);
   {
     const Snapshot was = d.store.current();
-    bool beyond = false;
-    (void)paintEqs(*was, told, beyond);
+    const bool beyond = trackEqs(*was, told).beyond;
     CHECK(beyond);
     REQUIRE(d.store.dispatch(AddWire{plays}).ok());
     CHECK(paintEqs(d.doc(), told).at(0).place == EqPlace::Under);

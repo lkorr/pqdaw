@@ -592,7 +592,7 @@ void EqBrushTool::finishPaint() {
 
 // Of a stroke for `t`, by what is heard where it ends up: VS.46: the EQ may be put into one before it.
 std::vector<double> EqBrushTool::thresholdsAt(const doc::PaintTarget& t, const doc::BrushFit& fit) const {
-  const std::optional<doc::PaintHome> home = doc::paintHome(*ctx_.doc(), t);
+  const std::optional<doc::PaintHome> home = ctx_.paintHome(t);
   return thresholdsOf(home ? doc::PaintTarget{t.track, home->eq.id, t.fresh} : t, fit);
 }
 

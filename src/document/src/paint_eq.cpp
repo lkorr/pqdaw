@@ -792,23 +792,43 @@ std::vector<const PaintEq*> together(const Cables& c, const std::vector<PaintEq>
 
 }  // namespace
 
-std::vector<PaintEq> paintEqs(const Project& p, TrackId track, bool& beyond) {
-  beyond = false;
+std::vector<PaintEq> paintEqs(const Project& p, TrackId track) {
   const Track* t = findTrackPtr(p, track);
-  if (!anyEq(t)) return {};
+  return anyEq(t) ? eqsOf(Cables(p, *t)) : std::vector<PaintEq>{};
+}
+
+TrackEqs trackEqs(const Project& p, TrackId track) {
+  TrackEqs out;
+  const Track* t = findTrackPtr(p, track);
+  if (!anyEq(t)) return out;
   const Cables c(p, *t);
-  std::vector<PaintEq> out = eqsOf(c);
-  beyond = c.beyond;
+  out.eqs = eqsOf(c);
+  out.beyond = c.beyond;
+  out.homes.reserve(out.eqs.size());
+  for (const PaintEq& e : out.eqs) {
+    std::vector<uint32_t>& home = out.homes.emplace_back();
+    for (const PaintEq* one : together(c, out.eqs, e)) home.push_back(static_cast<uint32_t>(one - out.eqs.data()));
+  }
   return out;
 }
 
-std::vector<PaintEq> paintEqs(const Project& p, TrackId track) {
-  bool beyond = false;
-  return paintEqs(p, track, beyond);
+std::optional<PaintHome> TrackEqs::home(const PaintTarget& target) const {
+  const PaintEq* e = paintEqIn(eqs, target);
+  if (e == nullptr) return std::nullopt;
+  const std::vector<uint32_t>& one = homes[static_cast<size_t>(e - eqs.data())];
+  PaintHome out{eqs[one.front()], {}};
+  for (size_t i = 1; i < one.size(); ++i) out.joins.push_back(eqs[one[i]].id);
+  return out;
 }
 
 namespace {
+thread_local uint64_t reads = 0;  // paintEqReads()
+}
+uint64_t paintEqReads() noexcept { return reads; }
+
+namespace {
 std::vector<PaintEq> eqsOf(const Cables& cables) {
+  ++reads;
   std::vector<PaintEq> out;
   const Track* t = &cables.track;
   const Project& p = cables.project;
@@ -891,19 +911,6 @@ std::optional<PaintEq> paintEq(const Project& p, const PaintTarget& target) {
   const std::vector<PaintEq> all = paintEqs(p, target.track);
   const PaintEq* e = paintEqIn(all, target);
   return e != nullptr ? std::optional<PaintEq>(*e) : std::nullopt;
-}
-
-std::optional<PaintHome> paintHome(const Project& p, const PaintTarget& target) {
-  const Track* t = findTrackPtr(p, target.track);
-  if (!anyEq(t)) return std::nullopt;
-  const Cables c(p, *t);
-  const std::vector<PaintEq> all = eqsOf(c);
-  const PaintEq* e = paintEqIn(all, target);
-  if (e == nullptr) return std::nullopt;
-  const std::vector<const PaintEq*> one = together(c, all, *e);
-  PaintHome out{*one.front(), {}};
-  for (size_t i = 1; i < one.size(); ++i) out.joins.push_back(one[i]->id);
-  return out;
 }
 
 EqMerge eqMerge(const Project& p, DeviceId eq) {

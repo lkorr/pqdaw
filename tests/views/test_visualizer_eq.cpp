@@ -583,7 +583,7 @@ struct Told {
     v.track = track, v.paint = std::make_shared<const PaintLog>(log);
     const uint32_t which = 0;
     PrintPicture::Source out;
-    eqs.apply(store.current(), 48000.0, overridden, std::span(&v, 1), std::span(&which, 1), {}, std::span(&out, 1));
+    eqs.apply(store.current(), [this](doc::TrackId t) { return std::make_shared<const doc::TrackEqs>(doc::trackEqs(*store.current(), t)); }, 48000.0, overridden, std::span(&v, 1), std::span(&which, 1), {}, std::span(&out, 1));
     PrintPicture p;
     return static_cast<double>(p.changeDb(out, revision, tick, tick + 160.0, static_cast<uint32_t>(dsp::sourceRowOf(static_cast<float>(hz))), pan, out.over));
   }
@@ -853,7 +853,7 @@ TEST_CASE("VS.34 eqs: the faders of the groups: of those between in the source, 
   SourceEqs eqs;
   std::vector<PrintPicture::Source> shown(2);
   const auto apply = [&](doc::TrackId container, bool after = false) {
-    eqs.apply(store.current(), 48000.0, {}, all, which, container, shown);
+    eqs.apply(store.current(), [&](doc::TrackId t) { return std::make_shared<const doc::TrackEqs>(doc::trackEqs(*store.current(), t)); }, 48000.0, {}, all, which, container, shown);
     eqs.applyThen(after ? log : nullptr);
   };
   const auto even = [](const doc::SideGains& g) {  // (none of them is panned)

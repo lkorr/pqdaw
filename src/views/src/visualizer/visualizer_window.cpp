@@ -606,7 +606,7 @@ std::optional<EqChip::Text> VisualizerWindow::eqText(const doc::PaintTarget& t, 
   if (!t.track.valid()) return std::nullopt;
   const doc::Project& p = *ctx_.doc();
   const std::string of = paintedName(p, t.track);
-  const std::optional<doc::PaintHome> home = doc::paintHome(p, t);
+  const std::optional<doc::PaintHome> home = ctx_.paintHome(t);
   const doc::PaintEq* e = home ? &home->eq : nullptr;
   EqChip::Text out;
   out.track = of;
@@ -644,7 +644,7 @@ void VisualizerWindow::openEqMenu(Vec2 at) {
   const doc::PaintTarget now = target();
   if (!now.track.valid()) return;
   const doc::Snapshot p = ctx_.doc();
-  const std::optional<doc::PaintHome> home = doc::paintHome(*p, now);
+  const std::optional<doc::PaintHome> home = ctx_.paintHome(now);
   const doc::DeviceId current = home ? home->eq.id : doc::DeviceId{};
   std::vector<MenuItem> items;
   const auto pick = [this](const doc::PaintTarget& t) {
@@ -653,7 +653,7 @@ void VisualizerWindow::openEqMenu(Vec2 at) {
     if (tools_->mode() == PlotMode::Find) tools_->setMode(PlotMode::EqLine);
   };
   bool off = false;
-  for (const doc::PaintEq& e : doc::paintEqs(*p, now.track)) {
+  for (const doc::PaintEq& e : ctx_.paintEqs(now.track)) {
     MenuItem i = MenuItem::item(blockName(*p, e.id, "EQ") + (e.active ? "" : " (off)"), [pick, to = doc::PaintTarget{now.track, e.id}] { pick(to); }, placeOf(*p, e));
     i.checked = e.id == current;
     i.enabled = e.form == doc::EqForm::Plain;
@@ -1207,7 +1207,7 @@ void VisualizerWindow::applySources() {
   std::vector<PrintPicture::Source> whole(shown_.size());
   for (size_t i = 0; i < shown_.size(); ++i) whole[i].number = all[shown_[i]].source;
   const PaintedOn on = paintedOn(all, shown_, master_);
-  eqs_.apply(ctx_.doc(), ctx_.sampleRate(), ctx_.automationOverrides(), all, shown_, after_ ? container_ : chainOf(on), whole);
+  eqs_.apply(ctx_.doc(), [this](doc::TrackId t) { return ctx_.trackEqs(*ctx_.doc(), t); }, ctx_.sampleRate(), ctx_.automationOverrides(), all, shown_, after_ ? container_ : chainOf(on), whole);
   eqs_.applyThen(after_ ? chain_.paint : nullptr);
   // VS.12: after the chain, what its EQs did is in what was measured of it, and only their edits since come on top.
   PrintPicture::Chain chain;

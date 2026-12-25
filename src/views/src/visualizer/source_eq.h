@@ -21,6 +21,7 @@
 // UI thread.
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <span>
 #include <unordered_map>
@@ -38,7 +39,9 @@ public:
   // Fills in .now, .then and .over of `out`, whose i-th source is all[which[i]]. Nothing for a port that does not say what was heard.
   // `container`: the group or the master they all go into together, or invalid; of() is about it.
   // VS.15: a source's gains are where they are heard in its print (VisualizerSource::late), the container's where its lanes are.
-  void apply(const doc::Snapshot& p, double sampleRate, std::span<const doc::ParamRef> overridden, std::span<const VisualizerSource> all,
+  // VS.27: `eqsOf`: doc::trackEqs of a track of `p` (ViewContext::trackEqs: others have read them already), asked where something of it may be new.
+  using EqsOf = std::function<std::shared_ptr<const doc::TrackEqs>(doc::TrackId)>;
+  void apply(const doc::Snapshot& p, const EqsOf& eqsOf, double sampleRate, std::span<const doc::ParamRef> overridden, std::span<const VisualizerSource> all,
              std::span<const uint32_t> which, doc::TrackId container, std::span<PrintPicture::Source> out);
   // `heard`: the container's own log, where a print after its chain is shown (VS.12): then() is what its EQs were in that one.
   void applyThen(std::shared_ptr<const PaintLog> heard);
@@ -72,7 +75,7 @@ private:
     double rate = 0.0;
     LaneTime time;                      // of every gain here
     Shapes is;                          // in the document
-    bool beyond = false;                // … and whether cables of other tracks had a say in that (doc::paintEqs)
+    bool beyond = false;                // … and whether cables of other tracks had a say in that (doc::TrackEqs)
     RowGainPtr eqs, marks;              // … together
     doc::PaintMixer mixer;              // in the document
     RowGainPtr fader, now;              // it; with the EQs
@@ -84,7 +87,7 @@ private:
   };
   static Shape shapeOf(std::shared_ptr<const doc::PaintEq> eq, double rate, const LaneTime& time);
   // False: its EQs and its fader are the ones they were. `again`: also when its track is the same.
-  bool readNow(const doc::Project& p, doc::TrackId track, double rate, const LaneTime& time, bool again, Entry& e) const;
+  bool readNow(const doc::Project& p, const EqsOf& eqsOf, doc::TrackId track, double rate, const LaneTime& time, bool again, Entry& e) const;
   static void readThen(const PaintLog& log, Entry& e);
   doc::Snapshot doc_;
   std::vector<doc::ParamRef> overridden_;

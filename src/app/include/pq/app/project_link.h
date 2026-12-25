@@ -596,6 +596,8 @@ public:
   std::vector<doc::DeviceId> pendingPlugins() const { return plugins_ ? plugins_->pendingDevices() : std::vector<doc::DeviceId>{}; }
   // VS.4b, UI thread: the automation that does not play, overridden by hand; sorted. None without a ViewContext.
   std::span<const doc::ParamRef> overriddenAutomation() const noexcept;
+  // VS.27, UI thread: the EQs of a track: the view context's reading (ViewContext::trackEqs), one of its own without one. Never null.
+  std::shared_ptr<const doc::TrackEqs> trackEqs(const doc::Project& p, doc::TrackId track) const;
   // VS.19, UI thread: who is heard as if soloed (ViewContext::listening). Null: as the project has it; without a ViewContext, too.
   const std::vector<doc::TrackId>* listening() const noexcept;
 

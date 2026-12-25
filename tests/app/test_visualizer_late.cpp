@@ -14,6 +14,7 @@
 #include <cmath>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -24,6 +25,7 @@
 #include "../views/led_to.h"
 #include "pq/document/edit_eq_brush.h"
 #include "pq/document/edit_panels.h"
+#include "pq/document/paint_eq.h"
 #include "pq/ui/overlay.h"
 #include "pq/ui/test_driver.h"
 #include "pq/views/fake_transport.h"
@@ -60,6 +62,7 @@ struct Hits : Rig {
   VisualizerWindow* w = nullptr;
   ListenerId edits = 0;
   bool jit = false;  // what plays is the JIT's code
+  bool attached = false;  // the link is this context's (ProjectLink::attach), as in the app
   float wide = 1000.0f, high = 420.0f;  // the window
   bool stereo = false;                  // … with the stereo image
   Hits() {
@@ -68,6 +71,7 @@ struct Hits : Rig {
   }
   ~Hits() {
     if (d) d->tree().setRoot(std::make_unique<ui::Widget>());
+    if (attached && link) link->detach();
     if (edits != 0) ctx.store().unsubscribe(edits);
   }
   void latency(TrackId t, double frames) {
@@ -84,7 +88,8 @@ struct Hits : Rig {
   void open() {
     ctx.store().setDeviceLibrary(&playback_fixture::unitsLibrary());
     ctx.store().reset(store.current());
-    edits = ctx.store().subscribe([this](const StoreEvent& e) { link->onDocumentChange(e); });
+    if (attached) link->attach(ctx);
+    else edits = ctx.store().subscribe([this](const StoreEvent& e) { link->onDocumentChange(e); });
     ctx.setVisualizerPort(svc.get());
     d = std::make_unique<ui::TestDriver>(1000, 420);
     auto& root = d->setRoot<ui::Widget>("root");
@@ -153,6 +158,56 @@ struct Hits : Rig {
     return out;
   }
 };
+
+}  // namespace
+
+TEST_CASE("VS.27 window, service and link: an edit of what is painted on has that track's EQs read once, for all of them") {
+  Hits x;
+  x.attached = true;
+  x.start();
+  x.svc->look(true);
+  x.beats(3.0);
+  x.playAll();
+  x.open();
+  x.w->drawOn(x.a, {});
+  x.w->tools().setMode(PlotMode::EqBrush);
+  x.d->advance(0.2);
+  DocumentStore& st = x.ctx.store();
+  const auto line = [&](double hz) -> Command {
+    ops::PaintBandEdit e;
+    e.hz = hz, e.gainDb = -6.0;
+    const auto made = ops::paintBands(*st.current(), st.ids(), PaintTarget{x.a}, std::span(&e, 1), "EQ");
+    REQUIRE(made.ok());
+    return made->command;
+  };
+  const auto reads = [&](auto&& edit) {
+    const uint64_t from = paintEqReads();
+    edit();
+    x.d->advance(0.1);
+    x.beats(0.5);
+    x.d->advance(0.1);
+    return paintEqReads() - from;
+  };
+  const auto told = [&] {  // what the service says it is heard through
+    const auto& log = x.source(x.a).paint;
+    REQUIRE(log != nullptr);
+    REQUIRE(!log->empty());
+    return log->back().eqs.empty() ? size_t{0} : log->back().eqs[0]->bands.size();
+  };
+  // Of the document: once. And the service takes the EQs out of what the track plays by itself, before and after an edit, to know whether anything
+  // else of it is another (RevisionTracker, doc::withoutPaintEqs): those are documents of its own, read once each where there is an EQ in them.
+  const Command first = line(300.0);
+  CHECK(reads([&] { REQUIRE(st.dispatch(first).ok()); }) == 1 + 1);
+  CHECK(told() == 1);
+  const Command second = line(900.0);
+  CHECK(reads([&] { REQUIRE(st.dispatch(second).ok()); }) == 1 + 2);
+  CHECK(told() == 2);
+  CHECK(reads([&] { REQUIRE(st.undo()); }) == 0 + 2);  // (the document before is kept)
+  CHECK(told() == 1);
+  CHECK(reads([&] { REQUIRE(st.dispatch(SetTrackVolume{x.a, -3.0f}).ok()); }) == 1);  // (a fader is in none of its own)
+}
+
+namespace {
 
 // The song goes round its first eight beats while the window is drawn, a callback of 16 ms of sound a frame, each at another
 // moment of it; its playhead is the engine's, as the views are shown it (VS.26).

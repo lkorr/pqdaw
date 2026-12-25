@@ -1740,6 +1740,42 @@ TEST_CASE("VS.27: the EQs of a track are worked out once per document, and are t
   CHECK(s.ctx.paintEqs(s.a).empty());  // (that track is gone)
 }
 
+TEST_CASE("VS.27: the EQs of the document before are kept as well, and those of any other project are read") {
+  Stage s;
+  s.settings(6.0, 24.0, 1.0);
+  s.d.drag(s.at(1, 300), s.at(2, 900));
+  const doc::Snapshot one = s.ctx.doc();
+  const std::shared_ptr<const doc::TrackEqs> of = s.ctx.trackEqs(*one, s.a);
+  CHECK(&of->eqs == &s.ctx.paintEqs(s.a));
+  REQUIRE(of->eqs.size() == 1);
+  const auto home = s.ctx.paintHome(s.a);
+  REQUIRE(home.has_value());
+  CHECK(home->eq == of->eqs[0]);
+  CHECK(home->joins.empty());
+  CHECK_FALSE(s.ctx.paintHome(s.b).has_value());
+  CHECK_FALSE(s.ctx.paintHome(doc::PaintTarget{}).has_value());
+  REQUIRE(s.ctx.store().dispatch(doc::SetDeviceActive{of->eqs[0].id, false}).ok());
+  const std::shared_ptr<const doc::TrackEqs> now = s.ctx.trackEqs(*s.ctx.doc(), s.a);
+  CHECK(now != of);
+  CHECK_FALSE(now->eqs.at(0).active);
+  const auto reads = [](auto&& ask) {
+    const uint64_t from = doc::paintEqReads();
+    ask();
+    return doc::paintEqReads() - from;
+  };
+  CHECK(reads([&] { CHECK(s.ctx.trackEqs(*one, s.a) == of); }) == 0);
+  // Neither of the two: right, and not kept.
+  const doc::Project other = *one;
+  for (int i = 0; i < 2; ++i) CHECK(reads([&] { CHECK(s.ctx.trackEqs(other, s.a)->eqs == of->eqs); }) == 1);
+  CHECK(reads([&] { CHECK(s.ctx.trackEqs(*s.ctx.doc(), s.a) == now); }) == 0);
+  // Back to the one before: that is there.
+  CHECK(reads([&] {
+    REQUIRE(s.ctx.store().undo());
+    s.d.advance(0.1);
+    CHECK(s.ctx.trackEqs(*s.ctx.doc(), s.a) == of);
+  }) == 0);
+}
+
 TEST_CASE("VS.5 eq brush pictures") {
   Stage s;
   const auto save = [&](const char* name) {

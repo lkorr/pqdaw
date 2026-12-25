@@ -553,6 +553,7 @@ void ViewContext::forgetUndoStatus() {
 void ViewContext::onStoreEvent(const doc::StoreEvent& e) {
   if (e.kind == doc::StoreEventKind::Dispatch || e.kind == doc::StoreEventKind::Reset) forgetUndoStatus();
   if (e.before != e.after || e.kind == doc::StoreEventKind::Reset) ++docSerial_;  // EQ.4b
+  if (e.kind == doc::StoreEventKind::Reset) eqs_ = nullptr;  // VS.27: (they hold the other project)
   if (e.kind == doc::StoreEventKind::Reset) selectedTracks_.clear();  // VS.33: they are the other project's (whoever shows them reads them again now)
   if (e.kind == doc::StoreEventKind::Reset) configuring_.clear();  // BR.S (audit finding 17): device ids restart per project
   // (VS.53: a gesture's commit names what all of its steps changed, and changes nothing: the link compiles nothing for it, so a
@@ -2938,19 +2939,37 @@ void ViewContext::setViewLowering(std::shared_ptr<const doc::LoweredProject> low
   viewLoweringAt_ = structural_;
 }
 
-struct ViewContext::TrackEqs {
-  doc::Snapshot of;
-  std::vector<std::pair<doc::TrackId, std::unique_ptr<const std::vector<doc::PaintEq>>>> tracks;
+struct ViewContext::KeptEqs {
+  struct Of {
+    doc::Snapshot document;
+    std::vector<std::pair<doc::TrackId, std::shared_ptr<const doc::TrackEqs>>> tracks;
+  };
+  Of now, before;
 };
 
-const std::vector<doc::PaintEq>& ViewContext::paintEqs(doc::TrackId track) const {
-  if (eqs_ == nullptr || eqs_->of != doc()) eqs_ = std::make_shared<TrackEqs>(TrackEqs{doc(), {}});
-  for (const auto& [id, list] : eqs_->tracks)
-    if (id == track) return *list;
-  return *eqs_->tracks.emplace_back(track, std::make_unique<const std::vector<doc::PaintEq>>(doc::paintEqs(*doc(), track))).second;
+std::shared_ptr<const doc::TrackEqs> ViewContext::trackEqs(const doc::Project& p, doc::TrackId track) const {
+  if (eqs_ == nullptr) eqs_ = std::make_shared<KeptEqs>();
+  KeptEqs& k = *eqs_;
+  if (k.now.document != doc()) {
+    std::swap(k.now, k.before);  // (an undo goes back to that one)
+    if (k.now.document != doc()) k.now = {doc(), {}};
+  }
+  KeptEqs::Of* const of = &p == k.now.document.get() ? &k.now : &p == k.before.document.get() ? &k.before : nullptr;
+  if (of != nullptr)
+    for (const auto& [id, eqs] : of->tracks)
+      if (id == track) return eqs;
+  auto eqs = std::make_shared<const doc::TrackEqs>(doc::trackEqs(p, track));
+  if (of != nullptr) of->tracks.emplace_back(track, eqs);
+  return eqs;
 }
 
+const std::vector<doc::PaintEq>& ViewContext::paintEqs(doc::TrackId track) const { return trackEqs(*doc(), track)->eqs; }  // (kept: eqs_)
+
 const doc::PaintEq* ViewContext::paintEq(const doc::PaintTarget& t) const { return t.track.valid() ? doc::paintEqIn(paintEqs(t.track), t) : nullptr; }
+
+std::optional<doc::PaintHome> ViewContext::paintHome(const doc::PaintTarget& t) const {
+  return t.track.valid() ? trackEqs(*doc(), t.track)->home(t) : std::nullopt;
+}
 
 const doc::LaneWidths& ViewContext::laneWidths() const {
   static const doc::LaneWidths kNone;
