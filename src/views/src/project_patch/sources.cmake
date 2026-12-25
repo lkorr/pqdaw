@@ -1,6 +1,8 @@
 # T4.13 the project patch view: the model (lowered graph -> bands, nodes, edges, layout), its scene, the view.
 set(PQ_VIEWS_PROJECT_PATCH_SOURCES
   src/project_patch/model.cpp
+  src/project_patch/layouts.cpp  # IS.1: which class does which layout (LayoutOptions::layout)
+  src/project_patch/arrange_strips.cpp  # IS.1: Strips: the bands under each other, their lanes, the buses round them
   src/project_patch/scene.cpp
   src/project_patch/view.cpp
   src/project_patch/group_pack.cpp  # BR22.B: Ctrl+G packs what it groups; its undo / redo of places

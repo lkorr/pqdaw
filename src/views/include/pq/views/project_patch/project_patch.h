@@ -92,6 +92,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include "pq/document/circuit_places.h"
 #include "pq/document/devices.h"
 #include "pq/document/lower.h"
 #include "pq/document/model.h"
@@ -106,6 +107,10 @@
 namespace pq::views::project_patch {
 
 inline constexpr uint32_t kNone = 0xFFFFFFFFu;
+
+// IS.1: a model's LAYOUT is one of the document's four (doc::CircuitLayout: each has places of its own in the project), or
+// none of them: STRIPS, the one they replace (the bands under each other, below), whose places are ViewState::patchNudges'.
+inline constexpr std::nullopt_t kStrips = std::nullopt;
 
 // TX.groups: Terminal = the inner side of an opened group's frame sockets (`device` = the group's id). BR.patch-io (user
 // 2026-11-13: the group's input and output "should be consistent with the general look and feel of the cables and module
@@ -713,6 +718,8 @@ struct LayoutOptions {
   // bands, a group with its members, a member whose group is not listed as a top-level band. Empty (or none of them in the
   // project): every track. A cable between two of them is drawn; one to a track left out is not (Band::linked names it).
   std::span<const doc::TrackId> onlyTracks;
+  // IS.1: where everything stands. Only Strips is built so far (layouts.cpp).
+  std::optional<doc::CircuitLayout> layout = kStrips;
 };
 
 // TX.mod-all: which edge of its block an anchored param's wire enters by (the one nearest the control; never the
