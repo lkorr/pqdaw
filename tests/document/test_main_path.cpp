@@ -938,10 +938,13 @@ TEST_CASE("instrument groups (AQ.6): of nested groups the outermost one fed note
 // compiling.
 TEST_CASE("node ids: a tap's stand-in has a range of its own, above every other node's; an id that does not fit is 0") {
   uint32_t entity = 0, slot = 0;
-  for (const uint32_t e : {1u, 4711u, 18335u, 33'000'000u})
+  // (Its range ends where the pool goes on that constants take when the first one is spent: VS.49.)
+  constexpr uint32_t kFit = (kMorePoolBase - kTapNodeBase) / kTapNodeSlots;  // so many ids have all their places in it
+  for (const uint32_t e : {1u, 4711u, 18335u, kFit - 1u})
     for (const uint32_t k : {0u, 6u, 15u, 16u, 31u}) {
       const uint32_t id = nodeIdFor(NodeRole::Tap, e, k);
       CHECK(id >= kTapNodeBase);
+      CHECK(id < kMorePoolBase);
       REQUIRE(nodeEntity(id, entity, slot));
       CHECK(entity == e);
       CHECK(slot == k);  // (as the place it stands in for)
@@ -951,6 +954,7 @@ TEST_CASE("node ids: a tap's stand-in has a range of its own, above every other 
       CHECK(slot == k);
     }
   CHECK(nodeIdFor(NodeRole::Tap, 1, kTapNodeSlots - 1) < nodeIdFor(NodeRole::Tap, 2, 0));
+  CHECK(nodeIdFor(NodeRole::Tap, kFit, 0) == 0);
   CHECK(nodeIdFor(NodeRole::Tap, 34'000'000, 0) == 0);
   for (const NodeRole r : {NodeRole::TuningNode, NodeRole::SendInput, NodeRole::Device}) {
     const uint32_t last = nodeIdFor(r, 67'400'000, kEntityNodeSlots - 1);
