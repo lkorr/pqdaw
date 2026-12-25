@@ -45,7 +45,7 @@ void coalesce(std::vector<StateCopy>& v) {
 }  // namespace
 
 Result<TransferPlan> buildTransferPlan(const graph::StateLayout& from, const StateArena& fromArena,
-                                       const graph::StateLayout& to, const StateArena& toArena) {
+                                       const graph::StateLayout& to, const StateArena& toArena, std::span<const uint8_t> anew) {
   auto bad = [](const std::string& m) { return Error{ErrorCode::InvalidArgument, "state transfer: " + m, {}}; };
   const bool voiceOk = fromArena.voice != nullptr && toArena.voice != nullptr && fromArena.voiceGroups > 0 &&
                        toArena.voiceGroups > 0;
@@ -68,10 +68,11 @@ Result<TransferPlan> buildTransferPlan(const graph::StateLayout& from, const Sta
   TransferPlan plan;
   plan.voiceGroups = voiceOk ? std::min(fromArena.voiceGroups, toArena.voiceGroups) : 0u;
   std::vector<uint8_t> used(from.entries.size(), 0);
-  for (const graph::StateEntry& e : to.entries) {
+  for (size_t n = 0; n < to.entries.size(); ++n) {
+    const graph::StateEntry& e = to.entries[n];
     if (!fits(e, to, toArena)) return bad("new layout entry outside its arena");
     const auto it = old.find(EntryKey{e.key, e.channel, e.arena});
-    if (it == old.end()) {
+    if (it == old.end() || (n < anew.size() && anew[n] != 0)) {
       ++plan.fresh;
       continue;
     }
@@ -102,6 +103,27 @@ Result<TransferPlan> buildTransferPlan(const graph::StateLayout& from, const Sta
   coalesce(plan.sideGlobal);
   coalesce(plan.sideVoice);
   return plan;
+}
+
+std::vector<uint8_t> statesFollowing(const graph::Schedule& s, std::span<const uint8_t> params) {
+  using Kind = graph::Operand::Kind;
+  std::vector<uint8_t> out(s.state.entries.size(), 0), buffer(s.buffers.size(), 0);  // (a buffer: as the last op that wrote it left it)
+  const auto follows = [&](const graph::Operand& x) -> uint8_t {
+    return x.kind == Kind::Param ? (x.index < params.size() ? params[x.index] : uint8_t{0}) : x.kind == Kind::Buffer ? buffer[x.index] : uint8_t{0};
+  };
+  for (const graph::Op& op : s.ops) {
+    const std::span<const graph::Operand> in = s.inputs(op);
+    uint8_t any = 0;
+    for (const graph::Operand& x : in) any |= follows(x);
+    if (op.kind == graph::OpKind::Kernel && op.state != graph::kNone) {
+      if (op.kernel == dsp::Atom::ParamRamp) out[op.state] = any;
+      if ((op.kernel == dsp::Atom::Gain || op.kernel == dsp::Atom::GainAdd) && in.back().kind == Kind::Const && s.constants[in.back().index].value != 0.0f)
+        out[op.state] = follows(in[op.kernel == dsp::Atom::Gain ? 1 : 2]);  // (its `start` is set: gain (x, g, time, start), gain_add (acc, x, g, …))
+    }
+    for (const graph::Operand& x : s.outputsOf(op))
+      if (x.kind == Kind::Buffer) buffer[x.index] = any;
+  }
+  return out;
 }
 
 void executeTransfer(const TransferPlan& plan, const StateArena& from, const StateArena& to,

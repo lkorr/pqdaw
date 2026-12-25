@@ -16,6 +16,7 @@
 #include <cstring>
 #include <memory>
 #include <random>
+#include <span>
 #include <string>
 #include <thread>
 #include <vector>
@@ -2731,6 +2732,131 @@ TEST_CASE("MT.1 oracle: a hot swap while notes sound crossfades the same way at 
     return r->res;
   });
   CHECK(ref.fades == 1);
+}
+
+// VS.49: tracks A (y = x · param, by the param ramps) and B (`gain`, started at its target), x = 0.5, each with g → slot 10 and k → slot 12,
+// and V, the same `gain` per voice under sixteen held notes (two voice groups and one to steal into), into the master M. At block 40 a new image of the three: g is linked to slot 11 (`moved`; else 10 as before), where 1 stands instead of 0.5; k
+// stays in 12, which goes from 0.5 to 1 in the same block. Result::buses: A's channel 0 (g), captured: its channel 1 (k); after: B's g, then V's.
+static Result ownSlotScenario(eng::AudioWorkers* w, bool moved) {
+  const std::string head = "  param g = 0.5 [0..2]\n  param k = 0.5 [0..2]\n  out out : audio global stereo\n  x = (phasor(100) < 2) * 0.5\n";
+  const std::string text = "patch A {\n" + head + "  out = pack(x * g, x * k)\n}\npatch B {\n" + head +
+                           "  out = pack(gain(x, g, 20ms, 1), gain(x, k, 20ms, 1))\n}\n"
+                           "patch M {\n  in in : audio global stereo\n  out out : audio global stereo\n  out = in * 0.5\n}\n"
+                           "patch V {\n  param g = 0.5 [0..2]\n  param k = 0.5 [0..2]\n  out out : audio global stereo\n"
+                           "  x = gate_to_real(voice.gate) * 0.03125\n  out = pack(gain(x, g, 20ms, 1), gain(x, k, 20ms, 1))\n}\n";
+  auto pr = graph::parseDetailed(text, "own_slots.pqp");
+  REQUIRE_MESSAGE(pr.ok(), (pr.diagnostics.empty() ? std::string() : pr.diagnostics.front().message));
+  std::vector<std::unique_ptr<graph::Patch>> patches;
+  for (graph::Patch& p : pr.file.patches) patches.push_back(std::make_unique<graph::Patch>(std::move(p)));
+  graph::PatchLibrary lib;
+  graph::ProjectGraph g;
+  g.library = &lib;
+  g.tracks.push_back({1, "A", patches[0].get(), graph::TrackRole::Instrument, graph::kNone});
+  g.tracks.push_back({2, "B", patches[1].get(), graph::TrackRole::Instrument, graph::kNone});
+  g.tracks.push_back({3, "M", patches[2].get(), graph::TrackRole::Master, graph::kNone});
+  g.tracks.push_back({4, "V", patches[3].get(), graph::TrackRole::Instrument, 0});
+  g.wires.push_back({{0, "out"}, {2, "in"}, graph::WireKind::Audio});
+  g.wires.push_back({{1, "out"}, {2, "in"}, graph::WireKind::Audio});
+  g.wires.push_back({{3, "out"}, {2, "in"}, graph::WireKind::Audio});
+  g.output = {2, "out"};
+  eng::ProjectCompileOptions co = compileOptions();
+  co.voice.maxVoices = 16;
+  eng::ProjectCompiler compiler(co);
+  const auto links = [](uint32_t slot) {
+    return std::vector<eng::ProjectParamLink>{{0, "g", slot}, {0, "k", 12}, {1, "g", slot}, {1, "k", 12}, {3, "g", slot}, {3, "k", 12}};
+  };
+  compiler.setParamLinks(links(10));
+  auto b = compiler.build(g);
+  REQUIRE_MESSAGE(b.ok(), (b.ok() ? "" : b.error().message));
+  eng::ProjectConfig pc;
+  pc.sampleRate = kSr;
+  pc.maxBlockFrames = kBlock;
+  pc.numOut = 2;
+  pc.parallelMinMicros = 0;
+  pc.numProjectParams = 16;
+  std::vector<eng::TimedNote> held;
+  for (uint32_t i = 0; i < 16; ++i) held.push_back({0, 1 << 20, 110.0f + 10.0f * static_cast<float>(i), 0.8f, 0.5f});
+  eng::NoteListSource notes(held);
+  pc.eventSources.push_back(notes.source());
+  auto prog = eng::ProjectProgram::create(pc, b.value().layout);
+  REQUIRE(prog.ok());
+  eng::ProjectProgram& program = **prog;
+  program.setWorkers(w);
+  program.projectParams()[10] = program.projectParams()[12] = 0.5f, program.projectParams()[11] = 1.0f;
+  for (uint32_t u = 0; u < b.value().images.size(); ++u) REQUIRE(program.publish(u, std::move(b.value().images[u])).ok());
+  const auto busOf = [&](const char* key) {
+    const auto& keys = program.layout().busKey;
+    const auto it = std::find(keys.begin(), keys.end(), std::string(key));
+    REQUIRE(it != keys.end());
+    return static_cast<uint32_t>(it - keys.begin());
+  };
+  const uint32_t busA = busOf("1:out"), busB = busOf("2:out"), busV = busOf("4:out");
+  Result out;
+  std::vector<float> voices;
+  std::vector<float> l(kBlock), r(kBlock);
+  float* outs[2] = {l.data(), r.data()};
+  for (uint32_t k = 0; k < 80; ++k) {
+    if (k == 40) {
+      compiler.setParamLinks(links(11));
+      const uint32_t dirty[] = {0, 1, 3};
+      auto upd = compiler.update(g, dirty);
+      REQUIRE_MESSAGE(upd.ok(), (upd.ok() ? "" : upd.error().message));
+      for (eng::UnitUpdate& u : upd.value()) {
+        CHECK_FALSE(u.unchanged);  // (the same circuit, other slots)
+        if (moved) REQUIRE(program.publish(u.unit, std::move(u.image), eng::SwapPolicy{eng::SwapMode::Crossfade, 5.0f}).ok());
+      }
+      if (!moved) program.projectParams()[10] = 1.0f;
+      program.projectParams()[12] = 1.0f;
+    }
+    eng::AudioBlock ab;
+    ab.out = outs;
+    ab.numOut = 2;
+    ab.frames = kBlock;
+    ab.frameTime = int64_t(k) * kBlock;
+    const uint64_t before = pq::alloc_trap::violationCount();
+    {
+      pq::RtScope rt;
+      pq::DenormalGuard dg;
+      program.process(ab);
+    }
+    out.violations += pq::alloc_trap::violationCount() - before;
+    out.parallelBlocks += program.ranParallel() ? 1 : 0;
+    out.out.insert(out.out.end(), l.begin(), l.end());
+    out.out.insert(out.out.end(), r.begin(), r.end());
+    out.buses.insert(out.buses.end(), program.bus(busA, 0), program.bus(busA, 0) + kBlock);
+    out.captured.insert(out.captured.end(), program.bus(busA, 1), program.bus(busA, 1) + kBlock);
+    out.after.insert(out.after.end(), program.bus(busB, 0), program.bus(busB, 0) + kBlock);
+    voices.insert(voices.end(), program.bus(busV, 0), program.bus(busV, 0) + kBlock);
+  }
+  out.after.insert(out.after.end(), voices.begin(), voices.end());
+  for (uint32_t u = 0; u < program.numUnits(); ++u) out.fades += program.unitStats(u).crossfades;
+  program.collect();
+  return out;
+}
+
+TEST_CASE("VS.49 oracle: an image that reads another param starts at its value, the crossfade alone goes there; what it goes on reading moves on") {
+  const Result r = oracle([](eng::AudioWorkers* w) { return ownSlotScenario(w, true); });
+  CHECK(r.fades == 3);
+  constexpr size_t at = 40 * kBlock, faded = at + 256;  // (5 ms: 240 frames)
+  const std::span<const float> after(r.after);
+  for (const std::span<const float> g : {std::span<const float>(r.buses), after.first(r.buses.size()), after.last(r.buses.size())}) {
+    CHECK(g[at - 1] == 0.25f);
+    float most = 0.0f;
+    bool up = true;
+    for (size_t f = at; f < faded; ++f) most = std::max(most, std::fabs(g[f] - g[f - 1])), up = up && g[f] >= g[f - 1] - 1e-6f;
+    CHECK(up);
+    CHECK(most < 0.003f);  // (0.25 over 240 frames; no step)
+    for (size_t f = faded; f < g.size(); ++f)
+      if (g[f] != 0.5f) {
+        FAIL_CHECK("frame " << f - at << ": " << g[f]);
+        break;
+      }
+  }
+  CHECK(r.captured[faded] < 0.45f);  // k's ramp takes its 20 ms over the swap …
+  CHECK(r.captured[faded] > 0.27f);
+  CHECK(r.captured.back() == doctest::Approx(0.5f).epsilon(1e-5));
+  const Result same = ownSlotScenario(nullptr, false);  // … as it does without one
+  CHECK(same.captured[faded] == doctest::Approx(r.captured[faded]).epsilon(0.02));
 }
 
 TEST_CASE("MT.1 oracle: topology swaps (a re-route, a removed track fading out as a zombie)") {

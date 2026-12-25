@@ -817,8 +817,12 @@ std::string ProjectLink::buildUnderstudy(const SleepJob& j, SleepAnswer& a) {
     if (i != index && lp.patches[i] != lowered_->patches[i]) return "another track takes a signal from inside it";
   engine::ProjectCompiler side = *compiler_;  // (its units are shared; `compiler_` stays what the program runs)
   std::vector<engine::ProjectParamLink> links;
-  for (const doc::LoweredParam& x : lp.params)
-    if (const uint32_t slot = slotForParam(paramSlotKey(*loweredFrom_, x.key)); slot != kNone) links.push_back({x.track, x.name, slot});
+  std::vector<std::string> keys;
+  keys.reserve(lp.params.size());
+  for (const doc::LoweredParam& x : lp.params) keys.push_back(paramSlotKey(*loweredFrom_, x.key));
+  const std::vector<uint32_t> slots = slotsForParams(keys, compiled_.load(std::memory_order_acquire));  // VS.49: as the circuit it stands in for
+  for (size_t i = 0; i < slots.size(); ++i)
+    if (slots[i] != kNone) links.push_back({lp.params[i].track, lp.params[i].name, slots[i]});
   side.setParamLinks(std::move(links));
   side.setOnBind({});  // (no probes, no cost meters: those are the live circuit's)
   const engine::UnitBackend jit = compile::jitUnitBackend(true);

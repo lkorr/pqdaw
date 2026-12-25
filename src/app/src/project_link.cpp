@@ -751,6 +751,7 @@ Status ProjectLink::setEngine(double rate, uint32_t blockFrames) {
     (void)syncFreeze(false);
   }
   meters_.clear();
+  clearOldSlots();  // VS.49
   written_.assign(written_.size(), std::numeric_limits<float>::quiet_NaN());
   tempoTimeline_ = nullptr;
   report_ = engine::TransportReport{};
@@ -1158,20 +1159,12 @@ uint32_t ProjectLink::paramSlotIfAny(const std::string& key) const {
 
 uint32_t ProjectLink::slotForParam(const std::string& key) {
   std::lock_guard lock(mutex_);
+  return slotForParamLocked(key);
+}
+
+uint32_t ProjectLink::slotForParamLocked(const std::string& key) {
   if (auto it = paramSlots_.find(key); it != paramSlots_.end()) return it->second;
-  uint32_t s = kNone;
-  if (nextParam_ < paramCapacity_) {
-    s = nextParam_++;
-  } else if (!freeParams_.empty()) {  // a removed key's slot (the least recently freed)
-    s = freeParams_.front();
-    freeParams_.erase(freeParams_.begin());
-  } else if (paramCapacity_ < kMaxProjectParams) {
-    // M4 review M4: every slot in use: double the engine's param block (the audio thread adopts it, values copied;
-    // a unit linking the new slots is published after this, so it never reads past the block).
-    paramCapacity_ = std::min(paramCapacity_ * 2, kMaxProjectParams);
-    if (engine::ProjectProgram* program = engine_ ? engine_->program() : nullptr) program->reserveProjectParams(paramCapacity_);
-    s = nextParam_++;
-  }
+  const uint32_t s = newParamSlotLocked();
   if (s != kNone) {
     paramSlots_.emplace(key, s);
   } else if (!paramsExhausted_) {
@@ -1181,6 +1174,203 @@ uint32_t ProjectLink::slotForParam(const std::string& key) {
   stats_.paramSlots = static_cast<uint32_t>(paramSlots_.size());
   stats_.paramCapacity = paramCapacity_;
   return s;
+}
+
+uint32_t ProjectLink::newParamSlotLocked() {
+  if (nextParam_ < paramCapacity_) return nextParam_++;
+  for (std::vector<uint32_t>* v : {&freeParams_, &spareParams_})  // a removed key's slot (the least recently freed)
+    if (!v->empty()) {
+      const uint32_t s = v->front();
+      v->erase(v->begin());
+      return s;
+    }
+  if (paramCapacity_ >= kMaxProjectParams) return kNone;
+  // M4 review M4: every slot in use: double the engine's param block (the audio thread adopts it, values copied;
+  // a unit linking the new slots is published after this, so it never reads past the block).
+  paramCapacity_ = std::min(paramCapacity_ * 2, kMaxProjectParams);
+  if (engine::ProjectProgram* program = engine_ ? engine_->program() : nullptr) program->reserveProjectParams(paramCapacity_);
+  return nextParam_++;
+}
+
+// ---- VS.49: slots of a graph's own (project_link.h) ----
+
+namespace {
+bool sameLane(const doc::AutomationLane& a, const doc::AutomationLane& b) { return &a == &b || (a.param == b.param && a.points == b.points); }
+constexpr size_t kMostOldSlots = 8192;  // beyond them an edit writes in place
+constexpr double kSwapSeconds = 0.1;    // longer than any crossfade (engine::kMaxFadeMs): what fades out reads its slots until its end
+}  // namespace
+
+uint32_t ProjectLink::splitSlot(const std::string& key, uint32_t s, const ToldLane* was, const doc::AutomationLane* lane, float value) {
+  uint32_t to = s;  // (in place)
+  {
+    std::lock_guard lock(mutex_);
+    size_t at = oldSlots_.size();  // what the param had before s — or s itself, where the last document read no such param
+    for (size_t i = 0; i < oldSlots_.size(); ++i)
+      if (oldSlots_[i].now == s && (at == oldSlots_.size() || oldSlots_[i].until > oldSlots_[at].until)) at = i;
+    OldSlot* before = at < oldSlots_.size() ? &oldSlots_[at] : nullptr;
+    const auto same = [&](const OldSlot& o) {
+      return lane != nullptr ? o.lane.lane != nullptr && sameLane(*o.lane.lane, *lane) : o.lane.lane == nullptr && written_[o.slot] == value;
+    };
+    const auto pass = [&](uint32_t n) {  // the param has slot n from here on
+      for (OldSlot& o : oldSlots_)
+        if (o.now == s) o.now = n;
+      paramSlots_[key] = to = n;
+    };
+    const auto other = [&] {
+      if (oldSlots_.size() >= kMostOldSlots) return kNone;
+      if (spareParams_.empty()) return newParamSlotLocked();
+      const uint32_t n = spareParams_.back();
+      spareParams_.pop_back();
+      return n;
+    };
+    if (before != nullptr && before->slot == s) {
+      if (same(*before)) oldSlots_.erase(oldSlots_.begin() + static_cast<std::ptrdiff_t>(at));  // it is back
+      else if (const uint32_t n = other(); n != kNone) pass(n);
+    } else if (before != nullptr && before->until > taken_) {  // no graph was made for s, and none will be
+      if (same(*before)) {
+        const uint32_t n = before->slot;
+        oldSlots_.erase(oldSlots_.begin() + static_cast<std::ptrdiff_t>(at));
+        pass(n);
+        spareParams_.push_back(s);
+      }
+    } else if (was != nullptr || !std::isnan(written_[s])) {  // (else it was told nothing: nothing to keep)
+      if (const uint32_t n = other(); n != kNone) {
+        const uint64_t since = before != nullptr ? before->until : 0;
+        pass(n);
+        oldSlots_.push_back({s, n, since, asks_ + 1, was != nullptr ? *was : ToldLane{}, 0.0});
+      }
+    }
+    if (to != s) {
+      if (to >= paramShift_.size() && s < paramShift_.size()) paramShift_.resize(to + 1, 0);
+      if (to < paramShift_.size()) paramShift_[to] = s < paramShift_.size() ? paramShift_[s] : 0;  // (until the compile says what it is)
+    }
+  }
+  coverSlot(to);
+  if (to != s) {
+    if (automated_[s]) written_[s] = std::numeric_limits<float>::quiet_NaN();  // (what stands in the engine is the lane's)
+    automated_[s] = 0;
+    paramRead_.resize(automated_.size(), 0);
+    paramRead_[to] = std::exchange(paramRead_[s], uint8_t{0});
+    if (s < laneRuns_.size() && laneRuns_[s] != 0) {  // (its lane plays: the new one has a place before those that never did)
+      if (to >= laneRuns_.size()) laneRuns_.resize(to + 1, 0);
+      laneRuns_[to] = 1;
+    }
+  } else if (automated_[s] && lane == nullptr) {
+    written_[s] = std::numeric_limits<float>::quiet_NaN();
+  }
+  automated_[to] = lane != nullptr ? 1 : 0;
+  return to;
+}
+
+void ProjectLink::splitLanes(const doc::Project& p) {
+  splitting_ = true;
+  {
+    std::lock_guard lock(mutex_);
+    editing_ = true;
+  }
+  std::unordered_map<uint32_t, const ToldLane*> told;
+  told.reserve(told_.size());
+  for (const ToldLane& t : told_)
+    if (t.splits) told.emplace(t.slot, &t);
+  doc::forEachTrack(p, [&](const doc::Track& t, const doc::Track*) {
+    for (const doc::LanePtr& lane : t.lanes) {
+      const std::string key = playedLane(p, *lane);
+      const uint32_t s = splitsSlots(key) ? paramSlotIfAny(key) : kNone;
+      if (s == kNone) continue;  // (no graph reads it yet)
+      const auto it = told.find(s);
+      const ToldLane* was = it != told.end() ? it->second : nullptr;
+      if (was != nullptr) told.erase(it);
+      if (was != nullptr && sameLane(*was->lane, *lane)) continue;
+      coverSlot(s);
+      (void)splitSlot(key, s, was, lane.get(), 0.0f);
+    }
+  });
+  if (told.empty()) return;
+  std::lock_guard lock(mutex_);
+  for (const auto& [s, was] : told) {  // the lanes that went: they play on in their slots
+    uint64_t since = 0;
+    for (const OldSlot& o : oldSlots_)
+      if (o.now == s) since = std::max(since, o.until);
+    if (since <= taken_ && oldSlots_.size() < kMostOldSlots) oldSlots_.push_back({s, s, since, asks_ + 1, *was, 0.0});
+    automated_[s] = 0;
+    written_[s] = std::numeric_limits<float>::quiet_NaN();
+  }
+}
+
+std::vector<engine::Engine::ParamWrite> ProjectLink::olderWrites(uint32_t s, float value, bool* any) {
+  std::vector<engine::Engine::ParamWrite> out;
+  if (oldSlots_.empty()) return out;
+  std::lock_guard lock(mutex_);
+  for (OldSlot& o : oldSlots_) {
+    if (o.now != s || o.slot == s) continue;
+    if (any != nullptr) *any = true;
+    if (o.lane.lane != nullptr) {  // its lane plays on, unless the graph it waits for does not come
+      if (pending_ || busy_ || !compileBroken_.load(std::memory_order_acquire)) continue;
+      o.lane = {};
+      laneMissing_ = true;  // (trimLanes takes it out; publishAutomation writes the value then)
+      written_[o.slot] = std::numeric_limits<float>::quiet_NaN();
+    } else if (written_[o.slot] != value) {
+      out.push_back({o.slot, value});
+    }
+  }
+  return out;
+}
+
+bool ProjectLink::followSlot(uint32_t s, float value) {
+  bool any = false;
+  for (const engine::Engine::ParamWrite& w : olderWrites(s, value, &any))
+    written_[w.index] = engine_->setParam(w.index, w.value) ? w.value : std::numeric_limits<float>::quiet_NaN();
+  return any;
+}
+
+bool ProjectLink::dropOldSlots(uint64_t landed) {
+  if (oldSlots_.empty()) return false;
+  const double now = nowSeconds();
+  bool lanes = false;
+  std::lock_guard lock(mutex_);
+  const uint64_t worked = compiled_.load(std::memory_order_acquire), heard = std::max(worked, refused_.load(std::memory_order_acquire));
+  std::erase_if(oldSlots_, [&](OldSlot& o) {
+    // What plays is of `landed` or later; or none was ever made for it: the compiles it is for failed before a unit got its image, or did
+    // not begin. (One that was refused in the middle did give some units theirs: they play it until a later compile has landed.)
+    const bool over = o.until <= landed || (o.since > heard && o.until <= taken_ + 1 && !busy_);
+    if (!over) return false;
+    if (o.over == 0.0) o.over = now;
+    if (now - o.over < kSwapSeconds) return false;
+    lanes = lanes || o.lane.lane != nullptr;
+    if (o.slot == o.now) return true;  // (still its param's)
+    written_[o.slot] = std::numeric_limits<float>::quiet_NaN();  // whoever has it next writes his value
+    spareParams_.push_back(o.slot);
+    return true;
+  });
+  return lanes;
+}
+
+void ProjectLink::clearOldSlots() {
+  std::lock_guard lock(mutex_);
+  for (const OldSlot& o : oldSlots_)
+    if (o.slot != o.now) {
+      written_[o.slot] = std::numeric_limits<float>::quiet_NaN();
+      freeParams_.push_back(o.slot);
+    }
+  oldSlots_.clear();
+}
+
+std::vector<uint32_t> ProjectLink::slotsForParams(std::span<const std::string> keys, uint64_t ask) {
+  std::vector<uint32_t> out;
+  out.reserve(keys.size());
+  std::unordered_map<uint32_t, const OldSlot*> older;  // a param's slot now → the one it had for `ask`
+  std::lock_guard lock(mutex_);
+  for (const OldSlot& o : oldSlots_) {
+    if (o.until <= ask || o.slot == o.now || o.now == kNone) continue;
+    const OldSlot*& at = older[o.now];
+    if (at == nullptr || o.until < at->until) at = &o;
+  }
+  for (const std::string& key : keys) {
+    const uint32_t s = slotForParamLocked(key);
+    const auto it = older.find(s);
+    out.push_back(it != older.end() ? it->second->slot : s);
+  }
+  return out;
 }
 
 // BR22.M: the event and param slots nothing uses any more: those of tracks, tunings, devices and wires that are neither
@@ -1216,7 +1406,10 @@ void ProjectLink::freeDeadSlotsLocked(const doc::Project* compiled) {  // mutex_
       ++it;
       continue;
     }
-    freeParams_.push_back(it->second);  // (written_ keeps the value: it is what the engine's param holds)
+    bool old = false;  // VS.49: a graph may still read it (dropOldSlots gives it back)
+    for (OldSlot& o : oldSlots_)
+      if (o.now == it->second) old = old || o.slot == o.now, o.now = kNone;
+    if (!old) freeParams_.push_back(it->second);  // (written_ keeps the value: it is what the engine's param holds)
     it = paramSlots_.erase(it);
   }
 }
@@ -1276,6 +1469,7 @@ bool ProjectLink::writeParam(uint32_t s, float value) {  // UI thread
   if (engine_->setParam(s, value)) {
     written_[s] = value;
     ++stats_.paramWrites;
+    followSlot(s, value);  // VS.49
     return true;
   }
   written_[s] = std::numeric_limits<float>::quiet_NaN();  // ring full: retried at the next change
@@ -1321,9 +1515,10 @@ void ProjectLink::applyParams(const doc::Project& p, bool forceAll) {
     engine_->growParamRing(static_cast<uint32_t>(params.size() + 1024));
   if (!liveOnly) paramRead_.assign(automated_.size(), 0);  // CP.8 (else the blocks' params are read as before)
   for (const doc::LoweredParam& lp : params) {
-    const uint32_t s = slotForParam(paramSlotKey(p, lp.key));  // L4: a tuning param per table slot
+    uint32_t s = slotForParam(paramSlotKey(p, lp.key));  // L4: a tuning param per table slot
     if (s == kNone) continue;
     coverSlot(s);
+    if (splitting_ && !automated_[s] && written_[s] != lp.value && splitsSlots(lp.key)) s = splitSlot(lp.key, s, nullptr, nullptr, lp.value);  // VS.49
     paramRead_.resize(automated_.size(), 0);
     paramRead_[s] = 1;
     laneMissing_ |= automated_[s] && (s >= laneRuns_.size() || laneRuns_[s] == 0);
@@ -1334,9 +1529,11 @@ void ProjectLink::applyParams(const doc::Project& p, bool forceAll) {
       movedParams_.push_back({s, lp.value});
       continue;
     }
+    const bool told = written_[s] != lp.value;
     if (engine_->setParam(s, lp.value)) {
       written_[s] = lp.value;
       ++stats_.paramWrites;
+      if (told && !splitting_) followSlot(s, lp.value);  // VS.49
     } else {
       written_[s] = std::numeric_limits<float>::quiet_NaN();  // ring full: retried at the next change
       all = false;
@@ -1379,12 +1576,14 @@ void ProjectLink::applyDeviceParams(const doc::Project& p, std::span<const doc::
       coverSlot(cs);
       const float kv = static_cast<float>(m.scale), cv = static_cast<float>(m.offset);
       if (automated_[ks] || automated_[cs] || (written_[ks] == kv && written_[cs] == cv)) continue;
-      const engine::Engine::ParamWrite pair[2] = {{ks, kv}, {cs, cv}};
+      std::vector<engine::Engine::ParamWrite> pair = {{ks, kv}, {cs, cv}};
+      for (const engine::Engine::ParamWrite& w : {pair[0], pair[1]})  // VS.49: an older graph may have one of the two or both in slots of its own
+        for (const engine::Engine::ParamWrite& o : olderWrites(w.index, w.value)) pair.push_back(o);
       if (engine_->setParams(pair)) {
-        written_[ks] = kv, written_[cs] = cv;
+        for (const engine::Engine::ParamWrite& w : pair) written_[w.index] = w.value;
         stats_.paramWrites += 2;
       } else {  // ring full: retried at the next change
-        written_[ks] = written_[cs] = std::numeric_limits<float>::quiet_NaN();
+        for (const engine::Engine::ParamWrite& w : pair) written_[w.index] = std::numeric_limits<float>::quiet_NaN();
         wirePolarity_.erase(ref.owner);
       }
       continue;
@@ -1582,9 +1781,34 @@ doc::DeviceLoc ProjectLink::deviceAt(const doc::Project& p, doc::DeviceId id) co
   return ctx_ != nullptr && ctx_->doc().get() == &p ? ctx_->findDevice(id) : doc::findDevice(p, id);
 }
 
+std::string ProjectLink::playedLane(const doc::Project& p, const doc::AutomationLane& lane, const doc::Device** device) const {
+  // Overridden by hand (T3.15's "Re-enable Automation"): the document value plays until re-enabled (M4).
+  if (lane.points.empty() || (ctx_ != nullptr && ctx_->automationOverridden(lane.param))) return {};
+  const doc::Device* d = lane.param.kind == doc::ParamKind::DeviceParam ? deviceAt(p, doc::DeviceId{lane.param.owner}).device : nullptr;
+  if (device != nullptr) *device = d;
+  return doc::paramKey(d, lane);  // T4.18: a device param's key carries its name (GU.1: "@pos"); "": not lowered (solo is derived into the gates)
+}
+
 // CP.8: `landed`: every edit has (trimLanes): what the document does not read, nothing reads.
 void ProjectLink::publishAutomation(const doc::Project& p, bool landed) {
   std::vector<engine::AutomationLaneDesc> lanes;
+  const std::vector<ToldLane> last = std::exchange(told_, {});  // VS.49
+  told_.reserve(last.size());
+  // Every consumer but a tuning's node reads the param (one value per block). T4.18: device params, macros, chain volumes / pans and wire
+  // amounts are read at block rate like the mixer's (their consumers smooth what moves: `gain` stages, the patches' own smoothing). Values
+  // are clamped to the param's range (a device's from its patch: the document does not know it).
+  const auto add = [&](const ToldLane& t, const float** tap) {
+    engine::AutomationLaneDesc d;
+    d.target = t.slot;
+    d.tap = tap;
+    d.perSample = false;
+    d.shiftFrames = t.shift;
+    d.warpTrack = t.warpTrack;
+    d.points.reserve(t.lane->points.size());
+    for (const doc::Breakpoint& b : t.lane->points)
+      d.points.push_back({b.tick, static_cast<float>(std::clamp(static_cast<double>(b.value), t.range.min, t.range.max)), b.curve});
+    lanes.push_back(std::move(d));
+  };
   std::vector<uint32_t> shift;  // T6.2: per param slot, its unit's compensation
   {
     std::lock_guard lock(mutex_);
@@ -1598,12 +1822,9 @@ void ProjectLink::publishAutomation(const doc::Project& p, bool landed) {
   std::string inert;  // lanes on a tuning without a signal: nothing follows them (T3.17-fix3, M3 review M3)
   doc::forEachTrack(p, [&](const doc::Track& t, const doc::Track*) {
     for (const doc::LanePtr& lane : t.lanes) {
-      if (lane->points.empty()) continue;
-      const doc::Device* device = lane->param.kind == doc::ParamKind::DeviceParam ? deviceAt(p, doc::DeviceId{lane->param.owner}).device : nullptr;
-      const std::string key = doc::paramKey(device, *lane);  // T4.18: a device param's key carries its name (GU.1: "@pos")
-      if (key.empty()) continue;  // not lowered (solo is derived into the gates)
-      // Overridden by hand (T3.15's "Re-enable Automation"): the document value plays until re-enabled (M4).
-      if (ctx_ != nullptr && ctx_->automationOverridden(lane->param)) continue;
+      const doc::Device* device = nullptr;
+      const std::string key = playedLane(p, *lane, &device);
+      if (key.empty()) continue;
       if (doc::isTuningParamKind(lane->param.kind))
         if (const doc::TuningSlot* ts = doc::findTuning(p, doc::TuningId{lane->param.owner});
             ts != nullptr && !doc::hasTuningSignal(ts->def) && inert.empty())
@@ -1611,28 +1832,20 @@ void ProjectLink::publishAutomation(const doc::Project& p, bool landed) {
       const uint32_t s = slotForParam(paramSlotKey(p, key));  // L4: a tuning param per table
       if (s == kNone) continue;
       automatedSlots.push_back(s);  // (rendered or not: the document's value is not the param's)
-      engine::AutomationLaneDesc d;
-      d.target = s;
+      // GR.6: the owner whose groove-region automation warp the lane follows (resolved by the sequence image).
+      const doc::TrackId owner = doc::laneWarpOwner(t, *lane);
+      told_.push_back({s, lane, device != nullptr ? doc::ParamRange{0.0, 1.0} /* GU.1: knob positions */ : doc::paramRange(lane->param), owner.valid() ? owner.value : engine::kNoWarpTrack,
+                       s < shift.size() ? shift[s] : 0u /* T6.2 */, splitsSlots(key)});
       uint32_t table = kTuningTables;
-      d.tap = liveTap(p, lane->param, &table);  // T2.6-fix2: a tuning param drives its node per sample
-      if (d.tap != nullptr && table < kTuningTables) tapped[table] = 1;
+      const float** tap = liveTap(p, lane->param, &table);  // T2.6-fix2: a tuning param drives its node per sample
+      if (tap != nullptr && table < kTuningTables) tapped[table] = 1;
       // CP.8: nothing reads it (its track or device is switched off): not rendered, and its motion splits no block.
-      const bool read = d.tap != nullptr || (s < paramRead_.size() && paramRead_[s] != 0);
+      const bool read = tap != nullptr || (s < paramRead_.size() && paramRead_[s] != 0);
       if (!read && (landed || s >= laneRuns_.size() || laneRuns_[s] == 0)) continue;
       laneExtra_ |= !read;
       if (s >= runs.size()) runs.resize(s + 1, 0);
       runs[s] = 1;
-      d.perSample = false;              // every other consumer reads the param (one value per block)
-      d.shiftFrames = s < shift.size() ? shift[s] : 0u;  // T6.2
-      // GR.6: the owner whose groove-region automation warp the lane follows (resolved by the sequence image).
-      if (const doc::TrackId owner = doc::laneWarpOwner(t, *lane); owner.valid()) d.warpTrack = owner.value;
-      // T4.18: device params, macros, chain volumes / pans and wire amounts are read at block rate like the mixer's
-      // (their consumers smooth what moves: `gain` stages, the patches' own smoothing). Values are clamped to the
-      // param's range (GU.1: a device param's lane holds knob positions).
-      const doc::ParamRange range = device != nullptr ? doc::ParamRange{0.0, 1.0} : doc::paramRange(lane->param);
-      for (const doc::Breakpoint& b : lane->points)
-        d.points.push_back({b.tick, static_cast<float>(std::clamp(static_cast<double>(b.value), range.min, range.max)), b.curve});
-      lanes.push_back(std::move(d));
+      add(told_.back(), tap);
     }
   });
   const size_t wanted = lanes.size(), most = cfg_.maxAutomationLanes;
@@ -1652,6 +1865,29 @@ void ProjectLink::publishAutomation(const doc::Project& p, bool landed) {
                                                       : "Automation: " + std::to_string(wanted - most) + " of " + std::to_string(wanted) +
                                                             (wanted - most == 1 ? " lanes is" : " lanes are") + " not played (" + std::to_string(most) +
                                                             " at most)");
+  if (!oldSlots_.empty()) {  // VS.49: what older graphs play on with
+    std::lock_guard lock(mutex_);
+    const bool failed = !splitting_ && !pending_ && !busy_ && compileBroken_.load(std::memory_order_acquire);
+    std::vector<const OldSlot*> go;
+    for (OldSlot& o : oldSlots_) {
+      if (failed && o.slot != o.now) {  // the graph they wait for does not come: a lane drawn since is heard in what plays
+        const auto is = [&](const ToldLane& t) { return t.slot == o.now; };
+        const auto t = std::find_if(told_.cbegin(), told_.cend(), is), before = std::find_if(last.cbegin(), last.cend(), is);
+        if (t != told_.cend() && (before == last.cend() || before->lane != t->lane)) o.lane = *t, o.lane.slot = o.slot;
+      }
+      if (o.lane.lane != nullptr && (o.slot >= runs.size() || runs[o.slot] == 0)) go.push_back(&o);
+    }
+    // The engine refuses an image of more lanes than its limit, whole: the document's own have their places by now, then come those of what
+    // plays, then of what waits to be played, last of what is over and fades out. One without a place rests where it is until the next image.
+    if (lanes.size() + go.size() > most)
+      std::stable_sort(go.begin(), go.end(), [](const OldSlot* a, const OldSlot* b) { return std::pair(a->over != 0.0, a->until) < std::pair(b->over != 0.0, b->until); });
+    for (const OldSlot* o : go) {
+      if (lanes.size() >= most) break;
+      if (o->slot >= runs.size()) runs.resize(o->slot + 1, 0);
+      runs[o->slot] = 1;
+      add(o->lane, nullptr);
+    }
+  }
   laneRuns_ = std::move(runs);
   for (uint32_t s : automatedSlots) coverSlot(s);
   std::vector<uint8_t> automated(automated_.size(), 0);
@@ -1675,12 +1911,21 @@ void ProjectLink::publishAutomation(const doc::Project& p, bool landed) {
     tapped_ = tapped;  // L18: the slots the image now published drives
   }
   if (released) applyParams(p, true);
+  if (!splitting_ && !oldSlots_.empty()) {  // VS.49: an older graph's param that lost its lane, or that the ring had no room for
+    std::lock_guard lock(mutex_);
+    for (const OldSlot& o : oldSlots_)
+      if (o.lane.lane == nullptr && o.now != o.slot && o.now < written_.size() && std::isnan(written_[o.slot]) && !automated_[o.now] &&
+          !std::isnan(written_[o.now]) && engine_->setParam(o.slot, written_[o.now]))
+        written_[o.slot] = written_[o.now];
+  }
   engine_->wake();
 }
 
 void ProjectLink::trimLanes() {
-  if (!current_ || (!laneExtra_ && !laneMissing_)) return;
-  if (const bool landed = editsLanded(); landed || laneMissing_) publishAutomation(*current_, landed);
+  if (!current_ || (!laneExtra_ && !laneMissing_ && oldSlots_.empty())) return;
+  const uint64_t upTo = landedUpTo();
+  const bool landed = upTo == asks_, dropped = dropOldSlots(upTo);
+  if ((landed && laneExtra_) || laneMissing_ || dropped) publishAutomation(*current_, landed);
 }
 
 uint32_t ProjectLink::busValueIndex(doc::WireId w) {  // AP.2b: stable per wire while the wire exists
@@ -1783,6 +2028,7 @@ void ProjectLink::publishNoteStages(const doc::Project& p, bool reset) {  // AP.
       std::unique_ptr<engine::NoteStage> stage = makeNoteStage(
           st, arpTablesOf(c),
           [this](const std::string& key) {
+            stageParams_.insert(key);  // VS.49: from now on it is written in place
             const uint32_t ps = slotForParam(key);
             return ps == kNone ? kNoSlot : ps;
           },
@@ -2037,6 +2283,8 @@ void ProjectLink::onDocumentChange(const doc::StoreEvent& e) {
     }
   }
   const bool compile = structural || newSlots || sendsChanged;
+  if (reset) clearOldSlots(), told_.clear(), stageParams_.clear();
+  else if (compile) splitLanes(p);  // VS.49 (until the end: splitting_, editing_)
   if (reset || structural || c.has(doc::kChangeParam)) applyParams(p, reset);
   // AP.2: the note chains after their params have slots and values; a tuning edit moves a chain's degree table.
   if (reset || structural || (c.has(doc::kChangeParam) && !c.tunings.empty()) || drumStagesTouched(p, c)) publishNoteStages(p, reset);
@@ -2085,7 +2333,9 @@ void ProjectLink::onDocumentChange(const doc::StoreEvent& e) {
       pendingSnap_ = current_;
       pendingSerial_ = ctx_ != nullptr ? ctx_->docSerial() : 0;
       pendingAsk_ = ++asks_;
+      editing_ = false;
     }
+    splitting_ = false;
     cv_.notify_all();
   }
 }
@@ -2272,12 +2522,12 @@ void ProjectLink::workerMain() {
       const bool held = forPlugins_ && lastCompileEnd_ + kPluginCompileSeconds > due;
       if (held) due = lastCompileEnd_ + kPluginCompileSeconds;
       const double now = nowSeconds();
-      if (now >= due) break;
+      if (now >= due && !editing_) break;  // VS.49: (not with a snapshot that is being replaced)
       if (held && settleAsked_) {
         settleFirst = true;
         break;
       }
-      double wait = due - now;
+      double wait = std::max(due - now, 1e-3);
       if (held && deferredDue()) {
         drain();
         wait = std::min(wait, 0.02);
@@ -2287,7 +2537,7 @@ void ProjectLink::workerMain() {
     if (quit_) return;
     if (settleFirst) continue;
     doc::Snapshot s = std::move(pendingSnap_);
-    const uint64_t serial = pendingSerial_, ask = pendingAsk_;
+    const uint64_t serial = pendingSerial_, ask = taken_ = pendingAsk_;
     pending_ = false;
     flushNow_ = false;
     busy_ = true;
@@ -2376,7 +2626,7 @@ void ProjectLink::flush() {
       if (pending_) {
         s = std::move(pendingSnap_);
         serial = pendingSerial_;
-        ask = pendingAsk_;
+        ask = taken_ = pendingAsk_;
         pending_ = false;
       }
     }
@@ -2517,15 +2767,17 @@ Status ProjectLink::drainDeferred(bool& drained) {
   };
   auto fail = [&](const Error& e) {
     continueNone_ = true;  // BR22.M: the compiler has moved on, the program has not
+    refused_.store(taken_, std::memory_order_release);  // VS.49: (the units before the one that failed have, too)
     compiled_.store(played_, std::memory_order_release);  // VS.54: (compiles before this one may be among what is dropped)
     compileBroken_.store(true, std::memory_order_release);
     deferred_.clear();
     anyDeferred_.store(false, std::memory_order_release);
     return compileFailed(e);
   };
+  const auto refuse = [&] { return failNextPublish_.load(std::memory_order_relaxed) >= 0 && failNextPublish_.fetch_sub(1, std::memory_order_relaxed) == 0; };
   while (!deferred_.empty()) {
     Deferred& d = deferred_.front();
-    if (failNextPublish_.exchange(false, std::memory_order_relaxed))  // BR22.M (tests)
+    if (d.topology && refuse())  // BR22.M (tests)
       return fail(linkError(ErrorCode::Unknown, "failNextPublish (a test)"));
     if (d.topology) {
       if (!d.waiting.empty()) {  // M4 review M3: a continued heavy unit's JIT image is on its way (deliverJit)
@@ -2553,6 +2805,7 @@ Status ProjectLink::drainDeferred(bool& drained) {
           anyDeferred_.store(true, std::memory_order_release);
           return Ok{};
         }
+        if (refuse()) return fail(linkError(ErrorCode::Unknown, "failNextPublish (a test)"));
         if (auto r = program->publish(u.unit, std::move(u.image)); !r.ok()) return fail(r.error());
         ++stats_.unitPublishes;
         d.units.erase(d.units.begin());
@@ -3318,6 +3571,7 @@ Status ProjectLink::compileNow(const doc::Snapshot& s, uint64_t serial, uint64_t
     // (an image compiled in the background) finds its tables, and older ones are released.
     std::lock_guard lock(mutex_);
     jobHeld_.clear();
+    taken_ = std::max(taken_.load(std::memory_order_relaxed), ask);  // VS.49
   }
   struct EndJob {
     ProjectLink& link;
@@ -3358,6 +3612,7 @@ Status ProjectLink::compileNow(const doc::Snapshot& s, uint64_t serial, uint64_t
   }
   doc::LowerOptions lo = lowerOptions(std::move(frozen));
   auto fail = [&](const Error& e) { return compileFailed(e); };
+  if (const double x = compileSleep_.load(std::memory_order_relaxed); x > 0.0) std::this_thread::sleep_for(std::chrono::duration<double>(x));  // VS.49 (tests)
   if (failNextCompile_.exchange(false, std::memory_order_relaxed))  // SW.1 (tests)
     return fail(linkError(ErrorCode::Unknown, "failNextCompile (a test)"));
   // WI.2 (ARCHITECTURE "Cut wires"): the wires earlier compiles cut (their signal failed type inference) stay out; a
@@ -3434,19 +3689,32 @@ Status ProjectLink::compileNow(const doc::Snapshot& s, uint64_t serial, uint64_t
   // opening a project with n baked Wavetables blocks for about n previews, not n full bakes. Bounded at 2 s.
   if (!metaFresh_.empty() && tables_) (void)tables_->waitFor(metaFresh_, 2.0);
   std::vector<engine::ProjectParamLink> links;
-  for (const doc::LoweredParam& p : lp.params) {
-    const uint32_t slot = slotForParam(paramSlotKey(*s, p.key));  // L4: the slots of this compile's tables
-    if (slot != kNone) links.push_back({p.track, p.name, slot});
+  {
+    std::vector<std::string> keys;
+    keys.reserve(lp.params.size());
+    for (const doc::LoweredParam& p : lp.params) keys.push_back(paramSlotKey(*s, p.key));  // L4: the slots of this compile's tables
+    const std::vector<uint32_t> slots = slotsForParams(keys, ask);  // VS.49: … and of its document
+    for (size_t i = 0; i < slots.size(); ++i)
+      if (slots[i] != kNone) links.push_back({lp.params[i].track, lp.params[i].name, slots[i]});
   }
-  compiler_->setParamLinks(std::move(links));
-  // Dirty tracks: a patch that is not shared with the previous lowering (new text or a new track).
+  // Dirty tracks: a patch that is not shared with the previous lowering (new text or a new track); VS.49: or a param in a slot that no
+  // unit is linked to yet.
   std::vector<uint32_t> dirty;
+  std::vector<uint8_t> linked, relinked(lp.patches.size(), 0);
+  for (uint32_t u = 0; u < compiler_->numUnits(); ++u)
+    for (const auto& [name, slot] : compiler_->unit(u).links) {
+      if (slot >= linked.size()) linked.resize(std::max<size_t>(slot + 1, linked.size() * 2), 0);
+      linked[slot] = 1;
+    }
+  for (const engine::ProjectParamLink& l : links)
+    if ((l.projectParam >= linked.size() || linked[l.projectParam] == 0) && l.track < relinked.size()) relinked[l.track] = 1;
+  compiler_->setParamLinks(std::move(links));
   for (uint32_t i = 0; i < lp.patches.size(); ++i) {
     bool same = false;
     if (lowered_)
       for (uint32_t j = 0; j < lowered_->patches.size() && !same; ++j)
         same = lowered_->trackIds[j] == lp.trackIds[i] && lowered_->patches[j] == lp.patches[i];
-    if (!same) dirty.push_back(i);
+    if (!same || relinked[i] != 0) dirty.push_back(i);
   }
   auto meterMap = [&](const engine::ProjectLayout& layout) {
     std::unordered_map<uint32_t, uint32_t> m;
@@ -3838,6 +4106,7 @@ void ProjectLink::deliverJit(void* self, const engine::BackgroundJob& job, Resul
     Result<engine::UnitImage> bound = interp.ok() ? link.compiler_->bind(u, std::move(interp.value()))
                                                   : Result<engine::UnitImage>(interp.error());
     if (!bound.ok()) {
+      link.refused_.store(link.taken_, std::memory_order_release);    // VS.49: (that compile's other units have theirs)
       link.compiled_.store(link.played_, std::memory_order_release);  // VS.54
       (void)link.compileFailed(bound.error());
       return;

@@ -554,6 +554,7 @@ Result<UnitImage> ProjectCompiler::bind(uint32_t u, std::unique_ptr<ProgramImage
   const ImageInterface& io = image->io();
   UnitImage ui;
   ui.key = cu.key;
+  ui.schedule = cu.schedule;  // VS.49
   ui.idleAfterBlocks = cu.idleAfterBlocks;
   for (const IoSlot& s : io.globalIn) {
     if (s.ordinal >= cu.inBus.size()) return compileError(ErrorCode::InvalidArgument, "bind: an input without a bus");
@@ -928,7 +929,7 @@ Result<std::vector<UnitUpdate>> ProjectCompiler::update(const graph::ProjectGrap
       }
     UnitUpdate upd;
     upd.unit = u;
-    if (cu.value().key == units_[u].key) {
+    if (cu.value().key == units_[u].key && cu.value().links == units_[u].links) {  // (VS.49: a running image's links stay as they are)
       upd.unchanged = true;
       out.push_back(std::move(upd));
       continue;

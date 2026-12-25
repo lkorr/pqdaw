@@ -207,6 +207,7 @@
 #include <set>
 #include <tuple>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "pq/core/result.h"
@@ -502,8 +503,11 @@ public:
   // Tests (SW.1): the next compile fails after the plugin pool's sync, before lowering — as a real failure does,
   // nothing is published and the earlier compile's images keep running.
   void failNextCompile() noexcept { failNextCompile_.store(true, std::memory_order_relaxed); }
-  // Tests (BR22.M): the next publish is refused (the compiler has moved on, the program has not).
-  void failNextPublish() noexcept { failNextPublish_.store(true, std::memory_order_relaxed); }
+  // VS.49 (tests): every compile takes that much longer (a big song's), and the slots older graphs may still read (OldSlot).
+  void slowCompiles(double seconds) noexcept { compileSleep_.store(seconds, std::memory_order_relaxed); }
+  size_t oldParamSlots() const { return oldSlots_.size(); }  // UI thread
+  // Tests (BR22.M): the next publish is refused (the compiler has moved on, the program has not); VS.49: … or the one after `units` of them.
+  void failNextPublish(int units = 0) noexcept { failNextPublish_.store(units, std::memory_order_relaxed); }
   // Any thread but the audio thread: flush(), then waits until the background JIT has compiled (and published or
   // dropped) every image wanted so far; false on timeout. A JIT publish waits for room in the unit's queue, which an
   // audio thread (or the caller driving the engine) makes: with a stopped engine and a full queue it times out.
@@ -1193,6 +1197,50 @@ private:
   // UI thread (T2.6-fix2). *slot: the table slot whose live inputs it drives (L18).
   const float** liveTap(const doc::Project& p, const doc::ParamRef& ref, uint32_t* slot = nullptr);
   void publishAutomation(const doc::Project& p, bool landed = false);
+  // ---- VS.49: slots of a graph's own ----
+  // An edit that asks for a compile may change a device's circuit and its values at once: the brush lets a band go and the one beside it
+  // takes over its work. The graph that still plays must not hear such values without the new circuit, and no moment to tell them would be
+  // right: the lanes are one image for the whole song, the graphs land unit by unit. So where such an edit tells the param of a device or a
+  // cable something else than its slot was told (a value or a lane), the param gets another slot, which only the graphs from that compile
+  // on are linked to. The old ones read theirs, which keeps what it was told; both are written at once, and what is heard between them is
+  // the swap's crossfade (the new image's ramps and gains start at the new value: engine::UnitImage::schedule). What the edit does not change keeps
+  // its slot, and a knob turned while the compile runs reaches the older ones too (followSlot).
+  // Each graph that is still to be played has its own: the one that plays, each that is compiled and waits for its turn, the one that is
+  // being compiled, and the newest document. What limits them: edits before the next compile begins share one, an edit that goes back to
+  // what the graph before has gets that one's slot back, compiles come one after the other, and a slot is given back once no graph can read
+  // it any more (dropOldSlots). Beyond kMostOldSlots an edit writes in place; of the lanes the newest document's go into the engine's image
+  // first, then those of what plays, as far as there is room (publishAutomation). Mixer and tuning params are written in place, as before,
+  // and what a note stage reads (an arpeggiator's Rate): it is published with the edit, not with the graph, and keeps the slots it was
+  // built with.
+  struct ToldLane {  // a lane as it was published
+    uint32_t slot = 0;
+    doc::LanePtr lane;
+    doc::ParamRange range;
+    uint32_t warpTrack = engine::kNoWarpTrack, shift = 0;
+    bool splits = false;  // (splitsSlots(its key))
+  };
+  struct OldSlot {
+    uint32_t slot = 0;              // what the graphs of the compiles since <= ask < until read (compilesAsked())
+    uint32_t now = 0;               // the slot its param has instead; the same one: the newest document reads no such param; ~0u: its device is gone
+    uint64_t since = 0, until = 0;
+    ToldLane lane;                  // what goes on in it (lane.lane null: a value, which stands in the engine's params)
+    double over = 0.0;              // when it was seen that no such graph plays any more
+  };
+  bool splitsSlots(const std::string& key) const { return (key.starts_with("dev") || key.starts_with("wire")) && stageParams_.count(key) == 0; }
+  // Its param's key, "" while it plays nothing; `device`: what a device param's lane is of.
+  std::string playedLane(const doc::Project& p, const doc::AutomationLane& lane, const doc::Device** device = nullptr) const;
+  void splitLanes(const doc::Project& p);  // UI thread, first thing of such an edit: the lanes it changes, adds and takes away
+  // UI thread: the slot of `key`, which has s, for something else than s was told (`was`: a lane, null: a value), namely `lane` or `value`.
+  uint32_t splitSlot(const std::string& key, uint32_t s, const ToldLane* was, const doc::AutomationLane* lane, float value);
+  // UI thread: s is told `value` by an edit without a compile: what the older graphs' slots of its param are to be told.
+  std::vector<engine::Engine::ParamWrite> olderWrites(uint32_t s, float value, bool* any = nullptr);  // (`any`: there are such slots)
+  bool followSlot(uint32_t s, float value);  // … and tells them; true: there are such slots
+  bool dropOldSlots(uint64_t landed);        // UI thread: true: lanes went
+  void clearOldSlots();                      // UI thread: no graph of before is left (a Reset, a new engine)
+  // The slots compile `ask` links for its document's `keys`, all seen at one moment (locks mutex_: the UI thread moves params on meanwhile).
+  std::vector<uint32_t> slotsForParams(std::span<const std::string> keys, uint64_t ask);
+  uint32_t slotForParamLocked(const std::string& key);  // slotForParam, mutex_ held
+  uint32_t newParamSlotLocked();                        // … kNone: there is none
   // AP.2 (lower.h "Note devices"): each MIDI track's note chain (doc::lowerNoteChains) → an engine::NoteStageChain on its
   // event slot (Engine::setNoteStages), only where its structure changed (a knob drag never republishes: its slot
   // plays it); a track whose chain went away publishes null. UI thread.
@@ -1735,6 +1783,11 @@ private:
   mutable std::mutex mutex_;
   std::unordered_map<std::string, uint32_t> paramSlots_;
   std::vector<uint32_t> freeParams_;
+  std::vector<OldSlot> oldSlots_;       // VS.49 (mutex_; it grows and shrinks on the UI thread alone)
+  std::vector<uint32_t> spareParams_;   // what dropOldSlots gave back: the next ones
+  std::atomic<uint64_t> taken_{0};      // the newest compile that has begun (written with mutex_)
+  std::atomic<uint64_t> refused_{0};    // up to that compile units may play an image though its publish was refused at a later unit
+  bool editing_ = false;                // an edit replaces the snapshot that waits: no compile begins with it any more
   std::unordered_map<uint32_t, uint32_t> trackSlots_;  // track id → event slot
   std::vector<uint32_t> freeSlots_;               // FIFO: the least recently freed first
   std::unordered_map<uint32_t, uint32_t> meterBus_;    // track id → bus index of its `out` in the published layout
@@ -2016,7 +2069,8 @@ private:
   mutable std::mutex errorMutex_;
   std::string lastError_;
   std::atomic<bool> failNextCompile_{false};  // SW.1 (tests)
-  std::atomic<bool> failNextPublish_{false};  // BR22.M (tests)
+  std::atomic<double> compileSleep_{0.0};     // VS.49 (tests)
+  std::atomic<int> failNextPublish_{-1};       // BR22.M (tests): that many more are taken first; -1: off
 
   // BR22.M (compileMutex_): the next compile continues no unit (ProjectCompiler::rebuild): a publish was refused, so the
   // program does not run what the compiler last built, or a Reset gave the resource slots new objects.
@@ -2036,6 +2090,9 @@ private:
   // rendered only because a unit from before the last edits may still read it (trimLanes); `laneMissing_`: one that is read
   // now rests (applyParams; a structural edit publishes at once, anything else at the next trimLanes).
   std::vector<uint8_t> paramRead_, laneRuns_;
+  std::vector<ToldLane> told_;  // VS.49 (UI thread): the document's lanes as they were published last
+  std::unordered_set<std::string> stageParams_;  // … the params this project's note stages have asked for
+  bool splitting_ = false;      // … inside an edit that asks for a compile
   bool laneExtra_ = false, laneMissing_ = false;
   // T6.6 (mutex_): Track Delay per track id (ms; tracks without one are absent), a replan it asks for, and the per-bus
   // latencies of the last plan handed over (frames) for the strips' readouts.

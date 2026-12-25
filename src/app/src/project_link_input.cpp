@@ -495,6 +495,9 @@ bool ProjectLink::pollControls() {  // UI thread
     if (e->slot != kNoSlot) {  // the engine has the value already: the document's write of it is skipped
       coverSlot(e->slot);
       written_[e->slot] = f.value;
+      // VS.49: (the audio thread knows the slot of the routes it has alone: the newest one, or, for what it wrote just before an edit moved the
+      // param on, the one before)
+      if (followSlot(e->slot, f.value) && !engine_->setParam(e->slot, f.value)) written_[e->slot] = std::numeric_limits<float>::quiet_NaN();
     }
     e->followed = f.position;
     e->lastSeen = f.position;

@@ -289,6 +289,10 @@ struct UnitImage {
                             // channel of every bus the unit produces exactly once
   VoiceSlots voiceSlots;
   std::vector<std::pair<uint32_t, uint32_t>> paramLinks;  // (io().params slot, project param index)
+  // VS.49: what the image was made of; read by publish() only, and only when a param that the unit's image before this one has too
+  // is linked to another project param now. Its value is another one then, not one that has moved: the ramps and the smoothed
+  // gains that follow it start there (state_transfer.h statesFollowing), the crossfade alone goes from the old one to the new. Null: they go on.
+  std::shared_ptr<const graph::Schedule> schedule;
   uint64_t key = 0;         // compile-cache key (graph::unitHash), informational
   // Owners of resources the image points into (T2.6-fix4: its tuning tables), released with the image: when the
   // program frees a retired image (collect(), off the audio thread) or at its destruction.

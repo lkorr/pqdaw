@@ -264,6 +264,50 @@ TEST_CASE("hot swap: transfer plan matches by key/channel/arena + tag, coalesces
   CHECK(plan3->matched == c.sched.state.entries.size() - 1);
 }
 
+TEST_CASE("VS.49 hot swap: the ramps and gains that follow a given param are told, and a plan leaves them out") {
+  HostFixture f;
+  const Compiled& c = f.add(R"(
+patch Follow {
+  param g = 0.5 [0..2]
+  param k = 0.25 [0..2]
+  out a : audio
+  out b : audio
+  osc = sine(phasor(220.5))
+  a = osc * (g * 0.5) + gain(osc, k, 5ms, 1)
+  b = gain(osc, g, 5ms, 1) + gain(osc, g, 5ms, 0)
+}
+)");
+  const graph::Schedule& s = c.sched;
+  REQUIRE(s.params.size() == 2);
+  const auto count = [&](std::vector<uint8_t> params, dsp::Atom atom) {
+    const std::vector<uint8_t> follow = eng::statesFollowing(s, params);
+    REQUIRE(follow.size() == s.state.entries.size());
+    size_t n = 0;
+    for (size_t i = 0; i < follow.size(); ++i) n += follow[i] != 0 && s.state.entries[i].tag.kernel == static_cast<uint16_t>(atom);
+    return n;
+  };
+  const auto of = [&](float preset, dsp::Atom atom) {  // (g has 0.5, k 0.25)
+    std::vector<uint8_t> one(2, 0);
+    for (size_t i = 0; i < 2; ++i) one[i] = s.params[i].defaultValue == preset;
+    return count(one, atom);
+  };
+  CHECK(count({0, 0}, dsp::Atom::ParamRamp) == 0);
+  CHECK(count({1, 1}, dsp::Atom::Phasor) == 0);  // (what makes sound goes on)
+  CHECK(of(0.5f, dsp::Atom::ParamRamp) == 2);     // g · 0.5, and g
+  CHECK(of(0.25f, dsp::Atom::ParamRamp) == 1);
+  CHECK(of(0.5f, dsp::Atom::Gain) == 1);  // (not the one that fades in: `start` 0)
+  CHECK(of(0.25f, dsp::Atom::Gain) == 1);
+  auto from = buildImage(c), to = buildImage(c);
+  const auto plain = eng::buildTransferPlan(from->stateLayout(), from->stateArena(), to->stateLayout(), to->stateArena());
+  const std::vector<uint8_t> all = eng::statesFollowing(s, std::vector<uint8_t>{1, 1});
+  const auto left = eng::buildTransferPlan(from->stateLayout(), from->stateArena(), to->stateLayout(), to->stateArena(), all);
+  REQUIRE(plain.ok());
+  REQUIRE(left.ok());
+  CHECK(plain->matched == s.state.entries.size());
+  CHECK(left->matched == plain->matched - 5);
+  CHECK(left->fresh == plain->fresh + 5);
+}
+
 TEST_CASE("hot swap: unchanged path + added node → identical to no swap, oscillator phase exact, RtScope clean") {
   HostFixture f;
   const Compiled& a = f.add(kEcho);

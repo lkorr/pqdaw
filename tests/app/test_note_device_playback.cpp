@@ -168,6 +168,30 @@ TEST_CASE("note device playback: a chord through an Arpeggiator renders stepped 
   }
 }
 
+TEST_CASE("note device playback (VS.49): the arp hears a knob that is moved together with the circuit, and the next move of it") {
+  Rig r;
+  auto link = makeLink(r.store.current());
+  [[maybe_unused]] const ListenerId sub = r.store.subscribe([&](const StoreEvent& e) { link->onDocumentChange(e); });
+  const auto style = [&](engine::ArpStyle s) { return ops::setDeviceParam(r.doc(), r.arp, "style", position("style", static_cast<double>(s))); };
+  const auto first = [&] { return mean(render(*link, kStep / kRate), 4000, kStep - 200); };  // the first step's Hz, K times
+  const double up = first();
+  const uint64_t stages = link->stats().noteStagePublishes;
+  for (int i = 0; i < 2; ++i) {  // (the stages stay the same ones, with the slots they were built with)
+    CAPTURE(i);
+    const auto down = style(engine::ArpStyle::Down);
+    const auto add = ops::addDevice(r.doc(), r.store.ids(), r.track, "module:utility", DeviceKind::AudioEffect, kAppend);
+    REQUIRE(down.ok());
+    REQUIRE(add.ok());
+    REQUIRE(r.store.dispatch(Batch{"both", {down->command, add->command}}).ok());
+    link->flush();
+    CHECK(link->stats().noteStagePublishes == stages);
+    CHECK(first() / up == doctest::Approx(std::exp2(7.0 / 12.0)).epsilon(1e-3));
+    r.edit(style(engine::ArpStyle::Up));
+    link->flush();
+    CHECK(first() / up == doctest::Approx(1.0).epsilon(1e-3));
+  }
+}
+
 // SM.1: voice.key through the real path (the lowering's doc::midiKeyOf → the timeline → the arp → the voices): the
 // probe's Out is voice.key, so each step's level is K · its key.
 TEST_CASE("note device playback (SM.1): voice.key: drawn Degree notes are 60 + degree; arp copies keep it, Degree steps "

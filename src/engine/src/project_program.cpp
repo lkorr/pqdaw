@@ -648,14 +648,26 @@ Result<std::unique_ptr<ProjectProgram::Packet>> ProjectProgram::makePacket(
   if (U.last != nullptr) {
     Packet& prev = *U.last;
     ProgramImage& pi = *prev.image;
-    auto plan = buildTransferPlan(pi.stateLayout(), pi.stateArena(), img.stateLayout(), img.stateArena());
-    if (!plan.ok()) return plan.error();
-    p->plan = std::move(plan.value());
     std::unordered_map<uint64_t, uint32_t> prevSlot;
     const auto& pp = pi.io().params;
     for (uint32_t i = 0; i < pp.size(); ++i) prevSlot.try_emplace(pp[i].key, i);
     for (uint32_t i = 0; i < io.params.size(); ++i)
       if (const auto it = prevSlot.find(io.params[i].key); it != prevSlot.end()) p->paramMap.emplace_back(i, it->second);
+    // VS.49: the params that read another project param than they did (UnitImage::schedule).
+    std::vector<uint8_t> anew;
+    if (ui.schedule != nullptr) {
+      std::vector<uint32_t> now(io.params.size(), graph::kNone), then(pp.size(), graph::kNone);
+      for (const auto& [slot, param] : p->paramLinks) now[slot] = param;
+      for (const auto& [slot, param] : prev.paramLinks) then[slot] = param;
+      std::vector<uint8_t> other(io.params.size(), 0);
+      bool any = false;
+      for (const auto& [slot, was] : p->paramMap)
+        if (now[slot] != then[was]) other[slot] = 1, any = true;
+      if (any) anew = statesFollowing(*ui.schedule, other);
+    }
+    auto plan = buildTransferPlan(pi.stateLayout(), pi.stateArena(), img.stateLayout(), img.stateArena(), anew);
+    if (!plan.ok()) return plan.error();
+    p->plan = std::move(plan.value());
     info.plan = p->plan;
     info.paramsCarried = static_cast<uint32_t>(p->paramMap.size());
     // Fade lanes: every produced bus channel, from the previous packet's scratch slot for it.

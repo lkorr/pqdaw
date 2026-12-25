@@ -51,9 +51,15 @@ struct TransferPlan {
 };
 
 // Not RT-safe (allocates). The arenas are only checked for size (the layouts must fit them); their memory is not
-// touched. Errors: a layout entry outside its arena.
+// touched. Errors: a layout entry outside its arena. `anew` (empty, or per entry of `to`): 1 for one that starts as the
+// image was built although an old one matches it (counted as fresh; statesFollowing).
 Result<TransferPlan> buildTransferPlan(const graph::StateLayout& from, const StateArena& fromArena,
-                                       const graph::StateLayout& to, const StateArena& toArena);
+                                       const graph::StateLayout& to, const StateArena& toArena, std::span<const uint8_t> anew = {});
+
+// VS.49: per entry of s.state, 1 where all it remembers is a value computed from one of `params` (per Schedule::params, 1:
+// this one): a param ramp (schedule.h "Param ramps"), a smoothed gain that starts at its target. One pass over the ops. Not
+// RT-safe (allocates).
+std::vector<uint8_t> statesFollowing(const graph::Schedule& s, std::span<const uint8_t> params);
 
 // Copies the planned ranges from `from` into `to`. Voice ranges go to groups g < min(plan.voiceGroups, maxGroups)
 // whose groupMask[g] is non-zero (groupMask null: every group); maxGroups 0 copies no voice state (a host that runs
