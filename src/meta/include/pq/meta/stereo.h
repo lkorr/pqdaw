@@ -6,7 +6,8 @@
 //   `stereo_field`  Stereo Field: the goniometer (mid up, side across), the correlation bar, three LR4 bands
 //   `stereo_image`  Stereo Image: per frequency the pan (R − L) / (R + L) and the width 1 − coherence (ribbon, glow,
 //                   heat map)
-//   `phase_scope`   Phase Scope: what each frequency gains or loses summed to mono, the coherence ribbon
+//   `phase_scope`   Phase Scope: the spectrum of the mono sum, what it loses marked over it (SI.6), or what each frequency
+//                   gains or loses summed to mono; the coherence ribbon
 //
 // The same body as the loudness modules (pq/meta/loudness.h): out = in exactly; signal_tap(L, R, L, R) into its
 // SignalTap request 0 (a mono signal fills both; a per-voice signal is summed over the voices). The Stereo Field reads

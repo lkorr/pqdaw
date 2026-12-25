@@ -5409,3 +5409,12 @@ stripes), and the Display tab golden with the new rows. Not checked live.
   before.
 - To judge: a closed stock module shows its panel and no name, so after a rename you see the new name only when it is opened. Should the name stand on it?
 - Not tried in the live app.
+
+## SI.6 👁 The Phase Scope shows a spectrum (2026-12-24)
+- Stereo Imager (its lower strip) and the Phase Scope module: the blue line is the spectrum of the sound in mono. It dips where the
+  channels cancel. What mono takes away stands over it: amber, red where it is more than 6 dB.
+- The old picture: right-click the strip, "View: Phase" (the module: SET, Display, View).
+- Try: a mix, then a sine with one channel inverted: the line falls to the floor under a red peak. Delay one channel by 0.4 ms: a comb.
+- Point at a frequency: its stereo level and its mono level. "-0.8 dB in mono" at the left is what the whole sound loses.
+- The strip is 20 units higher than before (70): at 50 the bite of a wide sound would be two pixels thin. Say if it is too much.
+- Not tried in the live app.

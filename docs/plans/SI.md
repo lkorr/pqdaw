@@ -87,3 +87,21 @@
   module; the Convolution Reverb gains the same if it falls out. Displays: follow the lane-page mechanism the other
   analyser elements use (sum, or the selected lane's page). Tests: N = 4 lane cable in → 4 lanes out, lane k equals
   the 1-lane module run on lane k alone; interpreter == JIT; a test_parallel scenario; RtScope.
+
+## SI.6 The Phase Scope as a spectrum (user 2026-12-24; views only; verification: the views tier)
+- User: an option that shows the spectrum of the sound "and the portions that are going to get deleted via the phase
+  interference are marked in a different colour", red past 6 dB; the Phase view shows 100 % everywhere but at the one
+  opposite-phase sine, and that other information is not needed.
+- Option `view` (Spectrum, the default / Phase, the drawing before), in the settings' DISPLAY tab and in the compact strip's
+  right-click menu. Analysis: the same points (dsp::CrossSpectrum), the level with the Spectrum's ballistics (25 / 350 ms).
+- **What is drawn.** S = (|L|² + |R|²) / 2, M = |(L + R) / 2|², loss = 10 log10(M / S) = monoDb − 3.01 dB ≤ 0; S − M is the power of
+  the side. The bright line is M, the spectrum of the sound in mono (user, on the first picture: it "should show the dip going down
+  in the spectrum, basically showing what it'll look like if made mono with the red carved out of it"): blue, filled below, down to
+  the floor where a frequency cancels. M … S is the bite: clear without loss, amber, red where the loss is past `warn` ("Red past a
+  loss of", −6 dB: the old −3 of the monoDb scale), changing over 1 dB about it with the columns cut in at the exact crossing; a
+  thin line at S over it.
+- The hover gives the two levels, "stereo -47 dB" and "mono -82 dB", as the axis reads; the figure at the left is the whole sound's
+  loss, "-0.8 dB in mono".
+- Tilt 4.5 dB/oct about 1 kHz and ceiling 0 dB as the Spectrum's; the level loses the width of its point's band (the points sum
+  bins: noise would rise 3 dB an octave above 870 Hz). The loss is not touched by either.
+- The strip is 70 high, not 50 (panel 300 × 312): 6 dB are 4.4 units of its plot, 2.9 at 50.

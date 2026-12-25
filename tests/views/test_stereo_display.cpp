@@ -1,7 +1,8 @@
 // VZ.5: the stereo displays — the feed's cross-spectrum stage (kWantStereo alone: no spectrum; a panned sine's pan, the
 // mono loss of antiphase; nothing while hidden; rests), the three faces (held while painted, the requests their options
 // make, what they read: the Stereo Field's correlation and bands from the raw history, the Stereo Image's pan, the Phase
-// Scope's eased mono curve; let go when hidden; every option paints) and the scene device-meta-stereo.
+// Scope's eased mono curve; let go when hidden; every option paints) and the scene device-meta-stereo. SI.6: the Phase
+// Scope's Spectrum view: the mono spectrum's line and what the sum has taken over it, in numbers, places and colours.
 
 #include <doctest/doctest.h>
 
@@ -329,7 +330,9 @@ TEST_CASE("stereo faces: every option and state paints") {
       opts = {{"col", 0}, {"col", 2}, {"map", 10}, {"col", 3}, {"col", 1}, {"pal", 4}, {"mode", 1}, {"mode", 2}, {"wglow", 0},
               {"ag", 1}, {"mode", 0}, {"sy", 0.5}, {"zoom", 2}, {"scale", 1}, {"scale", 2}, {"note", 0}};
     else
-      opts = {{"coh", 1}, {"range", 40}, {"warn", -12}, {"scale", 2}, {"smooth", 0}, {"win", 1}, {"grid", 0}};
+      opts = {{"coh", 1},   {"ceil", -10}, {"tilt", 0},    {"floor", -60}, {"warn", -12}, {"scale", 2},  // the Spectrum view (SI.6)
+              {"scale", 0}, {"view", 1},   {"range", 40},  {"warn", -3},   {"scale", 1},  {"smooth", 0}, {"win", 1}, {"grid", 0},
+              {"view", 0}};
     for (const auto& [k, v] : opts) {
       REQUIRE(stereoTestControl(*rig.face, k, v));
       (void)rig.play(0.2, {.pan = 0.3});
@@ -388,8 +391,134 @@ TEST_CASE("stereo faces (VZ.10): a chosen colour is painted; −1 is the face's 
     FaceRig rig(meta::phaseScopeType());
     rig.paint();
     (void)rig.play(1.0);
-    check(rig, control, "cmono", {});
+    check(rig, control, "ckeep", {});             // SI.6: the Spectrum view (the default): the mono spectrum
+    check(rig, control, "cmono", {{"view", 1}});  // the Phase view's curve
   }
+}
+
+namespace {
+
+// The area (device px²) of the triangles painted in one colour (all three corners), whatever their alpha.
+double paintedArea(const DrawList& dl, uint32_t rgb) {
+  const Rgba want = ui::hex(rgb);
+  auto is = [&](Rgba c) { return ui::redOf(c) == ui::redOf(want) && ui::greenOf(c) == ui::greenOf(want) && ui::blueOf(c) == ui::blueOf(want); };
+  const auto vtx = dl.vertices();
+  const auto idx = dl.indices();
+  double area = 0.0;
+  for (const DrawCmd& c : dl.commands())
+    for (uint32_t k = c.idxOffset; k + 2 < c.idxOffset + c.idxCount; k += 3) {
+      const Vertex &a = vtx[idx[k]], &b = vtx[idx[k + 1]], &d = vtx[idx[k + 2]];
+      if (!is(a.col) || !is(b.col) || !is(d.col)) continue;
+      area += 0.5 * std::fabs((b.pos.x - a.pos.x) * (d.pos.y - a.pos.y) - (d.pos.x - a.pos.x) * (b.pos.y - a.pos.y));
+    }
+  return area;
+}
+
+}  // namespace
+
+TEST_CASE("SI.6 phase scope, Spectrum view: the line is the mono spectrum: an opposite-phase sine is a dip to the floor under a red bite, identical channels have no bite, a hard-panned sine loses 3 dB, silence draws nothing") {
+  constexpr uint32_t kKeep = 0x0A141E, kCut = 0x1E0A14, kRed = 0x141E0A;  // (nothing else paints these)
+  struct Areas {
+    double keep, cut, red;
+  };
+  auto shown = [&](const Signal& s, StereoShown& out, double warn = -6.0) {
+    FaceRig rig(meta::phaseScopeType());
+    for (const auto& [k, v] : {std::pair{"ckeep", kKeep}, {"cmono", kCut}, {"cwarn", kRed}}) REQUIRE(stereoTestControl(*rig.face, k, v));
+    REQUIRE(stereoTestControl(*rig.face, "warn", warn));
+    rig.paint();
+    (void)rig.play(2.0, s);
+    for (int k = 0; k < 60; ++k) {  // (the display's easing: a second of frames)
+      Clock::now() += 1.0 / 60.0;
+      (void)rig.face->pollVoices();
+    }
+    rig.paint();
+    REQUIRE(stereoShown(*rig.face, out));
+    REQUIRE(out.spectrumView);
+    REQUIRE(out.level.size() == out.points.size());
+    REQUIRE(out.loss.size() == out.points.size());
+    REQUIRE(out.levelX.size() == out.points.size());
+    for (const float l : out.loss) CHECK((l <= 0.0f && l >= -120.0f));
+    return Areas{paintedArea(rig.dl, kKeep), paintedArea(rig.dl, kCut), paintedArea(rig.dl, kRed)};
+  };
+  auto at1k = [](const StereoShown& s) {
+    size_t best = 0;
+    for (size_t i = 0; i < s.points.size(); ++i)
+      if (std::fabs(std::log(s.points[i].hz / 1000.0f)) < std::fabs(std::log(s.points[best].hz / 1000.0f))) best = i;
+    return best;
+  };
+  // The y of a drawn line where point i lies (its nearest corner), and the y of a level (the axis: 0 … −80 dB).
+  auto yAt = [](const std::vector<Vec2>& line, float x) {
+    REQUIRE_FALSE(line.empty());
+    const auto it = std::min_element(line.begin(), line.end(), [&](Vec2 a, Vec2 b) { return std::fabs(a.x - x) < std::fabs(b.x - x); });
+    CHECK(it->x == doctest::Approx(x).epsilon(1e-4));
+    return it->y;
+  };
+  auto yOf = [](const StereoShown& v, float db) { return v.levelRange.x + db / -80.0f * (v.levelRange.y - v.levelRange.x); };
+  StereoShown s;
+  {  // opposite: the mono line runs along the floor, and all of the tone over it is the bite
+    const Areas a = shown({.anti = true}, s);
+    CHECK(a.red > 50.0);
+    CHECK(a.keep < 0.25 * a.red);  // (the line alone; nothing is filled in its colour)
+    const size_t i = at1k(s);
+    CHECK(s.loss[i] < -60.0f);
+    CHECK(yAt(s.monoLine, s.levelX[i]) == doctest::Approx(s.levelRange.y));
+    CHECK(yAt(s.biteLine, s.levelX[i]) == doctest::Approx(yOf(s, s.level[i])).epsilon(1e-3));
+    CHECK(s.level[i] == doctest::Approx(-8.6f).epsilon(0.2));  // 0.4 in each channel: −8 dB (the point's band: −0.6)
+    CHECK(s.broadbandLoss < -60.0f);
+  }
+  {  // identical: the mono line is the stereo level, and there is no bite
+    const Areas a = shown({}, s);
+    CHECK(a.keep > 50.0);
+    CHECK(a.cut < 1.0);
+    CHECK(a.red < 1.0);
+    const size_t i = at1k(s);
+    CHECK(s.loss[i] == doctest::Approx(0.0f).epsilon(1e-3));
+    CHECK(yAt(s.monoLine, s.levelX[i]) == doctest::Approx(yOf(s, s.level[i])).epsilon(1e-3));
+    CHECK(s.biteLine.empty());
+    CHECK(s.broadbandLoss == doctest::Approx(0.0f).epsilon(1e-3));
+  }
+  {  // one channel alone: half the power is side: 3 dB lost but not red; with the threshold at 2 dB it is
+    Areas a = shown({.pan = 1.0}, s);
+    const size_t i = at1k(s);
+    CHECK(s.loss[i] == doctest::Approx(-3.01f).epsilon(0.01));
+    CHECK(yAt(s.monoLine, s.levelX[i]) == doctest::Approx(yOf(s, s.level[i] - 3.01f)).epsilon(1e-3));
+    CHECK(s.broadbandLoss == doctest::Approx(-3.01f).epsilon(0.01));
+    CHECK(a.keep > 50.0);
+    CHECK(a.cut > 2.0);
+    CHECK(a.red < 1.0);
+    a = shown({.pan = 1.0}, s, -2.0);
+    CHECK(a.red > 2.0);
+    CHECK(a.cut < 1.0);
+  }
+  {  // silence: nothing
+    const Areas a = shown({.on = false}, s);
+    CHECK(a.keep + a.cut + a.red == 0.0);
+  }
+}
+
+TEST_CASE("SI.6 phase scope: the view option — the analysis each view asks for, the other view's curve, chosen while frozen") {
+  FaceRig rig(meta::phaseScopeType());
+  rig.paint();
+  StereoShown s = rig.play(1.0, {.pan = 0.3});
+  CHECK(s.spectrumView);  // the default
+  CHECK(s.config.attackMs == 25.0f);  // the level moves as a spectrum's; what is lost is averaged as before
+  CHECK(s.config.releaseMs == 350.0f);
+  CHECK(s.config.coherenceMs == 500.0f);
+  CHECK(s.level.size() == s.points.size());
+  REQUIRE(stereoTestControl(*rig.face, "view", 1.0));
+  s = rig.play(0.5, {.pan = 0.3});
+  CHECK_FALSE(s.spectrumView);
+  CHECK(s.config.attackMs == 500.0f);
+  CHECK(s.config.releaseMs == 500.0f);
+  CHECK(s.level.empty());
+  CHECK(s.mono.size() == s.points.size());
+  REQUIRE(stereoTestControl(*rig.face, "freeze", 1.0));
+  REQUIRE(stereoTestControl(*rig.face, "view", 0.0));  // no poll reads a frozen face: the paint takes what it holds
+  rig.paint();
+  REQUIRE(stereoShown(*rig.face, s));
+  CHECK(s.spectrumView);
+  REQUIRE(s.level.size() == s.points.size());
+  CHECK(*std::max_element(s.level.begin(), s.level.end()) > -20.0f);
 }
 
 TEST_CASE("render: device-meta-stereo matches the golden image") { checkScene("device-meta-stereo"); }

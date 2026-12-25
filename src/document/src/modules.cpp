@@ -7100,10 +7100,10 @@ Panel stereoImagerPanel(const StereoImagerRoles& r) {
   p.elements.push_back(bipolar(control(kImagerPanElement, "slider", 40, 202, 220, 22, Sig{r.pan, y}), "0.5"));
   p.elements.push_back(caption(12, 31, 211, 8, 12, "L"));  // SI.2 (the sketch): the Pan slider's ends
   p.elements.push_back(caption(13, 263, 211, 8, 12, "R"));
-  // The Phase Scope (the spectral correlation meter), on the output too. SI.4: its compact strip (+3 … −inf dB, a third
-  // of the height; SET / FREEZE in its right-click menu).
+  // The Phase Scope (what the mono sum does), on the output too. SI.4: its compact strip (Settings, Freeze and, SI.6, the
+  // view in its right-click menu). SI.6: the mono spectrum with what the sum takes marked over it, 70 high.
   {
-    PanelElement scope = element(kImagerScopeElement, "phasescope", 10, 232, 280, 50, dataBinding(r.scope));
+    PanelElement scope = element(kImagerScopeElement, "phasescope", 10, 232, 280, 70, dataBinding(r.scope));
     scope.setField(styleText("compact", "on"));
     p.elements.push_back(std::move(scope));
   }

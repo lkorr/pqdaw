@@ -127,6 +127,12 @@ struct StereoShown {
   size_t particles = 0;                  // ... live heat-map particles
   bool heat = false;                     // ... a glow grid was published
   std::vector<float> mono;               // Phase Scope: the eased mono curve it draws
+  bool spectrumView = false;             // ... SI.6: its Spectrum view (the default), and what the last paint of it drew per
+  std::vector<float> level, loss;        //     point (dB: the stereo level as drawn, the loss of the mono sum ≤ 0) and the
+  float broadbandLoss = 0.0f;            //     whole sound's loss; and in face units the points' x, the mono line, the
+  std::vector<float> levelX;             //     line over the bites, the y of the ceiling and of the floor
+  std::vector<ui::Vec2> monoLine, biteLine;
+  ui::Vec2 levelRange{};
   float correlation = 0.0f;              // Stereo Field: broadband and per band
   float bandCorrelation[3] = {0.0f, 0.0f, 0.0f};
   size_t tracePoints = 0;                // Stereo Field: points of the (broadband) trace

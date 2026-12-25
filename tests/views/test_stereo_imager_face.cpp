@@ -614,19 +614,19 @@ TEST_CASE("SI.2 stereo imager face: Scale is written while dragged (one step on 
   CHECK(u.shown(g).eff.empty());
 }
 
-TEST_CASE("SI.4 stereo imager face: the Phase Scope is its compact strip (a third of the height, no chips); Freeze and Settings are its right-click menu — real dispatch") {
+TEST_CASE("SI.4 stereo imager face: the Phase Scope is its compact strip (no chips); Freeze, Settings and (SI.6) the view are its right-click menu — real dispatch") {
   Ui u;
   const doc::DeviceId g = u.place();
   panel::GroupPanelFace& f = u.face(g);
   const int32_t i = f.indexOf(doc::kImagerScopeElement);
   REQUIRE(i >= 0);
   const Rect r = f.element(static_cast<size_t>(i)).rect();
-  CHECK(r.y1 - r.y0 == 50.0f);  // (150 before SI.4)
+  CHECK(r.y1 - r.y0 == 70.0f);  // (150 before SI.4, 50 before SI.6)
   CHECK(r.y1 <= doc::kImagerPanelH - 8.0f);
   const std::shared_ptr<MetaFace> scope = f.target().engineFace(doc::dataBinding(u.info(g).roles.scope), "phase_scope", nullptr);
   REQUIRE(scope != nullptr);
   CHECK(scope->worldSize().x == 280.0f);
-  CHECK(scope->worldSize().y == 50.0f);
+  CHECK(scope->worldSize().y == 70.0f);
   StereoShown st;
   REQUIRE(stereoShown(*scope, st));
   CHECK_FALSE(st.frozen);
@@ -641,15 +641,17 @@ TEST_CASE("SI.4 stereo imager face: the Phase Scope is its compact strip (a thir
   }
   CHECK(u.menu() == nullptr);
 
-  // The right-click menu: Settings, Freeze (unchecked).
+  // The right-click menu: Settings, Freeze (unchecked), the two views (SI.6: Spectrum is on).
   const Vec2 mid = u.at(g, {0.5f * (r.x0 + r.x1), 0.5f * (r.y0 + r.y1)});
   auto open = [&] {
     u.d.click(mid, mod::kNone, PointerButton::Right);
     u.settle();
     REQUIRE(u.menu() != nullptr);
-    REQUIRE(u.menu()->items().size() == 2);
+    REQUIRE(u.menu()->items().size() == 4);
     CHECK(u.menu()->items()[0].label == "Settings");
     CHECK(u.menu()->items()[1].label == "Freeze");
+    CHECK(u.menu()->items()[2].label == "View: Spectrum");
+    CHECK(u.menu()->items()[3].label == "View: Phase");
   };
   open();
   CHECK_FALSE(u.menu()->items()[0].checked);
@@ -663,6 +665,27 @@ TEST_CASE("SI.4 stereo imager face: the Phase Scope is its compact strip (a thir
   REQUIRE(stereoShown(*scope, st));
   CHECK_FALSE(st.frozen);
 
+  // SI.6: the view: the menu switches it, one undo step; the one it is on already changes nothing.
+  CHECK(st.spectrumView);
+  const size_t h0 = u.history();
+  open();
+  CHECK(u.menu()->items()[2].checked);
+  CHECK_FALSE(u.menu()->items()[3].checked);
+  u.choose("View: Spectrum");
+  CHECK(u.history() == h0);
+  open();
+  u.choose("View: Phase");
+  REQUIRE(stereoShown(*scope, st));
+  CHECK_FALSE(st.spectrumView);
+  CHECK(u.history() == h0 + 1);
+  open();
+  CHECK_FALSE(u.menu()->items()[2].checked);
+  CHECK(u.menu()->items()[3].checked);
+  u.choose("View: Spectrum");
+  REQUIRE(stereoShown(*scope, st));
+  CHECK(st.spectrumView);
+  CHECK(u.history() == h0 + 2);
+
   // Settings: the sheet opens BESIDE the strip (never over it), at the full face's height, ending at the strip's
   // bottom; a press on one of its rows reaches the face (FFT size cycles); Settings again closes it.
   open();
@@ -672,7 +695,7 @@ TEST_CASE("SI.4 stereo imager face: the Phase Scope is its compact strip (a thir
     REQUIRE(pop.has_value());
     CHECK((pop->x0 >= 280.0f || pop->x1 <= 0.0f));
     CHECK(pop->y1 - pop->y0 == 150.0f);
-    CHECK(pop->y1 == 50.0f);
+    CHECK(pop->y1 == 70.0f);
     REQUIRE(stereoShown(*scope, st));
     // The ANALYSIS tab, then its second row (Window: a click steps it).
     auto press = [&](int32_t part) {
@@ -690,6 +713,14 @@ TEST_CASE("SI.4 stereo imager face: the Phase Scope is its compact strip (a thir
     REQUIRE(press(sheet::kRowBase + 1));
     REQUIRE(stereoShown(*scope, st));
     CHECK(st.config.window != win0);
+    // SI.6: the DISPLAY tab's first row is the view; a click steps it.
+    REQUIRE(press(sheet::kTabBase + 1));
+    REQUIRE(press(sheet::kRowBase));
+    REQUIRE(stereoShown(*scope, st));
+    CHECK_FALSE(st.spectrumView);
+    REQUIRE(press(sheet::kRowBase));
+    REQUIRE(stereoShown(*scope, st));
+    CHECK(st.spectrumView);
   }
   open();
   CHECK(u.menu()->items()[0].checked);
