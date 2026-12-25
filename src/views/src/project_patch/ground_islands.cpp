@@ -437,13 +437,14 @@ private:
   }
 
   // ---- names
-  // What the lines leave out for the name that stands on them; as wide as the name shows.
+  // What the lines leave out for the name that stands on them: at every size, also where it is too small to read. (Where one is
+  // so far in that the letters are gone, the line closes.)
   Rect holeOf(ui::PaintContext& ctx, const Island& is) {
     using enum Island::Look;
-    const float size = is.nameSize * deviceScale(), seen = seenOf(size, ctx.scale.factor);
-    if (seen <= 0.0f || is.look == Group || is.look == Master || ctx.res.text == nullptr || ctx.res.uiFonts == nullptr) return {};
+    const float size = is.nameSize * deviceScale(), least = kNameFull * ctx.scale.factor, seen = seenOf(std::max(size, least), ctx.scale.factor);
+    if (seen <= 0.0f || size < 0.5f || is.look == Group || is.look == Master || ctx.res.text == nullptr || ctx.res.uiFonts == nullptr) return {};
     const Rect at = nameRect(is);
-    float w = wide(ctx, is.name, size);
+    float w = size < least ? size * nameEms(is.name) : wide(ctx, is.name, size);  // (no letters made for what is not seen)
     if (!is.tag.empty() && kTagSize * size >= kNameFull * ctx.scale.factor) w += 0.45f * size + wide(ctx, is.tag, kTagSize * size);
     const float mid = at.x0 + 0.5f * w, half = seen * (0.5f * w + 0.3f * size);
     return {mid - half, at.y0, mid + half, at.y1};

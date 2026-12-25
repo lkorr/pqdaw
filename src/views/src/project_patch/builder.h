@@ -840,8 +840,10 @@ struct Builder {
   // a nudge elsewhere) does not lay it out again; never per frame.
   // MX.11: `asIn` — members drawn as the In terminal's sockets (a circuit area's left-out members): what they feed is
   // laid out as fed by In.
+  // IS.8c: `again`: a second time in one build, by the sizes the kids have come out at, `unit` times their own (its own entry in
+  // the cache, whose key is that of the first time and the sizes: the wires are looked at once).
   void circuitLayout(const doc::Device& g, const doc::Track& t, const std::vector<uint32_t>& kids, Node& c,
-                     std::vector<graph::Point2>& rel, std::span<const doc::DeviceId> asIn = {}) {
+                     std::vector<graph::Point2>& rel, std::span<const doc::DeviceId> asIn = {}, bool again = false, float unit = 1.0f) {
     const size_t n = kids.size();
     // The proxy patch's port counts (as graph::Patch makes them): the In terminal an Input node (1 in, 1 out), the Out
     // terminal an Output node (1 in), a block a subcircuit of its ports.
@@ -854,7 +856,11 @@ struct Builder {
     auto inY = [&](const Node& k, uint32_t j) { return j < k.inputs.size() && k.inputs[j].anchored ? k.inputs[j].ay : pinOffset(k, j, true); };
     // PF.2: the layouter's inputs, serialised (the cache key): sizes, port names and rows, then the wires.
     std::string key;
-    key.reserve(256 + 64 * n);  // SW.P3: grown once, not per append
+    const ModelCache::Entry* first = nullptr;
+    if (again && opt.layoutCache != nullptr)
+      if (const auto it = opt.layoutCache->entries.find(g.id.value); it != opt.layoutCache->entries.end() && it->second.used == opt.layoutCache->epoch) first = &it->second;
+    key.reserve(256 + 64 * n + (first != nullptr ? first->key.size() : 0));  // SW.P3: grown once, not per append
+    if (first != nullptr) key = first->key;
     auto put = [&](const void* data, size_t bytes) { key.append(static_cast<const char*>(data), bytes); };
     auto putU = [&](uint32_t u) { put(&u, sizeof u); };
     auto putF = [&](float f) { put(&f, sizeof f); };
@@ -863,17 +869,18 @@ struct Builder {
       put(sv.data(), sv.size());
     };
     putU(static_cast<uint32_t>(n));
+    if (again) putF(unit);
     for (size_t i = 0; i < n; ++i) {
       const Node& k = out.nodes[kids[i]];
       const uint32_t ni = ins(i), no = outs(i);
       putF(k.w), putF(k.h), putU(ni), putU(no);
       for (uint32_t j = 0; j < ni; ++j) {
         putF(inY(k, j));
-        if (i != 0 && i + 1 != n) putS(k.inputs[j].name);
+        if (first == nullptr && i != 0 && i + 1 != n) putS(k.inputs[j].name);
       }
       for (uint32_t j = 0; j < no; ++j) {
         putF(pinOffset(k, j, false));
-        if (i != 0 && i + 1 != n) putS(k.outputs[j].name);
+        if (first == nullptr && i != 0 && i + 1 != n) putS(k.outputs[j].name);
       }
     }
     // The wires among the contents (one into a block inside a nested group counts as into that group).
@@ -895,29 +902,32 @@ struct Builder {
       uint32_t a, ap, b, bp;
     };
     std::vector<Link> links;
-    for (const doc::Wire* wp : asIn.empty() ? wiresWithin(g.id, t) : wiresOn(t)) {  // (SW.P3: the ones kidOf can take)
-      const doc::Wire& w = *wp;
-      if (w.fromNoteSource() || statusOf(w.id) == doc::WireStatus::Invalid) continue;
-      const int32_t a = kidOf(w.from, w.port, true), b = kidOf(w.to, w.param, false);
-      if (a < 0 || b < 0 || a == b) continue;
-      const size_t ua = static_cast<size_t>(a), ub = static_cast<size_t>(b);
-      const Node& ka = out.nodes[kids[ua]];
-      const Node& kb = out.nodes[kids[ub]];
-      // A closed group's block names a port of a block inside it "<port>@<id>" (portKey); an opened one: its chain pin.
-      int32_t ap = ua == 0 ? 0 : keyedOutput(ka, w.from, w.port);
-      int32_t bp = ub + 1 == n ? 0 : keyedInput(kb, w.to, w.param);
-      if (w.port.empty() || ap < 0) ap = 0;
-      if (w.param.empty()) bp = kb.mainIn > 0 ? kb.mainIn : 0;
-      if (bp < 0) bp = kb.mainIn > 0 ? kb.mainIn : 0;
-      if (static_cast<uint32_t>(ap) >= outs(ua) || static_cast<uint32_t>(bp) >= ins(ub)) continue;
-      links.push_back({static_cast<uint32_t>(ua), static_cast<uint32_t>(ap), static_cast<uint32_t>(ub), static_cast<uint32_t>(bp)});
-      putU(links.back().a), putU(links.back().ap), putU(links.back().b), putU(links.back().bp);
-    }
+    const auto findLinks = [&] {
+      for (const doc::Wire* wp : asIn.empty() ? wiresWithin(g.id, t) : wiresOn(t)) {  // (SW.P3: the ones kidOf can take)
+        const doc::Wire& w = *wp;
+        if (w.fromNoteSource() || statusOf(w.id) == doc::WireStatus::Invalid) continue;
+        const int32_t a = kidOf(w.from, w.port, true), b = kidOf(w.to, w.param, false);
+        if (a < 0 || b < 0 || a == b) continue;
+        const size_t ua = static_cast<size_t>(a), ub = static_cast<size_t>(b);
+        const Node& ka = out.nodes[kids[ua]];
+        const Node& kb = out.nodes[kids[ub]];
+        // A closed group's block names a port of a block inside it "<port>@<id>" (portKey); an opened one: its chain pin.
+        int32_t ap = ua == 0 ? 0 : keyedOutput(ka, w.from, w.port);
+        int32_t bp = ub + 1 == n ? 0 : keyedInput(kb, w.to, w.param);
+        if (w.port.empty() || ap < 0) ap = 0;
+        if (w.param.empty()) bp = kb.mainIn > 0 ? kb.mainIn : 0;
+        if (bp < 0) bp = kb.mainIn > 0 ? kb.mainIn : 0;
+        if (static_cast<uint32_t>(ap) >= outs(ua) || static_cast<uint32_t>(bp) >= ins(ub)) continue;
+        links.push_back({static_cast<uint32_t>(ua), static_cast<uint32_t>(ap), static_cast<uint32_t>(ub), static_cast<uint32_t>(bp)});
+        putU(links.back().a), putU(links.back().ap), putU(links.back().b), putU(links.back().bp);
+      }
+    };
+    if (first == nullptr) findLinks();
     ModelCache* cache = opt.layoutCache;
     ModelCache::Entry* entry = nullptr;
     bool hit = false;
     if (cache != nullptr) {
-      entry = &cache->entries[g.id.value];
+      entry = &cache->entries[again ? g.id.value | 0x80000000u : g.id.value];
       entry->used = cache->epoch;
       hit = entry->key == key && entry->pos.size() == n;
       ++(hit ? cache->hits : cache->misses);
@@ -925,6 +935,8 @@ struct Builder {
     std::vector<graph::Point2> fresh;
     std::vector<graph::Point2>& pos = entry != nullptr ? entry->pos : fresh;
     if (!hit) {
+      std::string whole;
+      if (first != nullptr) whole = key, findLinks(), key = std::move(whole);  // (it adds them to the key)
       graph::Patch lp;
       std::vector<graph::NodeIndex> v(n);
       for (size_t i = 0; i < n; ++i) {
@@ -952,8 +964,8 @@ struct Builder {
       for (const Link& l : links)
         (void)lp.connect(graph::PortRef{v[l.a], static_cast<uint16_t>(l.ap)}, graph::PortRef{v[l.b], static_cast<uint16_t>(l.bp)});
       graph::AutoLayoutOptions lo;
-      lo.layerGap = 20.0f;
-      lo.nodeGap = 20.0f;
+      lo.layerGap = 20.0f * unit;
+      lo.nodeGap = 20.0f * unit;
       (void)graph::autoLayout(lp, geo, lo);
       pos.clear();
       for (size_t i = 0; i < n; ++i) pos.push_back({lp.layout(v[i]).x, lp.layout(v[i]).y});
@@ -2612,13 +2624,13 @@ struct Builder {
       for (const doc::TrackPtr& r : p.returns) buildListed(*r, true);
       if (p.master) buildListed(*p.master, true);
     }
+    for (uint32_t i = 0; i < out.bands.size(); ++i) outputEdge(i);
+    graphEdges();
+    arrange();  // IS.1: the layout's
     // PF.2: groups gone or closed lose their layouts. CV.2: with tracks left out, a little later — going back and forth
     // between tracks lays none out again (an entry is checked by its key).
     if (ModelCache* c = opt.layoutCache)
       std::erase_if(c->entries, [&, keep = out.partial ? uint64_t{64} : uint64_t{0}](const auto& e) { return c->epoch - e.second.used > keep; });
-    for (uint32_t i = 0; i < out.bands.size(); ++i) outputEdge(i);
-    graphEdges();
-    arrange();  // IS.1: the layout's
     orbit();  // TX.orbit-ports: the main ports' places (the routes start there)
     route();
     fold();   // TL.1

@@ -306,9 +306,10 @@ void ProjectPatchView::reveal(std::span<const doc::DeviceId> devices) {
     const uint32_t n = patch_.nodeOf(d);
     if (n == kNone) continue;
     const Node& nd = patch_.nodes[n];
-    const bool frame = nd.group && nd.groupOpen;
-    x0 = std::min(x0, static_cast<double>(frame ? nd.frameX0 : nd.x)), x1 = std::max(x1, static_cast<double>(frame ? nd.frameX1 : nd.x + nd.w));
-    y0 = std::min(y0, static_cast<double>(frame ? nd.frameY0 : nd.y)), y1 = std::max(y1, static_cast<double>(frame ? nd.frameY1 : nd.y + nd.h));
+    ui::Rect r{nd.x, nd.y, nd.x + nd.w, nd.y + nd.h};
+    if (nd.group && nd.groupOpen) (void)levelRect({Level::Kind::Group, d.value}, r);  // (with its name)
+    x0 = std::min(x0, static_cast<double>(r.x0)), x1 = std::max(x1, static_cast<double>(r.x1));
+    y0 = std::min(y0, static_cast<double>(r.y0)), y1 = std::max(y1, static_cast<double>(r.y1));
   }
   if (x0 <= x1) reveal(x0, y0, x1, y1);
 }
@@ -470,10 +471,9 @@ std::vector<ui::MenuItem> ProjectPatchView::levelItems(size_t step) {
 // ---- a rebuild -------------------------------------------------------------------------------------------------------
 
 // What the picture is held by, best first: the block the pointer is on (or one of whose edges it drags), then those nearest to the
-// view's middle. A block keeps its top left corner; a group that is opened or closed by it, its middle.
-static ui::Rect boxOf(const Node& n, bool frame) noexcept {
-  return frame ? ui::Rect{n.frameX0, n.frameY0, n.frameX1, n.frameY1} : ui::Rect{n.x, n.y, n.x + n.w, n.y + n.h};
-}
+// view's middle, by their top left corners. IS.8c: a group that opens or closes: its track's row stays where it is, unless the opened
+// one would then not be where the closed one is (its middle).
+static ui::Rect boxOf(const Node& n) noexcept { return {n.x, n.y, n.x + n.w, n.y + n.h}; }  // (an opened group's: its island's)
 
 std::vector<ProjectPatchView::Anchor> ProjectPatchView::anchors() const {
   std::vector<Anchor> out;
@@ -495,7 +495,7 @@ std::vector<ProjectPatchView::Anchor> ProjectPatchView::anchors() const {
     const Node& n = patch_.nodes[i];
     if (n.band >= patch_.bands.size() || (n.capsule != kNone && patch_.nodes[n.capsule].circuit)) continue;
     const bool frame = n.group && n.groupOpen;
-    const ui::Rect r = boxOf(n, frame);
+    const ui::Rect r = boxOf(n);
     if (r.x1 < v.x || r.x0 > v.x + w || r.y1 < v.y || r.y0 > v.y + h) continue;
     const double off = i == still ? -1.0 : std::hypot(0.5 * (static_cast<double>(r.x0) + r.x1) - near.x, 0.5 * (static_cast<double>(r.y0) + r.y1) - near.y);
     if ((out.size() == kAnchors && off >= out.back().off) || carried(i)) continue;
@@ -503,17 +503,34 @@ std::vector<ProjectPatchView::Anchor> ProjectPatchView::anchors() const {
     if (out.size() == kAnchors) out.pop_back();
     out.insert(std::upper_bound(out.begin(), out.end(), off, [](double o, const Anchor& b) { return o < b.off; }), a);
   }
+  if (turning_.valid() && still < patch_.nodes.size() && !out.empty() && out.front().off == -1.0)
+    for (const Node& n : patch_.nodes)
+      if (n.band == patch_.nodes[still].band && (n.kind == NodeKind::Track || n.kind == NodeKind::Sum)) {
+        out.insert(out.begin(), Anchor{n.kind, n.device.value, patch_.bands[n.band].track.value, false, boxOf(n), -2.0});
+        break;
+      }
   return out;
 }
 
 View ProjectPatchView::heldBy(std::span<const Anchor> anchors, const View& v) const {
+  std::optional<graph::Point2> row;  // how far the row of the group's track has moved
   for (const Anchor& a : anchors)
     for (const Node& n : patch_.nodes) {
       if (n.kind != a.kind || n.device.value != a.device || n.band >= patch_.bands.size() || patch_.bands[n.band].track.value != a.track) continue;
       const bool frame = n.group && n.groupOpen;
-      const ui::Rect r = boxOf(n, frame);
-      const double k = frame == a.frame ? 0.0 : 0.5;
-      return {v.x + (r.x0 - a.at.x0) + k * ((r.x1 - r.x0) - (a.at.x1 - a.at.x0)), v.y + (r.y0 - a.at.y0) + k * ((r.y1 - r.y0) - (a.at.y1 - a.at.y0)), v.zoom};
+      const ui::Rect r = boxOf(n);
+      const graph::Point2 by{r.x0 - a.at.x0, r.y0 - a.at.y0};
+      if (a.off == -2.0) {
+        row = by;
+        break;
+      }
+      if (frame == a.frame) return {v.x + by.x, v.y + by.y, v.zoom};
+      const graph::Point2 to = row.value_or(by);
+      const auto held = [&](float move, float was0, float was1, float now0, float now1) {
+        const float shut = 0.5f * (frame ? was0 + was1 : now0 + now1);
+        return frame ? std::clamp(move, now0 - shut, now1 - shut) : std::clamp(move, shut - was1, shut - was0);
+      };
+      return {v.x + held(to.x, a.at.x0, a.at.x1, r.x0, r.x1), v.y + held(to.y, a.at.y0, a.at.y1, r.y0, r.y1), v.zoom};
     }
   return v;
 }

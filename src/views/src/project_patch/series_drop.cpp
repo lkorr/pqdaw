@@ -549,7 +549,7 @@ bool ProjectPatchView::placeInSeries(std::span<const doc::DeviceId> devices, con
     return true;
   }
   for (const doc::DeviceId d : tops) moved_.push_back(d.value);  // (they give way most to what they meet)
-  cascade_ = 0;
+  rounds_.clear();
   glide(std::move(bodies), true);
   return true;
 }

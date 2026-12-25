@@ -60,21 +60,34 @@ public:
   void moveTop(uint32_t id, float dx, float dy) {
     if (!strips_ && !inGroup(id)) return;
     doc::PatchNudge& n = entries_[id];
-    if (n.placeIn != 0) n.placeIn = 0, n.dx = n.dy = 0.0f;
+    if (n.placeIn != 0) n.placeIn = 0, n.byHand = false, n.dx = n.dy = 0.0f;
     if (strips_) add(n, dx, dy, 1.0f);
   }
-  // At (x, y) in device group `group` (its units, from its corner).
+  // At (x, y) in device group `group` (its units, from its corner): the app's doing.
   void putIn(uint32_t id, uint32_t group, float x, float y) {
     doc::PatchNudge& n = entries_[id];
+    n.byHand = n.byHand && n.placeIn == group;
     n.placeIn = group;
     n.dx = x;
     n.dy = y;
+  }
+  // IS.8c: its place in its group is the user's from now on (doc::PatchNudge::byHand).
+  void byHand(uint32_t id, bool on = true) {
+    if (const auto it = entries_.find(id); it != entries_.end()) it->second.byHand = on && it->second.placeIn != 0;
+  }
+  // … group `group`'s slot is its layouter's again.
+  void dropSlot(uint32_t group) {
+    const auto it = entries_.find(group);
+    if (it == entries_.end()) return;
+    it->second.pinTop = it->second.slotW = it->second.slotH = 0.0f;
+    if (it->second.empty()) entries_.erase(it);
   }
   // Where the layout puts it again (BR.H: in a group: its layouter); what else is remembered stays. False: nothing was.
   bool home(uint32_t id) {
     const auto it = entries_.find(id);
     if (it == entries_.end() || (!strips_ && it->second.placeIn == 0)) return false;
     it->second.placeIn = 0;
+    it->second.byHand = false;
     it->second.dx = it->second.dy = 0.0f;
     if (it->second.empty()) entries_.erase(it);
     return true;
@@ -112,6 +125,7 @@ public:
       if (it->second.dx != 0.0f || it->second.dy != 0.0f || it->second.mixerPlaced || it->second.placeIn != 0) changed = true;
       it->second.dx = it->second.dy = 0.0f;
       it->second.placeIn = 0;  // BR.H: a group's members where its layouter puts them
+      it->second.byHand = false;
       if (it->second.pinTop != 0.0f) changed = true;
       it->second.pinTop = it->second.slotW = it->second.slotH = 0.0f;
       it->second.mixerPlaced = false;  // TX.mixer-look: back to the band's top right

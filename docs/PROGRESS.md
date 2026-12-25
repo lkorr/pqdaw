@@ -3925,3 +3925,10 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Perf / CPU-efficiency check: the box names are listed once a scene and drawn for blocks in view only, not measured; the title damages its own strip only, on a change of the focus.
 - Live (release, the 23-track song): strip, buttons, renaming, Open Group on Envelope and Phase Accumulator, the title bar after a menu, names in small boxes.
 - Notes: known, being worked on: islands of several opened groups can overlap; opening a group can push the row out of the window at the top. Not played, not heard.
+
+## 2026-12-25 09:10 · IS.8c · task/IS.8c-orders
+- Did: groups opened and closed in any order, Islands and Classic. A place in a group is the user's only if the user put it there (`PatchNudge::byHand`, saved); the app's own are given up when something in the group opens or closes, and it is laid out by the real sizes from the inside out (Islands), or what stood right of it moves right (Classic); one group that does not settle no longer stops the push rule for the song. The row of the track stays where it is on the screen. The line stays open behind small names, and names keep off the cables of their group if there is room.
+- Verified: `check`: document and views default + slow green, app slow green; app default: only the four plugin window cases red with the screen off, 28/28 of that file after waking it (seen twice now). New: tests/views/test_group_orders.cpp (6 orders through the menu, random walks with edits between). One IS.5 case changed: it asked for the opened frame's middle where the block's was; the row stays now.
+- Measured by the drafting agent, per layout 597 steps: steps with an overlap Islands 237 -> 0, Classic 143 -> 0. One open / close in the set of 5503 blocks: Islands 114 -> 118 ms, Classic about 3 ms.
+- Live (release, the 23-track song): Envelope, Phase Accumulator, Wavetable opened one after the other in the islands, the view scrolled: nothing on another, the row stays; the same track in Classic.
+- Notes: places by hand in groups of songs saved before have no mark and are given up at the next open or close there. Not played, not heard.

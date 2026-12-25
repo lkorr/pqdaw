@@ -810,26 +810,31 @@ TEST_CASE("islands edits (IS.5): a group opened from close by: all of it is in v
   }
   REQUIRE(u.seen(g));
   const Vec2 was = u.at(g, 0.5f, 0.5f);
+  const float row = u.at(u.c).y;
+  const auto isle = [&] {
+    const IslandRect r = u.island(group(g));
+    const Vec2 a = u.dev({r.x0, r.y0}), b = u.dev({r.x1, r.y1});
+    return ui::Rect{a.x, a.y, b.x, b.y};
+  };
   u.d.click(u.at(g, 0.5f, 0.04f), mod::kNone, PointerButton::Right);
   u.d.step();
   views::test::clickMenuItem(u.d, u.shell->overlay(), "Open Group");
   REQUIRE(u.view().groupOpen(g));
-  {  // At once: round where the block was; then on its way.
-    const Node& n = u.node(g);
-    const Vec2 is = u.dev({0.5f * (n.frameX0 + n.frameX1), 0.5f * (n.frameY0 + n.frameY1)});
-    CHECK(std::fabs(is.x - was.x) <= 2.0f);
-    CHECK(std::fabs(is.y - was.y) <= 2.0f);
+  {  // At once: round where the block was, its track's row where it was (IS.8c); then on its way.
+    const ui::Rect r = isle();
+    CHECK((r.x0 <= was.x && was.x <= r.x1));
+    CHECK((r.y0 <= was.y && was.y <= r.y1));
+    CHECK(std::fabs(u.at(u.c).y - row) <= 1.0f);
     CHECK(u.view().animatingView());
   }
   u.rest();
-  const Node& n = u.node(g);
-  const Vec2 p = u.dev({n.frameX0, n.frameY0}), q = u.dev({n.frameX1, n.frameY1});
-  CHECK(p.x >= static_cast<float>(cv.x));
-  CHECK(p.y >= static_cast<float>(cv.y));
-  CHECK(q.x <= static_cast<float>(cv.right()));
-  CHECK(q.y <= static_cast<float>(cv.bottom()));
-  CHECK((p.x <= was.x && was.x <= q.x));
-  CHECK((p.y <= was.y && was.y <= q.y));
+  const ui::Rect r = isle();
+  CHECK(r.x0 >= static_cast<float>(cv.x));
+  CHECK(r.y0 >= static_cast<float>(cv.y));
+  CHECK(r.x1 <= static_cast<float>(cv.right()));
+  CHECK(r.y1 <= static_cast<float>(cv.bottom()));
+  CHECK((r.x0 <= was.x && was.x <= r.x1));
+  CHECK((r.y0 <= was.y && was.y <= r.y1));
 }
 
 TEST_CASE("islands edits (IS.5): a knob turned lays nothing out again, its track's automation lanes open in the arrangement or not") {

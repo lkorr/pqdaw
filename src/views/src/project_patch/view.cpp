@@ -582,10 +582,7 @@ void ProjectPatchView::onFrame(double now) {
       requestFrame();
     } else {
       push_.bodies.clear();
-      if (cascade_ < kPushCascade) {  // TX.block-drag: what the push grew into, next
-        ++cascade_;
-        (void)startPush();
-      }
+      (void)startPush(true);  // TX.block-drag: what the push grew into, next
     }
   }
   if (morph_.active) {
@@ -1083,11 +1080,8 @@ void ProjectPatchView::rebuild() {
   // blocks already there.
   const bool settles = !embedded() || !moved_.empty() || !resized_.empty();  // (IS.4: collectBodies: only what has a place of its own)
   if (settles && !settleHeld_ && !pushing() && !blockGestureRunning()) {
-    if (!moved_.empty() || !resized_.empty()) cascade_ = 0;
-    if (cascade_ < kPushCascade) {
-      ++cascade_;
-      if (!startPush()) cascade_ = 0;  // nothing overlaps: the next change starts afresh
-    }
+    if (!moved_.empty() || !resized_.empty()) rounds_.clear();
+    (void)startPush();
     moved_.clear();
     resized_.clear();
   }
@@ -3183,12 +3177,21 @@ bool ProjectPatchView::saveGroupPreset(doc::DeviceId group) {
 void ProjectPatchView::setGroupOpen(doc::DeviceId group, bool open) {
   const bool now = groupOpen(group);
   if (now == open) return;
+  landPush();  // IS.8c: (its blocks' places are none any more)
+  layAnewAround(group);
+  turnFrom_.clear(), turnHolds_.clear();
+  if (const uint32_t at = patch_.nodeOf(group); at < patch_.nodes.size()) {
+    for (const Node& n : patch_.nodes)
+      if (n.kind == NodeKind::Device && n.band == patch_.nodes[at].band) turnFrom_.emplace(n.device.value, ui::Rect{n.x, n.y, n.x + n.w, n.y + n.h});
+    for (uint32_t n = at; n < patch_.nodes.size(); n = patch_.nodes[n].capsule) turnHolds_.push_back(patch_.nodes[n].device.value);
+  }
   if (open) std::erase(closedGroups_, group);
   else closedGroups_.push_back(group);
   if (!open && selectedGroup_ == group) selectedGroup_ = {};
   turning_ = group;  // IS.5: it stays where it is, not what is beside it
   relayout();
   turning_ = {};
+  reveal({&group, 1});
 }
 
 bool ProjectPatchView::groupOpen(doc::DeviceId group) const noexcept {
@@ -3259,9 +3262,18 @@ void ProjectPatchView::cancelValueGesture() {
 void ProjectPatchView::nudge(uint32_t entity, float dx, float dy) { nudge(std::span<const uint32_t>(&entity, 1), dx, dy); }
 
 void ProjectPatchView::commitPlaces() {
+  std::vector<uint32_t> all{0};
+  for (const ModelCache::Placed& pl : pendingPlaces_)
+    if (std::find(all.begin(), all.end(), pl.group) == all.end()) all.push_back(pl.group);
+  commitPlaces(all);
+}
+
+void ProjectPatchView::commitPlaces(std::span<const uint32_t> only) {
   if (pendingPlaces_.empty()) return;
+  const auto wanted = [&](const ModelCache::Placed& pl) { return std::find(only.begin(), only.end(), pl.group) != only.end(); };
   SavedPlaces nudges = saved();
   for (const ModelCache::Placed& pl : pendingPlaces_) {
+    if (!wanted(pl)) continue;
     doc::PatchNudge& nu = nudges.at(pl.device);
     if (pl.pin) {  // a group's slot: its chain pins' row and its size
       if (nu.pinTop == 0.0f) nu.pinTop = pl.x, nu.slotW = pl.w, nu.slotH = pl.h;
@@ -3274,7 +3286,31 @@ void ProjectPatchView::commitPlaces() {
     if (nu.placeIn == pl.group) continue;  // (another view stored it first)
     nudges.putIn(pl.device, pl.group, pl.x, pl.y);
   }
-  pendingPlaces_.clear();
+  std::erase_if(pendingPlaces_, wanted);
+}
+
+void ProjectPatchView::layAnewAround(doc::DeviceId turned) {
+  const doc::DeviceLoc at = ctx_.findDevice(turned);
+  if (at.track == nullptr || at.device == nullptr) return;
+  SavedPlaces nudges = saved();
+  if (nudges.empty()) return;
+  uint32_t guard = 0;
+  for (doc::DeviceId g = at.device->group; g.valid() && guard < 64; ++guard) {
+    bool hand = false;
+    const auto in = [&](const doc::DevicePtr& d) {
+      const doc::PatchNudge* n = d->group == g ? nudges.find(d->id.value) : nullptr;
+      return n != nullptr && n->placeIn == g.value ? n : nullptr;
+    };
+    for (const doc::DevicePtr& d : at.track->devices)
+      if (const doc::PatchNudge* n = in(d)) hand |= n->byHand;
+    if (!hand) {
+      for (const doc::DevicePtr& d : at.track->devices)
+        if (in(d) != nullptr) (void)nudges.home(d->id.value);
+      nudges.dropSlot(g.value);
+    }
+    const doc::Device* up = ctx_.findDevice(g).device;
+    g = up != nullptr ? up->group : doc::DeviceId{};
+  }
 }
 
 bool ProjectPatchView::holdFrame(doc::DeviceId group, graph::Point2 topLeft) {
@@ -3282,7 +3318,8 @@ bool ProjectPatchView::holdFrame(doc::DeviceId group, graph::Point2 topLeft) {
   if (n == kNone || patch_.nodes[n].device != group || canvas_->fixedNode(n)) return false;
   const float dx = topLeft.x - patch_.nodes[n].x, dy = topLeft.y - patch_.nodes[n].y;
   if (std::fabs(dx) < 0.5f && std::fabs(dy) < 0.5f) return false;
-  commitPlaces();
+  const uint32_t in[] = {patch_.nodes[n].capsule != kNone ? patch_.nodes[patch_.nodes[n].capsule].device.value : 0u};
+  commitPlaces(in);
   const float unit = placeUnit(group.value);
   saved().move(group.value, dx, dy, unit);
   ctx_.viewStateChanged();
@@ -3317,11 +3354,17 @@ void ProjectPatchView::nudge(std::span<const uint32_t> entities, float dx, float
   }
   dx = heldAtWall(entities, dx);  // BR22.B
   if ((dx == 0.0f && dy == 0.0f) || entities.empty()) return;
-  commitPlaces();  // BR.H: a move is from where the blocks are shown
+  std::vector<uint32_t> levels;  // BR.H: a move is from where the blocks are shown (IS.8c: those of its group)
+  for (const uint32_t entity : entities) {
+    const uint32_t n = patch_.nodeOf(doc::DeviceId{entity}), c = n < patch_.nodes.size() ? patch_.nodes[n].capsule : kNone;
+    levels.push_back(c != kNone ? patch_.nodes[c].device.value : 0u);
+  }
+  commitPlaces(levels);
   SavedPlaces nudges = saved();
   for (const uint32_t entity : entities) {
     const float unit = placeUnit(entity);
     nudges.move(entity, dx, dy, unit);
+    nudges.byHand(entity);
     nudges.tidy(entity);  // TX.resize: a scaled block keeps its entry
     movedByHand(entity);  // BR22.B
     moved_.push_back(entity);  // TX.block-drag: it gives way most if it now overlaps a block
@@ -3884,7 +3927,6 @@ ui::Menu* ProjectPatchView::openNodeMenu(uint32_t node, Vec2 at) {
         const bool open = groupOpen(grp);
         items.push_back(ui::MenuItem::item(open ? "Close Group" : "Open Group", [this, grp, open] {
           setGroupOpen(grp, !open);
-          if (!open) reveal({&grp, 1});  // IS.5
         }));
       }
       // FD.9: a module with an N on a plain stereo cable (its cable is refused): Lanes before, Merge after, one step.

@@ -593,7 +593,7 @@ void ProjectPatchView::collectBodies(std::vector<Push::Body>& out, bool onlyOver
       b.mass = std::max(1.0f, n.w * n.h);
       if (listed(moved_, n.device.value)) b.mass *= 0.25f;   // the one just placed gives way most
       // A resized one holds its place: only what it comes to overlap makes room (bug-spawn-resize; ×4 before).
-      if (listed(resized_, n.device.value)) b.mass *= kResizedMass;
+      if (listed(resized_, n.device.value) || listed(turnHolds_, n.device.value)) b.mass *= kResizedMass;
       if (const doc::PatchNudge* e = nudges.find(n.device.value)) b.base = *e;
       b.unit = n.frameScale > 0.0f ? n.frameScale : 1.0f;
     } else {
@@ -652,16 +652,106 @@ bool ProjectPatchView::settleOverlaps() {
 }
 
 void ProjectPatchView::landPush() {
-  for (uint32_t i = 0; pushing() && i <= kPushCascade; ++i) finishPushNow();
+  for (uint32_t i = 0; pushing() && i < 64; ++i) finishPushNow();  // (each level's rounds are bounded)
 }
 
-bool ProjectPatchView::startPush() {
+uint32_t ProjectPatchView::levelKey(uint32_t level) const noexcept {
+  const uint32_t capsule = level % 65536u;
+  return capsule != 65535u ? patch_.nodes[capsule].device.value : patch_.bands[level / 65536u].track.value | kTopLevel;
+}
+
+uint64_t ProjectPatchView::levelShape(std::span<const Push::Body> bodies) noexcept {
+  uint64_t h = 1469598103934665603ull;
+  const auto mix = [&h](int64_t v) { h = (h ^ static_cast<uint64_t>(v)) * 1099511628211ull; };
+  for (const Push::Body& b : bodies) {  // (from the first one: a whole group elsewhere is the same)
+    mix(b.device.value);
+    for (const float v : {b.x - bodies.front().x, b.y - bodies.front().y, b.w, b.h}) mix(std::lround(0.5f * v));
+  }
+  return h;
+}
+
+void ProjectPatchView::makeRoom(std::span<Push::Body> level) const {
+  const auto was = [&](const Push::Body& b) -> const ui::Rect* {
+    const auto it = b.device.valid() ? turnFrom_.find(b.device.value) : turnFrom_.end();
+    return it != turnFrom_.end() ? &it->second : nullptr;
+  };
+  const auto held = std::find_if(level.begin(), level.end(), [&](const Push::Body& b) { return b.device.valid() && std::find(turnHolds_.begin(), turnHolds_.end(), b.device.value) != turnHolds_.end(); });
+  if (held == level.end() || was(*held) == nullptr) return;
+  const ui::Rect from = *was(*held);
+  enum Way { Right, Left, Down, Up };
+  const auto wayOf = [&](const ui::Rect& r) {
+    return r.x0 >= from.x1 - 0.5f ? Right : r.x1 <= from.x0 + 0.5f ? Left : 0.5f * (r.y0 + r.y1) >= 0.5f * (from.y0 + from.y1) ? Down : Up;
+  };
+  // Along `way` from the group: where a block begins and ends; how it lies across it.
+  const auto begins = [](const Push::Body& b, Way way) {
+    return way == Right ? b.x + b.tx : way == Left ? -(b.x + b.tx + b.w) : way == Down ? b.y + b.ty : -(b.y + b.ty + b.h);
+  };
+  const auto across = [](const Push::Body& a, const Push::Body& b, Way way) {
+    return way == Right || way == Left ? std::min(a.y + a.ty + a.h - b.y - b.ty, b.y + b.ty + b.h - a.y - a.ty) : std::min(a.x + a.tx + a.w - b.x - b.tx, b.x + b.tx + b.w - a.x - a.tx);
+  };
+  std::vector<Push::Body*> there;
+  for (const Way way : {Right, Left, Down, Up}) {
+    there.clear();
+    for (Push::Body& b : level)
+      if (const ui::Rect* r = was(b); r != nullptr && b.movable && &b != &*held && wayOf(*r) == way) there.push_back(&b);
+    // (From the nearest: by their left / top edges, so that of two that lie over each other the one the signal comes from stays first.)
+    std::sort(there.begin(), there.end(), [&](const Push::Body* a, const Push::Body* b) {
+      const float u = way == Right || way == Left ? a->x : a->y, v = way == Right || way == Left ? b->x : b->y;
+      return way == Right || way == Down ? u < v : u > v;
+    });
+    for (size_t i = 0; i < there.size(); ++i) {
+      Push::Body& b = *there[i];
+      float by = 0.0f;
+      const auto clear = [&](const Push::Body& p) {
+        if ((p.tx == 0.0f && p.ty == 0.0f && &p != &*held) || across(p, b, way) <= 0.0f) return;  // (one that has not moved is in nobody's way)
+        const float end = begins(p, way) + (way == Right || way == Left ? p.w : p.h);
+        if (const float at = begins(b, way); at < end + kPushGap) by = std::max(by, end + kPushGap - at);
+      };
+      clear(*held);
+      for (size_t j = 0; j < i; ++j) clear(*there[j]);
+      if (way == Right) b.tx += by;
+      else if (way == Left) b.tx -= by;
+      else if (way == Down) b.ty += by;
+      else b.ty -= by;
+    }
+  }
+}
+
+bool ProjectPatchView::startPush(bool goesOn) {
+  if (!goesOn && !turning_.valid()) turnFrom_.clear(), turnHolds_.clear();
   std::vector<Push::Body> bs;
   collectBodies(bs, true);
+  if (bs.empty()) {
+    if (!goesOn) rounds_.clear();
+    return false;
+  }
+  // IS.8c: each level by itself: one that kPushCascade rounds did not settle stays as it is until something in it changes.
+  std::vector<uint32_t> levels;  // the keys of those that are pushed now
+  for (size_t l0 = 0; l0 < bs.size();) {
+    size_t l1 = l0;
+    while (l1 < bs.size() && bs[l1].level == bs[l0].level) ++l1;
+    const uint32_t key = levelKey(bs[l0].level);
+    const uint64_t shape = levelShape(std::span(bs).subspan(l0, l1 - l0));
+    Rounds& r = rounds_[key];
+    if (!goesOn && (r.pushed < kPushCascade || r.shape != shape)) r.pushed = 0;
+    if (r.pushed < kPushCascade) {
+      ++r.pushed;
+      levels.push_back(key);
+      l0 = l1;
+      continue;
+    }
+    r.shape = shape;
+    bs.erase(bs.begin() + static_cast<std::ptrdiff_t>(l0), bs.begin() + static_cast<std::ptrdiff_t>(l1));
+  }
   if (bs.empty()) return false;
   if (!pendingPlaces_.empty()) {  // BR.H: a push moves blocks from where they are shown (their places stored first)
-    commitPlaces();
-    collectBodies(bs, true);
+    std::vector<uint32_t> groups;
+    for (const uint32_t k : levels) groups.push_back((k & kTopLevel) != 0 ? 0u : k);
+    commitPlaces(groups);
+    std::vector<Push::Body> now;
+    collectBodies(now, true);
+    std::erase_if(now, [&](const Push::Body& b) { return std::find(levels.begin(), levels.end(), levelKey(b.level)) == levels.end(); });
+    bs.swap(now);
   }
   // Where they end: overlapping pairs (their rects share area: closer than kPushDetect) are separated to kPushGap along
   // their axis of least overlap - shared by mass between two blocks, all of it on the block against a standing body -
@@ -672,6 +762,11 @@ bool ProjectPatchView::startPush() {
   // than the gap was pushed apart once anything at that level overlapped.
   for (Push::Body& b : bs) b.ty = b.movable ? std::max(0.0f, b.minY - b.y) : 0.0f;
   auto pushed = [](const Push::Body& b) noexcept { return b.tx != 0.0f || b.ty != 0.0f; };
+  if (!turnHolds_.empty())
+    for (size_t l0 = 0, l1 = 0; l0 < bs.size(); l0 = l1) {
+      while (l1 < bs.size() && bs[l1].level == bs[l0].level) ++l1;
+      makeRoom(std::span(bs).subspan(l0, l1 - l0));
+    }
   for (int iter = 0; iter < 256; ++iter) {
     bool overlap = false;
     for (size_t i = 0; i < bs.size(); ++i)
@@ -800,10 +895,7 @@ void ProjectPatchView::finishPushNow() {
   push_.bodies.clear();
   // A capsule or band the push grew may meet others now: the next round (bounded; only on a model laid out again — a
   // hidden view re-lays out when it is shown, and its rebuild checks then).
-  if (!stale_ && cascade_ < kPushCascade) {
-    ++cascade_;
-    (void)startPush();
-  }
+  if (!stale_) (void)startPush(true);
 }
 
 // ---- inserting on a cable ------------------------------------------------------------------------------------------
@@ -973,6 +1065,7 @@ bool ProjectPatchView::insertImpl(uint32_t edge, const NodeChoice& c, bool vca, 
       mid.x = std::max(mid.x, patch_.bands[patch_.nodes[n].band].x0 + 8.0f + patch_.nodes[n].w * 0.5f);
   }
   finishSpawn(before, id, mid, {}, {});
+  saved().byHand(id.value, false);  // IS.8c: (its place comes from the cable)
   return true;
 }
 

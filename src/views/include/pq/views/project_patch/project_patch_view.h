@@ -1429,7 +1429,12 @@ public:
   float placeUnit(uint32_t entity) const noexcept;
   // BR.H: the last build's places of group members that have none stored (pendingPlaces_) into the store — on a
   // document change, before a move or a push: from then on they stay where they are shown.
+  // IS.8c: `only`: of the members of these groups (0: the blocks that are in none).
   void commitPlaces();
+  void commitPlaces(std::span<const uint32_t> only);
+  // IS.8c: group `turned` opens or closes: a group around it whose blocks are all where the app has put them is laid out
+  // afresh, by what is open in it then (doc::PatchNudge::byHand), not by what was opened before.
+  void layAnewAround(doc::DeviceId turned);
   // BR.H: opened group `group`'s frame moved (its own place) so its top-left is at world `topLeft` again (an S-resize
   // holds it there); re-laid out. False: it is there (within half a unit) or not shown.
   bool holdFrame(doc::DeviceId group, graph::Point2 topLeft);
@@ -1517,7 +1522,8 @@ public:
   // holds its place; only overlapping pairs move — two blocks nearer than the gap but apart stay (bug-spawn-resize);
   // the band's source, mixer, Out and a capsule's terminals stand, its title strip is a wall) and each glides there as a
   // critically damped spring (≈ 0.3 s; nudges, view state), one re-layout per frame while it runs. A capsule or band
-  // that grows into others is settled by the next round (at most kPushCascade rounds after one change). Then no frames.
+  // that grows into others is settled by the next round (IS.8c: at most kPushCascade rounds for each level after one change;
+  // one that still overlaps then is left alone until something in it changes, and only that one). Then no frames.
   // A push no gesture caused (a project opened with overlapping blocks) moves them without marking the project changed.
   // Off (tests, scenes): at once. Every device block moves, including chain blocks, opened capsules and opened devices
   // (TX.all-free: every block is free; Q205's "only free blocks" is gone).
@@ -2099,16 +2105,29 @@ private:
   } push_;
   bool pushAnimated_ = true;
   // TX.block-drag: blocks just moved (a drop, a spawn, a nudge) and resized (by device id), what the next check weighs;
-  // the rounds of pushes since the last user change (kPushCascade).
+  // each level's rounds of pushes since the last change (kPushCascade), by its group's device id (else its track's | kTopLevel).
   std::vector<uint32_t> moved_, resized_;
-  uint32_t cascade_ = 0;
+  struct Rounds {
+    uint32_t pushed = 0;
+    uint64_t shape = 0;  // given up on: what its blocks were like (levelShape)
+  };
+  static constexpr uint32_t kTopLevel = 0x80000000u;
+  std::unordered_map<uint32_t, Rounds> rounds_;
+  uint32_t levelKey(uint32_t level) const noexcept;  // Push::Body::level's
+  // IS.8c: a group has opened or closed: the blocks' rects before it, by device id, while what it grew into is pushed apart. It, and
+  // the groups around it (`turnHolds_`), stay; makeRoom moves what stood right of it to the right as far as it has to, in
+  // order, what stood under it down, and so on: so the signal keeps its order. The rule sees to what is left.
+  std::unordered_map<uint32_t, ui::Rect> turnFrom_;
+  std::vector<uint32_t> turnHolds_;
+  void makeRoom(std::span<Push::Body> level) const;
+  static uint64_t levelShape(std::span<const Push::Body> bodies) noexcept;
   bool settleHeld_ = false;  // no check in this re-layout (a push's own; several blocks placed one by one)
   // The bodies of every level of the model, by level (TX.block-drag); with `onlyOverlapping` the levels that overlap.
   void collectBodies(std::vector<Push::Body>& out, bool onlyOverlapping) const;
   bool blockGestureRunning() const noexcept;
   std::shared_ptr<int> alive_ = std::make_shared<int>(0);  // the node menu's callbacks check it (the view may go first)
   std::optional<graph::Point2> spawnMark_;  // TX.node-menu-fix1
-  bool startPush();  // the rule's check and solve (true: a push started)
+  bool startPush(bool goesOn = false);  // the rule's check and solve (true: a push started); `goesOn`: the next round of one
   void glide(std::vector<Push::Body> bodies, bool user);  // blocks to their places (tx, ty), animated when shown
   bool stepPush(double seconds);  // false: settled
   void applyPush();
@@ -2191,7 +2210,7 @@ private:
     uint32_t device, track;
     bool frame;           // an opened group: its frame
     ui::Rect at;          // where it is (world)
-    double off;           // how far its middle is from the view's; -1: turning_, the canvas's stillNode
+    double off;           // how far its middle is from the view's; -1: turning_, the canvas's stillNode; -2: turning_'s track's own node
   };
   doc::DeviceId turning_;  // the group being opened or closed
   // IS.7a: while a drop is made: what it takes elsewhere holds nothing; what is next to the pointer (device px) does.

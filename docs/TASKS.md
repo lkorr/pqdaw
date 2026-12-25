@@ -1648,7 +1648,10 @@ Lanes: w2 = Math (pqdaw-w2), w3 = everything else (pqdaw-w3). Ticket 2026-11-28_
 - [ ] IS.7a leftover: several selected tracks move one at a time; a step of a drag onto a new cable costs 0.7 s in the big imported set, the release 1.5 s (`crossTrackWiresInto` in `finishSidechains`)
 - [x] IS.8 👁 Islands: an opened group's Mix / oversampling strip with its preset, its buttons right of its name, names typed on the islands
 - [x] IS.8b 👁 Plain boxes (gain, tanh, frac) keep their name at every zoom, Classic too
-- [ ] Blocks of an opened group can end under their neighbours, depending on what was opened before (older than IS.8, Classic has the code too: `commitPlaces` keeps the shown places of every group at the first push, `cascade_` gives up for the whole song): own patch, before IS.7b
+- [x] IS.8c 👁 Groups opened and closed in any order: no block, island, strip or name on another, the signal left to right inside; the row of the track stays where it is on the screen (Classic too)
+- [ ] IS.8c leftover: in an Operator with much opened long cables from its input cross names (43 of 196 steps); cables of other tracks are not avoided; Classic does not keep the signal's order after moves by hand
+- [ ] Classic: the module after an instrument's group stands 12 units (`kPushGap`) from its frame, so the cable makes a loop over its corner; seen with nothing opened inside, before IS.8c too
+- [ ] Tests: the four plugin window cases (test_plugin_editors.cpp: VP.6, VP.6b, VP.6c, PB.5) are red while the screen is switched off, green after waking it (2026-12-25, twice): have them say so
 - [ ] Found beside IS.5: the Tab menu with a library of 120,000 samples opens in 22 to 39 ms, its perf case (AQ.13, test_node_menu_samples.cpp) allows 16; the same on 72bb823dd, so not from the islands. In no tier, seen by hand
 - [ ] IS.5 leftover: an edit in the big imported set costs about 1 s (Classic 0.7 + 0.6 s paint): find out of what, then propose
 - [ ] IS.9 – IS.13 Stacked modules, lanes, Free, Columns, Cards

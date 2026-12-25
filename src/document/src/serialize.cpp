@@ -1879,6 +1879,10 @@ private:
         if (n.placeIn != 0) {  // BR.H: dx / dy are the block's place in this group
           w_.key("in");
           w_.integer(n.placeIn);
+          if (n.byHand) {  // IS.8c
+            w_.key("byHand");
+            w_.boolean(true);
+          }
         }
         if (n.pinTop != 0.0f) {  // BR.H: a group's slot as its blocks got their places
           w_.key("slot");
@@ -4703,7 +4707,7 @@ private:
         for (size_t i = 0; r_.nextElement(list); ++i) {
           const PathSeg el(&list, i);
           static constexpr std::string_view N[] = {"id", "dx", "dy", "scale", "pinIn", "pinOut", "mixerX", "mixerY", "laneH", "folded", "tuningOpen",
-                                                   "tuningWheel", "in", "slot", "grooveOpen"};
+                                                   "tuningWheel", "in", "slot", "grooveOpen", "byHand"};
           RawNudge e{0, {}, r_.pos()};
           bool mixerSeen[2] = {false, false};
           Members em(r_, el, N);
@@ -4739,6 +4743,7 @@ private:
             if (q == 11) e.nudge.tuningWheel = r_.readBool(f);  // BR.tuning-outside (optional)
             if (q == 12) e.nudge.placeIn = ref(f);  // BR.H (optional)
             if (q == 14) e.nudge.grooveOpen = r_.readBool(f);  // GL.2 (optional)
+            if (q == 15) e.nudge.byHand = r_.readBool(f);  // IS.8c (optional)
             if (q == 13) {  // BR.H (optional): [pinTop, w, h]
               float slot[3] = {0.0f, 0.0f, 0.0f};
               size_t count = 0;
@@ -4757,6 +4762,7 @@ private:
           em.require({0, 1, 2});
           if (mixerSeen[0] != mixerSeen[1]) r_.failValue(el, "a placed mixer needs both mixerX and mixerY");
           e.nudge.mixerPlaced = mixerSeen[0];
+          e.nudge.byHand = e.nudge.byHand && e.nudge.placeIn != 0;
           v.nudges.push_back(e);
         }
         continue;

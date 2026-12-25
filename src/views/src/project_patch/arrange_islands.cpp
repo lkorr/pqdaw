@@ -7,6 +7,8 @@
 #include <cmath>
 
 #include "builder.h"
+#include "pq/views/circuit/cables.h"
+#include "pq/views/circuit/ortho.h"
 #include "pq/views/project_patch/island_arrange.h"
 
 namespace pq::views::project_patch {
@@ -162,6 +164,7 @@ struct IslandsBuilder final : Builder {
   std::vector<IslandCable> cables;
   std::vector<const IslandOutline*> inside;
   std::vector<std::vector<uint32_t>> wiresIn;  // the edges with both ends in one island: by region
+  std::vector<std::vector<uint32_t>> cablesIn;  // … with those to its own sockets
   std::unordered_map<uint64_t, std::pair<uint32_t, uint32_t>> joins;  // by (from, to): a signal cable's ports
   std::vector<std::vector<Point2>> wayOut;   // by band: from its mixer to the Σ around it
 
@@ -177,9 +180,11 @@ struct IslandsBuilder final : Builder {
   }
   void sortWires() {
     wiresIn.assign(out.islands.size(), {});
+    cablesIn.assign(out.islands.size(), {});
     for (uint32_t k = 0; k < out.edges.size(); ++k) {
       const Edge& e = out.edges[k];
       const Node &a = out.nodes[e.from], &b = out.nodes[e.to];
+      if (const uint32_t h = holder(a); h != kNone && h == holder(b)) cablesIn[h].push_back(k);
       // (A frame's sockets are on its outline: a cable from one to a block inside does not shape it.)
       if (a.kind == NodeKind::Terminal || b.kind == NodeKind::Terminal || a.kind == NodeKind::Strip || b.kind == NodeKind::Strip) continue;
       if (a.kind == NodeKind::Output || b.kind == NodeKind::Output || a.kind == NodeKind::AudioIn || b.kind == NodeKind::AudioIn) continue;
@@ -228,9 +233,14 @@ struct IslandsBuilder final : Builder {
       if (n.capsule == kNone) n.x = n.y = 0.0f;
     }
     placeContents();  // (a group before those in it)
+    reported.clear();
+    if (ModelCache* mc = opt.layoutCache)
+      for (size_t i = 0; i < mc->placed.size(); ++i)
+        if (const ModelCache::Placed& q = mc->placed[i]; q.group != 0 && !q.wall) reported.emplace(uint64_t{q.device} << 1 | (q.pin ? 1u : 0u), i);
     for (uint32_t c = static_cast<uint32_t>(capsules.size()); c-- > 0;) {
       Node& cn = out.nodes[capsules[c].node];
       Island& is = islandOf(c);
+      layInside(c);
       is.look = cn.instrument ? Look::Instrument : cn.capsule != kNone ? Look::Nested : Look::Effects;
       is.name = cn.title;
       if (cn.instrument && cn.voices != 1) is.tag = std::to_string(cn.voices == 0 ? doc::kDefaultGroupVoices : cn.voices) + " notes at once";
@@ -247,19 +257,67 @@ struct IslandsBuilder final : Builder {
       for (const IslandOutline* o : inside) all.add(o->bounds.x0, o->bounds.y0, o->bounds.x1, o->bounds.y1);
       is.grow = growth(is.look, all.x1 - all.x0, all.y1 - all.y0);
       is.nameSize = is.name.empty() ? 0.0f : is.grow * nameSizeOf(is.look);
+      reachSockets(c, all.y0 - is.grow * shapeOf(is.look).distance, all.y1 + is.grow * shapeOf(is.look).distance);
       build(is);
-      if (is.nameSize > 0.0f) {
-        if (cn.capsule == kNone) taken.clear();
-        nameOnLine(is);
-      }
       const IslandRect& r = is.outline.bounds;
       cn.frameX0 = cn.x, cn.frameY0 = cn.y, cn.frameX1 = cn.x + cn.w, cn.frameY1 = cn.y + cn.h;  // (where its members' places count from)
-      cn.pinTop += cn.y - r.y0;
+      cn.pinTop = rowIn(cn, r.y0, r.y1) - r.y0;
       cn.x = r.x0, cn.y = r.y0, cn.w = r.x1 - r.x0, cn.h = r.y1 - r.y0;
-      cn.pinTop = std::clamp(cn.pinTop, m::kCapsuleTitle + 8.0f, std::max(m::kCapsuleTitle + 8.0f, cn.h - 8.0f));
       frameSockets(capsules[c].node);
       socketsOnLine(cn, is.outline);
+      nameMembers(cn.members, static_cast<uint32_t>(out.bands.size()) + c);
     }
+  }
+
+  // IS.8c: an opened group in this one is an island now, larger than the frame the layouter knew when it put it beside its
+  // neighbours: they are laid out again by the sizes everything has here, from the inside out, each build anew. So what is open
+  // decides where things stand, not in which order it was opened. A block with a stored place in the group stays there.
+  std::unordered_map<uint64_t, size_t> reported;  // of ModelCache::placed: by member << 1, a group's slot + 1
+  void layInside(uint32_t c) {
+    Capsule& cap = capsules[c];
+    Node& cn = out.nodes[cap.node];
+    if (std::none_of(cn.members.begin(), cn.members.end(), [&](uint32_t n) { return isIsland(n); })) return;
+    const doc::Device* g = deviceOf(cn.device);
+    const auto t = trackById.find(out.bands[cn.band].track.value);
+    if (g == nullptr || t == trackById.end()) return;
+    const float k = out.nodes[cn.members.front()].frameScale > 0.0f ? out.nodes[cn.members.front()].frameScale : 1.0f;
+    std::vector<uint32_t> kids;
+    kids.reserve(cap.rel.size());
+    for (const auto& [n, r] : cap.rel) kids.push_back(n);
+    Node slot;
+    std::vector<Point2> rel;
+    circuitLayout(*g, *t->second, kids, slot, rel, {}, true, k);
+    float x0 = 1e30f;
+    for (size_t i = 1; i + 1 < rel.size(); ++i) x0 = std::min(x0, rel[i].x);
+    const float ox = m::kCapsulePad, oy = m::kCapsuleTitle + m::kCapsulePad;  // (scaleCapsule: from there on it is scaled)
+    const auto report = [&](doc::DeviceId d, bool pin) -> ModelCache::Placed* {
+      const auto it = reported.find(uint64_t{d.value} << 1 | (pin ? 1u : 0u));
+      return it != reported.end() ? &opt.layoutCache->placed[it->second] : nullptr;
+    };
+    for (size_t i = 1; i + 1 < kids.size(); ++i) {
+      Node& n = out.nodes[kids[i]];
+      if (placeIn(n.device, g->id)) continue;
+      const float dx = std::round(cn.x + cn.fitL + rel[i].x - x0 - n.x), dy = std::round(cn.y + rel[i].y - n.y);
+      if (dx != 0.0f || dy != 0.0f) shift(kids[i], dx, dy);
+      Point2& r = cap.rel[i].second;
+      r.x += dx, r.y += dy;
+      if (ModelCache::Placed* q = report(n.device, false)) {
+        q->x = ox + (r.x - ox) / k, q->y = oy + (r.y - oy) / k;
+        if (isIsland(kids[i])) q->w = n.w / k, q->h = n.h / k;
+      }
+    }
+    if (ModelCache::Placed* q = report(g->id, true)) {
+      cn.pinTop = slot.pinTop;
+      q->x = oy + (slot.pinTop - oy) / k;
+    }
+  }
+  void namesIn(const Node& cn) {
+    for (const uint32_t n : cn.members)
+      if (isIsland(n)) {
+        if (const Island& in = islandOf(capsuleOf[n]); in.nameSize > 0.0f)
+          taken.push_back({in.nameX, in.nameY - 0.5f * in.nameSize, in.nameX + nameWidth(in.name, in.nameSize), in.nameY + 0.5f * in.nameSize, 0.0f});
+        namesIn(out.nodes[n]);
+      }
   }
 
   // IS.8: an opened group's Mix / oversampling strip, with its preset: one more thing in it, under what stands at its right end
@@ -298,6 +356,27 @@ struct IslandsBuilder final : Builder {
     using enum doc::StripPreset;
     const float most = preset == None ? 200.0f : m::kStripMaxW, least = preset == None ? 128.0f : 184.0f;
     return mix ? std::clamp(8.0f * std::floor(inside / 8.0f), least, most) : preset == Named ? 176.0f : preset == Unnamed ? 110.0f : m::kStripOsOnlyW;
+  }
+
+  // IS.8c: the main sockets stand at the height of the row, which may be off the block their cable goes to: the island reaches as
+  // far out there as at that block, so the signal goes on from left to right. y0, y1: the island's top and bottom.
+  static float rowIn(const Node& cn, float y0, float y1) {
+    const float least = y0 + m::kCapsuleTitle + 8.0f;
+    return std::clamp(cn.y + cn.pinTop, least, std::max(least, y1 - 8.0f));
+  }
+  void reachSockets(uint32_t c, float y0, float y1) {
+    const Node& cn = out.nodes[capsules[c].node];
+    const float row = rowIn(cn, y0, y1);
+    std::optional<Point2> first, last;
+    for (const uint32_t k : cablesIn[out.bands.size() + c]) {
+      const Edge& e = out.edges[k];
+      if (e.from == cn.groupIn && e.fromPort == 0)
+        if (const Point2 at = inPin(out.nodes[e.to], e.toPort); !first || at.x < first->x) first = at;
+      if (e.to == cn.groupOut && e.toPort == 0)
+        if (const Point2 at = outPin(out.nodes[e.from], e.fromPort); !last || at.x > last->x) last = at;
+    }
+    for (const std::optional<Point2>& end : {first, last})
+      if (end && std::fabs(end->y - row) > 1.0f) cables.push_back({*end, {end->x, row}, 0.0f});
   }
 
   // The sockets' rows are frameSockets'; here each goes from the bounds' edge to where the line is at its height.
@@ -683,6 +762,7 @@ struct IslandsBuilder final : Builder {
     std::vector<Point2> corner(bands);  // of its row in the row's own units
     for (uint32_t bi = 0; bi < bands; ++bi) {
       placeRow(bi);
+      nameMembers(out.bands[bi].devices, bi);
       const Band& b = out.bands[bi];
       Island& is = out.islands[bi];
       is.name = b.name;
@@ -840,11 +920,59 @@ struct IslandsBuilder final : Builder {
   // On its island's top edge, on a level stretch near the left end (a track's, a device group's: the ground leaves the line out
   // behind it); over its own row, beside the Σ (a group track's, the master's: boxOf).
 
-  std::vector<IslandRect> taken;  // names of this track's groups so far
+  std::vector<IslandRect> taken;  // names in the island whose name is placed
   void nameAt(Island& is, float x, float y, float w) {
     is.nameX = x, is.nameY = y;
     taken.push_back({x, y - 0.5f * is.nameSize, x + w, y + 0.5f * is.nameSize, 0.0f});
   }
+  // The islands among `members`, once they and region `r`'s cables are where they stay: off those cables if there is room.
+  void nameMembers(const std::vector<uint32_t>& nodes, uint32_t r) {
+    for (const uint32_t n : nodes) {
+      if (!isIsland(n)) continue;
+      Island& is = islandOf(capsuleOf[n]);
+      if (is.name.empty()) continue;
+      is.nameSize = is.grow * nameSizeOf(is.look);
+      taken.clear();
+      namesIn(out.nodes[n]);
+      nearName.clear();
+      const IslandRect& b = is.outline.bounds;
+      for (const uint32_t k : cablesIn[r]) {
+        const Edge& e = out.edges[k];
+        const Point2 s = outPin(out.nodes[e.from], e.fromPort), t = inPin(out.nodes[e.to], e.toPort);
+        if (std::max(s.x, t.x) < b.x0 || std::min(s.x, t.x) > b.x1 || std::min(s.y, t.y) > b.y1 || std::max(s.y, t.y) < b.y0 - 2.0f * is.nameSize) continue;
+        cablesNear(e, s, t);
+      }
+      static constexpr std::array<float, 3> kClear{1.0f, 0.85f, 0.7f};
+      const bool clear = !nearName.empty() && nameFits(is, kClear);
+      nearName.clear();
+      if (!clear) nameOnLine(is);
+    }
+  }
+  std::vector<IslandCable> nearName;  // pieces of cables that the name keeps clear of
+  // A cable's pieces, nearly as it will hang or run (its lane among others, a round block's port are not settled yet).
+  void cablesNear(const Edge& e, Point2 s, Point2 t) {
+    const float dx = t.x - s.x, dy = t.y - s.y;
+    if (signalCable(e) && !softCable(s, t)) {
+      const Node &a = out.nodes[e.from], &b = out.nodes[e.to];
+      circuit::OrthoEnds ends;
+      ends.a = s, ends.b = t;
+      ends.boxA = {a.x, a.y, a.x + a.w, a.y + a.h}, ends.boxB = {b.x, b.y, b.x + b.w, b.y + b.h};
+      const circuit::OrthoPath way = circuit::orthoPath(ends, {});
+      for (uint32_t i = 0; i + 1 < way.n; ++i) nearName.push_back({way.p[i], way.p[i + 1], 0.0f});
+      return;
+    }
+    const float far = std::hypot(dx, dy), sag = 0.15f * far / std::sqrt(1.0f + (far / circuit::kCableTightChord) * (far / circuit::kCableTightChord));  // (cables.h)
+    Point2 from = s;
+    for (int i = 1; i <= 8; ++i) {
+      const float u = 0.125f * static_cast<float>(i);
+      const Point2 to{s.x + u * dx, s.y + u * dy + 4.0f * u * (1.0f - u) * sag};
+      nearName.push_back({from, to, 0.0f});
+      from = to;
+    }
+  }
+  // A short step up or down on the way right is a soft line, no staircase.
+  static bool softCable(Point2 s, Point2 t) noexcept { return t.x > s.x && std::fabs(t.y - s.y) > 0.5f && std::fabs(t.y - s.y) < 3.0f * (t.x - s.x); }
+  std::vector<IslandRect> inWay;
   // On the first level stretch from the left with room for it, in the first of `sizes` (times is.nameSize) that fits; false: none
   // does, `room` is then how long the stretch at the left end is, and how long it has to be for kNameLess of it.
   struct Room {
@@ -861,11 +989,20 @@ struct IslandsBuilder final : Builder {
       for (const IslandOutline::Flat& f : is.outline.flats) {
         if (!f.top) continue;
         float from = f.x0 + lead;
-        for (size_t again = 0; again <= taken.size(); ++again) {
-          const auto it = std::find_if(taken.begin(), taken.end(), [&](const IslandRect& n) {
+        const float over = f.y - 0.6f * high, under = f.y + 0.6f * high;
+        inWay = taken;
+        for (const IslandCable& c : nearName) {  // the part of it at the height of the name
+          if (std::max(c.a.y, c.b.y) < over || std::min(c.a.y, c.b.y) > under) continue;
+          const auto xAt = [&](float y) { return c.a.x + (c.b.x - c.a.x) * std::clamp((y - c.a.y) / (c.b.y - c.a.y), 0.0f, 1.0f); };
+          const bool level = std::fabs(c.b.y - c.a.y) < 0.01f;
+          const float xa = level ? c.a.x : xAt(over), xb = level ? c.b.x : xAt(under);
+          inWay.push_back({std::min(xa, xb) - 0.2f * high, over, std::max(xa, xb) + 0.2f * high, under, 0.0f});
+        }
+        for (size_t again = 0; again <= inWay.size(); ++again) {
+          const auto it = std::find_if(inWay.begin(), inWay.end(), [&](const IslandRect& n) {
             return n.x0 < from + wide + lead && n.x1 + lead > from && n.y0 < f.y + 0.5f * high && n.y1 > f.y - 0.5f * high;
           });
-          if (it == taken.end()) break;
+          if (it == inWay.end()) break;
           from = it->x1 + lead + 0.01f;
         }
         if (from + wide + lead > f.x1 || from > near || (at != nullptr && from >= x)) continue;
@@ -954,8 +1091,7 @@ struct IslandsBuilder final : Builder {
         e.points.reserve(8);
         e.points.push_back(s);
         cable(k, t);
-        // A short step up or down on the way right is a soft line, no staircase (one the user routed by hand stays).
-        if (e.ortho && t.x > s.x && std::fabs(t.y - s.y) > 0.5f && std::fabs(t.y - s.y) < 3.0f * (t.x - s.x) && e.route.automatic()) e.ortho = false;
+        if (e.ortho && softCable(s, t) && e.route.automatic()) e.ortho = false;  // (one the user routed by hand stays)
         continue;
       }
       e.net = 1u << 30 | static_cast<uint32_t>(k);  // (each its own way to the Σ: no junctions)
