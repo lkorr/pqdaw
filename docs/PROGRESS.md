@@ -3954,9 +3954,9 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Live (release): the big set with a plugin that is not there on the Master: red mark with the whole song in view, the reason in its tooltip.
 - Notes: open in TASKS: a missing plugin in a closed group.
 
-## 2026-12-25 11:20 · NV.1 + NV.2 · task/IS.8d-marks
+## 2026-12-25 11:12 · NV.1 + NV.2 · task/IS.8d-marks
 - Did: Islands: clicks go in, `Q` goes out (project_patch/step_in.cpp). A click on the island of a track or group the view is not on goes one level towards it, a double click all the way; the release does it, after the press was taken back, so a drag stays a drag. Under zoom 0.5 modules take no clicks for a track the view is not on. Small tracks are framed up to zoom 3 (was 1.5). `Shift+F` (`view.fillWindow`, `FloatingWindow::setFilled`): the floating window used last as large as the app, in front of the others, and back.
-- Verified: VERIFIED
+- Verified: `check`, no warnings, on the state merged with the four EQ patches, in parts at the same time: views 2867 + 41 slow, document 969 + 8 slow, ui 300 + 3 slow, app 124 + 3 slow: green, but for the plugin window cases with the screen off, 28/28 of that file after waking it.
 - Tests changed: seven cases of the islands selected a module far out with a plain click, which goes in now: they use Shift+click; one worked a fader in the middle of the camera's way and waits now.
 - Perf / CPU-efficiency check: nothing runs at rest; a move of the pointer onto another island paints that island and the one before.
 - Live (release): 23-track song: Ctrl+W, Shift+F without a click, group, track, Q, Q, Shift+F; big set: into a group: about a second of standstill on the first way in (TASKS).
