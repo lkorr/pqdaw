@@ -592,12 +592,15 @@ namespace {
 
 // A number field of the inspector, and how fast it drags: one step a pixel (a field without a step: one unit), but a range shorter than
 // kShortDrag of them takes kShortDrag pixels. So a wide range is no coarser for being wide: a place on a panel, a plot's +-1e6, a number
-// that has no range. Shift is finer, as in every DragBox.
+// that has no range. Up / Down and a notch of the wheel: a hundredth of the range, as in every DragBox, but one step at most.
+// Shift is finer, as in every DragBox.
 constexpr double kShortDrag = 300.0;
 ui::ValueSpec numberField(double min, double max, double def, double step, int decimals) {
   ui::ValueSpec spec;
   spec.min = min, spec.max = max, spec.def = def, spec.step = step, spec.decimals = decimals;
-  spec.dragPixels = std::max(kShortDrag, (max - min) / (step > 0.0 ? step : 1.0));
+  const double unit = step > 0.0 ? step : 1.0;
+  spec.dragPixels = std::max(kShortDrag, (max - min) / unit);
+  spec.keyStep = std::min(unit, (max - min) / 100.0);
   return spec;
 }
 

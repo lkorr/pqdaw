@@ -651,7 +651,7 @@ TEST_CASE("panel window: the inspector — the binding from its menu (a submenu 
 }
 
 TEST_CASE("panel window: how fast the inspector's numbers drag: a unit a pixel for places, sizes, numbers without a range and wide "
-          "ranges, 300 px for a short range; Shift: a tenth") {
+          "ranges, 300 px for a short range; Shift: a tenth; a notch of the wheel") {
   WinUi u;
   doc::Panel p;
   p.width = 300.0f, p.height = 200.0f;
@@ -717,6 +717,19 @@ TEST_CASE("panel window: how fast the inspector's numbers drag: a unit a pixel f
   CHECK(el().number("origin", 0.0) == doctest::Approx(0.2));
   style("origin", 60.0f, mod::kShift);
   CHECK(el().number("origin", 0.0) == doctest::Approx(0.22));
+  // A notch of the wheel: a unit, in a short range a hundredth of it.
+  auto notch = [&](const std::string& row, const std::string& field) {
+    const size_t h0 = u.history();
+    CHECK(u.d.wheel(mid(u.inspectorRow(row, field)->rect()), 1.0f));
+    u.d.advance(2.0);  // the run of notches ends: one undo step
+    CHECK(u.history() == h0 + 1);
+  };
+  notch("row:x", "x");
+  CHECK(el().x == 74.0f);
+  notch("row:style:cx", "style:cx");
+  CHECK(el().number("cx", 60.0) == doctest::Approx(94.0));
+  notch("row:style:origin", "style:origin");
+  CHECK(el().number("origin", 0.0) == doctest::Approx(0.23));
 }
 
 TEST_CASE("panel window: play mode — a mod source dragged onto a knob makes the real cable (one undo step) and the knob "
