@@ -1626,3 +1626,11 @@ Lanes: w2 = Math (pqdaw-w2), w3 = everything else (pqdaw-w3). Ticket 2026-11-28_
   - Macro Map mode. A mapping is a Depth cable from the macro's value block: seen, changed, removed and drawn in the circuit; missing: click-to-map, and Store / Recall Variation and Rand (a project can hold variations; the import makes none)
   - Arrow keys from device to device: nothing in a project depends on them
   - A closed module drawn as its panel shows no name, so a new name is seen only once it is opened, and in lists
+
+## IS · Circuit view: islands and switchable layouts (user, 2026-12-24; plan docs/plans/IS.md)
+- [x] IS places: what the user drags in the circuit's new layouts is saved in the project, one undo step a drag (`SetCircuitPlaces`); the arranger's homes are view state. Nothing uses it before IS.4
+- [x] LOD.1 Pictures of UI parts with mips in the renderer (`picture_atlas`), for one look at every zoom. Nothing uses it before IS.4
+- [ ] IS.1 – IS.3 The seam: several arrangers and grounds behind the circuit view, regions instead of bands; no picture may move
+- [ ] IS.4, IS.5 👁 Islands on screen, camera by levels, path bar, layout switch: the first version for the user; today's layout stays the default
+- [ ] IS.7 – IS.13 Drags and undo, device groups as islands, stacked modules, lanes, Free, Columns, Cards
+- [ ] IS.14, IS.15 Islands as the default, the strips deleted: only after the user's yes
