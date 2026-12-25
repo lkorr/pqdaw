@@ -5187,12 +5187,14 @@ void addMixerParams(const Plan& pl, uint32_t index, std::span<const Track* const
   }
 }
 
-// ... and of its tuning nodes.
-void addTuningParams(const Plan& pl, uint32_t index, std::vector<LoweredParam>& out) {
+// ... and of its tuning nodes. `live`: the project whose tunings count (as addMixerParams: a kept plan has the nodes, not their
+// values, sameButTuningValues).
+void addTuningParams(const Plan& pl, uint32_t index, const Project& live, std::vector<LoweredParam>& out) {
   const Node& n = pl.nodes[index];
   for (size_t k = 0; k < n.tunings.size(); ++k) {  // tuning node params: one key per tuning, shared by its followers
     const TuningNode& node = n.tunings[k];
-    const TuningDef& d = *node.def;
+    const TuningSlot* slot = findTuning(live, node.id);
+    const TuningDef& d = slot != nullptr ? slot->def : *node.def;
     const std::string i = std::to_string(k + 1);
     auto tuningParam = [&](const char* name, ParamKind kind, double v) {
       const ParamRange r = paramRange(kind);
@@ -5918,16 +5920,19 @@ struct Planned {
     for (uint32_t i = 0; i < pl.nodes.size(); ++i) {
       addBlockParams(c->q, pl, i, out, lib, wp, devs[i]);
       addMixerParams(pl, i, live, aud, out, wp);
-      addTuningParams(pl, i, out);
+      addTuningParams(pl, i, p, out);
     }
     if (c->notes.any) noteDeviceParams(p, out);  // AP.2
     return out;
   }
-  std::vector<LoweredParam> mixerParams(const Project& p, const std::vector<TrackId>* soloed) const {
+  std::vector<LoweredParam> liveParams(const Project& p, const std::vector<TrackId>* soloed) const {
     const AudibilityMap aud = computeAudibility(p, AudibilityOptions{true, soloed});
     const std::vector<const Track*> live = tracksIn(p);
     std::vector<LoweredParam> out;
-    for (uint32_t i = 0; i < pl.nodes.size(); ++i) addMixerParams(pl, i, live, aud, out, wp);
+    for (uint32_t i = 0; i < pl.nodes.size(); ++i) {
+      addMixerParams(pl, i, live, aud, out, wp);
+      addTuningParams(pl, i, p, out);
+    }
     return out;
   }
   std::vector<WireState> states() const { return withLinks(wp.states, *c, pl); }
@@ -6117,7 +6122,7 @@ Result<LoweredProject> lower(const Project& doc, const LowerOptions& o, const Lo
     if (mix.captureOwn) ownTaps.push_back(i);
     addBlockParams(doc, pl, i, out.params, lib, wp, devs[i]);
     addMixerParams(pl, i, live, aud, out.params, wp, mix.sourceOff);
-    addTuningParams(pl, i, out.params);
+    addTuningParams(pl, i, p, out.params);
   }
   noteDeviceParams(p, out.params);  // AP.2
   out.master = pl.master;
@@ -6336,6 +6341,13 @@ bool sameButMixers(const std::vector<TrackPtr>& a, const std::vector<TrackPtr>& 
     if (!sameButMixers(a[i], b[i])) return false;
   return true;
 }
+// Whether a plan of one of the two has the tuning nodes of the other: the same tunings, of the same kind (it decides which params a
+// node has), with a signal or without one in both. Their values are only read for params (addTuningParams).
+bool sameButTuningValues(const TuningList& a, const TuningList& b) {
+  return std::equal(a.begin(), a.end(), b.begin(), b.end(), [](const TuningSlotPtr& x, const TuningSlotPtr& y) {
+    return x == y || (x->id == y->id && x->def.system.index() == y->def.system.index() && hasTuningSignal(x->def) == hasTuningSignal(y->def));
+  });
+}
 
 }  // namespace
 
@@ -6346,16 +6358,17 @@ bool CablePlan::serves(const Project& p) const {
   const Project& a = impl_->of;
   if (&p == &a) return true;
   if (!sameButMixers(a.tracks, p.tracks) || !sameButMixers(a.returns, p.returns) || !sameButMixers(a.master, p.master)) return false;
+  if (!sameButTuningValues(*a.tunings, *p.tunings)) return false;
   Project rest = p;
-  rest.tracks = a.tracks, rest.returns = a.returns, rest.master = a.master;
+  rest.tracks = a.tracks, rest.returns = a.returns, rest.master = a.master, rest.tunings = a.tunings;
   return rest == a;
 }
 
 std::vector<LoweredParam> CablePlan::params(const Project& p, const std::vector<TrackId>* soloed) const {
   return impl_->made.params(p, soloed);
 }
-std::vector<LoweredParam> CablePlan::mixerParams(const Project& p, const std::vector<TrackId>* soloed) const {
-  return impl_->made.mixerParams(p, soloed);
+std::vector<LoweredParam> CablePlan::liveParams(const Project& p, const std::vector<TrackId>* soloed) const {
+  return impl_->made.liveParams(p, soloed);
 }
 const std::vector<WireState>& CablePlan::wireStates() const noexcept { return impl_->states; }
 

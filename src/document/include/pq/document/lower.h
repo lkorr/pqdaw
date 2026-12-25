@@ -1209,7 +1209,8 @@ std::vector<LoweredParam> lowerParams(const Project& project, bool tuningNodes, 
 // its project's parts, so what it points at stays.
 // It outlives an edit that changes nothing it was made from: `serves`. That is by comparison, not by the kind of the edit: the two
 // projects are equal in everything but the numbers of the mixers that a param carries (volume, pan, mute, solo, arm, the levels of
-// the sends that are stored). Those it does not have: params and mixerParams read them from the project they are given.
+// the sends that are stored) and the values of the tunings (a drag of a generator, a reference ...), as long as each keeps its signal.
+// Those it does not have: params and liveParams read them from the project they are given.
 class CablePlan {
 public:
   CablePlan(const Project& project, const DeviceLibrary& devices);
@@ -1219,8 +1220,8 @@ public:
   bool serves(const Project& project) const;
   // lowerParams(project, true, devices, soloed) of a project it serves, ...
   std::vector<LoweredParam> params(const Project& project, const std::vector<TrackId>* soloed = nullptr) const;
-  // ... those of the mixers alone (what an edit that it outlives can move) ...
-  std::vector<LoweredParam> mixerParams(const Project& project, const std::vector<TrackId>* soloed = nullptr) const;
+  // ... those of the mixers and tunings alone (what an edit that it outlives can move) ...
+  std::vector<LoweredParam> liveParams(const Project& project, const std::vector<TrackId>* soloed = nullptr) const;
   // ... and wireStates(project, devices).
   const std::vector<WireState>& wireStates() const noexcept;
 

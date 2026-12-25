@@ -1243,13 +1243,13 @@ void ProjectLink::applyParams(const doc::Project& p, bool forceAll) {
       }
     }
   }
-  // VS.27: while the plan stays the same one only numbers of the mixers have changed (doc::CablePlan::serves) since every param was
-  // written: theirs are all there is to write.
+  // VS.27: while the plan stays the same one only numbers of the mixers and tunings have changed (doc::CablePlan::serves) since every
+  // param was written: theirs are all there is to write.
   const std::shared_ptr<const doc::CablePlan> plan = cablePlan(*q);
-  const bool mixersOnly = !forceAll && plan == paramsPlan_;
-  const std::vector<doc::LoweredParam> params = mixersOnly ? plan->mixerParams(*q, listening()) : plan->params(*q, listening());
+  const bool liveOnly = !forceAll && plan == paramsPlan_;
+  const std::vector<doc::LoweredParam> params = liveOnly ? plan->liveParams(*q, listening()) : plan->params(*q, listening());
   bool all = true;  // every one of them reached the engine
-  if (!mixersOnly) {
+  if (!liveOnly) {
     wirePolarity_.clear();  // MD.5: every cable's scale and offset are written below (a source's range may have changed)
     drivenKeys_.clear();  // GU.1: the controls whose knob position the patches read (applyDeviceParams)
     for (const doc::LoweredParam& lp : params)
@@ -1259,7 +1259,7 @@ void ProjectLink::applyParams(const doc::Project& p, bool forceAll) {
   // does not run at all), duplicate keys included: room for this whole pass and some.
   if (forceAll && engine_->paramRingCapacity() < params.size() + 1024)
     engine_->growParamRing(static_cast<uint32_t>(params.size() + 1024));
-  if (!mixersOnly) paramRead_.assign(automated_.size(), 0);  // CP.8 (else the blocks' params are read as before)
+  if (!liveOnly) paramRead_.assign(automated_.size(), 0);  // CP.8 (else the blocks' params are read as before)
   for (const doc::LoweredParam& lp : params) {
     const uint32_t s = slotForParam(paramSlotKey(p, lp.key));  // L4: a tuning param per table slot
     if (s == kNone) continue;

@@ -99,16 +99,16 @@ struct Checked {
     const auto lowered = lower(p, lo), with = lower(p, lo, nullptr, plan.get());
     REQUIRE(lowered.ok() == with.ok());
     if (lowered.ok()) checkSame(*with, *lowered);
-    // Every param that the edit moved is one of the mixers': what the playback link writes while the plan stays.
+    // Every param that the edit moved is one of the mixers' or tunings': what the playback link writes while the plan stays.
     if (same) {
       std::vector<LoweredParam> moved = last->params(*planOf);
       REQUIRE(moved.size() == params.size());
-      std::vector<LoweredParam> mixers = plan->mixerParams(p);
+      std::vector<LoweredParam> live = plan->liveParams(p);
       size_t m = 0;
       for (size_t i = 0; i < moved.size(); ++i) {
-        if (m < mixers.size() && mixers[m].key == moved[i].key) moved[i].value = mixers[m++].value;
+        if (m < live.size() && live[m].key == moved[i].key) moved[i].value = live[m++].value;
       }
-      CHECK(m == mixers.size());
+      CHECK(m == live.size());
       REQUIRE(difference(moved, params) == "");
       ++kept;
     } else {
@@ -249,4 +249,43 @@ TEST_CASE("VS.27: a cable plan does not outlive what it was made from") {
   CHECK_FALSE(edit("a rename", c.store.dispatch(RenameTrack{a, "Drums"})));
   CHECK_FALSE(edit("a block off", c.store.dispatch(SetDeviceActive{d, false})));
   CHECK(edit("mute", c.store.dispatch(SetTrackMute{a, true})));
+}
+
+TEST_CASE("a cable plan outlives the drag of a tuning's value, not a tuning that loses its signal or changes its kind") {
+  Checked c;
+  c.store.setDeviceLibrary(&library());
+  auto run = [&](const ops::EditResult& e) {
+    REQUIRE_MESSAGE(e.ok(), (e.ok() ? std::string() : e.error().message));
+    REQUIRE(c.store.dispatch(e->command).ok());
+    return *e;
+  };
+  auto edit = [&](const char* what, const pq::Status& s) {
+    REQUIRE_MESSAGE(s.ok(), what);
+    return c.look(what);
+  };
+  const TrackId keys = run(ops::createTrack(*c.store.current(), c.store.ids(), TrackKind::Midi)).tracks.at(0);
+  (void)run(ops::addDevice(*c.store.current(), c.store.ids(), keys, "module:operator", DeviceKind::Instrument));
+  const TuningId t = c.store.current()->defaultTuning;
+  TuningDef mos;
+  mos.system = pq::tuning::MosParams{};
+  REQUIRE(c.store.dispatch(SetTuningDef{t, mos}).ok());
+  (void)c.look("the start");
+  const std::shared_ptr<const CablePlan> plan = c.last;
+  auto generator = [&] {
+    for (const LoweredParam& x : c.last->liveParams(*c.store.current()))
+      if (x.ref == ParamRef::tuning(ParamKind::MosGenerator, t)) return x.value;
+    return 0.0f;
+  };
+  CHECK(generator() == 696.0f);
+  for (int i = 1; i <= 10; ++i) REQUIRE(edit("a step of the drag", c.store.dispatch(SetTuningParam{t, ParamKind::MosGenerator, 696.0 + 0.1 * i})));
+  CHECK(c.last == plan);
+  CHECK(generator() == doctest::Approx(697.0));
+  CHECK(edit("the reference", c.store.dispatch(SetTuningParam{t, ParamKind::TuningReference, 250.0})));
+  pq::tuning::MosParams two;
+  two.genSequence = {700.0, 690.0};
+  mos.system = two;
+  CHECK_FALSE(edit("a sequence of generators: no signal", c.store.dispatch(SetTuningDef{t, mos})));
+  mos.system = pq::tuning::MosParams{};
+  CHECK_FALSE(edit("a signal again", c.store.dispatch(SetTuningDef{t, mos})));
+  CHECK_FALSE(edit("another kind", c.store.dispatch(SetTuningDef{t, TuningDef{}})));
 }
