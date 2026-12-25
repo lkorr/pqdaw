@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "../support/blocks.h"
+#include "../ui/golden_check.h"
 #include "pq/document/als_import.h"
 #include "pq/document/devices.h"
 #include "pq/document/edit_devices.h"
@@ -428,4 +429,47 @@ TEST_CASE("render: a silent chain is veiled, its buttons are not (SV.2)") {
   CAPTURE(playing);
   CHECK(silent < playing * 3 / 4);
   CHECK(std::abs(over - unlit) <= 8);
+}
+
+// What the two buttons, the veil and the square beside them look like: two closed chains, the first silent as the second is
+// soloed; and the right end of an open one's title.
+TEST_CASE("render: a rack's chains with M and S match their goldens, closed and open (SV.2)") {
+  Racks u(true);
+  auto check = [&](const std::string& name, float x0, float y0, float x1, float y1) {  // world units
+    CAPTURE(name);
+    (void)u.look(0.5f * (x0 + x1), 0.5f * (y0 + y1));
+    u.d.leave();
+    u.d.advance(0.3);
+    auto img = u.d.render();
+    REQUIRE_MESSAGE(img.ok(), (img.ok() ? "" : img.error().message));
+    const Vec2 p0 = u.canvas().toDevice({x0, y0}), p1 = u.canvas().toDevice({x1, y1});
+    const IRect c = u.canvas().rect();
+    const int left = static_cast<int>(p0.x), top = static_cast<int>(p0.y), right = static_cast<int>(p1.x), bottom = static_cast<int>(p1.y);
+    REQUIRE((left >= c.x && top >= c.y && right <= c.x + c.w && bottom <= c.y + c.h));
+    Image cut;
+    cut.width = static_cast<uint32_t>(right - left), cut.height = static_cast<uint32_t>(bottom - top);
+    for (int y = top; y < bottom; ++y) {
+      const uint8_t* row = img->pixel(static_cast<uint32_t>(left), static_cast<uint32_t>(y));
+      cut.rgba.insert(cut.rgba.end(), row, row + 4 * static_cast<size_t>(right - left));
+    }
+    auto ref = readPng(std::string(PQ_TEST_DATA_DIR) + "/views/golden/" + name + ".png");
+    if (!ref) {
+      (void)writePng(name + ".actual.png", cut);
+      FAIL_CHECK("no golden " << name << ": wrote " << name << ".actual.png");
+      return;
+    }
+    ImageDiff d;
+    CHECK(pq::ui::test::matchesGolden(name, cut, *ref, true, &d));
+    MESSAGE(name << ": " << pq::ui::test::describe(d));
+  };
+  u.open(u.a, false);
+  u.open(u.b, false);
+  u.press(u.b, true);
+  CHECK_FALSE(u.plays(u.a));
+  const Node a = u.node(u.a), b = u.node(u.b);
+  check("chain-buttons-closed", std::min(a.x, b.x) - 24.0f, std::min(a.y, b.y) - 24.0f, std::max(a.x + a.w, b.x + b.w) + 24.0f,
+        std::max(a.y + a.h, b.y + b.h) + 24.0f);
+  u.open(u.b, true);
+  const Node o = u.node(u.b);
+  check("chain-buttons-open", o.x + o.w - 220.0f, o.y - 12.0f, o.x + o.w + 12.0f, o.y + 48.0f);
 }

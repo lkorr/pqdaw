@@ -158,6 +158,7 @@ void ProjectCanvas::paintChains(ui::PaintContext& ctx) {
       if (!overlaps(r, clip)) continue;
       const bool lit = solo ? n.chainSolo : n.chainOn;
       ui::FacePainter p(ctx.dl, ui::FaceTransform{{r.x0, r.y0}, (r.x1 - r.x0) / kW});
+      p.setText(ctx.res.text);
       p.roundedRect({0.0f, 0.0f, kW, kH}, 3.0f, !lit ? th.face.track : solo ? th.mixer.soloOn : th.mixer.activatorOn);
       p.text({0.5f * kW, 0.5f * kH}, solo ? "S" : "M", 8.5f, lit ? th.mixer.activatorText : th.face.ink);
     }

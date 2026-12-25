@@ -1116,8 +1116,8 @@ Two lanes, ≤ 2 workers; phase order in the plan's Schedule. Two note-input mod
 - [x] **MX.8 Math constants and more functions** *(merged; Q?-MX.8-a: `e` is the constant, E not an input)* (user 2026-12-07): pi, tau, e, phi; sinh cosh asin acos atan ln log2 log10 exp2 trunc cbrt; radial Trig, Exp & Log
 - [x] **SI.4 Stereo Imager: compact Phase Scope (⅓ height, +3 … −inf), slider markers at ±100 % / 0** 👁 (plan SI.4 A, B; user 2026-12-07) *(merged 9a61f500; `compact` phasescope style, slider `marks`, engine elements forward face popups)*
 - [x] ~~SI.5 Stereo Imager (and Convolution Reverb) on lane cables~~ *(superseded by SL.3: the user chose stereo lanes, 2026-12-07)*
-- [ ] **SI.6 👁 Phase Scope: the Spectrum view (the mono spectrum, what the sum takes marked over it), the default; the Imager's strip 70 high** (plan SI.6; user 2026-12-24) *(patch drafted, not built)*
-- [ ] **SI.7 👁 Stereo Imager: Mono Low / Mono High, two tabs on the Stereo Image's bottom and top edge; native atom `side_band`** (plan SI.7; user 2026-12-24) *(patch drafted, not built)*
+- [x] **SI.6 👁 Phase Scope: the Spectrum view (the mono spectrum, what the sum takes marked over it), the default; the Imager's strip 70 high** (plan SI.6; user 2026-12-24) 
+- [x] **SI.7 👁 Stereo Imager: Mono Low / Mono High, two tabs on the Stereo Image's bottom and top edge; native atom `side_band`** (plan SI.7; user 2026-12-24) 
 
 ## PX · whole-app performance pass, "4× on everything" + CPU meter (user 2026-12-07; plan docs/plans/PX.md)
 - [x] **PX.0 Scorecard baseline (startup, project open, playing CPU per thread, UI + GPU frame time, engine scenarios, edit → audible) + ranked findings** (plan PX.0; measure only, harness additions allowed)
