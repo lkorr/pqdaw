@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <limits>
 #include <numeric>
 #include <utility>
 #include <vector>
@@ -17,19 +18,23 @@ namespace {
 
 constexpr double kColumn = static_cast<double>(dsp::PrintStore::kColumnTicks);
 constexpr double kNothing = -100.0;  // dB: under what a print holds of a band
+constexpr double kNaN = std::numeric_limits<double>::quiet_NaN(), kSilent = -std::numeric_limits<double>::infinity();
 
-// What the detector's filter leaves of each row's power, and the rows where that is anything.
+// What the detector's filter leaves of each row's power, and the rows [r0, r1) where that is anything: none, [0, 0), for a band far below
+// the picture (a Frequency knob at its left end is at 0 Hz) and for a frequency or Q that is no number.
 struct Hearing {
   std::array<float, kRows> weight{};
   uint32_t r0 = 0, r1 = 0;
-  double hz = 0.0, q = 0.0;
+  double hz = kNaN, q = kNaN;  // (it is like none)
   void set(dsp::BandHears hears, double newHz, double newQ, double rate) noexcept {
     if (std::fabs(newHz - hz) <= 0.01 * hz && std::fabs(newQ - q) <= 0.01 * q) return;
-    hz = newHz, q = newQ, r0 = kRows, r1 = 0;
+    r0 = r1 = 0, hz = q = kNaN;
+    if (!std::isfinite(newHz) || !std::isfinite(newQ)) return;
+    hz = newHz, q = newQ;
     for (uint32_t r = 0; r < kRows; ++r) {
       const auto w = static_cast<float>(dsp::bandHearsPower(hears, static_cast<double>(dsp::sourceRowHz(static_cast<float>(r) + 0.5f)), hz, q, rate));
       weight[r] = w;
-      if (w > 1e-4f) r0 = std::min(r0, r), r1 = r + 1;
+      if (w > 1e-4f) r0 = r1 == 0 ? r : r0, r1 = r + 1;
     }
     r0 = r0 / 8 * 8, r1 = (r1 + 7) / 8 * 8;  // (powersOf)
   }
@@ -55,7 +60,7 @@ struct Heard {
       _mm256_store_ps(side.data() + r + 8, _mm256_fmadd_ps(toSide, p, _mm256_fmadd_ps(flat, s, _mm256_load_ps(side.data() + r + 8))));
     }
   }
-  // dB: the louder channel, as the detector reads it.
+  // dB: the louder channel, as the detector reads it. kSilent: there is nothing.
   double level(const Hearing& h) const noexcept {
     __m256 sum = _mm256_setzero_ps(), more = _mm256_setzero_ps(), lines = _mm256_setzero_ps();
     for (uint32_t r = h.r0 + 8; r < h.r1 + 8; r += 8) {
@@ -70,8 +75,9 @@ struct Heard {
       return std::accumulate(a.begin(), a.end(), 0.0);
     };
     const double all = over(sum), one = over(lines);
+    if (!(all > 0.0)) return kSilent;
     const double louder = 0.5 * (all + std::fabs(over(more)) * static_cast<double>(dsp::PrintStore::panOf(1)));
-    return 10.0 * std::log10(2.0 * std::max(louder, 1e-13)) + (all > 0.0 && one > 0.0 ? kCrest * (1.0 - std::min(one / (all * all), 1.0)) : 0.0);
+    return 10.0 * std::log10(2.0 * std::max(louder, 1e-13)) + (one > 0.0 ? kCrest * (1.0 - std::min(one / (all * all), 1.0)) : 0.0);
   }
 };
 
@@ -122,7 +128,9 @@ std::optional<Loudness> loudUnder(dsp::PrintStore& prints, std::span<const Level
         if (gainThen(s.then.get(), revision, then) && (now = s.now.get()) != then) (void)ratio.over(now, then, t0, t1, by.data(), sides), w = by.data();
         heard.add(h, powers, b.levels + size_t{k} * kRows, b.pans + size_t{k} * kRows, w, sides * s.over);
       });
-    double out = heard.level(h) - db;
+    double out = heard.level(h);
+    if (out == kSilent) continue;  // (what a fader that is far down leaves of nothing is not a level)
+    out -= db;
     if (own != nullptr) {  // (one number for the band: what it does at the frequency the band is at)
       const float* o = own->still();
       if (o == nullptr) (void)own->over(t0, t1, less.data()), o = less.data();
@@ -131,6 +139,7 @@ std::optional<Loudness> loudUnder(dsp::PrintStore& prints, std::span<const Level
     }
     levels.push_back(out);
   }
+  if (levels.empty()) return std::nullopt;
   const double most = *std::max_element(levels.begin(), levels.end());
   if (most < kNothing) return std::nullopt;
   std::erase_if(levels, [&](double x) { return x < most - kSounds; });

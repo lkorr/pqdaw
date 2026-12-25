@@ -4,6 +4,7 @@
 //                while it is being placed, and is the user's from then on; one undo step each
 //   sidechain    the menu in the strip: another track's sound, and a Threshold that fits it; None again. Without anything selected the
 //                strip says what the next one gets, in words that fit at every width
+//   at 0 Hz      a line whose Frequency was turned to its left end hears nothing: Dynamic and the sidechain take the fixed Threshold
 //   a stroke     static and dynamic ones never share a band; the Threshold of a selected one; turned static and back
 //   a late one   a dynamic stroke that is still worked out: undo takes it back, an edit finishes it, and its Threshold is of the sound it
 //                was painted over, whatever is shown by then
@@ -465,6 +466,46 @@ TEST_CASE("VS.11 lines: it can listen to another track, with a threshold that fi
   CHECK_FALSE(s.control("cut").visible());  // (gone, not grey: the slope is in its place, VS.42)
   s.press("eq-brush");
   CHECK((s.control("cut").visible() && s.control("cut").enabled()));
+}
+
+// (Both read the band as it is: where no row of the picture hears it loudUnder ended the program.)
+TEST_CASE("VS.11 lines: one whose Frequency knob is at its left end can be made dynamic and listen to another track") {
+  Song s;
+  s.only("Bass");
+  s.press("eq-line");
+  REQUIRE_FALSE(s.w->tools().settings().dynamic);
+  bool was = false;
+  SUBCASE("made dynamic there") {}
+  SUBCASE("dynamic before") { was = true; }
+  if (was) s.press("dynamic");
+  s.d.click(s.at(60.0));
+  const auto turn = [&](double position) {
+    REQUIRE(s.ctx.store().dispatch(doc::Command{doc::SetDeviceParam{s.line(s.bass).frequency.block, std::string(doc::kValueParam), position}}).ok());
+    s.d.advance(0.05);
+  };
+  turn(0.0);
+  REQUIRE(s.line(s.bass).frequency.at(0.0) == 0.0);
+  REQUIRE(s.w->lines().selected() == s.line(s.bass).id);
+  if (!was) s.press("dynamic");
+  REQUIRE(s.line(s.bass).dynamic);
+  const double threshold = s.line(s.bass).threshold.at(0.0);  // (nothing is heard: the fixed one, or what it was)
+  CHECK((threshold == doctest::Approx(doc::kBandThresholdDb)) != was);
+  const auto listen = [&](const char* to) {
+    s.d.click(vtest::centre(s.sidechain().rect()));
+    s.choose(to);
+  };
+  const size_t steps = s.steps();
+  listen("Kick: Pre FX");
+  CHECK(s.steps() == steps + 1);
+  CHECK(s.sidechain().text().name == "Kick: Pre FX");
+  CHECK(s.line(s.bass).threshold.at(0.0) == doctest::Approx(threshold));
+  listen("None");
+  CHECK(s.sidechain().text().name == "No sidechain");
+  CHECK(s.line(s.bass).threshold.at(0.0) == doctest::Approx(threshold));
+  // Back where something sounds, it fits that.
+  turn(doc::paintPosition(doc::BandRole::Frequency, 60.0));
+  listen("Kick: Pre FX");
+  CHECK(std::fabs(s.line(s.bass).threshold.at(0.0) - threshold) > 1.0);
 }
 
 TEST_CASE("VS.13 strip: what is beside Dynamic is told in whole words, at every width and scale, whatever is selected") {
