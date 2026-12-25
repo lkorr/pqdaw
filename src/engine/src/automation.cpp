@@ -143,12 +143,12 @@ void AutomationRenderer::prepare(uint32_t maxLanes, uint32_t maxBlockFrames) {
 void AutomationRenderer::attach(const AutomationImage* image) noexcept {  // RT-safe
   image_ = image;
   allConst_ = false;
-  const uint32_t n = numLanes();
-  for (uint32_t i = 0; i < lanes_.size(); ++i) {
+  const uint32_t n = numLanes();  // (the image's: a state beyond them is read by nothing until an image has that lane)
+  for (uint32_t i = 0; i < n; ++i) {
     LaneState& l = lanes_[i];
     l.cursor = -2;  // re-seek
     l.constValid = 0;
-    l.separate = i < n && image->lanes()[i].shift != 0 ? 1 : 0;  // T6.2b: shifted lanes render at their own samples
+    l.separate = image->lanes()[i].shift != 0 ? 1 : 0;  // T6.2b: shifted lanes render at their own samples
     rest_[i] = -kInf;
   }
 }

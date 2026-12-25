@@ -326,6 +326,9 @@ struct LinkConfig {
   // each arrangement loop repeat draws anew from it (the timeline's playback pass); a given seed renders the same
   // way every time (offline: `--render --seed`). The window sets a random one per session.
   uint64_t chanceSeed = 0;
+  // Automation lanes the engine renders at once (engine::TimelineConfig::maxAutomationLanes): one block of floats each,
+  // 256 B at 64 frames and 1 KB at 256. Beyond it the lanes that play keep playing and the status line says how many do not.
+  uint32_t maxAutomationLanes = 4096;
   // Skip idle units (pq/engine/project_program.h; bit-exact). false: run every unit (measurements, tests).
   bool idleUnits = true;
   // FD.1 / FD.1b (engine::ProjectCompileOptions): 1 schedules every feedback loop per sample (the reference of the
@@ -437,6 +440,8 @@ struct LinkStats {
   // T3.17-fix3 (M3 review M5, M2): MIDI tracks beyond the engine's event slots (not played; the status line says
   // so), and sends lowered with an automatic 1-sample delay (they close a loop), at the last change.
   uint32_t tracksWithoutSlot = 0;
+  uint32_t audioTracksWithoutSlot = 0;  // audio tracks: they take the same slots
+  uint32_t lanesWithoutPlace = 0;       // automation lanes beyond LinkConfig::maxAutomationLanes, at the last publish
   uint32_t delayedSends = 0;
   // T4.7: wires lowered with an automatic 1-sample delay (they close a loop) and wires refused (a cycle through two
   // instrument tracks), at the last structural change.
@@ -665,8 +670,8 @@ public:
   const engine::AudioSequenceImage* audioImage() const noexcept { return lastAudio_; }
 
   static constexpr uint32_t kNoSlot = 0xFFFFFFFFu;
-  // Note-event slots: MIDI tracks the engine can play at once (T3.17-fix3, M3 review M5: was 128, silently). A track
-  // beyond it is lowered without notes and the status line names the limit.
+  // Event slots: MIDI and audio tracks the engine can play at once (T3.17-fix3, M3 review M5: was 128, silently). A track
+  // beyond it is lowered without notes or clips and the status line names the limit.
   static constexpr uint32_t kEventSlots = 512;
   // Slot lookups (tests, tools; UI thread). kNoSlot when unknown. A tuning param's key names the slot of the
   // document's current table (paramSlotKey).
@@ -1368,6 +1373,15 @@ private:
   void compileWorked();                     // ... and takes it back once a compile has published
   std::string compileError_;                // compileMutex_: the error compileFailed set last, "" once a compile worked
   std::string compileStatus_;               // UI thread: what the status line was given for it
+  // What of the newest document the engine does not play, one sentence each ("": it plays all). tellUnplayed (UI thread)
+  // says a new one once in the status line, puts another number only where the last sentence still stands, and takes it
+  // away once everything plays again; attach says what already holds.
+  enum Unplayed : uint8_t { kUnplayedTracks, kUnplayedNotes, kUnplayedAudioTracks, kUnplayedAudio, kUnplayedLanes, kUnplayedAutomation, kUnplayedKinds };
+  void tellUnplayed(Unplayed what, std::string sentence);
+  void tellRefused(Unplayed what, const Status& s);  // an image that was not built or not taken: the one before it plays on
+  static std::string tracksNotPlayed(uint32_t count, const char* kind, const std::string& first);  // kUnplayed...Tracks' sentence
+  void sayUnplayed();  // what holds already, again (a view context attached, a project opened)
+  std::array<std::string, kUnplayedKinds> unplayed_;
   void collectIdle();  // UI thread: collect() at most every 200 ms
   bool holdForJit(uint32_t unit, const std::shared_ptr<const graph::Schedule>& previous);  // compileMutex_ held
   void wantJit();  // compile path, compileMutex_ held: the schedules without a JIT image → the background compiler

@@ -853,6 +853,37 @@ TEST_CASE("automation: all-constant blocks are skipped, and still pick up the ne
   CHECK(tl.stats().loopWraps >= 3);
 }
 
+TEST_CASE("automation: images of more, fewer and more lanes again: every lane of the attached one is its own") {
+  // (attach goes over the image's lanes, not over the 4096 there may be: a state left behind must not come back.)
+  e::AutomationRenderer r;
+  r.prepare(8, 64);
+  auto image = [](uint32_t n, float first) {
+    std::vector<e::AutomationLaneDesc> lanes(n);
+    for (uint32_t l = 0; l < n; ++l) {
+      lanes[l].target = l;
+      lanes[l].points = {{0, first + static_cast<float>(l), 0.0f}};
+    }
+    auto i = e::AutomationImage::build(lanes);
+    REQUIRE(i);
+    return std::move(i.value());
+  };
+  const auto a = image(6, 1.0f), b = image(2, 20.0f), c = image(6, 40.0f);
+  e::TickSpan ticks;
+  ticks.step = 1.0;
+  const std::pair<const e::AutomationImage*, float> order[] = {{a.get(), 1.0f}, {b.get(), 20.0f}, {c.get(), 40.0f}, {a.get(), 1.0f}, {nullptr, 0.0f}, {c.get(), 40.0f}};
+  for (const auto& [img, first] : order) {
+    r.attach(img);
+    CHECK(r.numLanes() == (img != nullptr ? img->numLanes() : 0u));
+    for (int block = 0; block < 2; ++block) {
+      r.render(ticks, 0, 64, true);
+      for (uint32_t l = 0; l < r.numLanes(); ++l) {
+        CHECK(r.buffer(l)[0] == first + static_cast<float>(l));
+        CHECK(r.buffer(l)[63] == first + static_cast<float>(l));
+      }
+    }
+  }
+}
+
 TEST_CASE("automation: across a loop wrap, while stopped (value at the playhead), and into the param block") {
   const auto lanes = automationLanes();
   e::Timeline tl(config());

@@ -589,6 +589,7 @@ Status ProjectLink::makeEngine() {
   // would leave a param at 0 until its next change. The ring holds every slot (16384 × 8 B), and grows with them (M4).
   ec.paramRing = ec.numProjectParams;
   ec.maxSlots = kEventSlots;
+  ec.timeline.maxAutomationLanes = cfg_.maxAutomationLanes;
   // T3.17-fix3: 512 slots at 128 sounding notes per track instead of 128 slots at 512 events / 256 notes: more than
   // enough for a 64-frame block, and room for 512 MIDI tracks. T7.3: 256 events per block (≈ 32 KB per slot) — a
   // 64-note chord whose notes each start with a pitch ramp at one tick is 128 events (and a note-on keeps room for
@@ -895,6 +896,7 @@ void ProjectLink::attach(views::ViewContext& ctx) {
                             },
                             [this](const std::string& dir) { return recycleStaleRecordings(dir); }});
   sub_ = ctx.subscribe([this](const doc::StoreEvent& e) { onDocumentChange(e); });
+  sayUnplayed();  // (of the document the link was made with)
   // FZ.3: the frozen tracks' render statuses for the views (polled by the generation: one atomic read when idle).
   ctx.setFreezeSource({[this] { return freezeGeneration(); },
                        [this](doc::TrackId t) {
@@ -1499,16 +1501,9 @@ void ProjectLink::publishSequences(const doc::Project& p, bool onlyIfChanged) {
     }
   changed |= next.size() != seqCache_.size();
   seqCache_ = std::move(next);
-  if (withoutSlot != stats_.tracksWithoutSlot) {  // M3 review M5: a visible limit, not a silent track
-    stats_.tracksWithoutSlot = withoutSlot;
-    if (withoutSlot > 0) {
-      const std::string m = "Playback: " + std::to_string(withoutSlot) + " MIDI track(s) from '" + firstWithout +
-                            "' on are not played (the engine plays at most " + std::to_string(kEventSlots) +
-                            " MIDI tracks)";
-      setError(m);
-      if (ctx_ != nullptr) ctx_->setStatus(m);
-    }
-  }
+  stats_.tracksWithoutSlot = withoutSlot;  // M3 review M5: a visible limit, not a silent track
+  tellUnplayed(kUnplayedTracks, withoutSlot == 0 ? std::string()
+                                                 : tracksNotPlayed(withoutSlot, "MIDI", firstWithout));
   // GR.6: the track grooves' warps (compiled once per section-list change; every slot's ranges set again,
   // cached descriptions included: the ranges name the current pool).
   (void)refreshRegionWarps(p);
@@ -1541,7 +1536,7 @@ void ProjectLink::publishSequences(const doc::Project& p, bool onlyIfChanged) {
   }
   auto img = engine::SequenceImage::build(std::span<const engine::TrackSequenceDesc>(seqDescs_.data(), slots), so);
   if (!img.ok()) {
-    setError(img.error().message);
+    tellRefused(kUnplayedNotes, img.error());
     for (const engine::Engine::ParamWrite& w : movedParams_) written_[w.index] = std::numeric_limits<float>::quiet_NaN();
     if (!movedParams_.empty()) paramsPlan_.reset();
     movedParams_.clear();  // (tablesMoved_ stays: the next publish brings the tables, with what applyParams writes again)
@@ -1555,7 +1550,9 @@ void ProjectLink::publishSequences(const doc::Project& p, bool onlyIfChanged) {
   else paramsPlan_.reset();
   movedParams_.clear();
   tablesMoved_ = false;
-  if (engine_->timeline().publishSequence(std::move(img.value())).ok()) ++stats_.sequencePublishes;
+  const Status published = engine_->timeline().publishSequence(std::move(img.value()));
+  if (published.ok()) ++stats_.sequencePublishes;
+  tellRefused(kUnplayedNotes, published);
   engine_->wake();
 }
 
@@ -1635,6 +1632,23 @@ void ProjectLink::publishAutomation(const doc::Project& p, bool landed) {
       lanes.push_back(std::move(d));
     }
   });
+  const size_t wanted = lanes.size(), most = cfg_.maxAutomationLanes;
+  if (wanted > most) {  // the lanes that play keep playing (and the tunings', which `tapped` names); what has no place plays the document's value
+    std::ranges::stable_partition(lanes, [&](const engine::AutomationLaneDesc& d) {
+      return d.tap != nullptr || (d.target < laneRuns_.size() && laneRuns_[d.target] != 0);
+    });
+    std::vector<uint8_t> without(runs.size(), 0);
+    for (size_t i = most; i < wanted; ++i) without[lanes[i].target] = 1;
+    for (size_t s = 0; s < runs.size(); ++s)
+      if (without[s] != 0) runs[s] = 0;
+    std::erase_if(automatedSlots, [&](uint32_t s) { return s < without.size() && without[s] != 0; });
+    lanes.resize(most);
+  }
+  stats_.lanesWithoutPlace = static_cast<uint32_t>(wanted - lanes.size());
+  tellUnplayed(kUnplayedLanes, wanted == lanes.size() ? std::string()
+                                                      : "Automation: " + std::to_string(wanted - most) + " of " + std::to_string(wanted) +
+                                                            (wanted - most == 1 ? " lanes is" : " lanes are") + " not played (" + std::to_string(most) +
+                                                            " at most)");
   laneRuns_ = std::move(runs);
   for (uint32_t s : automatedSlots) coverSlot(s);
   std::vector<uint8_t> automated(automated_.size(), 0);
@@ -1650,7 +1664,9 @@ void ProjectLink::publishAutomation(const doc::Project& p, bool landed) {
   }
   automated_ = std::move(automated);
   auto img = engine::AutomationImage::build(lanes);
-  if (img.ok() && engine_->timeline().publishAutomation(std::move(img.value())).ok()) {
+  const Status published = img.ok() ? engine_->timeline().publishAutomation(std::move(img.value())) : Status(img.error());
+  tellRefused(kUnplayedAutomation, published);
+  if (published.ok()) {
     ++stats_.automationPublishes;
     std::lock_guard lock(mutex_);
     tapped_ = tapped;  // L18: the slots the image now published drives
@@ -2053,7 +2069,9 @@ void ProjectLink::onDocumentChange(const doc::StoreEvent& e) {
     if (regionGen_ != seqRegionGen_) publishSequences(p, true);
     if (audioToo) publishAudio(p);
   }
+  if (reset) laneRuns_.clear();  // (another document's lanes: they keep no places in this one)
   if (reset || compile || c.has(doc::kChangeAutomation)) publishAutomation(p);  // taps follow the tables
+  if (reset) toUi([this] { sayUnplayed(); });  // after this event: "Opened ..." would stand over it
   if (compile) {
     {
       std::lock_guard lock(mutex_);
@@ -2402,6 +2420,30 @@ void ProjectLink::handLowering(const doc::Snapshot& s, uint64_t serial, const st
 void ProjectLink::setError(std::string message) {
   std::lock_guard lock(errorMutex_);
   lastError_ = std::move(message);
+}
+
+void ProjectLink::tellUnplayed(Unplayed what, std::string sentence) {
+  std::string& said = unplayed_[what];
+  if (sentence == said) return;
+  if (!sentence.empty() || lastError() == said) setError(sentence);
+  if (ctx_ != nullptr && (said.empty() || ctx_->status() == said)) ctx_->setStatus(sentence);
+  said = std::move(sentence);
+}
+
+std::string ProjectLink::tracksNotPlayed(uint32_t count, const char* kind, const std::string& first) {
+  return "Tracks: " + std::to_string(count) + " " + kind + (count == 1 ? " track, '" + first + "', is" : " tracks, from '" + first + "' on, are") +
+         " not played (" + std::to_string(kEventSlots) + " tracks at most)";
+}
+
+void ProjectLink::sayUnplayed() {
+  if (ctx_ == nullptr) return;
+  for (const std::string& s : unplayed_)
+    if (!s.empty()) ctx_->setStatus(s);
+}
+
+void ProjectLink::tellRefused(Unplayed what, const Status& s) {
+  tellUnplayed(what, s.ok() ? std::string()
+                            : "The last change is not played: " + s.error().message + ". The song plays as it was before it");
 }
 
 std::string ProjectLink::lastError() const {

@@ -946,11 +946,16 @@ void ProjectLink::publishAudio(const doc::Project& p, bool force) {
     return {};
   };
   std::unordered_map<uint32_t, uint32_t> ready;  // FZ.2: track id → slot: the current render is in this image
+  uint32_t withoutSlot = 0;  // as publishSequences
+  std::string firstWithout;
   auto ownClips = [&] {  // the audio tracks' clips (after `ready` is known, below)
   const uint64_t compiled = compiledFrom_.load(std::memory_order_acquire);
   forEachAudio(p, [&](const doc::TrackPath& path, const doc::Track& t) {
     const uint32_t slot = slotForTrack(t.id);
-    if (slot == kNone) return;
+    if (slot == kNone) {
+      if (ready.count(t.id.value) == 0 && withoutSlot++ == 0) firstWithout = t.name;
+      return;
+    }
     if (const auto q = frozenQuiet_.find(t.id.value); q != frozenQuiet_.end()) {  // AF.0: nothing reads them
       q->second.quiet = ready.count(t.id.value) != 0 && compiled > q->second.after && !doc::frozenKeep(p, t).source;
       if (q->second.quiet) return;
@@ -1097,6 +1102,9 @@ void ProjectLink::publishAudio(const doc::Project& p, bool force) {
     sleepSlots(add);  // AF.2
   }
   ownClips();
+  stats_.audioTracksWithoutSlot = withoutSlot;
+  tellUnplayed(kUnplayedAudioTracks, withoutSlot == 0 ? std::string()
+                                                      : tracksNotPlayed(withoutSlot, "audio", firstWithout));
   // GR.13: a groove edit that leaves every clip's warp as it was (another track's, a node between two anchors that
   // moves neither) republishes nothing.
   const bool warpsSame = wkey == audioWarpKey_ && clipWarps == audioWarps_;
@@ -1140,7 +1148,7 @@ void ProjectLink::publishAudio(const doc::Project& p, bool force) {
   auto img = engine::AudioSequenceImage::build(slots, std::move(samples), p.timeline->tempoMap, bo);
   if (!img.ok()) {
     handOverTempo();
-    setError(img.error().message);
+    tellRefused(kUnplayedAudio, img.error());
     return;
   }
   const engine::AudioSequenceImage* raw = img.value().get();
@@ -1153,10 +1161,8 @@ void ProjectLink::publishAudio(const doc::Project& p, bool force) {
   requestCopies(*raw, true);
   const Status published = engine_->timeline().publishAudio(std::move(img.value()));
   handOverTempo();
-  if (!published.ok()) {
-    setError(published.error().message);
-    return;
-  }
+  tellRefused(kUnplayedAudio, published);
+  if (!published.ok()) return;
   lastAudio_ = raw;
   prefetchedAt_ = INT64_MIN;  // the streams the next locate prefetches belong to this image
   ++stats_.audioPublishes;

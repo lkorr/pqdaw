@@ -6,7 +6,9 @@
 #include <cmath>
 #include <complex>
 #include <filesystem>
+#include <functional>
 #include <memory>
+#include <mutex>
 #include <numbers>
 #include <string>
 #include <vector>
@@ -485,6 +487,228 @@ TEST_CASE("probe_slots: more than 128 MIDI tracks play (M5)") { slotsCase(129); 
 // A stress size (513 tracks, ~2 s in dev): the slow tier.
 TEST_CASE("probe_slots: beyond the engine's 512 MIDI tracks the status says so (M5)" * doctest::test_suite("slow")) {
   slotsCase(ProjectLink::kEventSlots + 1u);
+}
+
+// ---- The engine's limits ----------------------------------------------------------------------------------------
+// (BR25: with 257 automation lanes the engine refused every later automation image, and nothing said so.)
+
+namespace {
+struct Playing {  // a project's link with a view context, played block by block
+  std::unique_ptr<ProjectLink> link;
+  views::ViewContext ctx;
+  int64_t time = 0;
+  Playing(Proj& p, const Snapshot& s, LinkConfig c = {}) : link(make(s, c)), ctx(*link) {
+    ctx.store().reset(s);
+    ctx.store().ids().reserveThrough(p.store.ids().peek());
+    link->attach(ctx);
+    link->flush();
+  }
+  ~Playing() { link->detach(); }
+  static std::unique_ptr<ProjectLink> make(const Snapshot& s, LinkConfig c) {
+    c.compileThread = false;
+    c.sleepAfterMs = 0.0f;
+    auto l = ProjectLink::create(c, s);
+    REQUIRE_MESSAGE(l.ok(), (l.ok() ? std::string() : l.error().message));
+    return std::move(l.value());
+  }
+  void edit(Command c) {
+    const Status st = ctx.store().dispatch(std::move(c));
+    REQUIRE_MESSAGE(st.ok(), (st.ok() ? std::string() : st.error().message));
+    link->flush();
+  }
+  float peak() {  // of the last 50 ms of the next 150 (the first 100: a volume's ramp)
+    float worst = 0.0f, l[64], r[64];
+    float* ch[2] = {l, r};
+    for (int i = 0; i < 112; ++i, time += 64) {
+      link->engine().process(engine::AudioBlock{nullptr, 0, ch, 2, 64, time});
+      if (i >= 75)
+        for (float v : l) worst = std::max(worst, std::fabs(v));
+    }
+    return worst;
+  }
+  uint32_t lanes() { return link->engine().timeline().automation().numLanes(); }  // what the audio thread renders
+  float param(TrackId t, const char* name) {
+    const uint32_t s = link->paramSlot(std::to_string(t.value) + name);
+    REQUIRE(s != ProjectLink::kNoSlot);
+    return link->engine().program()->projectParams()[s];
+  }
+};
+
+AutomationLane holding(IdSource& ids, ParamKind k, TrackId t, float value) {
+  AutomationLane l;
+  l.id = ids.lane();
+  l.param = ParamRef::track(k, t);
+  l.points = {{0, value, 0.0f, ids.breakpoint()}};
+  return l;
+}
+Command add(TrackId t, const AutomationLane& l) { return AddAutomationLane{t, std::make_shared<const AutomationLane>(l)}; }
+Command set(TrackId t, const AutomationLane& l, float value) {
+  Breakpoint b = l.points[0];
+  b.value = value;
+  return UpdateBreakpoints{t, l.id, {b}};
+}
+}  // namespace
+
+TEST_CASE("BR25: 300 automation lanes: a change of the last one is heard while it plays") {
+  Proj p;
+  IdSource& ids = p.store.ids();
+  for (int i = 0; i < 99; ++i) {
+    const TrackId g = p.add(TrackKind::Group, "g");
+    for (const ParamKind k : {ParamKind::TrackVolume, ParamKind::TrackPan, ParamKind::TrackMute}) p.cmd(add(g, holding(ids, k, g, 0.0f)));
+  }
+  const TrackId t = p.tone(0, {}, 8.0);
+  for (const ParamKind k : {ParamKind::TrackPan, ParamKind::TrackMute}) p.cmd(add(t, holding(ids, k, t, 0.0f)));
+  const AutomationLane last = holding(ids, ParamKind::TrackVolume, t, 0.0f);
+  p.cmd(add(t, last));
+  Playing s(p, p.done());
+  s.link->play(0);
+  const float loud = s.peak();
+  REQUIRE(loud > 0.01f);
+  CHECK(s.lanes() == 300);
+  s.edit(set(t, last, -40.0f));
+  CHECK(s.peak() < 0.05f * loud);  // -40 dB = 0.01
+  s.edit(set(t, last, 0.0f));
+  CHECK(s.peak() > 0.9f * loud);
+  CHECK(s.link->stats().lanesWithoutPlace == 0);
+}
+
+TEST_CASE("BR25: more automation lanes than the engine renders: the lanes that play go on, the status line says it once and takes it back") {
+  Proj p;
+  IdSource& ids = p.store.ids();
+  const TrackId g = p.add(TrackKind::Group, "g"), t = p.tone(0, {}, 8.0);
+  p.cmd(SetTrackPan{g, 0.25f});
+  p.cmd(add(g, holding(ids, ParamKind::TrackVolume, g, -6.0f)));
+  for (const ParamKind k : {ParamKind::TrackPan, ParamKind::TrackMute}) p.cmd(add(t, holding(ids, k, t, 0.0f)));
+  const AutomationLane last = holding(ids, ParamKind::TrackVolume, t, 0.0f);
+  p.cmd(add(t, last));
+  LinkConfig c;
+  c.maxAutomationLanes = 4;
+  Playing s(p, p.done(), c);
+  IdSource& now = s.ctx.store().ids();
+  s.link->play(0);
+  const float loud = s.peak();
+  REQUIRE(loud > 0.01f);
+  CHECK(s.lanes() == 4);
+  CHECK(s.link->stats().lanesWithoutPlace == 0);
+  CHECK(s.ctx.status().find("not played") == std::string::npos);
+
+  // A fifth, before the others in the document: it has no place, its param plays the document's value.
+  const std::string one = "Automation: 1 of 5 lanes is not played (4 at most)";
+  const AutomationLane pan = holding(now, ParamKind::TrackPan, g, -0.5f), mute = holding(now, ParamKind::TrackMute, g, 0.0f);
+  s.edit(add(g, pan));
+  CHECK(s.ctx.status() == one);
+  CHECK(s.link->lastError() == one);
+  CHECK(s.link->stats().lanesWithoutPlace == 1);
+  CHECK(s.peak() > 0.9f * loud);
+  CHECK(s.lanes() == 4);
+  CHECK(s.param(g, ":pan") == 0.25f);
+  CHECK(s.param(g, ":volume") == -6.0f);
+  s.edit(set(t, last, -40.0f));  // and the lanes that play can still be changed
+  CHECK(s.peak() < 0.05f * loud);
+  s.edit(set(t, last, 0.0f));
+  CHECK(s.peak() > 0.9f * loud);
+
+  s.edit(add(g, mute));
+  CHECK(s.ctx.status() == "Automation: 2 of 6 lanes are not played (4 at most)");
+  s.edit(RemoveAutomationLane{g, mute.id});
+  CHECK(s.ctx.status() == one);
+  s.edit(RemoveAutomationLane{t, last.id});  // a place is free
+  CHECK(s.ctx.status() == "");
+  CHECK(s.link->lastError() == "");
+  CHECK(s.link->stats().lanesWithoutPlace == 0);
+  (void)s.peak();
+  CHECK(s.lanes() == 4);
+  CHECK(s.param(g, ":pan") == -0.5f);
+
+  // Something else in the status line stays there: the sentence is said once.
+  s.edit(add(t, last));
+  CHECK(s.ctx.status() == one);
+  s.ctx.setStatus("Saved");
+  s.edit(set(t, last, -3.0f));
+  s.edit(add(g, mute));
+  CHECK(s.ctx.status() == "Saved");
+  s.edit(RemoveAutomationLane{g, mute.id});
+  s.edit(RemoveAutomationLane{g, pan.id});
+  CHECK(s.ctx.status() == "Saved");
+  CHECK(s.link->stats().lanesWithoutPlace == 0);
+}
+
+TEST_CASE("BR25: a project opened with more automation lanes than the engine renders says so after 'Opened'") {
+  Proj p;
+  const TrackId g = p.add(TrackKind::Group, "g");
+  const Snapshot few = p.done();
+  for (const ParamKind k : {ParamKind::TrackVolume, ParamKind::TrackPan}) p.cmd(add(g, holding(p.store.ids(), k, g, 0.0f)));
+  const Snapshot many = p.done();
+  const std::string one = "Automation: 1 of 2 lanes is not played (1 at most)";
+  LinkConfig c;
+  c.maxAutomationLanes = 1;
+  {
+    Playing s(p, many, c);  // the link made with it, the views after it
+    CHECK(s.ctx.status() == one);
+  }
+  std::mutex m;
+  std::vector<std::function<void()>> posted;  // what the link sends to the UI thread
+  auto made = ProjectLink::create(c, few);
+  REQUIRE(made.ok());
+  ProjectLink& link = *made.value();
+  link.setUiPoster([&](std::function<void()> f) {
+    std::lock_guard lock(m);
+    posted.push_back(std::move(f));
+  });
+  views::ViewContext ctx(link);
+  ctx.store().reset(few);
+  link.attach(ctx);
+  ctx.store().reset(many);
+  ctx.setStatus("Opened many");  // (ViewContext::openProject, after the store's event)
+  std::vector<std::function<void()>> run;
+  {
+    std::lock_guard lock(m);
+    run.swap(posted);
+  }
+  for (const auto& f : run) f();
+  CHECK(ctx.status() == one);
+  link.detach();
+}
+
+TEST_CASE("BR25: which lanes have a place in a project just opened: the first in the document, whatever was open before") {
+  Proj a, b;  // two documents whose groups have one id, as two projects' tracks have
+  const TrackId ga = a.add(TrackKind::Group, "g"), g = b.add(TrackKind::Group, "g");
+  REQUIRE(ga == g);
+  a.cmd(add(ga, holding(a.store.ids(), ParamKind::TrackPan, ga, 0.75f)));
+  b.cmd(SetTrackPan{g, 0.25f});
+  b.cmd(add(g, holding(b.store.ids(), ParamKind::TrackVolume, g, -6.0f)));
+  b.cmd(add(g, holding(b.store.ids(), ParamKind::TrackPan, g, -0.5f)));
+  const Snapshot before = a.done(), opened = b.done();
+  LinkConfig c;
+  c.maxAutomationLanes = 1;
+  auto check = [&](Playing& s) {
+    (void)s.peak();
+    CHECK(s.lanes() == 1);
+    CHECK(s.param(g, ":volume") == -6.0f);  // its lane
+    CHECK(s.param(g, ":pan") == 0.25f);     // the document's value
+  };
+  {
+    Playing fresh(b, opened, c);
+    check(fresh);
+  }
+  Playing s(a, before, c);
+  (void)s.peak();
+  CHECK(s.param(g, ":pan") == 0.75f);
+  s.ctx.store().reset(opened);
+  s.link->flush();
+  check(s);
+}
+
+TEST_CASE("BR25: an audio track beyond the engine's slots: the status line says so until it fits" * doctest::test_suite("slow")) {
+  Proj p;
+  std::vector<TrackId> tracks;
+  for (uint32_t i = 0; i <= ProjectLink::kEventSlots; ++i) tracks.push_back(p.add(TrackKind::Audio, "a"));
+  Playing s(p, p.done());
+  CHECK(s.ctx.status() == "Tracks: 1 audio track, 'a', is not played (512 tracks at most)");
+  CHECK(s.link->stats().audioTracksWithoutSlot == 1);
+  s.edit(RemoveTrack{tracks[3]});
+  CHECK(s.ctx.status() == "");
+  CHECK(s.link->stats().audioTracksWithoutSlot == 0);
 }
 
 // ---- probe_edges.py ---------------------------------------------------------------------------------------------
