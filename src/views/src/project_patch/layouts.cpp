@@ -17,6 +17,8 @@ std::unique_ptr<Builder> makeBuilder(const doc::Project& project, const doc::Low
   return stripsBuilder(project, lowered, lib, options);
 }
 
+bool ProjectPatchView::wholeSong() const noexcept { return layout_ == doc::CircuitLayout::Islands && !embedded(); }
+
 std::unique_ptr<Ground> makeGround(std::optional<doc::CircuitLayout> layout, ProjectCanvas& canvas) {
   assert(layout == kStrips || layout == doc::CircuitLayout::Islands);
   if (layout == doc::CircuitLayout::Islands) return islandsGround(canvas);

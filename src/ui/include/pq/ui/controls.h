@@ -134,8 +134,9 @@ private:
 // --- toggle ---------------------------------------------------------------------------------------------
 // Latching square button in Live's track-header style. It flips on press (as Live's mute/solo/arm do).
 // Which style: what is switched on or off by itself is an Accent, whatever stands beside it (the Visualizer's Follow, EQ Marks, Ahead); of
-// two or three of which one is always chosen each is a Choice, in one frame, so that the accent is left to what somebody switched on. Two
-// exceptions, both in the Visualizer's header: the tool in hand (Find | EQ Line | EQ Brush) is a Tool and has the accent, because it says
+// two or three of which one is always chosen each is a Choice, in one frame, so that the accent is left to what somebody switched on. Three
+// exceptions. In the Circuit window's title bar Classic | Islands is a Tool: the bar has the colour of a lit Choice. In the
+// Visualizer's header: the tool in hand (Find | EQ Line | EQ Brush) is a Tool and has the accent, because it says
 // what the next click does; Stereo Image | Spectrogram are Choices though both can be on, because they say what is seen, and one always is.
 enum class ToggleStyle : uint8_t {
   Accent,     // generic on/off (orange when on)

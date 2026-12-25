@@ -506,6 +506,7 @@ ProjectScene buildProjectScene(const ProjectPatch& pp, std::span<const InnerScen
     sw.cable = cable;
     sw.curve = e.curve;  // IS.4
     sw.dashed = e.curve && e.kind == EdgeKind::Send;
+    sw.quiet = !pp.islands.empty() && style.modulation && pp.nodes[e.from].band != pp.nodes[e.to].band;  // IS.5
     if (cable) sw.cableKey = cableKeyOf(pp, e);
     if (cable && e.ortho) sw.ortho = true, sw.dirA = e.dirA, sw.dirB = e.dirB, sw.route = e.route;  // CB.1
     if (cable && !e.ortho && e.from == e.to) sw.cableSlack = circuit::kLoopCableSlack;

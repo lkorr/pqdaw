@@ -1640,7 +1640,10 @@ Lanes: w2 = Math (pqdaw-w2), w3 = everything else (pqdaw-w3). Ticket 2026-11-28_
 - [x] LOD.1 Pictures of UI parts with mips in the renderer (`picture_atlas`), for one look at every zoom. Nothing uses it before IS.4
 - [x] IS.1 – IS.3 The seam: several arrangers and grounds behind the circuit view (`builder.h`, `ground.h`, `layouts.cpp`), regions, saved places through one class; no picture moved
 - [x] IS.4 👁 Islands on screen (`ProjectPatchView::setCircuitLayout`; nothing in the app calls it before IS.5): track nodes, arranger, outlines, names, cables in the gutters
-- [ ] IS.5 👁 Camera by levels, path bar, layout switch: the first version for the user; today's layout stays the default
+- [x] IS.5 👁 Layout switch Classic | Islands (Circuit window, View > Circuit Layout), camera by levels, path bar: the first version for the user; Classic stays the default
 - [ ] IS.4 leftovers: big sets have an empty lower middle and small track names; a modulator far below its rack gives the outline a thin finger; a rebuild of the big imported set costs 108 ms (Strips 59)
-- [ ] IS.7 – IS.13 Drags and undo, device groups as islands, stacked modules, lanes, Free, Columns, Cards
+- [ ] IS.7 👁 Islands: drags that change the circuit (7a), places by hand with undo and Reset Layout (7b). Until then nothing lifts outside an opened group
+- [ ] IS.8 👁 Islands: an opened group's Mix / oversampling strip and preset name
+- [ ] IS.5 leftover: an edit in the big imported set costs about 1 s (Classic 0.7 + 0.6 s paint): find out of what, then propose
+- [ ] IS.9 – IS.13 Stacked modules, lanes, Free, Columns, Cards
 - [ ] IS.14, IS.15 Islands as the default, the strips deleted: only after the user's yes

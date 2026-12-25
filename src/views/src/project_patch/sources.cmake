@@ -15,6 +15,8 @@ set(PQ_VIEWS_PROJECT_PATCH_SOURCES
   src/project_patch/ground_strips.cpp  # IS.2: … Strips: band strips, capsules, the pinned column, live growth
   src/project_patch/ground_islands.cpp  # IS.4: … Islands: soft outlines round the tracks, the groups and the opened devices
   src/project_patch/island_outline.cpp  # IS.4: … the outlines themselves
+  src/project_patch/levels.cpp  # IS.5: the whole song: the camera to a level (track, group, module's inside), one out, the picture held over an edit
+  src/project_patch/path_bar.cpp  # IS.5: … the bar over the canvas: Zoom out, where the view is, what is beside it; the layout switch
   src/project_patch/root.cpp  # MX.18: unbounded zoom into nested circuit areas (the view roots itself in the interior it is inside)
   src/project_patch/panels.cpp  # TX.panel-faces: closed stock devices as their Device-view panels
   src/project_patch/panel_windows.cpp  # GU.5: the groups' panel windows, send-to-panel, link lines

@@ -37,6 +37,7 @@ constexpr uint32_t kTileBuildTexelsPerFrame = 1u << 20;
 uint32_t wireEnd(const CircuitScene& sc, const SceneWire& sw, bool to) noexcept { return wireEndNode(sc, sw, to); }
 
 constexpr float kInactiveAlpha = 0.3f;  // T4.15: inactive parts shown with Show Inactive
+constexpr float kQuietGrey = 0.45f, kQuietWidth = 0.55f, kQuietAlpha = 0.45f;  // IS.5: SceneWire::quiet
 // FD.2: a lane cable's tube against an ordinary cable's (WireStyle::lanes).
 constexpr float kLaneCableWidth = 1.7f;
 // SW.P6: a thin cable's halo (no flowing light) repaints when its glow moved this much (0.65 × 0.03 of its colour's
@@ -2489,6 +2490,7 @@ void CircuitCanvas::fitAll() {
 }
 
 void CircuitCanvas::zoomAt(Vec2 device, double factor) {
+  if (onMovedByHand) onMovedByHand();
   View v = impl_->view;
   // MX.18: a step stops at the floor (the whole scene with a margin) and the cap (the host's, about this point); a
   // zoom already past one is not pulled back by a step the other way.
@@ -2506,6 +2508,7 @@ void CircuitCanvas::zoomAt(Vec2 device, double factor) {
 }
 
 void CircuitCanvas::panBy(float dx, float dy) {
+  if (onMovedByHand) onMovedByHand();
   View v = impl_->view;
   const double k = 1.0 / (v.zoom * impl_->uiScale());
   v.x -= dx * k;
@@ -2858,6 +2861,9 @@ void CircuitCanvas::Impl::paintCables(ui::PaintContext& ctx, Point2 w0, Point2 w
   // plugs are tiny, a large one's up to twice the zoom's).
   auto tubeOf = [&](float k) { return std::max(std::min(1.0f, us), w * std::clamp(k, 0.1f, 1.0f)); };
   auto plugOf = [&](float k) { return std::max(std::min(1.0f, us), w * std::clamp(k, 0.1f, 2.0f)); };
+  const uint32_t pointed = hover.kind == CanvasHit::Kind::Node ? hover.index
+                           : hover.kind == CanvasHit::Kind::Pin && hover.index < sc.pins.size() ? sc.pins[hover.index].node : UINT32_MAX;
+  const auto asked = [&](uint32_t v) { return v == pointed || (v < nodeSel.size() && nodeSel[v] != 0); };
   for (uint32_t i = 0; !farLod && i < cables.size(); ++i) {
     const CableSim::Box& bx = sim.bounds(i);
     if (bx.x1 < w0.x - pad || bx.x0 > w1.x + pad || bx.y1 < w0.y - pad || bx.y0 > w1.y + pad) continue;
@@ -2900,6 +2906,11 @@ void CircuitCanvas::Impl::paintCables(ui::PaintContext& ctx, Point2 w0, Point2 w
     d.lanes = ws.lanes;
     d.lanesStereo = ws.lanesStereo;
     d.alpha = (sw.inactive && !d.sel && !d.hov ? kInactiveAlpha : 1.0f) * fadeOut;
+    if (sw.quiet && !d.sel && !d.hov && !asked(c.fromNode) && !asked(c.toNode)) {  // IS.5
+      d.col = ui::lerp(d.col, th.text.secondary, kQuietGrey);
+      d.w *= kQuietWidth, d.ref *= kQuietWidth;
+      d.alpha *= kQuietAlpha;
+    }
     if (fadeOn && bx.x1 >= fade.x0 && bx.x0 <= fade.x1 && bx.y1 >= fade.y0 && bx.y0 <= fade.y1)
       for (const Point2 q : P)
         if (q.x >= fade.x0 && q.x <= fade.x1 && q.y >= fade.y0 && q.y <= fade.y1) {

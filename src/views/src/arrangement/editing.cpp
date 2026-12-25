@@ -836,7 +836,10 @@ void Editor::selectTrack(doc::TrackId id, Mods mods, bool takeFocus) {
     }
   }
   if (!shift) trackAnchor_ = id;
+  const bool same = s.tracks == sel_.tracks;
   setSelection(std::move(s), false);
+  if (same)
+    for (EditSurface* surface : view_.surfaces().all()) surface->trackClicked();
 }
 
 bool Editor::tracksPicked() const noexcept {

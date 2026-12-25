@@ -126,6 +126,7 @@ public:
   void setLeastCable(float px);
   std::function<double(ui::Vec2 device)> onZoomCap;
   std::function<void()> onViewMoved;
+  std::function<void()> onMovedByHand;  // IS.5: … about to be, by a pan or a zoom of the user's (a host's own flight ends there)
   float deviceScale() const noexcept;           // device px per world unit (zoom × UI scale)
   ui::Vec2 toDevice(graph::Point2 world) const noexcept;
   graph::Point2 toWorld(ui::Vec2 device) const noexcept;

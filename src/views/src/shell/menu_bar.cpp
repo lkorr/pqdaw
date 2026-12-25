@@ -353,6 +353,19 @@ std::vector<MenuItem> MenuBar::items(int32_t i) const {
         }
         v.push_back(MenuItem::sub("Circuit Opens", std::move(modes)));
       }
+      {  // IS.5
+        std::vector<MenuItem> layouts;
+        for (const CircuitLayoutChoice& l : kCircuitLayoutChoices) {
+          layouts.push_back(check(MenuItem::item(l.name, [c = &ctx_, to = l.layout] {
+                                    ViewPrefs p = c->viewPrefs();
+                                    p.circuitLayout = to;
+                                    c->setViewPrefs(p);
+                                  }),
+                                  ctx_.viewPrefs().circuitLayout == l.layout));
+          layouts.back().info = l.info;
+        }
+        v.push_back(MenuItem::sub("Circuit Layout", std::move(layouts)));
+      }
       {  // CI.3: the floating circuit's mixer column
         MenuItem pin = check(MenuItem::item("Keep Circuit Mixers in View", [c = &ctx_] {
                                ViewPrefs p = c->viewPrefs();
@@ -360,7 +373,7 @@ std::vector<MenuItem> MenuBar::items(int32_t i) const {
                                c->setViewPrefs(p);
                              }),
                              ctx_.viewPrefs().circuitPinMixers);
-        pin.enabled = ctx_.circuitMode() == CircuitMode::Floating;
+        pin.enabled = ctx_.circuitMode() == CircuitMode::Floating && !ctx_.viewPrefs().circuitLayout;  // (IS.5: only Classic has the column)
         v.push_back(std::move(pin));
       }
       v.push_back(act("Track Circuit", "view.trackCircuit"));  // T5.x-circuit-chain

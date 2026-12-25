@@ -104,8 +104,8 @@ ui::DropFeedback ProjectPatchView::sampleDragOver(const ui::DragPayload& p, Vec2
   uint32_t hoverNode = kNone;  // DR.1: the scene node whose face lights the place under the pointer
   ui::Vec2 hoverAt{0.0f, 0.0f};
   if (!audio.empty() && !patch_.scoped && !embedded() && canvas_->rect().contains(pos)) {
-    const uint32_t b = canvas_->bandAt(pos);
     const graph::Point2 w = canvas_->toWorld(pos);
+    const uint32_t b = takerOf(canvas_->bandAt(pos), w);
     if (b != kNone && patch_.bands[b].track.valid() && !patch_.bands[b].folded &&
         !(patch_.bands[b].laneH > 0.0f && w.y >= patch_.bands[b].laneY)) {  // (its lane and sub-lanes: clips)
       h.on = true;
@@ -380,6 +380,7 @@ std::vector<doc::DeviceId> ProjectPatchView::dropSamplers(std::span<const Probed
   }
   ctx.setStatus(ir ? std::string("Convolution IR set") : made.size() == 1 ? (replaced ? "Sample replaced" : "Sampler placed")
                                  : std::to_string(made.size()) + " samplers placed");
+  reveal(out);  // IS.5
   return out;
 }
 

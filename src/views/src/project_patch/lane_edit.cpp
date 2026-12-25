@@ -420,6 +420,7 @@ void ProjectPatchView::paintLaneDrop(ui::PaintContext& ctx) {
 // ---- the view's routing -------------------------------------------------------------------------------------------
 
 void LaneEditSurface::tracksSelected() { view_.followSelection(); }  // CV.2
+void LaneEditSurface::trackClicked() { view_.followClick(); }
 void LaneEditSurface::headersChanged() { view_.damageHeaders(); }    // BR25.B
 
 LaneEditSurface* ProjectPatchView::laneEditReady() const {
@@ -595,7 +596,7 @@ void ProjectPatchView::laneAbort() {
 
 void ProjectPatchView::collectSubLanes(std::vector<SubLaneSpec>& out) const {
   out.clear();
-  if (embedded()) return;
+  if (embedded() || wholeSong()) return;  // (IS.5: no lanes among islands: a control pressed there lays nothing out again)
   ArrangementView* arr = arrangement();
   const doc::Snapshot& snap = ctx_.doc();
   if (arr == nullptr || !snap) return;

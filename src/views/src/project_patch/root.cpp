@@ -164,6 +164,7 @@ void ProjectPatchView::rootCheck() {
       exitRoot();
       continue;
     }
+    if (viewAnim_.active && animTarget_.on && animTarget_.inProject()) break;  // IS.5: on its way out, or past it
     // The outermost area that covers the canvas (one level a step).
     uint32_t into = kNone;
     for (uint32_t i = 0; i < patch_.nodes.size(); ++i) {
@@ -226,6 +227,7 @@ bool ProjectPatchView::animTargetView(View& to) const {
   double lw = 0.0, lh = 0.0;
   canvasSize(*this, lw, lh);
   if (!(lw > 0.0) || !(lh > 0.0)) return false;
+  if (animTarget_.inProject()) return projectTargetView(to);  // IS.5
   const size_t n = rootPath_.size();
   if (animTarget_.group.valid()) {
     for (size_t j = 0; j < n; ++j)
@@ -343,6 +345,7 @@ std::vector<ProjectPatchView::Crumb> ProjectPatchView::crumbs() const {
 
 void ProjectCanvas::paintCrumbs(ui::PaintContext& ctx) {
   crumbRects_.clear();
+  if (view_.wholeSong()) return;  // IS.5: the path bar over the canvas has it
   if (ctx.res.uiFonts == nullptr || ctx.res.text == nullptr || ctx.res.theme == nullptr || paintLayer() != 0) return;
   const std::vector<ProjectPatchView::Crumb> cs = view_.crumbs();
   if (cs.empty()) return;

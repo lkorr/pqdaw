@@ -239,6 +239,7 @@ ProjectScene buildProjectScene(const ProjectPatch& patch, std::span<const InnerS
 
 class ProjectPatchView;
 class Ground;  // IS.2 (ground.h)
+class PathBar;  // IS.5 (path_bar.h)
 class SavedPlaces;  // IS.3: saved_places.h
 
 // CD.1: a place in the signal path under a drop: a block's half or a mixer (`node`), or a cable (`edge`); model indices.
@@ -588,6 +589,9 @@ private:
   void buildLift();
   void endLift();
   void pickDragDevices(uint32_t pressed);  // the pressed block, or the selection it is in
+  bool fixedNode(uint32_t node) const noexcept;  // IS.5: the layout has its place
+  bool heldPress(Drag d) const noexcept;         // … a press on such a one: no drag comes of it
+  uint32_t stillNode() const;                    // … laid out anew, the block that stays on its place on the screen (kNone: any)
   std::vector<doc::DeviceId> dragDevices_;
   std::vector<uint8_t> liftModel_;  // per model node: its canvas layer (1 lifted, ≥ 2 shifted by the growth)
   std::vector<uint32_t> liftScene_;
@@ -833,10 +837,41 @@ public:
   doc::DeviceId scope() const noexcept { return scope_; }
   bool freeRack() const noexcept { return freeRack_; }
   bool embedded() const noexcept { return scope_.valid() || freeRack_; }
-  // IS.4: how the tracks are laid out (kStrips: the default; doc::CircuitLayout::Islands: nested outlines), fitted to the view.
-  // Not in an embedded one. Nothing in the app sets it yet.
+  // IS.4: how the tracks are laid out (kStrips: the default; doc::CircuitLayout::Islands: nested outlines). Not in an embedded
+  // one. The app's follows ViewPrefs::circuitLayout. IS.5: what the view was on stays in it (the track it had in the middle, or
+  // the whole song).
   void setCircuitLayout(std::optional<doc::CircuitLayout> layout);
   std::optional<doc::CircuitLayout> circuitLayout() const noexcept { return layout_; }
+  void followLayout(std::optional<doc::CircuitLayout> pref) {  // ViewPrefs::circuitLayout as it is now
+    if (embedded() || pref == prefLayout_) return;
+    prefLayout_ = pref;
+    setCircuitLayout(pref);
+  }
+  // ---- IS.5 (levels.cpp): a layout that shows the WHOLE SONG whatever is selected: selecting or opening a track from outside
+  // moves the camera to it, and one goes about in it by LEVELS: the song, a track (a group's, then its member's), an opened device
+  // group in it, the inside of a circuit area (a Math module's). A level is named by its id, so it outlives a rebuild and holds in
+  // whatever frame the view is rooted (root.cpp).
+  bool wholeSong() const noexcept;  // (layouts.cpp)
+  struct Level {
+    enum class Kind : uint8_t { Song, Track, Group, Area } kind = Kind::Song;
+    uint32_t id = 0;  // the track's; the device's
+    friend bool operator==(const Level&, const Level&) = default;
+  };
+  static Level levelOf(doc::TrackId t) noexcept { return {Level::Kind::Track, t.value}; }
+  // From the song to where the view is (the last one): the deepest level that has its middle and is about as large as the view.
+  // Whoever went to a level is on it until the view is moved by hand.
+  std::span<const Level> levels() const noexcept { return levels_; }
+  std::vector<Level> levelsIn(const Level& l) const;  // what is directly in it, as the document has it
+  std::vector<Level> pathTo(const Level& l) const;    // from the song to it; empty: there is no such level
+  // The camera to a level, or to several tracks together: all of it in view. False: not there (or the layout has no levels).
+  bool goToLevel(Level l, bool animate = true);
+  bool goToTracks(std::span<const doc::TrackId> tracks, bool animate = true);
+  // One layer out: all of the level the view is in, or, when that is in view already, of the one around it. False: the whole
+  // song is in view.
+  bool zoomOut(bool animate = true);
+  bool canZoomOut() const;
+  // Moves the view no more than it takes to have these blocks in it (one just made may stand anywhere on its track).
+  void reveal(std::span<const doc::DeviceId> devices);
   void setRackTrack(doc::TrackId track);
   doc::TrackId rackTrack() const noexcept { return rackTrack_; }
   // TX.free-rack hooks (set by the host): a block of the canvas dragged out of it (`drop` false while moving: show
@@ -983,11 +1018,13 @@ public:
   std::span<const doc::TrackId> shownTracks() const noexcept { return shownTracks_; }
   bool showsTrack(doc::TrackId track) const;
   void followSelection();
+  void followClick();  // IS.5: … or were clicked there and are what was selected: in the whole song the camera goes to them again
   template <class F>
   void selectHere(F&& select) {
     ownSelection_ = true;
     select();
     ownSelection_ = false;
+    followed_ = selectedTracks();
   }
   // The arrangement's selected tracks (the selected track where it selects none of them, or another).
   std::vector<doc::TrackId> selectedTracks() const;
@@ -2019,6 +2056,9 @@ private:
     bool on = false;
     doc::DeviceId group;  // the interior of this group fitted
     doc::DeviceId frame;  // or: this module framed in the project
+    std::optional<Level> level;         // IS.5: or: this level (not an area: `group`)
+    std::vector<doc::TrackId> tracks;   // IS.5: or: these tracks together
+    bool inProject() const noexcept { return level.has_value() || !tracks.empty(); }
   } animTarget_;
   std::vector<RootLevel> rootPath_;
   bool rootCheck_ = false;  // the view moved: rootCheck at the next frame
@@ -2028,9 +2068,48 @@ private:
   void dropLostRoots(const doc::Project& p);
   void rootBuilt();  // after a rebuild: the canvas's look for a rooted / unrooted model
   uint32_t containerNode() const;
+  // IS.5 (levels.cpp)
+  void leaveRootsHere();  // out of all roots at once, with what is on screen staying where it is
+  bool levelRect(const Level& l, ui::Rect& world) const;  // in the model as it is (false: not in it)
+  double levelZoom(const Level& l) const;                 // the zoom goToLevel ends at (0: not in the model)
+  bool levelFramed(const Level& l) const;                 // about all of it is in view, and little else
+  bool projectTargetView(circuit::CircuitCanvas::View& to) const;  // animTargetView's for AnimTarget::level, tracks
+  bool go(AnimTarget t, std::vector<Level> levels, bool animate);
+  void readLevels();   // the view moved, or the model is another
+  void showLevels();   // … on the path bar
+  void levelsChanged(bool wasFramed);  // after a rebuild
+  std::vector<ui::MenuItem> levelItems(size_t step);
+  ui::MenuItem zoomOutItem();
+  bool selectingHere() const;  // a click in the circuit itself selects
+  uint32_t takerOf(uint32_t band, graph::Point2 at) const;  // what is put down on `band`'s ground at `at` goes to this one (levels.cpp)
+  uint32_t keeperOf(uint32_t band, doc::DeviceId device) const;  // … when it is this block, dragged there from its place
+  bool within(uint32_t band, uint32_t outer) const noexcept;    // its island is somewhere in `outer`'s
+  doc::TrackId trackOn() const;  // the track the view is on, in any layout (none: more than one)
+  std::string levelName(const Level& l) const;
+  void layoutChanged();  // the bar is there or not
+  // What is on screen stays there over a rebuild: the blocks next to the middle of the view, by identity.
+  struct Anchor {
+    NodeKind kind;
+    uint32_t device, track;
+    bool frame;           // an opened group: its frame
+    ui::Rect at;          // where it is (world)
+    double off;           // how far its middle is from the view's; -1: turning_, the canvas's stillNode
+  };
+  doc::DeviceId turning_;  // the group being opened or closed
+  std::vector<Anchor> anchors() const;
+  circuit::CircuitCanvas::View heldBy(std::span<const Anchor> anchors, const circuit::CircuitCanvas::View& v) const;
+  std::vector<Level> levels_;
+  AnimTarget framed_;                          // what the camera was last sent to …
+  circuit::CircuitCanvas::View framedView_;    // … and where that put it: levels_ and framed_ hold while the view is there
+  bool framedNow() const noexcept;
+  bool reframe_ = false;                       // the canvas has another size: framed_ again at the next frame
+  std::vector<doc::TrackId> followed_;         // the selected tracks when the camera last heard of them
+  std::optional<doc::CircuitLayout> prefLayout_ = kStrips;  // ViewPrefs::circuitLayout as last followed
+  PathBar* pathBar_ = nullptr;                 // over the canvas (made with the first layout that has levels)
   bool animTargetView(circuit::CircuitCanvas::View& to) const;
   bool goTo(AnimTarget t, bool animate);
   static constexpr double kViewAnimSeconds = 0.22;
+  static constexpr double kFlightSeconds = 0.32;  // IS.5: to a level or to tracks
 };
 
 // Projects for scenes, tests and benchmarks, built through the edit operations (the store's history grows):

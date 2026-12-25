@@ -475,6 +475,8 @@ pq_add_test(pq_tests_views PERF  # T4.13: the project patch view's wall-clock ch
     views/test_wavetable_synth_panel.cpp  # GU.8: the Wavetable Synth panel on each tab (goldens), a tab click in the patch view
     views/test_groups_view.cpp  # TX.groups: Ctrl+G / Ctrl+Shift+G in the circuit, capsules, the Device view group panel, goldens
     views/test_islands.cpp  # IS.4: the circuit as islands: the model of every fixture, places, one layout to the other and back, input
+    views/test_islands_camera.cpp  # IS.5: the whole song in the circuit window by its events: opening, going about, Zoom out, the layout switch, edits
+    views/test_path_bar.cpp  # IS.5: the bar over it: steps, menus, the switch, room, keys, idle
     views/test_island_arrange.cpp  # IS.4: rows, columns, sums and the cables between them
     views/test_island_outline.cpp  # IS.4: the soft outlines: distances, one closed line each, names, meshes
     views/test_track_face.cpp  # IS.4: the track node: buttons, the miniature, what it costs

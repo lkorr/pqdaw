@@ -451,7 +451,8 @@ TEST_CASE("islands (IS.4): click, cable, drag and menus by window events") {
     for (const graph::Point2 p : e->points) CHECK(u.pp().islands[u.pp().bandOf(s.keys)].outline.contains(p));
     CHECK(wrong(u.pp()) == "");
   }
-  SUBCASE("a block moved by hand goes back to its place (IS.7 keeps it); the strips do not move") {
+  // (IS.5: such a drag does not lift them in the first place, test_islands_camera.cpp; IS.7 keeps where they are put.)
+  SUBCASE("a drag of a block or of a mixer moves neither, in no layout, and is no edit") {
     const auto strips = [&] {
       const circuit::CircuitCanvas::View at = u.view().canvas().view();
       u.view().setCircuitLayout(std::nullopt);
@@ -464,28 +465,24 @@ TEST_CASE("islands (IS.4): click, cable, drag and menus by window events") {
       return all;
     };
     const std::vector<LaneRect> before = strips();
-    const Node was = u.node(s.b);
     const size_t steps = u.ctx.store().history().cursor();
-    const Vec2 at = u.dev({was.x + 0.5f * was.w, was.y + 3.0f});
-    u.d.drag(at, {at.x + 30.0f, at.y + 220.0f}, 8, mod::kCtrl);
-    u.d.step();
-    CHECK(u.node(s.b).x == was.x);
-    CHECK(u.node(s.b).y == was.y);
-    // (The places inside the device groups are stored with any move, the same for every layout: saved_places.h.)
+    for (const bool mixer : {false, true}) {
+      INFO(mixer);
+      const auto now = [&] { return mixer ? u.pp().nodes[u.pp().bands[u.pp().bandOf(s.keys)].mixer] : u.node(s.b); };
+      const Node was = now();
+      u.around({was.x + 0.5f * was.w, was.y + 0.5f * was.h}, 0.7);
+      const Vec2 at = u.dev({was.x + 0.5f * was.w, was.y + 3.0f});
+      for (const Mods m : {mod::kNone, mod::kCtrl}) {
+        u.d.drag(at, {at.x + 60.0f, at.y + 90.0f}, 8, m);
+        u.d.step();
+        CHECK(now().x == was.x);
+        CHECK(now().y == was.y);
+      }
+    }
     for (const auto& [id, n] : u.ctx.store().view().patchNudges) CHECK((n.placeIn != 0 || (n.dx == 0.0f && n.dy == 0.0f && !n.mixerPlaced)));
     CHECK(u.ctx.store().history().cursor() == steps);
     CHECK(wrong(u.pp()) == "");
     CHECK(same(strips(), before));
-  }
-  SUBCASE("a mixer dragged goes back too") {
-    const Node was = u.pp().nodes[u.pp().bands[u.pp().bandOf(s.keys)].mixer];
-    u.around({was.x + 0.5f * was.w, was.y + 0.5f * was.h}, 0.7);
-    const Vec2 at = u.dev({was.x + 0.5f * was.w, was.y + 3.0f});
-    u.d.drag(at, {at.x + 60.0f, at.y + 40.0f}, 8);
-    u.d.step();
-    const Node& now = u.pp().nodes[u.pp().bands[u.pp().bandOf(s.keys)].mixer];
-    CHECK(now.x == was.x);
-    CHECK(now.y == was.y);
   }
   SUBCASE("two blocks grouped and the group closed, opened, dissolved") {
     const std::vector<doc::DeviceId> two{s.a, s.b};

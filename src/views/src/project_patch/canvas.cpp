@@ -1835,6 +1835,7 @@ bool ProjectCanvas::onPointer(const ui::PointerEvent& e) {
         const doc::DeviceId g = n.device;
         if (e.clickCount >= 2 && n.groupOpen) {
           if (capsuleTitleAt(n, e.pos)) v.setGroupOpen(g, false);
+          else (void)v.goToLevel({ProjectPatchView::Level::Kind::Group, g.value});  // IS.5 (elsewhere: nothing)
           return true;
         }
         if (n.groupOpen && interiorAt(node, e.pos)) {
@@ -2062,6 +2063,7 @@ bool ProjectCanvas::onPointer(const ui::PointerEvent& e) {
           hoverClash_ = doc::WireClash::None;
         }
       }
+      if (heldPress(drag_)) return true;  // IS.5: a click, wherever it ends
       // GU.5: a block, an output's cable or a control's (W) over a panel window: the window shows it would take it.
       v.setPanelDropHover(e.pos, drag_ == Drag::MoveDevice || drag_ == Drag::Wire || drag_ == Drag::BackWire);
       switch (drag_) {
@@ -2279,7 +2281,7 @@ bool ProjectCanvas::onPointer(const ui::PointerEvent& e) {
         case Drag::Nudge: {
           const float s = deviceScale();
           const float dx = (e.pos.x - press_.x) / s, dy = (e.pos.y - press_.y) / s;
-          const bool moved = std::max(std::fabs(e.pos.x - press_.x), std::fabs(e.pos.y - press_.y)) >= drag::kClickSlop * us;
+          const bool moved = !heldPress(d) && std::max(std::fabs(e.pos.x - press_.x), std::fabs(e.pos.y - press_.y)) >= drag::kClickSlop * us;
           if (moved && dragNode_ != kNone) {
             std::vector<uint32_t> ids;  // TX.block-drag: the selection it brought
             for (const doc::DeviceId dd : dragDevices_) ids.push_back(dd.value);
@@ -2540,7 +2542,7 @@ uint32_t ProjectCanvas::stretchEdgeAt(Vec2 pos, bool* left) const {
   const float us = tree() ? tree()->scale() : 1.0f;
   const float zone = std::min(kStretchEdgePx * us / std::max(deviceScale(), 1e-6f), 6.0f * n.scale);
   const float x = toWorld(pos).x;
-  const bool l = x - n.x <= zone, r = n.x + n.w - x <= zone;
+  const bool l = x - n.x <= zone && !fixedNode(node), r = n.x + n.w - x <= zone;  // (IS.5: its left edge has its place)
   if (!l && !r) return kNone;
   if (left != nullptr) *left = l && !(r && n.x + n.w - x < x - n.x);
   return node;
@@ -2585,6 +2587,7 @@ ui::Cursor ProjectCanvas::cursorAt(Vec2 pos) const {
   // TX.resize: S held over a block (what a press would do) and the resize drag itself.
   if (drag_ == Drag::Resize || (drag_ == Drag::None && !panning() && resizeHeld() && resizableAt(pos) != kNone))
     return ui::Cursor::ResizeNWSE;
+  if (heldPress(drag_)) return ui::Cursor::Arrow;  // IS.5
   switch (drag_) {
     case Drag::Wire: return wireCursor_;
     case Drag::MoveDevice: return bandAt(pos) == kNone && !view_.freeRack() && !drop_.valid() ? ui::Cursor::NotAllowed : ui::Cursor::Move;
@@ -2623,6 +2626,26 @@ ui::Cursor ProjectCanvas::cursorAt(Vec2 pos) const {
   return hoverCursor_;
 }
 
+// IS.5: a track's own blocks, its mixer and the track itself stand where the layout has them (ProjectPatch::nudged off: no place
+// of theirs is kept), so they are not dragged: nothing lifts that would only fall back.
+bool ProjectCanvas::fixedNode(uint32_t node) const noexcept {
+  const ProjectPatch& pp = view_.patch();
+  return !pp.nudged && node < pp.nodes.size() && pp.nodes[node].capsule == kNone;
+}
+bool ProjectCanvas::heldPress(Drag d) const noexcept {
+  if (d != Drag::Nudge && d != Drag::MaybeMoveDevice && d != Drag::MaybeMoveAlone && d != Drag::MaybeMoveMixer) return false;
+  return dragNode_ == kNone ? !view_.patch().nudged : fixedNode(dragNode_);
+}
+
+// The one an edge or a corner is dragged of, else the one the pointer is on.
+uint32_t ProjectCanvas::stillNode() const {
+  const ProjectPatch& pp = view_.patch();
+  if (drag_ == Drag::Stretch) return pp.nodeOf(stretchDevice_);
+  if (drag_ == Drag::Resize && resizeTrack_.valid()) return pp.bandOf(resizeTrack_) == kNone ? kNone : pp.bands[pp.bandOf(resizeTrack_)].mixer;
+  if (drag_ == Drag::Resize) return pp.nodeOf(resizeDevice_);
+  return tree() != nullptr && scene() && rect().contains(tree()->pointerPos()) ? nodeAt(tree()->pointerPos()) : kNone;
+}
+
 ui::Cursor ProjectCanvas::pressCursor(Vec2 pos) const {
   // The order of onPointer's left press (Alt and the middle button pan: the canvas's).
   if (laneTabAt(pos).valid() || spreadButtonAt(pos).valid()) return ui::Cursor::Arrow;  // SW-A-06: a lane tab, a column cell
@@ -2643,10 +2666,10 @@ ui::Cursor ProjectCanvas::pressCursor(Vec2 pos) const {
     }
   if (node == kNone) {
     if (columnBandAt(pos) != kNone) return ui::Cursor::Arrow;  // CI.2: a click unfolds
-    if (const uint32_t b = bandAt(pos); b != kNone && ground_->takesHold(b, toWorld(pos))) return ui::Cursor::Move;
+    if (const uint32_t b = bandAt(pos); pp.nudged && b != kNone && ground_->takesHold(b, toWorld(pos))) return ui::Cursor::Move;
     return ui::Cursor::Arrow;
   }
-  if (interiorAt(node, pos)) return ui::Cursor::Arrow;  // BR23.A: a selection box
+  if (interiorAt(node, pos) || fixedNode(node)) return ui::Cursor::Arrow;  // BR23.A: a selection box; IS.5
   return pp.nodes[node].kind == NodeKind::Device || pp.nodes[node].kind == NodeKind::Mixer ? ui::Cursor::Move : ui::Cursor::Arrow;
 }
 
@@ -2804,7 +2827,6 @@ void ProjectCanvas::finishMixerMove(Vec2 pos) {
   const ProjectPatch& pp = v.patch();
   if (dragNode_ >= pp.nodes.size() || pp.nodes[dragNode_].kind != NodeKind::Mixer) return;
   const Node& mx = pp.nodes[dragNode_];
-  if (!pp.nudged) return;  // IS.4: placed by the arranger (moved by hand from IS.7 on)
   if (bandAt(pos) != mx.band) {
     v.context().setStatus("A mixer stays in its track's band: drop it there");
     return;
@@ -2836,7 +2858,7 @@ void ProjectCanvas::finishDeviceMove(Vec2 pos) {
       leaveOutside(pos);
       return;
     }
-    const uint32_t b = bandAt(pos);
+    const uint32_t b = v.keeperOf(bandAt(pos), pp.nodes[dragNode_].device);
     if (b == kNone) return;
     const doc::Track* now = doc::findDevice(*v.context().doc(), pp.nodes[dragNode_].device).track;
     if (now != nullptr && now->id == pp.bands[b].track) {
@@ -2896,7 +2918,7 @@ void ProjectCanvas::finishDeviceMove(Vec2 pos) {
     v.nudge(device.value, w.x - start.x, w.y - start.y);
     return;
   }
-  const uint32_t b = bandAt(pos);
+  const uint32_t b = v.keeperOf(bandAt(pos), pp.nodes[dragNode_].device);
   if (b == kNone) return;
   const Band& band = pp.bands[b];
   const Node& moved = pp.nodes[dragNode_];
@@ -3142,7 +3164,7 @@ bool ProjectCanvas::onKey(const ui::KeyEvent& e) {
   if (mods == ui::mod::kNone && (e.key == ui::key::kDelete || e.key == ui::key::kBackspace)) {
     if (view_.deleteSelection(true)) return true;  // BR21.D: healed (each block's main sources joined to its targets)
     // MX.18: Backspace with nothing to delete: one container out (from inside a circuit area to the one around it).
-    if (e.key == ui::key::kBackspace && drag_ == Drag::None && view_.leaveInterior()) return true;
+    if (e.key == ui::key::kBackspace && drag_ == Drag::None && (view_.wholeSong() ? view_.zoomOut() : view_.leaveInterior())) return true;
     return swallow;
   }
 
@@ -3197,7 +3219,8 @@ bool ProjectCanvas::onKey(const ui::KeyEvent& e) {
     if (selection().nodes.empty() && selection().wires.empty()) return true;
   }
   if (mods == ui::mod::kNone && e.key == ui::key::kEscape && selection().nodes.empty() && selection().wires.empty()) {
-    view_.fitAll();  // Esc with nothing selected: back to the whole project (semantic zoom out)
+    if (view_.wholeSong()) (void)view_.zoomOut();  // IS.5: one layer
+    else view_.fitAll();  // Esc with nothing selected: back to the whole project (semantic zoom out)
     return true;
   }
   return CircuitCanvas::onKey(e);
@@ -3225,7 +3248,7 @@ void ProjectCanvas::pickDragDevices(uint32_t pressed) {
     bool inside = false;  // in a selected capsule (or one of its own capsules)
     for (uint32_t c = pp.nodes[n].capsule, guard = 0; c != kNone && c < pp.nodes.size() && guard < 16; c = pp.nodes[c].capsule, ++guard)
       inside = inside || inSel(c);
-    if (!inside) dragDevices_.push_back(o);
+    if (!inside && !fixedNode(n)) dragDevices_.push_back(o);
   }
 }
 

@@ -281,6 +281,8 @@ T4.4-fix1 (SPEC §15 2026-10-26): the editor works on the project's devices — 
 | Keys / gesture | Where | Effect |
 |---|---|---|
 | `F`, `Esc` (nothing selected), double-click outside the bands | canvas | zoom to the whole project (animated) |
+| `Esc` (nothing selected), `Backspace` (nothing to delete) | canvas, Islands layout | IS.5: Zoom out, one layer (from a group to its track, to its group, in the end the whole song), as the button in the path bar; `F` is the whole song at once |
+| double-click inside an opened group | canvas, Islands layout | IS.5: zoom onto the group |
 | `Left` / `Right` / `Up` / `Down` | canvas (no control holding the keys) | SW.U4: select the nearest block in that direction (nothing selected: the one nearest the view's middle), panned into view when it is not |
 | `Enter` | canvas, one block selected | SW.U4: its panel's first control takes the keys (ringed; `Tab` / `Shift+Tab` walk the panel, wrapping; `Esc` gives the keys back, the block stays selected). `Menu` / `Shift+F10`: the block's menu |
 | double-click a band (its empty space or name) | canvas | zoom onto the band (FD.9: it opens nothing — a group opens only from its menu's Open Group) |
@@ -294,7 +296,7 @@ T4.4-fix1 (SPEC §15 2026-10-26): the editor works on the project's devices — 
 | drag an export pin (right side of a device, under its output) onto a device or a param pin | canvas | modulation wire (a menu of the device's params when dropped on its body); one undo step |
 | drag a mixer's `out` pin onto a group's, return's or the master's Σ | canvas | route the track there (a return: its send to 0 dB); one undo step |
 | drag a send pin (A, B …) onto its return | canvas | turn the send on (0 dB) |
-| drag a device block along its band or onto another band | canvas | move it (reorder / to that track); one undo step |
+| drag a device block along its band or onto another band | canvas | move it (reorder / to that track); one undo step. Not in the Islands layout (IS.5: a track's blocks, mixers and islands have fixed places there until IS.7; `Ctrl+X`, `Ctrl+V` over a cable) |
 | `Delete` / `Backspace` | a selection | delete the selected devices; wires: a modulation wire is removed, a send goes to −∞, a route becomes Sends Only (one undo step for all) |
 | `Ctrl+X` | the cable under the pointer, else a selection | CX.1: as `Delete` (the neighbours joined; one undo step), and the blocks stay for `Ctrl+V` |
 | `0` | selected devices | toggle their activators |

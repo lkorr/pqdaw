@@ -23,6 +23,7 @@
 //
 // UI thread only. Nothing here is RT-safe.
 
+#include <array>
 #include <cstdint>
 #include <deque>
 #include <functional>
@@ -37,6 +38,7 @@
 #include "pq/core/grid.h"
 #include "pq/core/result.h"
 #include "pq/document/audibility.h"
+#include "pq/document/circuit_places.h"
 #include "pq/document/edit_core.h"
 #include "pq/document/lanes.h"
 #include "pq/document/midi_export.h"
@@ -213,6 +215,20 @@ inline constexpr size_t kCircuitModes = 4;
 inline constexpr const char* kCircuitModeIds[kCircuitModes] = {"inPlace", "floating", "deviceStrip", "trackRow"};  // the settings file
 inline constexpr const char* kCircuitModeNames[kCircuitModes] = {"In place", "Floating", "In device", "In track"};
 
+// IS.5: the ways the circuit can be laid out, as they are offered (ViewPrefs::circuitLayout; the circuit window's title bar,
+// View > Circuit Layout). None: tracks as strips under each other.
+struct CircuitLayoutChoice {
+  std::optional<doc::CircuitLayout> layout;
+  const char* id;  // the settings file
+  const char* name;
+  const char* info;
+};
+inline constexpr std::array<CircuitLayoutChoice, 2> kCircuitLayoutChoices{{
+    {std::nullopt, "classic", "Classic", "The selected tracks as strips under each other, each with its lane."},
+    {doc::CircuitLayout::Islands, "islands", "Islands",
+     "The whole song: every track an outline round its circuit, inside its group's. Selecting a track goes to it."},
+}};
+
 // app-8: what Don't Save (or, `discard`, the recovery window's Discard) does with `n` takes and bounces, in words.
 std::string untitledTakesText(size_t n);
 std::string discardTakesText(size_t n);
@@ -366,6 +382,7 @@ struct ViewPrefs {
   bool circuitPinMixers = false;
   bool visualizerMixer = true;  // VS.34: the Visualizer's names are a small mixer
   float circuitWindowX = 0.0f, circuitWindowY = 0.0f, circuitWindowW = 0.0f, circuitWindowH = 0.0f;
+  std::optional<doc::CircuitLayout> circuitLayout;  // IS.5: one of kCircuitLayoutChoices
   // VS.2: the Visualizer's place (as the circuit window's), the height of its upper view, and which of the two it shows.
   float visualizerX = 0.0f, visualizerY = 0.0f, visualizerW = 0.0f, visualizerH = 0.0f;
   float visualizerSplit = 220.0f;

@@ -282,7 +282,7 @@ bool ProjectPatchView::placeTarget(graph::Point2 at, doc::TrackId& track, doc::D
     if (const doc::Track* t = doc::findDevice(p, scope_).track) track = t->id;
   }
   if (!track.valid()) {
-    band = canvas_->bandNear(at);
+    band = takerOf(canvas_->bandNear(at), at);
     if (band == kNone) return false;
     track = patch_.bands[band].track;
   } else {
@@ -418,6 +418,7 @@ doc::DeviceId ProjectPatchView::spawnNode(const NodeChoice& c, graph::Point2 at,
 }
 
 float ProjectPatchView::spawnScale() const noexcept {
+  if (wholeSong()) return 1.0f;  // IS.5: among the others, laid out as they are: their size
   const double z = canvas_->view().zoom;
   if (!(z > 0.0) || !std::isfinite(z)) return 1.0f;
   return clampBlockScale(static_cast<float>(kSpawnRefZoom / z), false);
@@ -444,6 +445,7 @@ void ProjectPatchView::focusSpawn(doc::DeviceId device) {
   sync();
   if (const uint32_t n = patch_.nodeOf(device); n != kNone && n < scene_.sceneNode.size() && scene_.sceneNode[n] != kNone)
     (void)canvas_->focusFaceText(scene_.sceneNode[n], 0);
+  reveal({&device, 1});  // IS.5
 }
 
 void ProjectPatchView::placeAt(doc::DeviceId device, graph::Point2 at, std::string_view inPort, std::string_view outPort,

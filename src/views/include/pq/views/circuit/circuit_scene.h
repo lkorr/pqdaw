@@ -136,6 +136,9 @@ struct SceneWire {
   // IS.4: a trace whose points follow a curve (no cable, not along the axes): drawn as one smooth line, as wide as a cable;
   // `dashed`: in dashes (a send).
   bool curve = false, dashed = false;
+  // IS.5: one that would cross the picture without being asked about (a modulation to another track, seen beside the whole song):
+  // thinner and paler, as a send, until it or a block at one of its ends is selected or under the pointer.
+  bool quiet = false;
   uint64_t cableKey = 0;
   float cableSlack = 0.0f;  // BR.F: > 0 its rest length / chord (a loop round one block: kLoopCableSlack), else by chord
   // CB.1 (pq/views/circuit/ortho.h): an ORTHOGONAL cable — a signal cable (every cable that does not end on a

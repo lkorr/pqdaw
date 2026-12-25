@@ -5474,3 +5474,10 @@ stripes), and the Display tab golden with the new rows. Not checked live.
 - **Shelves** no longer whistle at a high Q or with many stages. Sharp ones (sharpest section over Q 8) above about 12 kHz sound a little different near the top: up to 6 dB louder beside the peak, at Q 40 and single corners a lower peak.
 - **More than 256 automation lanes** in a song play now (up to 4096); beyond that the status line says which are left out. Before, no change of any lane was heard from there on.
 - Not tried in the live app, nothing heard.
+
+## IS.4, IS.5 👁 The circuit as islands: first version to try (2026-12-25)
+- Open the Circuit window, top right: **Classic | Islands** (also View > Circuit Layout). Classic is the default; the choice is remembered.
+- Select tracks in the arrangement: the camera goes to their islands. The bar under the title says where one is; click a step to go there, the arrow behind a step lists what is in it. Zoom out: the button, or Esc with nothing selected. F: the whole song.
+- Look at: the shapes and double lines, the size of the names, the cables between the islands, dashed sends, switched-off tracks, modulation cables to other tracks (dim until an end is pointed at).
+- Missing until the next steps: dragging a track's modules, mixers and islands (IS.7; Ctrl+X, Ctrl+V over a cable works), the Mix / oversampling strip of an opened group (IS.8), clip lanes in the circuit.
+- Questions: are the groups' names in the right place (right, over their own modules) or should they stand at the top left as the tracks' do? Is one layer per Esc right?

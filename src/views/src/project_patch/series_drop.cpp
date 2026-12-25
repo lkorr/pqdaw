@@ -409,7 +409,8 @@ bool ProjectPatchView::placeInSeries(std::span<const doc::DeviceId> devices, con
     box = unite(box, rectOf(patch_.nodes[n]));
     level = patch_.nodes[n].capsule, band = patch_.nodes[n].band;
   }
-  if (aside || box.x0 > box.x1 || band >= patch_.bands.size()) {
+  const bool laid = !patch_.nudged && level == kNone;  // IS.5: the layout has made the room (and keeps no place of theirs)
+  if (aside || laid || box.x0 > box.x1 || band >= patch_.bands.size()) {
     (void)finish();
     (void)settleOverlaps();
     if (aside)
