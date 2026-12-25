@@ -7,6 +7,7 @@
 #include <span>
 #include <string_view>
 
+#include "../common/hit_lines.h"
 #include "internal.h"
 #include "pq/ui/draw_list.h"
 #include "pq/ui/tile_atlas.h"
@@ -39,9 +40,11 @@ struct LanePaint {
 
 // The lanes' background over [y0, y1) of the painted columns: the alternate-bar shading (grid cells of several bars
 // when that coarse) and the dashed grid lines (bars, beats, the user's grid), at lp.k. TL.4: the band lanes paint theirs
-// with it too (the same look). ZW.7: with `ink` the lines alone, in these colours (over the dark of a clip magnified).
+// with it too (the same look). ZW.7: with `ink` the lines alone, in these colours (over the dark of a clip magnified); ZW.8b:
+// with `hits` a line beside a hit's goes only down to where that one begins, which is then drawn as strong.
 struct GridInk {
   ui::Rgba bar = 0, beat = 0, sub = 0;
+  const HitLines* hits = nullptr;
 };
 void paintGrid(LanePaint& lp, float y0, float y1, const GridInk* ink = nullptr);
 // Solid rects in one reservation.

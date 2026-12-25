@@ -687,7 +687,8 @@ void paintGrid(LanePaint& lp, float y0, float y1, const GridInk* ink) {
     const Rgba col = g.strength == GridStrength::Bar ? barCol : g.strength == GridStrength::Beat ? beatCol : subCol;
     // One reservation per line: the dashes are written straight into the draw list (no per-dash call).
     const int32_t kFirst = y0 >= dy0 + dash ? 1 : 0;
-    const auto kEnd = static_cast<int32_t>(std::ceil((y1 - dy0) / period));
+    const float end = ink != nullptr && ink->hits != nullptr && ink->hits->take(x, col) ? std::min(y1, ink->hits->top) : y1;
+    const auto kEnd = static_cast<int32_t>(std::ceil((end - dy0) / period));
     if (kEnd <= kFirst) continue;
     const auto n = static_cast<uint32_t>(kEnd - kFirst);
     const DrawList::PrimSpan sp = dl.primReserveSpan(6 * n, 4 * n);
@@ -697,7 +698,7 @@ void paintGrid(LanePaint& lp, float y0, float y1, const GridInk* ink) {
     uint32_t base = sp.base;
     for (int32_t k = kFirst; k < kEnd; ++k) {
       const float ya = std::max(dy0 + static_cast<float>(k) * period, y0);
-      const float yb = std::min(dy0 + static_cast<float>(k) * period + dash, y1);
+      const float yb = std::min(dy0 + static_cast<float>(k) * period + dash, end);
       v[0] = {{x, ya}, uv, col};
       v[1] = {{x + 1.0f, ya}, uv, col};
       v[2] = {{x + 1.0f, yb}, uv, col};

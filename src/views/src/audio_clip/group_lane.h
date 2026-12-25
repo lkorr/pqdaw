@@ -13,6 +13,7 @@
 #include <string_view>
 
 #include "../arrangement/edit_surface.h"
+#include "../common/hit_lines.h"
 #include "pq/core/time_warp.h"
 #include "pq/document/model.h"
 #include "pq/ui/actions.h"
@@ -72,8 +73,8 @@ public:
   std::optional<TickRange> range() const;
   // Where the song plays the track's ticks (its groove), as the arrangement draws its clips.
   TimeWarp groove() const;
-  // The arrangement's grid over `over`; `clip`: over the dark of a clip, the lines alone and light.
-  void paintGrid(ui::PaintContext& ctx, const ui::IRect& over, bool clip) const;
+  // The arrangement's grid over `over`; `clip`: over the dark of a clip with these hits, the lines alone and light.
+  void paintGrid(ui::PaintContext& ctx, const ui::IRect& over, const HitLines* clip) const;
 
   // --- EditSurface ---
   ui::Widget& widget() const override { return in_; }

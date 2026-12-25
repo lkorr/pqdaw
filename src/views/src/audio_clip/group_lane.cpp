@@ -133,18 +133,20 @@ std::optional<TickRange> GroupLane::range() const {
 
 TimeWarp GroupLane::groove() const { return ready() != nullptr ? arr_->model().trackWarp(place_().track) : TimeWarp{}; }
 
-void GroupLane::paintGrid(PaintContext& ctx, const IRect& over, bool clip) const {
+void GroupLane::paintGrid(PaintContext& ctx, const IRect& over, const HitLines* clip) const {
   ArrangementView* const arr = ready();
   const Place p = place_();
-  const IRect r{p.rect.x, over.y, p.rect.w, over.h}, c = intersect(over, ctx.clip);
+  // (The lines within reach of a hit that is painted, too: they make its line as strong as it is.)
+  const auto more = clip != nullptr ? static_cast<int32_t>(std::ceil(clip->reach)) : 0;
+  const IRect r{p.rect.x, over.y, p.rect.w, over.h}, c = intersect(over, {ctx.clip.x - more, ctx.clip.y, ctx.clip.w + 2 * more, ctx.clip.h});
   if (arr == nullptr || ctx.res.theme == nullptr || c.empty() || !(p.k > 0.0)) return;
   arrangement::LanePaint lp{ctx, *ctx.res.theme, arr->model(), *arr, *ctx_.doc(), r, c, p.k, p.t0,
                             static_cast<Ticks>(std::floor(p.t0 + (static_cast<double>(c.x - r.x) - 1.0) / p.k)),
                             static_cast<Ticks>(std::ceil(p.t0 + (static_cast<double>(c.right() - r.x) + 1.0) / p.k)), 0};
   lp.arrangementLanes = false;
   const Rgba tick = ctx.res.theme->face.tick;
-  const arrangement::GridInk light{withAlpha(tick, 150), withAlpha(tick, 90), withAlpha(tick, 48)};
-  arrangement::paintGrid(lp, static_cast<float>(c.y), static_cast<float>(c.bottom()), clip ? &light : nullptr);
+  const arrangement::GridInk light{withAlpha(tick, 150), withAlpha(tick, 90), withAlpha(tick, 48), clip};
+  arrangement::paintGrid(lp, static_cast<float>(c.y), static_cast<float>(c.bottom()), clip != nullptr ? &light : nullptr);
 }
 
 // --- the surface ----------------------------------------------------------------------------------------------------

@@ -1962,6 +1962,216 @@ TEST_CASE("sample window (ZW.8, real dispatch): clips side by side are their ren
   f.ctx.setUiPoster({});
 }
 
+TEST_CASE("sample window (ZW.8b, real dispatch): of one clip, a faint line wherever a dragged warp marker stops between the beats; too dense to tell "
+          "apart, they are thinned out; none with the grid off") {
+  Fixture f;
+  REQUIRE(f.d.enableGpu().ok());
+  const doc::ClipRef beat = f.clip("Drums", 0);
+  f.park();
+  f.click(beat);
+  REQUIRE(clip_edits::setWarp(f.ctx, beat, doc::AudioWarp::Beats));
+  const doc::ops::EditResult made = doc::ops::addWarpMarker(*f.ctx.doc(), beat, 2 * kBeat);
+  REQUIRE(made.ok());
+  REQUIRE(f.ctx.store().dispatch(made->command).ok());
+  f.settle();
+  AudioClipView& v = f.window().view();
+  const double x0 = v.xOfContent(0.0), px = (v.xOfContent(static_cast<double>(kBeat)) - x0) / static_cast<double>(kBeat);
+  GridSpec off;
+  off.off = true;
+  // The content ticks of the columns that are another colour than with the grid off (the beats' lines are the same).
+  const auto lines = [&](const GridSpec& g) {
+    const auto shot = [&](const GridSpec& s) {
+      f.ctx.setGrid(s);
+      f.settle();
+      auto img = f.d.render();
+      REQUIRE(img.ok());
+      return std::move(*img);
+    };
+    const Image none = shot(off), some = shot(g);
+    const IRect w = v.sampleRect();
+    std::vector<double> at;
+    for (int32_t x = w.x; x < w.right(); ++x) {
+      bool line = false;
+      for (int32_t y = w.y; y < w.bottom() && !line; ++y) {
+        const uint8_t* a = some.pixel(static_cast<uint32_t>(x), static_cast<uint32_t>(y));
+        line = !std::equal(a, a + 3, none.pixel(static_cast<uint32_t>(x), static_cast<uint32_t>(y)));
+      }
+      if (line) at.push_back((static_cast<double>(x) - x0) / px);
+    }
+    return at;
+  };
+  GridSpec g;
+  g.mode = GridMode::Fixed;
+  g.fixedExp = 4;  // sixteenths
+  std::vector<double> at = lines(g);
+  const auto shown = [&](Ticks t) { return std::any_of(at.begin(), at.end(), [&](double u) { return std::abs(u - static_cast<double>(t)) * px < 1.01; }); };
+  for (Ticks t = kBeat / 4; t < 4 * kBeat; t += kBeat / 4) {
+    CAPTURE(t);
+    CHECK(shown(t) == (t % (kBeat / 2) != 0));  // (the beats' lines are there either way; on each off-beat a hit has its transient's)
+  }
+  // The marker dragged: it stops on one of them.
+  const IRect strip = v.warpStripRect();
+  const float y = static_cast<float>(strip.y) + 0.5f * static_cast<float>(strip.h);
+  f.d.drag({v.warpMarkerX(0), y}, {v.xOfContent(2.3 * static_cast<double>(kBeat)), y}, 6);
+  f.settle();
+  const std::vector<doc::WarpMarker>& m = f.get(beat).markers;
+  CHECK(std::any_of(m.begin(), m.end(), [](const doc::WarpMarker& w) { return w.content == 9 * kBeat / 4; }));
+  CHECK(shown(9 * kBeat / 4));
+  REQUIRE(f.ctx.undo());
+  f.settle();
+  // Sixty-fourth triplets, zoomed out until they are less than 4 px apart.
+  g.fixedExp = 6;
+  g.tuplet = 3;
+  const double scale = static_cast<double>(f.d.tree().scale()), cell = static_cast<double>(kTicksPerWhole / 96);
+  const bool dense = px / scale * cell < 4.0;
+  at = lines(g);
+  REQUIRE(at.size() > 4);
+  for (size_t i = 1; i < at.size(); ++i) CHECK((at[i] - at[i - 1]) * px / scale > (dense ? 5.0 : 3.0));
+}
+
+namespace {
+struct HitLineCase {  // ZW.8b
+  // The line within 5 px of x in the rows [y0, y1): how many columns are not the colour of the one 11 px on, the first of them, its
+  // colour, how far that is from the ground's, and whether it is in every row (the song's grid is dashed).
+  struct Line {
+    int n = 0;
+    int32_t at = -1;
+    int colour = -1, ink = 0;
+    bool whole = true;
+  };
+  static Line lineAt(const Image& img, float x, int32_t y0, int32_t y1) {
+    Line l;
+    const auto px = [&](int32_t col, int32_t y) { return img.pixel(static_cast<uint32_t>(col), static_cast<uint32_t>(y)); };
+    const auto mid = static_cast<int32_t>(std::lround(x));
+    for (int32_t col = mid - 5; col <= mid + 5; ++col) {
+      int rows = 0;
+      for (int32_t y = y0; y < y1; ++y) {
+        const uint8_t *p = px(col, y), *q = px(mid + 11, y);
+        const int away = std::abs(p[0] - q[0]) + std::abs(p[1] - q[1]) + std::abs(p[2] - q[2]);
+        if (away == 0) continue;
+        ++rows;
+        if (l.at < 0) l.at = col, l.ink = away, l.colour = (p[0] << 16) | (p[1] << 8) | p[2];
+      }
+      if (rows == 0) continue;
+      ++l.n;
+      if (col == l.at) l.whole = rows == y1 - y0;
+    }
+    return l;
+  }
+  static int stronger(const Line& a, const Line& b) { return a.ink > b.ink ? a.colour : b.colour; }
+  static Image shot(Fixture& f) {
+    f.settle();
+    auto img = f.d.render();
+    REQUIRE(img.ok());
+    return std::move(*img);
+  }
+  static void set(Fixture& f, const doc::ClipRef& r, const doc::AudioClip& c) {
+    REQUIRE(f.ctx.store().dispatch(doc::SetAudioClip{r, std::make_shared<const doc::AudioClip>(doc::syncedClip(*f.ctx.doc()->timeline, c))}).ok());
+  }
+  static constexpr double kEarly = 0.06;  // s: the hits off the grid, so that each line is there alone
+};
+}  // namespace
+
+TEST_CASE_FIXTURE(HitLineCase, "sample window (ZW.8b): a hit on a grid line or beside it is one line with it, at the hit, in the stronger ink of the two") {
+  Fixture f;
+  REQUIRE(f.d.enableGpu().ok());
+  const doc::ClipRef beat = f.clip("Drums", 0);
+  const doc::ops::EditResult del = doc::ops::deleteClips(*f.ctx.doc(), std::vector<doc::ClipRef>{f.clip("Drums", 1), f.clip("Drums", 2)});
+  REQUIRE(del.ok());
+  REQUIRE(f.ctx.store().dispatch(del->command).ok());
+  f.park();
+  f.click(beat);
+  REQUIRE(clip_edits::setWarp(f.ctx, beat, doc::AudioWarp::Beats));
+  GridSpec g;
+  g.mode = GridMode::Fixed;
+  g.fixedExp = 2;
+  f.ctx.setGrid(g);
+  const doc::SampleRef* s = doc::findSample(*f.ctx.doc(), f.get(beat).sample);
+  REQUIRE(s != nullptr);
+  const double rate = s->rate;
+  const auto put = [&](double early, double slower) {  // from beat 2 on, 0.5 s of it a beat (or two): the bar at beat 4 lies inside
+    doc::AudioClip c = f.get(beat);
+    c.length = kBar;
+    c.contentStart = 2 * kBeat;
+    c.markers = {{early * rate, 2 * kBeat}, {(early + 1.75 / slower) * rate, 11 * kBeat / 2}};  // (each has a line of its own: on no beat below)
+    c.gainDb = -12.0f;  // (its wave stays clear of the highest rows)
+    set(f, beat, c);
+    return shot(f);
+  };
+  const AudioClipView& v = f.window().view();
+  const auto at = [&](double beats) { return v.xOfContent(beats * static_cast<double>(kBeat)); };
+  for (const double slower : {1.0, 2.0}) {
+    CAPTURE(slower);
+    const Image on = put(0.0, slower);
+    std::vector<float> xOn;
+    for (int k = 0; k < 6; ++k) xOn.push_back(at(k));
+    const Image off = put(kEarly, slower);  // (the view goes with the audio's start)
+    const IRect r = v.sampleRect(), foot = v.warpStripRect();
+    int beatInk = 0, barInk = 0;
+    for (const int k : {3, 4, 5}) {
+      CAPTURE(k);
+      const float x = xOn[static_cast<size_t>(k)];
+      const Line one = lineAt(on, x, r.y + 2, r.y + 10), grid = lineAt(off, at(k), r.y + 2, r.y + 10), hit = lineAt(off, at(k - 2.0 * slower * kEarly), r.y + 2, r.y + 10);
+      REQUIRE(grid.n == 1);
+      REQUIRE(hit.n == 1);
+      CHECK(one.n == 1);
+      CHECK(one.colour == (k == 4 ? grid : hit).colour);  // a bar stays a bar; a beat's line is fainter than a hit's here
+      CHECK(one.at == lineAt(on, x, foot.bottom() - 2, foot.bottom()).at);  // where its tick stands
+      (k == 4 ? barInk : beatInk) = one.ink;
+    }
+    // (Half as fast, the blue of the stretch brings the ground so near to the grid's colour that a bar's own line is fainter than a hit's.)
+    if (slower == 1.0) CHECK(barInk > beatInk);
+  }
+}
+
+TEST_CASE_FIXTURE(HitLineCase, "sample window (ZW.8b): clips side by side: a hit and the song's line beside it are one line, at the hit; the song's own stays above the "
+                                  "waveform") {
+  Timeline f;
+  REQUIRE(f.d.enableGpu().ok());
+  f.run(doc::ops::moveClipsBy(*f.ctx.doc(), f.ctx.store().ids(), std::vector<doc::ClipRef>{f.b}, -2 * kBeat));  // a bar begins in its middle
+  f.ctx.setStartMarker(f.t1 + 8 * kBar);  // (out of the picture)
+  GridSpec g = f.ctx.grid();
+  g.fixedExp = 4;
+  f.ctx.setGrid(g);
+  f.all();
+  REQUIRE(f.get(f.b).gainDb < -5.0f);  // (its wave stays clear of the lowest rows)
+  const Image on = shot(f);
+  const Widget* tile = f.window().view().find("group/tile-2");
+  REQUIRE(tile != nullptr);
+  const IRect r = tile->rect();
+  const doc::SampleRef* s = doc::findSample(*f.ctx.doc(), f.get(f.b).sample);
+  REQUIRE(s != nullptr);
+  doc::AudioClip c = f.get(f.b);
+  c.contentStartFrame = kEarly * s->rate;
+  set(f, f.b, c);
+  const Image off = shot(f);
+  REQUIRE(tile->rect() == r);  // (the same view)
+  const Ticks b0 = f.get(f.b).start;
+  const int32_t y0 = r.bottom() - 14, y1 = r.bottom() - 2;
+  int beatInk = 0, barInk = 0;
+  for (Ticks t = b0 + kBeat / 2; t < b0 + 7 * kBeat / 2; t += kBeat / 2) {  // a hit at each
+    CAPTURE(t - b0);
+    const float x = f.x(t), early = x - f.px(static_cast<Ticks>(2.0 * kEarly * static_cast<double>(kBeat)));
+    const Line one = lineAt(on, x, y0, y1), grid = lineAt(off, x, y0, y1), hit = lineAt(off, early, y0, y1), above = lineAt(on, x, r.y + 2, r.y + 14);
+    REQUIRE(grid.n == 1);
+    REQUIRE_FALSE(grid.whole);
+    REQUIRE(hit.n == 1);
+    REQUIRE(hit.whole);
+    CHECK(one.n == 1);
+    CHECK(one.whole);
+    CHECK(one.colour == stronger(grid, hit));
+    CHECK(above.n == 1);
+    CHECK_FALSE(above.whole);
+    if (t % kBar == 0) barInk = one.ink;
+    else if (t % kBeat == 0) beatInk = one.ink;
+    const Line between = lineAt(on, f.x(t + kBeat / 4), y0, y1);  // no hit there: the song's own
+    CHECK(between.n == 1);
+    CHECK_FALSE(between.whole);
+  }
+  CHECK(barInk > beatInk);
+  CHECK(beatInk > 0);
+}
+
 TEST_CASE("render: sample-window (one clip, joined by the lens) matches the golden image") { checkGolden("sample-window"); }
 TEST_CASE("render: sample-window-part (part of a clip: the rest dimmed) matches the golden image") { checkGolden("sample-window-part"); }
 TEST_CASE("render: sample-window-group (two clips of a track, the second one edited) matches the golden image") { checkGolden("sample-window-group"); }

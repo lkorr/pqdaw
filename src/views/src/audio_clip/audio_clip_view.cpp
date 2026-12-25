@@ -13,6 +13,7 @@
 #include <span>
 
 #include "../common/grid_menu.h"
+#include "../common/hit_lines.h"
 #include "pq/views/audio_clip/clip_quantize.h"
 #include "../common/paint.h"
 #include "../common/playhead_pace.h"
@@ -698,6 +699,8 @@ private:
   double pressZ0_ = 0.0, pressZ1_ = 1.0;
   WaveformStats signalStats_;
   uint32_t onsetsSeen_ = 0;  // the transients the last paint went through
+  std::vector<float> onsetX_;  // (scratch: their columns, ascending, and the line of each)
+  std::vector<Rgba> onsetInk_;
   std::vector<WavePiece> pieces_;  // (scratch: the painted view's linear pieces)
   // ZW.8: the clip's key in the waveform cache (0: it is not the document's; unset: not asked since the clip was set), what it
   // plays, whether its render is on its way, and the columns the last paint drew of the sample, the old render, the render.
@@ -1151,9 +1154,20 @@ void SampleDisplay::paint(PaintContext& ctx) {
     if (st.h > 0) dl.addRectFilled({xa, static_cast<float>(st.y), xb, static_cast<float>(st.bottom())}, withAlpha(colour, 18));
   }
   if (isWarped) paintStretch(ctx);
+  // The sample's transients in view, a column each. ZW.8b: one line for it and a grid line beside it.
+  onsetX_.clear();
+  if (const SampleAnalysisResult* an = v_.ctx_.sampleAnalysis().get(c.sample); an && an->transients) {
+    const std::span<const double> onsets = onsetsIn(an->transients->onsets, wx0, wx1);
+    onsetsSeen_ = static_cast<uint32_t>(onsets.size());
+    for (const double f : onsets)
+      if (const float x = std::round(xOf(f)); x >= wx0 && x < wx1 && (onsetX_.empty() || x != onsetX_.back())) onsetX_.push_back(x);
+    if (!onsetX_.empty() && onsetX_.back() < onsetX_.front()) std::reverse(onsetX_.begin(), onsetX_.end());  // (a reversed clip's tile)
+  }
+  onsetInk_.assign(onsetX_.size(), withAlpha(th->face.handle, 26));
+  const HitLines hits{onsetX_, onsetInk_, bg, wy0, static_cast<float>(ctx.scale.px(2.0f))};
   // Warped: the content's beat grid (bars brighter), where beats are at least 6 px apart. ZW.7: a tile has the song's.
   if (tile_) {
-    v_.paintGroupGrid(ctx, r);
+    v_.paintGroupGrid(ctx, r, hits);
   } else if (isWarped) {
     double a0 = 0, a1 = 1;
     axis(a0, a1);
@@ -1165,22 +1179,34 @@ void SampleDisplay::paint(PaintContext& ctx) {
       const float x = std::round(xOfContent(static_cast<double>(t)));
       if (x < wx0 || x >= wx1) continue;
       const bool bar = t % kTicksPerWhole == 0;
-      dl.addRectFilled({x, wy0, x + 1.0f, wy1}, bar ? withAlpha(th->face.tick, 110) : withAlpha(th->face.tick, 45));
+      const Rgba line = bar ? withAlpha(th->face.tick, 110) : withAlpha(th->face.tick, 45);
+      if (!hits.take(x, line)) dl.addRectFilled({x, wy0, x + 1.0f, wy1}, line);
+    }
+    // ZW.8b: fainter, wherever else a dragged marker stops: the other lines of its grid (before tick 0: mirrored), thinned out as the
+    // lanes thin theirs where they are less than 4 px apart; those in the columns painted.
+    if (Grid g = contentGrid(*v_.snap_); g.enabled()) {
+      const double zoom = pxPerTick / static_cast<double>(ctx.scale.factor);
+      if (const TickRange cell = g.cellAt(0); static_cast<double>(cell.end - cell.start) * zoom < 4.0) g = Grid::adaptive(6.0, v_.snap_->timeline->sigMap, zoom);
+      const auto faint = [&](Ticks t) {
+        const float x = std::round(xOfContent(static_cast<double>(t)));
+        const Rgba line = withAlpha(th->face.tick, 22);
+        if (t % step != 0 && x >= wx0 && x < wx1 && !hits.take(x, line)) dl.addRectFilled({x, wy0, x + 1.0f, wy1}, line);
+      };
+      const IRect seen = intersect(w, ctx.clip);
+      const auto more = static_cast<int32_t>(hits.reach) + 1;  // (and those within reach of a hit there)
+      const auto lo = static_cast<Ticks>(std::floor(contentAtX(static_cast<float>(seen.x - more)))), hi = static_cast<Ticks>(std::ceil(contentAtX(static_cast<float>(seen.right() + more)))) + 1;
+      if (lo < 0)
+        for (const GridLine& l : g.lines(std::max<Ticks>(1, -hi), 1 - lo)) faint(-l.tick);
+      if (hi > 0)
+        for (const GridLine& l : g.lines(std::max<Ticks>(0, lo), hi)) faint(l.tick);
     }
   }
-  // The sample's transients: faint lines (one per pixel column at most), a tick at the strip's foot.
-  if (const SampleAnalysisResult* an = v_.ctx_.sampleAnalysis().get(c.sample); an && an->transients) {
-    const Rgba tc = withAlpha(th->face.handle, 26), tick = withAlpha(th->face.handle, 70);
-    float last = -1e9f;
-    const std::span<const double> onsets = onsetsIn(an->transients->onsets, wx0, wx1);
-    onsetsSeen_ = static_cast<uint32_t>(onsets.size());
-    for (const double f : onsets) {
-      const float x = std::round(xOf(f));
-      if (x < wx0 || x >= wx1 || x == last) continue;
-      last = x;
-      dl.addRectFilled({x, wy0, x + 1.0f, wy1}, tc);
-      if (st.h > 0) dl.addRectFilled({x, static_cast<float>(st.bottom() - st.h / 3), x + 1.0f, static_cast<float>(st.bottom())}, tick);
-    }
+  // The transients: faint lines, a tick at the strip's foot.
+  const Rgba tick = withAlpha(th->face.handle, 70);
+  for (size_t i = 0; i < onsetX_.size(); ++i) {
+    const float x = onsetX_[i];
+    dl.addRectFilled({x, wy0, x + 1.0f, wy1}, onsetInk_[i]);
+    if (st.h > 0) dl.addRectFilled({x, static_cast<float>(st.bottom() - st.h / 3), x + 1.0f, static_cast<float>(st.bottom())}, tick);
   }
   paintWaveform(ctx, xa, xb, colour);
   paintFades(ctx, fxa, fxb);
@@ -1983,7 +2009,7 @@ public:
     }
   }
 
-  void paintClipGrid(PaintContext& ctx, const IRect& over) const { lane_.paintGrid(ctx, over, true); }
+  void paintClipGrid(PaintContext& ctx, const IRect& over, const HitLines& hits) const { lane_.paintGrid(ctx, over, &hits); }
 
   void paint(PaintContext& ctx) override {
     const Theme* th = ctx.res.theme;
@@ -1992,7 +2018,7 @@ public:
     const IRect lane = laneRect();
     const Rgba bg = th->face.body;
     dl.addRectFilled(lane.toRect(), th->arrangement.lane);
-    lane_.paintGrid(ctx, lane, false);
+    lane_.paintGrid(ctx, lane, nullptr);
     const FontId font = ctx.res.uiFonts ? ctx.res.uiFonts->small : kNoFont;
     if (ctx.clip.y < lane.y) paintRuler(ctx, *th, font);
     if (font == kNoFont || ctx.clip.y >= lane.y + ctx.scale.px(kTitles)) return;
@@ -2323,7 +2349,7 @@ bool AudioClipView::dragging() const noexcept {
 
 void AudioClipView::panGroup(float dx) { groupView_->pan(dx); }
 bool AudioClipView::wheelGroup(const PointerEvent& e) { return groupView_->wheel(e); }
-void AudioClipView::paintGroupGrid(PaintContext& ctx, const IRect& over) const { groupView_->paintClipGrid(ctx, over); }
+void AudioClipView::paintGroupGrid(PaintContext& ctx, const IRect& over, const HitLines& hits) const { groupView_->paintClipGrid(ctx, over, hits); }
 
 // ZW.7: what is selected in the lane is what the controls edit: one clip, some, or (all of them, or none) every one.
 void AudioClipView::followSelection() {
@@ -2659,7 +2685,7 @@ AudioClipView::AudioClipView(ViewContext& ctx) : Widget("audio-clip-view"), ctx_
   docSub_ = ctx_.subscribe([this](const doc::StoreEvent&) { refresh(); });
   viewSub_ = ctx_.observe([this](uint32_t bits) {
     if (bits & (view_change::kDetailClip | view_change::kSamples)) refresh();
-    if (bits & (view_change::kWaveforms | view_change::kSamples | view_change::kSampleAnalysis)) (group_ ? static_cast<Widget*>(groupView_) : display_)->markDirty();
+    if (bits & (view_change::kWaveforms | view_change::kSamples | view_change::kSampleAnalysis | view_change::kGrid)) (group_ ? static_cast<Widget*>(groupView_) : display_)->markDirty();
     if (bits & (view_change::kTransport | view_change::kLayout)) refreshPlayhead();
   });
   refresh();

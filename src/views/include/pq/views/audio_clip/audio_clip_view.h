@@ -106,6 +106,8 @@
 
 namespace pq::views {
 
+struct HitLines;  // (src/common/hit_lines.h)
+
 namespace audio_clip {
 class SampleDisplay;
 class TransposeKnob;
@@ -259,7 +261,7 @@ private:
   void refreshPlayhead();
   void panGroup(float dx);
   bool wheelGroup(const ui::PointerEvent& e);
-  void paintGroupGrid(ui::PaintContext& ctx, const ui::IRect& over) const;
+  void paintGroupGrid(ui::PaintContext& ctx, const ui::IRect& over, const HitLines& hits) const;
   void openAlone(const doc::ClipRef& clip);
   bool cutAtInsert(ui::ActionIndex split);
 
