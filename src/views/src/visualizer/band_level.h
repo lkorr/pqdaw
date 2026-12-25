@@ -58,8 +58,9 @@ struct Loudness {
   double loud = 0.0, typical = 0.0;  // dB on the detector's scale
 };
 
-// None: nothing that sounds is printed in [from, to) ticks. `own`: what the EQ itself does (null:
-// it is not in `sources`, a group's or the master's); `db`: the fader after it.
+// None: nothing that sounds is printed in [from, to) ticks where the band hears it (one at 0 Hz hears nothing, and so does one whose
+// frequency or Q is no number). `own`: what the EQ itself does (null: it is not in `sources`, a group's or the master's); `db`: the
+// fader after it.
 std::optional<Loudness> loudUnder(dsp::PrintStore& prints, std::span<const LevelSource> sources, const LevelBand& band, double from, double to, double sampleRate,
                                   const RowGainPtr& own = nullptr, double db = 0.0);
 

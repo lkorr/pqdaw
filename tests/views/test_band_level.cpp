@@ -7,12 +7,14 @@
 //   hears        the detector over a drum kit against the band-pass alone, in double precision
 //   threshold    the rule
 //   what is heard   an edit since the print, the EQ's own static bands and the fader are reckoned with; silence is no level
+//   no row       a band that hears no row of the print, or is at no frequency, has no level, whatever the fader and the EQ do
 #include <doctest/doctest.h>
 
 #include <algorithm>
 #include <array>
 #include <chrono>
 #include <cmath>
+#include <limits>
 #include <memory>
 #include <numbers>
 #include <span>
@@ -242,6 +244,61 @@ TEST_CASE("VS.11 band level: what comes into the EQ, as it is now") {
   CHECK(between(4.5, 7.5) < -30.0);
   low.at = [](double tick) { return std::pair{tick < 4.0 * kBeat ? 300.0 : 3000.0, 3.0}; };
   CHECK(between(4.5, 7.5) == doctest::Approx(-10.0).epsilon(0.08));
+}
+
+// The rows a band hears were [384, 0) where there were none, and what was cleared of them is as long as memory: whatever lies behind the
+// array, the program ends there. (A fader that is far down made a level of silence, and a NaN the EQ's gain at a row that is none.)
+TEST_CASE("VS.11 band level: a band that hears no row of the print, or is at no frequency, has no level") {
+  constexpr double kInf = std::numeric_limits<double>::infinity(), kNaN = std::numeric_limits<double>::quiet_NaN();
+  dsp::PrintStore store;
+  auto noise = [x = 1u](double) mutable { return x = x * 1664525u + 1013904223u, 0.25 * (static_cast<double>(x) / 2147483648.0 - 1.0); };
+  print(store, noise, noise);
+  const RowGainPtr own = bell(1000.0, 1.0, -12.0);
+  const auto read = [&](dsp::BandHears hears, double hz, double q, double db = 0.0, const RowGainPtr& eq = nullptr) {
+    const std::optional<Loudness> l = loudUnder(store, std::array{LevelSource{}}, {hears, hz, q, {}}, 0.0, 1e15, kRate, eq, db);
+    return l ? std::optional<double>(l->loud) : std::nullopt;
+  };
+  using enum dsp::BandHears;
+  struct None {
+    std::string what;
+    dsp::BandHears hears;
+    double hz, q;
+  };
+  for (const None& n : {None{"a bell at the knob's left end", Bell, 0.0, 0.71}, None{"a narrow bell under the picture", Bell, 5.0, 40.0}, None{"a low shelf under it", Low, 1.0, 1.0},
+                        None{"below 0 Hz", Bell, -100.0, 1.0}, None{"no frequency", Bell, kNaN, 1.0}, None{"no frequency, a shelf", High, kNaN, 1.0}, None{"no end of a frequency", Bell, kInf, 1.0},
+                        None{"no start of one", Bell, -kInf, 1.0}, None{"no Q", Bell, 1000.0, kNaN}, None{"no end of a Q", Bell, 1000.0, kInf}, None{"neither", Bell, kNaN, kNaN}})
+    for (const double db : {0.0, -40.0, -70.0})
+      for (const RowGainPtr& eq : {RowGainPtr{}, own}) {
+        CAPTURE(n.what);
+        CAPTURE(db);
+        CAPTURE((eq != nullptr));
+        CHECK_FALSE(read(n.hears, n.hz, n.q, db, eq).has_value());
+      }
+  // Those that are heard at the picture's ends, and far beyond them, have one: as wide as can be, as narrow, a shelf that hears all of it.
+  for (const None& n : {None{"the lowest row", Bell, 20.0, 40.0}, None{"the highest", Bell, 20000.0, 40.0}, None{"wide, from above", Bell, 23000.0, 0.71}, None{"no width", Bell, 1000.0, 1e9},
+                        None{"no Q to speak of", Bell, 1000.0, 0.0}, None{"a high shelf from 0 Hz on", High, 0.0, 0.0}, None{"a low shelf up to the end", Low, 1e9, 1.0}}) {
+    CAPTURE(n.what);
+    const std::optional<double> l = read(n.hears, n.hz, n.q);
+    REQUIRE(l.has_value());
+    CHECK((*l > -90.0 && *l < 0.0));
+  }
+  // One that moves counts where it is heard, and is found again after it was nowhere.
+  const double still = *read(Bell, 1000.0, 1.0);
+  for (const double away : {0.0, kNaN, kInf}) {
+    CAPTURE(away);
+    const auto moves = [&](double tick) { return std::pair{std::fmod(tick, 2.0 * kBeat) < kBeat ? 1000.0 : away, 1.0}; };
+    const std::optional<Loudness> l = loudUnder(store, std::array{LevelSource{}}, {Bell, 1000.0, 1.0, moves}, 0.0, 1e15, kRate, nullptr, -40.0);
+    REQUIRE(l.has_value());
+    CHECK(std::fabs(l->loud - (still + 40.0)) < 1.5);
+    CHECK(l->typical > l->loud - 10.0);  // (it is noise: with the other moments in it, half of them would be 100 dB less)
+  }
+  // No source, nothing printed, silence printed: also behind a fader that is far down.
+  CHECK_FALSE(loudUnder(store, {}, {Bell, 1000.0, 1.0, {}}, 0.0, 1e15, kRate).has_value());
+  store.clear(0);
+  CHECK_FALSE(read(Bell, 0.0, 1.0).has_value());
+  CHECK_FALSE(read(Bell, 1000.0, 1.0, -70.0).has_value());
+  vtest::print(store, 0, 1, "Pad", 0.0, 8.0, false);
+  for (const double db : {0.0, -40.0, -70.0}) CHECK_FALSE(read(Bell, 1000.0, 1.0, db).has_value());
 }
 
 TEST_CASE("VS.11 band level: the threshold: half the Gain at the loud moments, nothing at a typical one, something where all is as loud") {
