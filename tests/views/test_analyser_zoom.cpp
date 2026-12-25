@@ -223,7 +223,9 @@ const Analyser kAnalysers[] = {
     {"Oscilloscope", &meta::oscilloscopeType, 5.0, 0.0},
     {"Stereo Field", &meta::stereoFieldType, 1.2, 0.0},
     {"Stereo Image", &meta::stereoImageType, 1.2, 0.0},
-    {"Phase Scope", &meta::phaseScopeType, 1.2, 0.0},
+    // SI.6: a spectrum now, its line drawn as the Spectrum's (ui::strokeSeries: the joins of a jagged line cost more as it gets
+    // wider), over a mesh that is the same at every zoom: 3.2x. (1.2 was the Phase view's curve; at zoom 1 the two cost the same.)
+    {"Phase Scope", &meta::phaseScopeType, 3.6, 0.0},
     {"Band Levels", &meta::bandLevelsType, 2.0, 0.0},       // (was 11.7×: a spline chord per device px of every band's line)
     {"Waveform", &meta::waveformType, 3.0, 0.0},            // its 720 columns
     // VS.0: the terrain is the GPU's (it was 23k to 75k vertices here, and no upload): the cage, the grid and the labels
