@@ -6,11 +6,14 @@
 //   ops         lines and strokes: one undo step each, undone exactly, saved and loaded; refusals change nothing
 //   lanes       a stroke's points as they were given, what was outside it kept; a new lane holds the knob outside
 //   reading     what the bands are at a tick; a band, the Output and the Mix are each known or not; overridden lanes
+//   moved       VS.27: a track that is the same object and has no end of a cable that differs has the same EQs, unless what moves one of
+//               its controls comes from another track
 //   without     two documents that differ in what is known of exact EQs alone are equal without it
 #include <doctest/doctest.h>
 
 #include <cmath>
 #include <memory>
+#include <random>
 #include <string>
 #include <vector>
 
@@ -621,6 +624,107 @@ TEST_CASE("VS.4b paint EQ: a new band releases another one's solo, in the same s
   CHECK(findDevice(d.doc(), a).device->active);
   CHECK(findDevice(d.doc(), c).device->active);
   CHECK_FALSE(findDevice(d.doc(), b).device->active);  // (as it was before)
+}
+
+TEST_CASE("VS.27 paint EQ: an edit moves the EQs of no track that is the same object and has no end of a cable that differs") {
+  Doc d;
+  std::vector<TrackId> tracks{d.track};
+  for (int i = 0; i < 3; ++i) tracks.push_back(d.step(ops::createTrack(d.doc(), d.store.ids(), TrackKind::Audio, {}, "B")).tracks.at(0));
+  tracks.push_back(d.doc().master->id);
+  std::mt19937 rng(27);
+  const auto below = [&](size_t n) { return static_cast<size_t>(rng() % n); };
+  size_t cables = 0, others = 0, found = 0, elsewhere = 0;
+  const auto edit = [&](const Command& c) {
+    const Snapshot was = d.store.current();
+    if (!d.store.dispatch(c).ok()) return;  // (what a random one may not do)
+    if (below(4) == 0) (void)d.store.undo();
+    const Snapshot is = d.store.current();
+    const MovedCables moved(*was, *is);
+    const bool rewired = !(wiresOf(*was) == wiresOf(*is));
+    if (was->wires != is->wires) ++cables;
+    forEachTrack(*is, [&](const Track& t, const Track*) {
+      bool beyond = false, still = false;
+      const std::vector<PaintEq> then = paintEqs(*was, t.id, beyond), now = paintEqs(*is, t.id, still);
+      const bool same = now == then && std::equal(now.begin(), now.end(), then.begin(), [](const PaintEq& x, const PaintEq& y) { return x.id == y.id; });
+      if (findTrackPtr(*was, t.id) == &t && !moved.at(t, beyond)) {
+        CHECK(same);
+        CHECK(still == beyond);
+        if (was->wires != is->wires && !now.empty()) ++others;
+      } else if (!same) {
+        ++found;
+        if (findTrackPtr(*was, t.id) == &t && !moved.at(t, false)) ++elsewhere;
+      }
+      if (!rewired) CHECK(moved.at(t, true) == false);
+    });
+  };
+  const auto wire = [&](DeviceId from, DeviceId to, std::string_view param, WireLaw law) {
+    Wire n;
+    n.id = d.store.ids().wire(), n.from = from, n.to = to, n.param = std::string(param), n.law = law;
+    if (law == WireLaw::Depth) n.amount = 0.25;
+    return n;
+  };
+  // On one track an EQ and a gain after it, which a block of another track moves: what plays into that block decides whether it moves as a
+  // knob does, or as a sound.
+  const TrackId told = d.step(ops::createTrack(d.doc(), d.store.ids(), TrackKind::Audio, {}, "Told")).tracks.at(0);
+  (void)test_blocks::addModule(d.store, told, "eq");
+  const DeviceId after = test_blocks::member(d.doc(), test_blocks::addModule(d.store, told, "utility"), "Gain");
+  const DeviceId times = d.step(ops::addDevice(d.doc(), d.store.ids(), tracks[1], std::string(kAtomDevicePrefix) + "mul", DeviceKind::AudioEffect, ops::kOffPath)).devices.at(0);
+  const DeviceId sound = test_blocks::addModule(d.store, tracks[2], "eq", ops::kOffPath);
+  REQUIRE(d.store.dispatch(AddWire{wire(times, after, kValueParam, WireLaw::Depth)}).ok());
+  CHECK(paintEqs(d.doc(), told).at(0).place == EqPlace::Clear);
+  const Wire plays = wire(sound, times, "a", WireLaw::Raw);
+  {
+    const Snapshot was = d.store.current();
+    bool beyond = false;
+    (void)paintEqs(*was, told, beyond);
+    CHECK(beyond);
+    REQUIRE(d.store.dispatch(AddWire{plays}).ok());
+    CHECK(paintEqs(d.doc(), told).at(0).place == EqPlace::Under);
+    const Track& t = *findTrackPtr(d.doc(), told);
+    CHECK(findTrackPtr(*was, told) == &t);
+    CHECK_FALSE(MovedCables(*was, d.doc()).at(t, false));
+    CHECK(MovedCables(*was, d.doc()).at(t, beyond));
+  }
+  for (int i = 0; i < 400; ++i) {
+    if (below(8) == 0) {
+      if (const Wire* there = findWire(d.doc(), plays.id)) edit(RemoveWire{there->id});
+      else edit(AddWire{plays});
+    }
+    const TrackId t = tracks[below(tracks.size())], u = tracks[below(tracks.size())];
+    const std::vector<PaintEq> eqs = paintEqs(d.doc(), t);
+    const WireList& wires = wiresOf(d.doc());
+    const Wire* w = wires.empty() ? nullptr : &wires[below(wires.size())];
+    switch (below(8)) {
+      case 0: case 1: {  // a line: into an EQ that is there, or a new one
+        ops::PaintBandEdit b;
+        b.hz = 100.0 + 50.0 * static_cast<double>(below(100)), b.gainDb = -1.0 - static_cast<double>(below(12));
+        if (!eqs.empty() && eqs.back().bands.size() > 6) break;
+        const ops::EditResult e = ops::paintBands(d.doc(), d.store.ids(), t, std::span(&b, 1), "EQ Line");
+        if (e.ok() && !e->empty()) edit(e->command);
+        break;
+      }
+      case 2: case 3: {  // a cable from anywhere into a control of a band, its depth
+        const Track& from = *findTrackPtr(d.doc(), u);
+        if (eqs.empty() || eqs[0].bands.empty() || from.devices.empty()) break;
+        Wire n;
+        n.id = d.store.ids().wire(), n.from = from.devices[below(from.devices.size())]->id;
+        n.to = eqs[0].bands[below(eqs[0].bands.size())].gain.block, n.param = std::string(kValueParam);
+        n.law = WireLaw::Depth, n.amount = 0.25;
+        edit(AddWire{n});
+        break;
+      }
+      case 4: if (w != nullptr) edit(SetWireAmount{w->id, 0.01 * static_cast<double>(below(100))}); break;
+      case 5: if (w != nullptr) edit(RemoveWire{w->id}); break;
+      case 6: edit(SetTrackVolume{t, -1.0f * static_cast<float>(below(20))}); break;
+      default:
+        if (!eqs.empty() && below(3) == 0) edit(RemoveDevice{eqs[0].id});
+        else (void)test_blocks::addModule(d.store, t, below(2) == 0 ? "utility" : "eq");
+    }
+  }
+  CHECK(cables > 100);
+  CHECK(others > 100);
+  CHECK(found > 50);
+  CHECK(elsewhere > 20);
 }
 
 TEST_CASE("VS.4 paint EQ: without them two documents that differ in exact EQs alone are equal") {

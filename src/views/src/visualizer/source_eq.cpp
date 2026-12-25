@@ -52,7 +52,7 @@ bool SourceEqs::readNow(const doc::Project& p, doc::TrackId track, double rate, 
   e.track = t;
   Shapes is;
   std::vector<RowGainPtr> gains, marks;
-  std::vector<doc::PaintEq> eqs = doc::paintEqs(p, track);
+  std::vector<doc::PaintEq> eqs = doc::paintEqs(p, track, e.beyond);
   doc::playKnobs(eqs, overridden_);
   for (doc::PaintEq& eq : eqs) {
     const auto among = [&](const Shapes& list) -> const Shape* {
@@ -144,7 +144,13 @@ void SourceEqs::readThen(const PaintLog& log, Entry& e) {
 
 void SourceEqs::apply(const doc::Snapshot& p, double sampleRate, std::span<const doc::ParamRef> overridden, std::span<const VisualizerSource> all,
                       std::span<const uint32_t> which, doc::TrackId container, std::span<PrintPicture::Source> out) {
-  const bool again = doc_ == nullptr || doc_->wires != p->wires || !std::equal(overridden.begin(), overridden.end(), overridden_.begin(), overridden_.end());
+  const bool every = doc_ == nullptr || !std::equal(overridden.begin(), overridden.end(), overridden_.begin(), overridden_.end());
+  // (VS.27: a stroke that makes a band, or a depth, moves cables of one track. The EQs of the others are what they were.)
+  const doc::MovedCables cables(every ? *p : *doc_, *p);
+  const auto again = [&](doc::TrackId track, const Entry& e) {
+    const doc::Track* const t = every ? nullptr : doc::findTrackPtr(*p, track);
+    return t == nullptr || cables.at(*t, e.beyond);
+  };
   overridden_.assign(overridden.begin(), overridden.end());
   std::unordered_map<uint32_t, Entry> next;
   for (size_t i = 0; i < which.size(); ++i) {
@@ -152,7 +158,7 @@ void SourceEqs::apply(const doc::Snapshot& p, double sampleRate, std::span<const
     if (s.paint == nullptr) continue;
     const auto was = of_.find(s.track.value);
     Entry e = was != of_.end() ? std::move(was->second) : Entry{};
-    const bool others = readNow(*p, s.track, sampleRate, LaneTime(p->timeline, s.late), again || was == of_.end(), e);
+    const bool others = readNow(*p, s.track, sampleRate, LaneTime(p->timeline, s.late), again(s.track, e) || was == of_.end(), e);
     if (others || e.log != s.paint || e.then == nullptr) readThen(*s.paint, e), e.log = s.paint;
     out[i].now = e.now, out[i].then = e.then;
     next.emplace(s.track.value, std::move(e));
@@ -162,7 +168,7 @@ void SourceEqs::apply(const doc::Snapshot& p, double sampleRate, std::span<const
   for (size_t i = 0; i < which.size(); ++i) out[i].over = faders_.of(all[which[i]].track);
   if (container != whole_) container_ = {};
   whole_ = container;
-  containerMoved_ = container.valid() && readNow(*p, container, sampleRate, {}, again, container_);
+  containerMoved_ = container.valid() && readNow(*p, container, sampleRate, {}, again(container, container_), container_);
   doc_ = p;
 }
 

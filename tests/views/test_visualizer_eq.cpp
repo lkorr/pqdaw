@@ -623,6 +623,38 @@ TEST_CASE("VS.4b eqs: what is not known of a band, now or then, leaves the other
   CHECK(t.change(log, 2, 3000.0) == doctest::Approx(6.0).epsilon(0.05));  // (that one was known)
 }
 
+TEST_CASE("VS.27 eqs: a cable is seen when nothing but the cable moved; one on another track changes nothing here") {
+  Told t;
+  const PaintLog log{{1, {t.logged()}}};
+  t.gain(t.b, -12.0);
+  const doc::DeviceId lfo = test_blocks::addModule(t.store, t.track, "lfo", doc::ops::kOffPath);
+  const double told = t.change(log, 1, 3000.0);
+  CHECK(told == doctest::Approx(-6.0).epsilon(0.05));
+  const auto connect = [&](doc::DeviceId from, doc::DeviceId to) {
+    const auto r = doc::ops::connectDepthWire(*t.store.current(), t.store.ids(), from, "", to, std::string(doc::kValueParam));
+    REQUIRE(r.ok());
+    REQUIRE(t.store.dispatch(r->command).ok());
+  };
+  // Another track gets an EQ and an LFO on it, then a cable between them, on its own.
+  const auto other = doc::ops::createTrack(*t.store.current(), t.store.ids(), doc::TrackKind::Audio, {}, "Other");
+  REQUIRE(other.ok());
+  REQUIRE(t.store.dispatch(other->command).ok());
+  doc::ops::PaintBandEdit e;
+  e.hz = 3000.0, e.q = 1.0, e.gainDb = -6.0;
+  const auto band = doc::ops::paintBands(*t.store.current(), t.store.ids(), other->tracks[0], std::span(&e, 1), "EQ");
+  REQUIRE(band.ok());
+  REQUIRE(t.store.dispatch(band->command).ok());
+  const doc::DeviceId theirs = test_blocks::addModule(t.store, other->tracks[0], "lfo", doc::ops::kOffPath);
+  CHECK(t.change(log, 1, 3000.0) == told);
+  connect(theirs, doc::bandInfo(*t.store.current(), band->devices.at(1))->gain);
+  CHECK(t.change(log, 1, 3000.0) == told);
+  // The same on this one: b cannot be told any more, and can again without it.
+  connect(lfo, doc::bandInfo(*t.store.current(), t.b)->gain);
+  CHECK(std::fabs(t.change(log, 1, 3000.0)) < 0.05);
+  REQUIRE(t.store.undo());
+  CHECK(t.change(log, 1, 3000.0) == doctest::Approx(told));
+}
+
 TEST_CASE("VS.15 eqs: what a lane does is drawn where the Track Delay puts it, in what was heard then and in what is now") {
   Told t;
   t.gain(t.a, 0.0), t.gain(t.b, 0.0);

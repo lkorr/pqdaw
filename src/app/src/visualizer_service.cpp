@@ -992,6 +992,7 @@ struct VisualizerService::Row : Told {
   uint32_t edited = kLooseRevision + 1, current = kLooseRevision + 1;
   bool painted = false;      // only its exact EQs are others: a new revision with the next label()
   bool fed = false;          // only those of tracks it hears are: a new one with the next labelAll()
+  bool beyond = true;        // VS.27: cables of other tracks have a say in what its EQs do (doc::paintEqs; not read yet: they may)
   uint32_t body = 0;         // Heard::body
   std::shared_ptr<const Eqs> eqs;  // its EQs as of the last label()
   doc::PaintMixer mixer;           // its fader, likewise
@@ -1487,7 +1488,7 @@ void VisualizerService::close() {
   publishTaps();
   worker_->remind(false);
   worker_->close();
-  for (Row& r : rows_) r.tap = nullptr;
+  for (Row& r : rows_) r.tap = nullptr, r.beyond = true;  // (the edits from here on are not read)
   for (const auto& s : sums_) s->ended(std::numeric_limits<double>::infinity(), link_.engine().config().sampleRate), s->asked = {}, s->posted = {};
   clock_ = nullptr;
   landing_ = false;
@@ -1587,7 +1588,8 @@ uint32_t oldestRight(const std::shared_ptr<const views::StillRights>& still, uin
 
 void VisualizerService::painted(const doc::Project& before, uint64_t frame) {
   const std::span<const doc::ParamRef> held = link_.overriddenAutomation();
-  const bool wires = before.wires != doc_->wires, hands = !std::equal(held.begin(), held.end(), overridden_.begin(), overridden_.end());
+  const bool hands = !std::equal(held.begin(), held.end(), overridden_.begin(), overridden_.end());
+  const doc::MovedCables cables(before, *doc_);  // (VS.27: a depth or a stroke moves cables of one track; the EQs of the others are not read)
   const auto loosely = [&](Row& r) {
     if (!r.posted.print || r.posted.revision == kLooseRevision) return;
     r.ended(static_cast<double>(frame) - r.posted.from, link_.engine().config().sampleRate);
@@ -1600,8 +1602,8 @@ void VisualizerService::painted(const doc::Project& before, uint64_t frame) {
   bool byHand = false;
   for (Row& r : rows_) {
     const doc::Track *a = doc::findTrackPtr(before, r.track), *b = doc::findTrackPtr(*doc_, r.track);
-    if (a == nullptr || b == nullptr || (a == b && !wires && !hands)) continue;
-    std::vector<doc::PaintEq> was = doc::paintEqs(before, r.track), is = doc::paintEqs(*doc_, r.track);
+    if (a == nullptr || b == nullptr || (a == b && !hands && !cables.at(*b, r.beyond))) continue;
+    std::vector<doc::PaintEq> was = doc::paintEqs(before, r.track), is = doc::paintEqs(*doc_, r.track, r.beyond);
     const doc::PaintMixer fader = doc::paintMixer(*doc_, r.track, held);
     if (hands) {
       // What an override changes is no difference of the documents.

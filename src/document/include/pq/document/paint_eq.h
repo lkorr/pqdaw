@@ -153,6 +153,19 @@ struct PaintTarget {
 
 // Every EQ on `track`, in the order of the signal (an EQ inside a group where the group is; those off the chain last).
 std::vector<PaintEq> paintEqs(const Project& p, TrackId track);
+// VS.27: … `beyond`: that took the cables of other tracks, too: a control on this one is moved from there, and whether by a knob or by a
+// sound is decided by all that leads to it.
+std::vector<PaintEq> paintEqs(const Project& p, TrackId track, bool& beyond);
+// VS.27: where the cables end that are not the same in two projects. paintEqs reads a track, and the cables at its blocks, its mixer and its
+// source: of one that is the same object in both and has none of the ends (`at`) it says the same of both, unless it looked `beyond` it.
+class MovedCables {
+public:
+  MovedCables(const Project& a, const Project& b);
+  bool at(const Track& t, bool beyond) const noexcept;
+
+private:
+  std::vector<uint32_t> blocks_, tracks_;  // sorted
+};
 // As they play while the automation of `overridden` (sorted: ViewContext::automationOverrides) is: at their knobs.
 void playKnobs(std::vector<PaintEq>& eqs, std::span<const ParamRef> overridden);
 // The one that is painted on (invalid: none yet, the next line makes it).

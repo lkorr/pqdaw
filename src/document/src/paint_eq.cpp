@@ -184,6 +184,7 @@ struct Cables {
       if (std::all_of(to.begin(), to.end(), [&](const Wire* x) { return !x->from.valid() || blocks.has(x->from); })) {
         for (const Wire* x : to) (*every)[x->to.value].push_back(x);
       } else {
+        beyond = true;
         for (const Wire& x : wiresOf(project))
           if (!x.toMixer() && !x.toRecordInput()) (*every)[x.to.value].push_back(&x);
       }
@@ -191,6 +192,7 @@ struct Cables {
     return carriesControl(project, w, &*every);
   }
   mutable std::vector<std::pair<DeviceId, bool>> passed;  // letsPass()'s answers
+  mutable bool beyond = false;                            // VS.27: control() had to look at cables that lead to other tracks' blocks
 
 private:
   mutable std::unordered_map<uint32_t, bool> moves;  // control()'s answers, by block
@@ -790,9 +792,19 @@ std::vector<const PaintEq*> together(const Cables& c, const std::vector<PaintEq>
 
 }  // namespace
 
-std::vector<PaintEq> paintEqs(const Project& p, TrackId track) {
+std::vector<PaintEq> paintEqs(const Project& p, TrackId track, bool& beyond) {
+  beyond = false;
   const Track* t = findTrackPtr(p, track);
-  return anyEq(t) ? eqsOf(Cables(p, *t)) : std::vector<PaintEq>{};
+  if (!anyEq(t)) return {};
+  const Cables c(p, *t);
+  std::vector<PaintEq> out = eqsOf(c);
+  beyond = c.beyond;
+  return out;
+}
+
+std::vector<PaintEq> paintEqs(const Project& p, TrackId track) {
+  bool beyond = false;
+  return paintEqs(p, track, beyond);
 }
 
 namespace {
@@ -828,6 +840,38 @@ std::vector<PaintEq> eqsOf(const Cables& cables) {
   return out;
 }
 }  // namespace
+
+MovedCables::MovedCables(const Project& a, const Project& b) {
+  if (a.wires == b.wires) return;
+  const auto ends = [&](const Wire& w) {
+    for (const DeviceId d : {w.from, w.to})
+      if (d.valid()) blocks_.push_back(d.value);
+    for (const TrackId t : {w.noteSource, w.mixer, w.recordInput})
+      if (t.valid()) tracks_.push_back(t.value);
+  };
+  const WireList &x = wiresOf(a), &y = wiresOf(b);  // (by id; the versions of a document share the chunks that an edit left alone)
+  auto i = x.begin(), j = y.begin();
+  while (i != x.end() || j != y.end()) {
+    if (j == y.end() || (i != x.end() && i->id < j->id)) {
+      ends(*i), ++i;
+    } else if (i == x.end() || j->id < i->id) {
+      ends(*j), ++j;
+    } else {
+      if (&*i != &*j && !(*i == *j)) ends(*i), ends(*j);
+      ++i, ++j;
+    }
+  }
+  for (std::vector<uint32_t>* v : {&blocks_, &tracks_}) {
+    std::sort(v->begin(), v->end());
+    v->erase(std::unique(v->begin(), v->end()), v->end());
+  }
+}
+
+bool MovedCables::at(const Track& t, bool beyond) const noexcept {
+  if (beyond && !(blocks_.empty() && tracks_.empty())) return true;
+  if (std::binary_search(tracks_.begin(), tracks_.end(), t.id.value)) return true;
+  return !blocks_.empty() && std::any_of(t.devices.begin(), t.devices.end(), [&](const DevicePtr& d) { return std::binary_search(blocks_.begin(), blocks_.end(), d->id.value); });
+}
 
 void playKnobs(std::vector<PaintEq>& eqs, std::span<const ParamRef> overridden) {
   if (overridden.empty()) return;

@@ -72,6 +72,7 @@ private:
     double rate = 0.0;
     LaneTime time;                      // of every gain here
     Shapes is;                          // in the document
+    bool beyond = false;                // … and whether cables of other tracks had a say in that (doc::paintEqs)
     RowGainPtr eqs, marks;              // … together
     doc::PaintMixer mixer;              // in the document
     RowGainPtr fader, now;              // it; with the EQs
