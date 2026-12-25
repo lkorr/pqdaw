@@ -1,7 +1,7 @@
 // SV.2 (src/views/src/project_patch/chain_buttons.cpp): a rack's chain in the circuit switched on / off and soloed, through
 // REAL DISPATCH in the shell's project patch view: the M and S on its block (open and closed), Ctrl+click, several chains
 // selected, the menu of the chain and of its Mixer group, undo, a rack in a chain, a copied one, a rack imported from a Live
-// set with a chain off and one soloed, and the veil over a silent one.
+// set with a chain off and one soloed, and the veil over a silent one. SV.3a: Delete on the soloed chain.
 #include <doctest/doctest.h>
 
 #include <algorithm>
@@ -353,6 +353,31 @@ TEST_CASE("SV.2 chain buttons (real dispatch): a rack in a chain has its own; a 
   CHECK(u.solo(u.c));
   for (const doc::RackChain& x : inner.chains) CHECK(u.plays(x.id));
   CHECK_FALSE(u.plays(u.d2));
+}
+
+TEST_CASE("SV.3a (real dispatch): Delete on the soloed chain: the other one plays again; Ctrl+Z brings the solo back") {
+  for (const char* key : {"Delete", "Ctrl+Delete"}) {
+    CAPTURE(key);
+    Racks u;
+    u.press(u.a, true);
+    REQUIRE(u.solo(u.a));
+    REQUIRE_FALSE(u.plays(u.b));
+    const size_t h0 = u.history();
+    u.view().selectGroup(u.a);
+    u.d.tree().setFocus(&u.canvas());
+    u.d.press(key);
+    u.settle();
+    CHECK(doc::findDevice(*u.ctx.doc(), u.a).device == nullptr);
+    CHECK(u.plays(u.b));
+    CHECK(u.on(u.b));
+    CHECK(u.shows(u.b));
+    CHECK(u.history() == h0 + 1);
+    CHECK(u.d.press("Ctrl+Z") == KeyResult::Action);
+    u.settle();
+    CHECK(u.solo(u.a));
+    CHECK_FALSE(u.plays(u.b));
+    CHECK(u.history() == h0);
+  }
 }
 
 TEST_CASE("SV.2 chain buttons (real dispatch): a rack of a Live set with a chain off and one soloed shows both, and they are changed there") {

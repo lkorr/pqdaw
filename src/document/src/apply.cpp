@@ -3348,6 +3348,69 @@ Res finishSidechains(const Snapshot& before, Snapshot cur, ChangeSet& cs) {
   return cur;
 }
 
+// SV.3a (racks.h chainGates): after a structural command, the Gates of the chains it silenced or let play again: the soloed
+// chain of a rack deleted, cut off, ungrouped or wired into another rack, a chain wired in beside a soloed one. Written where
+// the answer changed (a Gate set by hand is left alone). A Gate new to the project counts as one that played, so it is closed
+// where it should be, and opened only in a chain beside ones that were there or on its own (copied out of a rack that silenced
+// it): a closed Gate in a rack or a track that is new as a whole was closed by whoever made it.
+// Costs a pass over the blocks while no chain is off, soloed or silent; else the racks of the tracks the command touched.
+Res finishRackGates(const Snapshot& before, Snapshot cur, ChangeSet& cs) {
+  auto atStake = [](const Track& t) {
+    return std::any_of(t.devices.begin(), t.devices.end(), [](const DevicePtr& d) {
+      if (d->settings.empty()) return false;
+      if (d->setting(kChainOnSetting) != nullptr || d->setting(kChainSoloSetting) != nullptr) return true;
+      if (rackRole(*d) != RackRole::Gate) return false;
+      const DeviceValue* v = d->param(kValueParam);
+      return v != nullptr && v->value != 1.0;
+    });
+  };
+  std::vector<DeviceId> ends;  // of the cables that changed
+  auto touched = [&](const Track& t) {
+    if (ends.empty()) {
+      for (const WireId id : cs.wires)
+        for (const Project* p : {before.get(), cur.get()})
+          if (const Wire* w = findWire(*p, id)) ends.push_back(w->from), ends.push_back(w->to);
+      std::sort(ends.begin(), ends.end());
+    }
+    return std::any_of(t.devices.begin(), t.devices.end(),
+                       [&](const DevicePtr& d) { return isGroupDevice(*d) && std::binary_search(ends.begin(), ends.end(), d->id); });
+  };
+  std::unordered_map<uint32_t, double> was;  // what each Gate should have been, for the tracks looked at
+  auto playedBefore = [&](DeviceId gate) -> std::optional<double> {
+    if (was.count(gate.value) == 0) {
+      const Track* t = findDevice(*before, gate).track;
+      if (t == nullptr) return std::nullopt;
+      for (const ChainGate& g : chainGates(*before, *t))
+        if (g.block.valid()) was.emplace(g.block.value, g.plays);
+    }
+    const auto it = was.find(gate.value);
+    return it != was.end() ? std::optional<double>(it->second) : std::nullopt;
+  };
+  std::vector<ChainGate> write;
+  forEachTrack(*cur, [&](const Track& t, const Track*) {
+    if (!atStake(t)) return;
+    const Track* old = findTrackPtr(*before, t.id);
+    if (old == &t && !touched(t)) return;
+    const std::vector<ChainGate> gates = chainGates(*cur, t);
+    for (const ChainGate& g : gates) {
+      if (!g.block.valid() || g.value == g.plays) continue;
+      const std::optional<double> played = playedBefore(g.block);
+      auto joins = [&] {
+        return old != nullptr && (!g.rack.valid() || std::any_of(gates.begin(), gates.end(), [&](const ChainGate& x) {
+                 return x.rack == g.rack && findDevice(*before, x.chain).device != nullptr;
+               }));
+      };
+      if (played ? *played != g.plays : g.plays == 0.0 || joins()) write.push_back(g);
+    }
+  });
+  for (const ChainGate& g : write) {
+    Res r = applyAny(cur, SetDeviceParam{g.block, std::string(kValueParam), g.plays}, cs);
+    if (!r) return r;
+    cur = std::move(r).value();
+  }
+  return cur;
+}
+
 // GU.3 (pq/document/panel.h "Rules"): after a structural command, a group panel's elements whose bindings no longer
 // hold (their block deleted, moved to another track, taken out of the group) leave the panel in the same command, so
 // one undo step brings both back. Only the tracks the command touched are looked at; a track without panels costs one
@@ -3666,7 +3729,9 @@ Result<Snapshot> followUps(const Snapshot& s, Snapshot cur, ChangeSet& changes) 
     cur = finishChainLinks(cur, changes);  // AQ.4
     Res sc = finishSidechains(s, cur, changes);  // BR21.G2: a sidechain switch follows its cables
     if (!sc) return sc;
-    cur = std::move(sc).value();
+    Res gates = finishRackGates(s, std::move(sc).value(), changes);  // SV.3a: a rack's Gates follow its chains
+    if (!gates) return gates;
+    cur = std::move(gates).value();
     changes.normalize();
   }
   if (cur != s && (changes.structural() || cur->grooves != s->grooves)) {  // VP.9; AQ.4: a groove goes without a structural change
