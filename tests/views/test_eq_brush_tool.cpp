@@ -2129,6 +2129,72 @@ TEST_CASE("VS.27 brush tool: strokes that are being made away keep their order; 
   same(x, y);
 }
 
+// (In the app a stroke comes back from the other thread; the cases of VS.49 above make it here.)
+TEST_CASE("VS.27 brush tool: a stroke made on another thread that takes a band from two others says so at the pointer") {
+  Away x(true), y(false);
+  for (Away* s : {&x, &y}) {
+    s->settings(9.0, 30.0, 1.0);
+    for (size_t i = 0; i < doc::kMaxBandsPerChain; ++i) {
+      doc::BrushMask m(doc::EqBrush{kBeat, 0.02, 0.6, 2.0});
+      m.moveTo(4.0 * kBeat, 40.0 * std::exp2(8.0 * static_cast<double>(i) / (doc::kMaxBandsPerChain - 1)));
+      const auto made = doc::ops::paintStroke(*s->ctx.doc(), s->ctx.store().ids(), s->a, doc::fitBrush(m));
+      REQUIRE(made.ok());
+      REQUIRE(s->ctx.store().dispatch(made->command).ok());
+    }
+    s->d.advance(0.1);
+    REQUIRE(doc::paintEq(*s->ctx.doc(), s->a)->bands.size() == doc::kMaxBandsPerChain);
+  }
+  same(x, y);
+  const size_t steps = x.steps();
+  x.d.click(x.at(4, 15000));
+  REQUIRE(x.brush().waiting() == 1);
+  CHECK_FALSE(x.told("two became one"));
+  REQUIRE(x.arrive());
+  y.d.click(y.at(4, 15000));
+  REQUIRE(y.brush().waiting() == 0);
+  CHECK(x.steps() == steps + 1);
+  same(x, y);
+  for (Away* s : {&x, &y}) {
+    CHECK(s->told("two became one"));
+    CHECK(s->ctx.status().find("to make room") != std::string::npos);
+  }
+  CHECK(x.ctx.status() == y.ctx.status());
+}
+
+TEST_CASE("VS.27 brush tool: a stroke that finds no room on another thread is refused at the pointer, and nothing of it is left") {
+  Away x(true), y(false);
+  y.brush().turnMs = 0.0;  // (its second one waits for its turn too)
+  const std::string taken = "All " + std::to_string(doc::kMaxBandsPerChain) + " bands";
+  for (Away* s : {&x, &y}) {
+    s->settings(9.0, 30.0, 1.0);
+    std::vector<doc::ops::PaintBandEdit> lines(doc::kMaxBandsPerChain - 1);
+    for (size_t i = 0; i < lines.size(); ++i) lines[i].hz = 100.0 * static_cast<double>(i + 1), lines[i].gainDb = -1.0;
+    const auto made = doc::ops::paintBands(*s->ctx.doc(), s->ctx.store().ids(), s->a, lines, "EQ Lines");
+    REQUIRE(made.ok());
+    REQUIRE(s->ctx.store().dispatch(made->command).ok());
+    s->d.advance(0.1);
+    const size_t steps = s->steps();
+    // The first takes the last band; the second is of the other kind, and had room when it was painted.
+    s->held([&] {
+      s->d.drag(s->at(2, 1000), s->at(6, 1000), 8);
+      s->dynamic(true);
+      s->d.drag(s->at(2, 3000), s->at(6, 3000), 8);
+    });
+    REQUIRE(s->brush().waiting() == 2);
+    s->ctx.setStatus("");
+    CHECK_FALSE(s->told(taken));
+    if (s == &x) REQUIRE(x.arrive());
+    else (void)y.frames(0);
+    CHECK(s->told(taken));
+    CHECK(s->ctx.status().find(taken) != std::string::npos);
+    CHECK(s->steps() == steps + 1);
+    CHECK(s->strokes().size() == 1);
+    CHECK(s->brush().preview() == nullptr);
+  }
+  same(x, y);
+  CHECK(x.ctx.status() == y.ctx.status());
+}
+
 TEST_CASE("VS.27 brush tool: whoever needs a stroke done does not wait longer for the other thread than for this one") {
   Away x(true);
   x.settings(3.0, 40.0, 1.0);
