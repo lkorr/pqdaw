@@ -1490,26 +1490,27 @@ Lanes: w2 = Math (pqdaw-w2), w3 = everything else (pqdaw-w3). Ticket 2026-11-28_
 - [ ] **A finished Bounce, Flatten or Consolidate waits for the hand** : RenderEditService::poll() puts its result into the document while a drag is open, so it becomes part of the drag and Esc takes it back, the rendered file with it (found by reading, 2026-12-24)
 - [ ] 👁 **VS.48 The 3D view stands still like the spectrogram** (user 2026-12-24, 10-11-37): one time range for Flat, 3D and Front, the playhead moves through it; "Follow Playhead" for both scrolls, but a loop that fits stands still; the header's "Follow" becomes "Follow Selection"; Ahead on at first
 - [ ] 👁 **VS.49 Strokes are never refused, and heard while painted** (user, 10-24-08; "I don't really want an arbitrary limit … boost it infinitely"): (a) no ceiling for all strokes together, no refusal at 32 bands, painting stays in front of a limiter that ends the chain, a word at the pointer; a wider Gain for one band; (b) the document has the stroke so far within about 50 ms, one undo step; (c) "Hear": what plays goes through the band under the pointer
-- [ ] 👁 **VS.50 The Find card's EQ actions act in the highlighted section** (user, 10-31-55): "In this section" / "In the whole song", and an audit of the whole card
+- [x] 👁 **VS.50 The Find card's EQ actions act in the highlighted section** (user, 10-31-55): "In this section" / "In the whole song", and an audit of the whole card *(on main 2026-12-24)*
 - [ ] 👁 **VS.51 No hard floor** (user, 10-29-04): below a knee, that goes with the Tilt, levels are pressed together softly; silence alone is the ground
 - [ ] 👁 **VS.52 Solo what a group's or the master's processing adds** (user, 10-44-01): S on the Added strip and in the card
-- [ ] 👁 **VS.53 A painted EQ's panel says "no curve"** (user, 12-01-56): the curve heard at the playhead, playing or standing, for strokes, lines and drawn filters; one unknown band does not take the others away; the drawn automation shows there
+- [ ] 👁 **VS.53 A painted EQ's panel says "no curve"** (user, 12-01-56): the curve heard at the playhead, playing or standing, for strokes, lines and drawn filters; one unknown band does not take the others away; the drawn automation shows there *(first part on main 2026-12-24: an EQ added or changed within a gesture has its curve; the rest is in review)*
 - [ ] **VS.54 The first picture of a big song** (user, 12-35-59: 20 s to open the Visualizer): does every track wait until the last plugin is created? A track whose own sound is settled prints at once
-- [ ] 👁 **LK.1 A calmer frame round the selected track** (user, 10-03-05); the tint stays
-- [ ] 👁 **ZW.7 Several clips in the sample window = the timeline, larger** (user, 09-44-15): playhead, marker and grid also between the clips; clips are moved, trimmed, copied in it as on the track
+- [ ] **VS.54b First pictures while samples load** : samples, impulse responses and wavetables on their way hold back the first picture of every track; only the tracks that hear them should wait (found with VS.54)
+- [x] 👁 **LK.1 A calmer frame round the selected track** (user, 10-03-05); the tint stays *(on main 2026-12-24)*
+- [x] 👁 **ZW.7 Several clips in the sample window = the timeline, larger** (user, 09-44-15): playhead, marker and grid also between the clips; clips are moved, trimmed, copied in it as on the track *(on main 2026-12-24)*
 - [ ] The sample window on a track with a groove : with one clip the playhead stands beside the hit one hears, by as much as the groove moves it; with several clips a marker appears beside its line when the groove moves the clip's end (found by reading, ZW.8)
 - [ ] 👁 Fade and gain handles on the clips in the sample window's timeline, as on the track (after ZW.7)
 - [ ] 👁 **ZW.8 The sample window shows the warped sound, live** (user, 10-05-51)
-- [ ] **SEL.1 The start marker is at the left edge of what is highlighted** (user, 09-42-32), whatever made the highlight *(written)*
+- [x] **SEL.1 The start marker is at the left edge of what is highlighted** (user, 09-42-32), whatever made the highlight *(on main 2026-12-24)*
 - [ ] **SEL.2 Undo restores the highlight and the start marker from before the command** : after Ctrl+D and Ctrl+Z both stay where the copy was
-- [ ] **GU3.1 A new groove starts on a MOS at 1:1** (user, 09-47-58), the pattern nearest half and half, never on Even *(written)*
+- [x] **GU3.1 A new groove starts on a MOS at 1:1** (user, 09-47-58), the pattern nearest half and half, never on Even *(on main 2026-12-24)*
 - [ ] **Added control modules go beside the sound** : a block goes on the path only if the sound that arrives comes out of it again (LFO, Spread, Unpack, Lane Pack, Noise, Phase Accumulator, Envelope, Envelope Follower, Transient Detector do not); where notes arrive nothing changes. Report: ways/REPORT.md of the drafts
-- [ ] **A sample file that changed on disk** is read anew by every way of loading it, not only by a drop; a loop bounced again at the same length keeps the old waveform and Beats onsets (only three windows of 64 KB are compared)
-- [ ] **Memory read after it was freed, two places** : an instrument put into a rack chain that has one (detail::intoChain); a block spawned from a cable inside an opened group (ProjectPatchView::spawnNode) *(first two patches of round E, with tests)*
+- [x] **A sample file that changed on disk** is read anew by every way of loading it, not only by a drop; a loop bounced again at the same length keeps the old waveform and Beats onsets (only three windows of 64 KB are compared) *(on main 2026-12-24)*
+- [x] **Memory read after it was freed, two places** : an instrument put into a rack chain that has one (detail::intoChain); a block spawned from a cable inside an opened group (ProjectPatchView::spawnNode) *(on main 2026-12-24)*
 - [ ] 👁 Front and 3D: "Each track is an estimate." lies on "Double-click for an EQ band" (and on a band's numbers), both top left
 - [ ] Caches that tell "the same document as before" by its address alone (arrangement/model.cpp regionProject_, clipWarps_; arp_elements.cpp tuning_) : a new document can get a freed one's address during a drag, the old drawing then stays until the next edit; compare a revision instead
 - [ ] An instrument put in the place of a rack with macros inside a chain: the old rack's macro blocks and selector stay behind (detail::intoChain; found by reading, to be reproduced)
-- [ ] A plugin's preset that finishes loading during a drag becomes part of the drag, and Esc takes it back
+- [x] A plugin's preset that finishes loading during a drag becomes part of the drag, and Esc takes it back *(on main 2026-12-24)*
 - [ ] **3D that only changed redraws less** : `kPartialMaxPercent` when nothing but the 3D view changed (found by VS.26)
 - [ ] View tests crash now and then on an NVIDIA driver thread (610.88), mostly in cases that make many Vulkan devices: one device per test program instead of one per picture, then 18 load rounds again
 - [ ] An edit in an overfull song takes 100 to 310 ms (seen with VS.16's strokes); VS.27 lands most of it, measure again after that

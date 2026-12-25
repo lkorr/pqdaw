@@ -5380,3 +5380,10 @@ stripes), and the Display tab golden with the new rows. Not checked live.
 - What only acts when it gets loud is seen in the picture once these bars were played again; the menu says so.
 - Try: draw around a sound over the loop's end while it plays in 3D, EQ, Cut in this section; look at the EQ's Gain lane.
 - Not tried in the live app.
+
+## ZW.7, LK.1, SEL.1, GU3.1 · Four of the tickets of the morning of 12-24
+- **Several clips in the sample window** are the timeline, larger: highlight a stretch with gaps; the playhead and the grid go on between the clips, and the clips can be moved, trimmed and copied there as on the track.
+- **A selected track** has its tint and a narrow bar at the edge instead of the glowing frame: in the mixer, the track headers and the circuit.
+- **Highlight from right to left**: the start marker goes to the left edge, whichever way the highlight was made.
+- **A new groove** starts on a MOS whose large and small steps are the same length (7 steps: 4 large, 3 small), never on Even.
+- Not tried in the live app.
