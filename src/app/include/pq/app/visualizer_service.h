@@ -47,6 +47,9 @@
 //                              an undo makes the older print right again: the revisions stay as they were printed, and what each of
 //                              them was made of is remembered (Past). The same goes for groups, returns and the master, which hear
 //                              such a track through their effects: there everything from its first difference on.
+//   added alone    (VS.52) hearAdded(): the engine plays what a chain adds, from the same rings (pq/engine/added_solo.h). Who goes into
+//                  the chain and how late is found out here as for the sums, anew when the edits it waits for have landed;
+//                  until then as it was, which is what plays. The prints go on: they are of the buses, which nothing changes.
 //   too late       frames the rings no longer hold when the worker comes are not silence, they are unknown: like a solo, no
 //                  column whose window reaches into them is printed, and the print from before stays as it is.
 //
@@ -106,6 +109,8 @@ public:
   const dsp::SourceColumn* newest(uint32_t source) override;
   const views::VisualizerChain* chain(doc::TrackId container, bool after) override;
   void shows(doc::TrackId container, bool after) override;
+  void hearAdded(doc::TrackId container) override;
+  doc::TrackId addedHeard() const override;
 
   // What waits for the UI thread: edits that landed, the revisions the worker found, `changed`. Posted or called at each
   // playhead read; cheap when there is nothing.
@@ -130,6 +135,7 @@ private:
   struct Told;
   struct Row;
   struct Sum;
+  struct Added;
   void onEdit(const doc::StoreEvent& e) override;
   void onListen() override { onEdit({doc::StoreEventKind::Dispatch, doc_, doc_, doc::ChangeSet{}}); }
   void onEngine() override;
@@ -144,6 +150,10 @@ private:
   void addTap(Row& r);
   Row* rowOf(doc::TrackId t);
   bool listens(const Row& r) const;  // its `out` is tapped: every track's; the master's once what leaves it is asked for
+  bool leaveMaster();
+  bool fitTaps(const doc::Snapshot& plays);    // `plays`: the document that does; null: who goes into what is heard alone stays as it is
+  bool planAdded(const doc::Snapshot& plays);  // who goes into the chain that is heard alone, and how late; true: it is another plan now
+  void endAdded();                   // the song is heard again
   void sumMaster();
   void clear(const Sum& s);         // its prints: its numbers are free
   Sum* sumOf(doc::TrackId t);       // the one there is, or a new one (all kMostSums taken: instead of the one longest not shown); null: no such chain
@@ -178,6 +188,7 @@ private:
   doc::Snapshot doc_;
   std::vector<std::pair<uint32_t, uint32_t>> edges_;  // RevisionTracker::edges() of the document last compared
   bool looking_ = false, stale_ = true, landing_ = false, dirty_ = false;
+  double landed_ = 0.0;  // the tap frame from which on the last edit is heard (VS.52)
   std::vector<doc::ParamRef> overridden_;    // ProjectLink::overriddenAutomation() as of the last painted()
   uint64_t asked_ = 0, answered_ = 0;  // documents given to the worker to compare, and back
   // VS.54: of those it has not answered yet: how many compiles were asked for (ProjectLink::compilesAsked) before what they are asked about.
@@ -209,6 +220,7 @@ private:
   std::vector<views::VisualizerSource> list_;    // parallel to rows_; the master last, which sources() leaves out
   bool master_ = false;                          // it is there
   std::vector<std::unique_ptr<Sum>> sums_;  // the one shown last is the last one
+  std::unique_ptr<Added> added_;                 // VS.52: while somebody looks, once it was asked for
   uint32_t bodies_ = 0;                          // the last Row::body
   bool reheard_ = true;                          // outdateSums() has something to look at
   double editedAt_ = -1e9;                       // seconds (steady): the last edit

@@ -6,7 +6,7 @@
 //   │ Bars 13.2 – 17                     │   the song's time, or: at the start marker, the last second
 //   │ ■ Pad  ▇▇▇▇▇▇▇  61 %   0 dB  S  EQ │   power shares of every shown source, the loudest first
 //   │ ■ Keys ▇▇▇      31 %  −3 dB  S  EQ │   pointed at: it alone is lit; clicked: selected and shown alone; EQ: cut it (cut_here.h)
-//   │ ■ 3 others       8 %  −9 dB        │   S: soloed (VS.19)
+//   │ ■ 3 others       8 %  −9 dB        │   S: soloed (VS.19); of Added: only that is heard (VS.52)
 //   │ ☐ Show only soloed                 │
 //   │ ▲ Older than the last edit: Keys   │   what the numbers do not know
 //   └────────────────────────────────────┘
@@ -45,6 +45,7 @@
 #include "card_solo.h"
 #include "highlight_measure.h"
 #include "highlight_tool.h"
+#include "legend.h"
 #include "pq/ui/controls.h"
 #include "pq/views/view_context.h"
 #include "print_pane.h"
@@ -119,6 +120,10 @@ public:
   // A view was hidden or shown: the card is about a highlight that can be seen, if there is one.
   void viewsChanged();
 
+  // VS.52: the S of what the effects add was pressed, or what it was pressed for is over. setAdded: whether that alone is heard now.
+  std::function<void(bool)> onAdded;
+  void setAdded(bool heard);
+
   const CardSolo& solo() const noexcept { return solo_; }
   void endSolo() { solo_.end(); }  // the window closes
   bool soloLeft() const { return solo_.on() && soloElsewhere(); }  // nobody in the card is heard any more: it is about to end
@@ -188,6 +193,11 @@ private:
   void hover(int row, Part part = Part::Row);
   void checkSolo();
   bool soloElsewhere() const;
+  // Of a solo that was made in here, a track's or Added's: there is one; it keeps the row of `t`; it is over.
+  bool holdsSolo() const noexcept { return solo_.on() || addedMine_; }
+  bool holdsSolo(doc::TrackId t) const noexcept { return solo_.made(t) || (addedMine_ && t == kAddedTrack); }
+  bool staysRow(doc::TrackId t) const noexcept { return holdsSolo(t) || (added_ && t == kAddedTrack); }  // however few there is room for
+  void letSolo();
   int32_t px(float v) const noexcept;
 
   ViewContext& ctx_;
@@ -215,6 +225,7 @@ private:
   int hover_ = -1;
   Part part_ = Part::Row;  // … on this of it (Shows: on no row)
   CardSolo solo_;
+  bool added_ = false, addedMine_ = false;  // VS.52: Added alone is heard; it was asked for in here
   bool fresh_ = false;     // drawn around something else since the numbers were last whole: is who is soloed in it?
   int32_t showsW_ = 0;     // "Show only soloed", device px
   ViewContext::Subscription viewSub_, docSub_;

@@ -711,6 +711,13 @@ constexpr float kBarS = 16.0f, kBarOn = 18.0f, kBarDb = 44.0f, kBarMeter = 7.0f,
 bool oneLine(const IRect& r, UiScale s) noexcept { return r.h < s.px(0.5f * (mm::kBarLineH + mm::kBarChannelH)); }
 }  // namespace
 
+IRect mixer::barSoloRect(const IRect& r, UiScale s) noexcept {
+  const int32_t end = r.right() - std::max(1, s.px(1.0f)) - s.px(kBarPad);
+  if (oneLine(r, s)) return {end - s.px(kBarS), r.y + (r.h - s.px(16.0f)) / 2, s.px(kBarS), s.px(16.0f)};
+  const int32_t half = (end - r.x - s.px(35.0f) - s.px(kBarGap)) / 2;
+  return {end - half, r.y + s.px(mm::kBarNameH + 2.0f) + 2 * s.px(15.0f), half, s.px(14.0f)};
+}
+
 IRect MixerStrip::nameRect() const noexcept {
   const IRect r = rect();
   const UiScale s = tree() != nullptr ? tree()->uiScale() : UiScale{};
@@ -751,7 +758,7 @@ void MixerStrip::arrangeBar(LayoutPass& pass) {
   show(volume_, {x, top, w, box});
   show(pan_, {x, top + row, w, box});
   show(activator_, {x, top + 2 * row, w - s.px(kBarGap) - half, box});
-  show(solo_, {x + w - half, top + 2 * row, half, box});
+  show(solo_, mixer::barSoloRect(r, s));
 }
 
 // RT.4 header (logical px; the strip spans the header right of the group stripes, sides as in mixer.h's comment):

@@ -239,6 +239,7 @@ pq_add_test(pq_tests_playback PERF SHARDS 4  # T5.12: the 60-s clip render (perf
     app/test_visualizer_fader.cpp  # VS.34: volume and mute outdate nothing of the track's own print, what was too quiet or muted is not turned up, the group is right again once the fader is back
     app/test_visualizer_clips.cpp  # VS.31: a clip that was moved, cut shorter, switched off or deleted leaves nothing of its print at its old place (of a group where no other one has a clip), and undo brings it back
     app/test_visualizer_sums.cpp  # VS.12: the sums of the Visualizer (antiphase, beats, the group and the master before and after their chain, latency, solo, edits)
+    app/test_visualizer_added.cpp  # VS.52: only what the effects of a group or of the master add is heard, through the link: latency, edits, what ends it; prints and meters stay
     app/test_visualizer_late.cpp  # VS.15: painted over what a Track Delay (and latency) moves, with the real window: that hit gets quieter
     app/test_visualizer_service.cpp  # VS.1: the Visualizer's prints of the playing project (tones per track, latency, loop, jump, tempo, stop, edits, solo, the worker's sleep)
     app/test_visualizer_plugins.cpp  # VS.54: the Visualizer while a song's plugins are made one after the other (what none touches is printed at once, a track that waits for one and what hears it not before it plays)
@@ -341,6 +342,7 @@ pq_add_test(pq_tests_views PERF  # T4.13: the project patch view's wall-clock ch
     views/test_visualizer_highlight.cpp  # VS.3: the Visualizer's highlight (shape, shares by known power, both gestures by real dispatch, the card), what the pointer is on, the line over outdated parts; goldens, costs
     views/test_visualizer_find.cpp  # VS.39: Find's brush (its outline against the discs it is made of, holes, unions, a loop's seam; real dispatch: paint, add, size, Esc, what is measured, in Flat, turned and in the stereo image; the strip; what is drawn again); pictures, costs (perf)
     views/test_visualizer_solo.cpp  # VS.19: the S buttons of the highlight's card (real dispatch: alone, the next, Ctrl, off; its end with the highlight; undo; the mixer's solo; heard only and "Show only soloed"; while the song plays; narrow cards); pictures
+    views/test_visualizer_added.cpp  # VS.52: the S of what the effects add, in the card and in the mixer bar (the real shell and clicks): one or the other, its sign, Show only soloed, what ends it; pictures
     views/test_visualizer_follow.cpp  # VS.33: the Visualizer follows the arrangement's selection (the real shell, clicks on headers, clips and names; a hand at work, the tool, the highlight, solos, another project; the button)
     views/test_stroke_shown.cpp  # VS.27: who shows a painted stroke (the Visualizer flat, 3D and Front, the EQ's panel, its open circuit, the lane): one more, changed, half erased, taken back: every pixel that is another one was painted again
     views/test_visualizer_mixer.cpp  # VS.34: the small mixer along the Visualizer's bottom (the real shell and mixer; drags, clicks and keys on the strips and names; automation, a held fader's track that goes, solos, sizes, the meters), pictures
@@ -672,6 +674,7 @@ pq_add_test(pq_tests_project PERF  # MT.1b: the parallel threshold on measured w
     engine/test_pdc.cpp  # T6.2: plugin-delay compensation (reported latency, the plan, reader-owned delay lines)
     engine/test_understudy.cpp  # AF.2: a sleeping unit's second image, falling asleep and waking
     engine/test_parallel.cpp  # MT.1: the task graph, the worker pool, the determinism oracle over project scenarios
+    engine/test_added_solo.cpp  # VS.52: hearing only what a chain adds: latency, level, limit, no click on, off, changed or taken away, RtScope
   DEPS pq_engine pq_plugins)
 # VP.4: test_parallel.cpp's plugin scenario plays the test plugins.
 add_dependencies(pq_tests_project pq_test_plugins pq_plugin_scan_child)
@@ -780,6 +783,7 @@ pq_add_test(pq_tests_dsp SLOW_SHARDS 10  # TMM.8: the live path's slow alias pro
     dsp/test_scope.cpp  # TX.scope: the oscilloscope's trigger, pitch lock and beat slots
     dsp/test_spectrogram.cpp  # TX.spectrogram: the reassigned spectrogram's columns (sine, sweep, chord, sub, impulse, sequence)
     dsp/test_chain_fit.cpp  # VS.12: what a chain of effects did to a sound: a gain (volume, EQ, compressor) and what it added (reverb, echo)
+    dsp/test_chain_solo.cpp  # VS.52: what a chain adds, as a sound: a volume, a pan and an idle oversampled device leave nothing, an EQ its band, a reverb its tail
     dsp/test_source_analyzer.cpp  # VS.1: a source of the Visualizer: true power, pan, width per cell, silence for nothing, RtScope
     dsp/test_print_store.cpp  # VS.1: the print: energy at any tempo, loops, revisions, coarse levels, the memory limit, a reader beside the writer; writes print_picture.png
     dsp/test_scroll_servo.cpp  # VS.0: the scrolling displays' motion (even speed for lumpy audio, stops, seeks, resumes)

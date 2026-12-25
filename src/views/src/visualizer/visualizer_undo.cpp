@@ -69,6 +69,7 @@ ViewStatePtr VisualizerWindow::viewState() const {
   s->on_ = {stereoToggle_->on(), printToggle_->on(), soundToggle(Sound::Summed).on(), soundToggle(Sound::After).on(), soundToggle(Sound::Marks).on(), plane_->on(), print_->ahead(), print_->runs(), follow_->on(), mixer_->on(), markLines_};
   s->slope = turn().slope();
   s->picks = picks_, s->shown = s->own = {pick_, master_, addedOnly_}, s->whole = whole_;
+  if (addedShown_ && addedOnly_) s->shown = s->own = {addedShown_->first, master_, addedShown_->second};  // (VS.52: nobody picked that)
   if (kept_ != nullptr) s->own = {kept_->pick, kept_->master, kept_->addedOnly};
   if (const ArrangementView* arr = arrangementOf(tree()); arr != nullptr) s->selection = arr->selection();
   else s->selection.tracks = ctx_.selectedTracks();

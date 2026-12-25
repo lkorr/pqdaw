@@ -20,6 +20,9 @@
 // sit on the bus and never in UnitImage::signalTaps: listening to a track's `out` does not count as reading its inside.
 //
 // Threads: the audio thread writes (RT-safe: copies, no allocation), one reader (the app's analysis worker).
+//
+// VS.52: `solo` (null: one compare per block): only what a chain adds is heard. It is made of these rings, which the audio thread
+// reads back itself, and stands in the place of the output bus where that is copied into the device's block: added_solo.h.
 
 #include <atomic>
 #include <cstdint>
@@ -29,6 +32,7 @@
 #include "pq/core/cache_line.h"
 #include "pq/core/spsc_ring.h"
 #include "pq/core/tap_ring.h"
+#include "pq/engine/added_solo.h"
 
 namespace pq::engine {
 
@@ -66,6 +70,8 @@ struct SourceTaps {
   };
   std::vector<Entry> taps;
   std::shared_ptr<SourceClock> clock;  // never null
+  std::shared_ptr<AddedSolo> solo;     // the same one from set to set; its state is the audio thread's
+  AddedPlan added;                     // … what it plays: every ring of it is in `taps`
 };
 
 }  // namespace pq::engine

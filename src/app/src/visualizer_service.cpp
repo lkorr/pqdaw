@@ -44,14 +44,14 @@ double seconds() noexcept {
   return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
 }
 
-// Whether `t` puts its `out` straight into the chain of `into` (a group, or the master), as the lowering routes it.
-bool goesInto(const doc::Project& p, const doc::Track& t, const doc::Track* parent, doc::TrackId into) {
-  if (t.kind == doc::TrackKind::Master || !t.active) return false;
+// Whose chain (a group's, or the master's) `t` puts its `out` straight into, as the lowering routes it. `parent`: the group it is in.
+doc::TrackId goesTo(const doc::Project& p, const doc::Track& t, doc::TrackId parent) {
+  if (t.kind == doc::TrackKind::Master || !t.active) return {};
   const doc::TrackId master = p.master ? p.master->id : doc::TrackId{};
   const doc::Output& o = t.mixer.output;
-  return into == (o.kind == doc::OutputKind::Default ? (parent != nullptr ? parent->id : master)
-                  : o.kind == doc::OutputKind::Master ? master
-                  : o.kind == doc::OutputKind::Track  ? o.track : doc::TrackId{});
+  return o.kind == doc::OutputKind::Default ? (parent.valid() ? parent : master)
+         : o.kind == doc::OutputKind::Master ? master
+         : o.kind == doc::OutputKind::Track  ? o.track : doc::TrackId{};
 }
 
 }  // namespace
@@ -1027,6 +1027,15 @@ struct VisualizerService::Sum : Told {
   double latest = 0.0;               // of what goes in, how late the latest is now (frames)
 };
 
+// VS.52: the chain of which only what it adds is heard.
+struct VisualizerService::Added {
+  doc::TrackId track;  // invalid: none (the last one fades out, or has)
+  std::shared_ptr<engine::AddedSolo> solo;
+  engine::AddedPlan plan;
+  double reach = 0.0;  // frames: how much further back than of a sound that is heard at once its rings are read
+  bool early = false;  // the plan was made with an edit on its way: once that has landed it learns anew, also when the plan stays the same
+};
+
 VisualizerService::VisualizerService(ProjectLink& link, doc::Snapshot p, Options options)
     : link_(link), opt_(std::move(options)), store_(opt_.store), doc_(std::move(p)) {
   worker_ = std::make_unique<Worker>(store_, opt_.thread, opt_.landSeconds, [this] { schedule(); });
@@ -1117,6 +1126,7 @@ void VisualizerService::sync(bool reset, uint64_t change) {
     clear(*s);
     return true;
   });
+  if (addedHeard().valid() && (reset || rowOf(added_->track) == nullptr)) endAdded();
   if (!looking_) return;
   sumMaster();  // (as open(): a project that was opened, a window that is there)
   for (const uint32_t i : added)
@@ -1206,16 +1216,116 @@ void VisualizerService::shows(doc::TrackId container, bool after) {
     if (looking_) worker_->loosen(s->view.before);
     s->asked.after = engine::kNoSourceSlot, s->asked.shift = 0, s->asked.delay = 0.0;  // (as sums() asks for a sum alone: it is not begun anew)
   }
-  if (master_ && rows_.back().tap != nullptr && !listens(rows_.back())) {
-    rows_.back().tap = nullptr;
-    publishTaps();
-    worker_->stop(rows_.back().slot);
-  }
+  (void)leaveMaster();
+}
+
+// Nobody asks for what leaves the master any more: it is not tapped. True: the engine was told.
+bool VisualizerService::leaveMaster() {
+  if (!master_ || rows_.back().tap == nullptr || listens(rows_.back())) return false;
+  rows_.back().tap = nullptr;
+  publishTaps();
+  worker_->stop(rows_.back().slot);
+  return true;
 }
 
 bool VisualizerService::listens(const Row& r) const {
-  if (!master_ || &r != &rows_.back()) return true;
+  if (!master_ || &r != &rows_.back() || addedHeard().valid()) return true;
   return std::any_of(sums_.begin(), sums_.end(), [&](const auto& s) { return s->after && s->view.track == r.track; });
+}
+
+// ---- VS.52: only what a chain adds is heard (pq/engine/added_solo.h) ----
+
+doc::TrackId VisualizerService::addedHeard() const { return added_ != nullptr ? added_->track : doc::TrackId{}; }
+
+void VisualizerService::hearAdded(doc::TrackId container) {
+  if (stale_) sync(false);
+  const doc::Track* const t = looking_ && container.valid() && rowOf(container) != nullptr ? doc::findTrackPtr(*doc_, container) : nullptr;
+  if (t == nullptr || (t->kind != doc::TrackKind::Group && t->kind != doc::TrackKind::Master)) return endAdded();
+  if (container == addedHeard()) return;
+  const bool early = landing_ || waited_ != 0;
+  if (added_ == nullptr) {
+    added_ = std::make_unique<Added>();
+    added_->solo = std::make_shared<engine::AddedSolo>(link_.engine().config().sampleRate, std::max(link_.config().blockFrames, 1u));
+  }
+  added_->track = container;
+  added_->plan = {.serial = added_->plan.serial + 1};  // (there may be none yet: a group that does not play so far)
+  if (master_ && rows_.back().tap == nullptr) addTap(rows_.back());  // (all that is heard goes through it)
+  (void)fitTaps(early ? link_.playedDoc() : doc_);
+  added_->early = early;
+  if (landing_) worker_->remind(true), schedule();  // (rings that are new)
+  added_->solo->hear(true);
+  publishTaps();
+}
+
+void VisualizerService::endAdded() {
+  if (!addedHeard().valid()) return;
+  added_->track = {};
+  added_->solo->hear(false);  // (it fades out; the next publishTaps() leaves it away)
+}
+
+// The rings that are too short for what is read of them now are made anew, and what is heard alone is made of the rings there are. True: the
+// engine has to be told.
+bool VisualizerService::fitTaps(const doc::Snapshot& plays) {
+  bool other = plays != nullptr && addedHeard().valid() && planAdded(plays);
+  for (Row& r : rows_) {
+    if (r.tap == nullptr || holds(r) <= r.tap->ring.capacity()) continue;
+    const std::shared_ptr<engine::SourceTap> was = r.tap;
+    addTap(r);
+    if (added_ != nullptr && added_->plan.replace(was.get(), r.tap)) ++added_->plan.serial;
+    other = true;
+  }
+  return other;
+}
+
+bool VisualizerService::planAdded(const doc::Snapshot& plays) {
+  // Who goes where is asked of the document that plays: with the newest one, a track that has just left the group would count as added
+  // until the compile has landed, dry and as loud as it is.
+  std::vector<std::pair<doc::TrackId, doc::TrackId>> ways;  // of every track: whose chain it goes into
+  bool gone = false, there = false;
+  doc::forEachTrack(*plays, [&](const doc::Track& t, const doc::Track* parent) {
+    ways.emplace_back(t.id, goesTo(*plays, t, parent != nullptr ? parent->id : doc::TrackId{}));
+    gone = gone || (ways.back().second.valid() && doc::findTrackPtr(*doc_, t.id) == nullptr);
+    there = there || t.id == added_->track;
+  });
+  if (gone || !there) return false;  // (one that still plays has no ring any more; a group that does not play yet)
+  engine::AddedPlan next;
+  next.serial = added_->plan.serial;
+  const auto goesIn = [&](doc::TrackId into, const auto& each) {
+    for (const auto& [t, to] : ways)
+      if (const Row* const r = to == into ? rowOf(t) : nullptr; r != nullptr && r->tap != nullptr) each(*r);
+  };
+  const Row& own = *rowOf(added_->track);
+  const double out = link_.sourceLatency(own.slot);
+  double latest = -std::numeric_limits<double>::infinity();
+  goesIn(own.track, [&](const Row& r) { latest = std::max(latest, link_.sourceLatency(r.slot)); });
+  // Each member's delay into the chain, and the chain's latency: as sums() has them.
+  goesIn(own.track, [&](const Row& r) {
+    const long frames = std::lround(latest - link_.sourceLatency(r.slot)) + std::lround(out + delayOf(own)) - std::lround(latest);
+    next.members.push_back({r.tap, static_cast<uint32_t>(std::max(frames, 0L))});
+  });
+  next.after = own.tap;
+  // Its way to the device: a bus is as late as what is in it, less the Track Delay of who made it, which its reader waits for.
+  double late = -out, last = out, reach = 0.0;
+  doc::TrackId at = own.track;
+  while (next.through.size() < engine::AddedSolo::kMostThrough) {
+    const auto w = std::find_if(ways.begin(), ways.end(), [&](const auto& x) { return x.first == at; });
+    at = w != ways.end() ? w->second : doc::TrackId{};
+    const Row* const r = at.valid() ? rowOf(at) : nullptr;
+    if (r == nullptr || r->tap == nullptr) break;
+    engine::AddedPlan::Through& through = next.through.emplace_back();
+    through.after = r->tap;
+    goesIn(at, [&](const Row& x) { through.before.push_back(x.tap); });
+    late += delayOf(*r), last = link_.sourceLatency(r->slot);
+  }
+  next.late = static_cast<uint32_t>(std::max(std::lround(late + last), 0L));
+  for (const engine::AddedPlan::Member& m : next.members) reach = std::max(reach, static_cast<double>(m.back));
+  added_->reach = reach + next.late;  // (what is played now left the chain so long ago, and came into it before)
+  if (!std::exchange(added_->early, false) && next.same(added_->plan)) return false;
+  // As the group's print has it (land()): what was on its way through the chain at the last edit has left it.
+  next.since = static_cast<uint64_t>(std::max(landed_ + std::max(wake(own.track.value) + out, 0.0), 0.0));
+  ++next.serial;
+  added_->plan = std::move(next);
+  return true;
 }
 
 namespace {
@@ -1332,7 +1442,7 @@ void VisualizerService::outdateSums() {
     std::vector<Heard> now;
     s->view.members.clear();
     doc::forEachTrack(*doc_, [&](const doc::Track& t, const doc::Track* parent) {
-      if (!goesInto(*doc_, t, parent, s->view.track)) return;
+      if (goesTo(*doc_, t, parent != nullptr ? parent->id : doc::TrackId{}) != s->view.track) return;
       const Row* r = rowOf(t.id);
       if (r == nullptr) return;
       s->view.members.push_back(r->slot);
@@ -1439,7 +1549,8 @@ double VisualizerService::holds(const Row& r) const {
   const double rate = link_.engine().config().sampleRate, own = link_.sourceLatency(r.slot);
   double latest = own;
   for (const Row& x : rows_) latest = std::max(latest, link_.sourceLatency(x.slot));
-  return kRingSeconds * rate + std::max(std::max(0.0, r.delayMs) * 1e-3 * rate, latest - own);
+  const double alone = addedHeard().valid() && added_->plan.uses(r.tap.get()) ? added_->reach : 0.0;  // VS.52
+  return kRingSeconds * rate + std::max({std::max(0.0, r.delayMs) * 1e-3 * rate, latest - own, alone});
 }
 
 void VisualizerService::addTap(Row& r) {
@@ -1466,11 +1577,13 @@ void VisualizerService::publishTaps() {
   set->taps.reserve(rows_.size());
   for (const Row& r : rows_)
     if (r.tap != nullptr) set->taps.push_back({r.slot, r.tap});
+  if (added_ != nullptr && (added_->track.valid() || !added_->solo->gone())) set->solo = added_->solo, set->added = added_->plan;
   program->setSourceTaps(std::move(set));
 }
 
 void VisualizerService::open() {
   clock_ = std::make_shared<engine::SourceClock>();
+  landed_ = 0.0;
   worker_->open(clock_, link_.engine().config().sampleRate);
   sumMaster();
   for (const auto& s : sums_) s->ended(std::numeric_limits<double>::infinity(), link_.engine().config().sampleRate), s->asked = {}, s->posted = {};
@@ -1491,6 +1604,8 @@ void VisualizerService::open() {
 
 void VisualizerService::close() {
   looking_ = false;
+  if (addedHeard().valid()) dirty_ = true;  // (it ends: whoever shows it, a tab that comes back, is told)
+  added_ = nullptr;
   publishTaps();
   worker_->remind(false);
   worker_->close();
@@ -1563,6 +1678,7 @@ void VisualizerService::onEdit(const doc::StoreEvent& e) {
 
 void VisualizerService::onEngine() {
   if (!looking_) return;
+  if (std::exchange(added_, nullptr) != nullptr) dirty_ = true;  // (another rate, other rings)
   open();
   pump();
 }
@@ -1782,17 +1898,13 @@ void VisualizerService::land() {
   if (asleep && seconds() - editedAt_ < 0.1) return;
   if (stale_) sync(false);
   const double rate = link_.engine().config().sampleRate;
-  bool taps = false;
-  for (Row& r : rows_)
-    if (r.tap != nullptr && holds(r) > r.tap->ring.capacity()) {
-      addTap(r);
-      taps = true;
-    }
-  if (taps) publishTaps();
+  const double from = landed_ = static_cast<double>(now()) + (asleep ? 0.0 : kSettleSeconds * rate);
   const auto compiles = [&](const Row& r) { return std::min(r.change, link_.compilesAsked()) > landed; };  // (min: it asked for none after all)
   const auto waits = [&](const Row& r) { return compiles(r) || std::binary_search(behind_.tracks.begin(), behind_.tracks.end(), r.track.value); };
+  // VS.52: what is heard alone stays as it is while it waits. (playedDoc() is behind once an image that was held is there, until the next compile.)
+  const Row* const heard = addedHeard().valid() ? rowOf(added_->track) : nullptr;
+  if (fitTaps(heard == nullptr || waits(*heard) ? nullptr : landed == link_.compilesAsked() ? doc_ : link_.playedDoc())) publishTaps();
   bool all = true;  // (those that wait go on as the worker was told last)
-  const double from = static_cast<double>(now()) + (asleep ? 0.0 : kSettleSeconds * rate);
   labelAll();  // (a row that sync() added)
   outdateSums();
   sums();
@@ -1903,6 +2015,10 @@ void VisualizerService::pump() {
     outdateSums();
     clipsMoved(std::move(clips));  // (now all revisions are those of the song as it is)
     land();
+    if (added_ != nullptr && !added_->track.valid() && added_->solo->gone()) {  // VS.52: it has faded out: as if it had not been
+      added_ = nullptr;
+      if (!leaveMaster()) publishTaps();
+    }
     worker_->poke(*clock_);
   }
   if (worker_->takePrintedStill()) dirty_ = true;

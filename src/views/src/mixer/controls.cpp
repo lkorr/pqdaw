@@ -137,6 +137,9 @@ LiveToggle::LiveToggle(std::string name, Kind kind) : Toggle(std::move(name), {}
       setInfo("Solo", "Solos this track and unsolos the others. Ctrl-click solos several tracks. A soloed group solos its tracks. Only an outline: soloed in the Visualizer's card, just to listen; it is no edit. Faint: soloed, but not heard while the card listens to others.");
       label_ = "S";
       break;
+    case Kind::Added:  // (its info: visualizer/source_bar.cpp)
+      label_ = "S";
+      break;
     case Kind::Arm:
       setInfo("Arm Recording", "Arms the track for recording. Ctrl-click arms several tracks.");
       break;
@@ -184,7 +187,8 @@ void LiveToggle::paint(PaintContext& ctx) {
   if (on()) {
     switch (kind_) {
       case Kind::Activator: fill = m.activatorOn; break;
-      case Kind::Solo: fill = m.soloOn; break;
+      case Kind::Solo:
+      case Kind::Added: fill = m.soloOn; break;
       case Kind::Arm: fill = m.armOn; break;
       case Kind::Post: fill = m.postOn; break;
     }
@@ -207,7 +211,7 @@ void LiveToggle::paint(PaintContext& ctx) {
   }
   const std::string_view text = kind_ == Kind::Post ? std::string_view(on() ? "Post" : "Pre") : std::string_view(label_);
   if (const ThemeFonts* f = ctx.res.uiFonts)
-    paint::text(ctx, kind_ == Kind::Solo ? f->bodyStrong : f->numeric, r, text, ink, TextAlign::Center, 0, 0);
+    paint::text(ctx, kind_ == Kind::Solo || kind_ == Kind::Added ? f->bodyStrong : f->numeric, r, text, ink, TextAlign::Center, 0, 0);
 }
 
 // --- LiveBox ------------------------------------------------------------------------------------------------------------

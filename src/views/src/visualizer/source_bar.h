@@ -12,6 +12,9 @@
 // one selects nothing and does not change what is shown; a name does. The edge over it (BarEdge) makes the strips higher,
 // with longer faders and meters. In a low window they take one line, and without
 // (setMixing, or where there is no mixer) the names stand alone, in as many lines as they need.
+// What the effects add (kAddedTrack) is a name without a strip: under it is an S alone, where the others have theirs (VS.52).
+// It is the last one; where not all have room and the rest scrolls, the first, so that its S is in sight in a small window
+// too. At one line it is no wider than its name and the S.
 // A strip goes a frame after its source: what takes it away can be what its own button did, or the hand still on its fader.
 // UI thread.
 
@@ -25,6 +28,10 @@
 #include "pq/views/mixer/mixer.h"
 #include "pq/views/view_context.h"
 #include "legend.h"
+
+namespace pq::views::mixer {
+class LiveToggle;
+}
 
 namespace pq::views::visualizer {
 
@@ -42,6 +49,10 @@ public:
   // `group`: what they are all in (nothing: the top level).
   void set(std::vector<Legend::Item> items, const std::optional<Legend::Item>& group, doc::TrackId only);
   MixerStrip* strip(doc::TrackId t) const noexcept;  // also the group's and the master's; null: none
+  // VS.52: Added is heard alone; `shows`: and seen (for its info). onAdded: its S was pressed.
+  void setAdded(bool heard, bool shows);
+  std::function<void(bool)> onAdded;
+  mixer::LiveToggle& addedSolo() const noexcept { return *added_; }  // visible: Added is there, and the mixer
   void setWatched(bool on);                          // the window is on the screen: the meters are read
   std::function<void()> onWorked;                    // a value was turned with the pointer and let go
 
@@ -67,7 +78,10 @@ private:
   void onDocument(const doc::StoreEvent& e);
   const doc::Track* find(doc::TrackId t) const;
   int32_t sideWidth(float scale) const noexcept;   // the group's strip, the master's
-  int32_t stripWidth(int32_t room, float scale) const noexcept;
+  struct Cells {
+    int32_t strip, added, all;  // device px: a strip; Added; all of them, side by side
+  };
+  Cells cells(int32_t room, float scale) const noexcept;
   int32_t roomFor(int32_t width, float scale) const noexcept;  // between those two
   ViewContext& ctx_;
   std::shared_ptr<MixerController> ctl_;
@@ -82,6 +96,7 @@ private:
   MixerStrip *group_ = nullptr, *master_ = nullptr;
   std::vector<MixerStrip*> all_;     // of them, and those two
   std::vector<MixerStrip*> gone_;    // until the next frame
+  mixer::LiveToggle* added_ = nullptr;
   doc::TrackId only_;
   ViewContext::Subscription docSub_, viewSub_;
 };

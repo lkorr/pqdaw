@@ -42,7 +42,13 @@ public:
   dsp::PrintStore store;
   bool looking = false;
   int looks = 0;  // how often it was switched
-  void look(bool on) override { looking = on, ++looks; }
+  void look(bool on) override {
+    looking = on, ++looks;
+    if (!on) addedAlone = {};  // (as the service)
+  }
+  doc::TrackId addedAlone;  // VS.52: only what this chain adds is heard
+  void hearAdded(doc::TrackId container) override { addedAlone = container; }
+  doc::TrackId addedHeard() const override { return addedAlone; }
   std::span<const VisualizerSource> sources() override { return list; }
   dsp::PrintStore& prints() override { return store; }
   std::map<uint32_t, dsp::SourceColumn> live;  // newest(): what each source sounds like now (none: silent)

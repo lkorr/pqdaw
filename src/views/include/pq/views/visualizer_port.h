@@ -114,6 +114,11 @@ public:
   // without. Of the sums, only the master's (always, while look()) and this one's go on being analysed, and only while `after` what
   // leaves a chain, its gain and what it adds; until the next chain() asks for more. What was printed stays.
   virtual void shows(doc::TrackId /*container*/, bool /*after*/) {}
+  // VS.52: only what the chain of a group or of the master adds is heard (what leaves it less what goes in, times one gain a side),
+  // as loud as it is in the mix: until it is told otherwise (an invalid id: the song as it is), or by itself once nobody looks, the
+  // track is gone, or another project or audio device is there. It is no edit and nothing of it is saved.
+  virtual void hearAdded(doc::TrackId /*container*/) {}
+  virtual doc::TrackId addedHeard() const { return {}; }
   // Set by the window. The app calls it (UI thread, at most once per frame) when sources() changed, a revision included,
   // and when something was printed while the transport stands still (the tail of what just stopped): while it
   // plays the window looks by itself.

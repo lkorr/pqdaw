@@ -1,5 +1,6 @@
 pq_add_module(pq_engine
   SOURCES
+    src/added_solo.cpp  # VS.52: hearing only what a chain adds (the Visualizer's Added solo)
     src/arp.cpp
     src/arp_sketch.cpp  # AP.10: the resolved cycle (the panel's pattern / bend views)
     src/asio_convert.cpp

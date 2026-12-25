@@ -9,6 +9,7 @@
 
 #include "../common/paint.h"
 #include "../meta/stereo_ribbon.h"
+#include "added_sign.h"
 #include "on_screen.h"
 #include "pq/core/grid.h"
 #include "pq/document/model.h"
@@ -152,7 +153,7 @@ HighlightReadout::HighlightReadout(ViewContext& ctx, VisualizerPort& port, Stere
     fresh_ = true;
     rangeOfSong();
     ctx_.placeStart(std::max<Ticks>(0, std::llround(songTool_.shape().begins())));
-    if (solo_.on()) wantNumbers(false);  // (checkSolo)
+    if (holdsSolo()) wantNumbers(false);  // (checkSolo)
   };
   songTool_.onClick = [this](const PointerEvent& e, HighlightPoint at) {
     if (songTool_.has() && !songTool_.shape().contains(at)) songTool_.clear();
@@ -166,7 +167,7 @@ HighlightReadout::HighlightReadout(ViewContext& ctx, VisualizerPort& port, Stere
   };
   stereoTool_.onDone = [this] {
     fresh_ = true;
-    if (solo_.on()) wantNumbers(false);
+    if (holdsSolo()) wantNumbers(false);
   };
   for (HighlightTool* t : {&songTool_, &stereoTool_})
     t->onFind = [this](const FindSettings& f, bool done) {
@@ -236,6 +237,9 @@ void HighlightReadout::setGains(std::span<const PrintPicture::Source> sources, R
 
 InfoText HighlightReadout::info() const {
   const bool shows = ctx_.viewPrefs().visualizerSoloShows;
+  if (part_ == Part::Solo && hover_ >= 0 && rows_[static_cast<size_t>(hover_)].source >= 0 &&
+      sources_[static_cast<size_t>(rows_[static_cast<size_t>(hover_)].source)].track == kAddedTrack)
+    return {kAddedSoloTitle, addedSoloHelp(true, shows)};
   if (part_ == Part::Solo)
     return {"Solo",
             std::string("Solos this track, to hear by itself what the number says; of a group, all that is in it. Click the next one to change over, the lit one to "
@@ -312,14 +316,26 @@ void HighlightReadout::shapeChanged(On which) {
   live();
   wantNumbers(false);
   reposition();
-  if (gone) solo_.end();
+  if (gone) letSolo();
+}
+
+void HighlightReadout::letSolo() {
+  solo_.end();
+  if (addedMine_ && onAdded) onAdded(false);
+}
+
+void HighlightReadout::setAdded(bool heard) {
+  addedMine_ = addedMine_ && heard;
+  if (std::exchange(added_, heard) == heard) return;
+  damageCard();
+  wantNumbers(false);  // (its row: staysRow)
 }
 
 // Around something else now: a solo goes on if one who is soloed is in there, too.
 void HighlightReadout::checkSolo() {
   if (!fresh_ || shape_ || measure_.busy() || active().drawing() || (shares().rows.empty() && !sources_.empty())) return;
   fresh_ = false;
-  if (std::none_of(shares().rows.begin(), shares().rows.end(), [&](const SourceShare& r) { return r.share >= kFold && solo_.made(sources_[r.source].track); })) solo_.end();
+  if (std::none_of(shares().rows.begin(), shares().rows.end(), [&](const SourceShare& r) { return r.share >= kFold && holdsSolo(sources_[r.source].track); })) letSolo();
 }
 
 // The card is about others now (a group opened or closed in the names, a track moved into one): nobody in it is heard, and no S is
@@ -338,7 +354,7 @@ bool HighlightReadout::clear() {
 void HighlightReadout::viewsChanged() {
   const On other = on_ == On::Song ? On::Stereo : On::Song;
   if (on_ != On::None && !paneOf(on_).visible() && paneOf(other).visible() && tool(other).has()) touch(other);
-  if (solo_.on()) requestFrame();  // (this may be in the middle of a layout: onFrame)
+  if (holdsSolo()) requestFrame();  // (this may be in the middle of a layout: onFrame)
   wantNumbers(true);
 }
 
@@ -368,7 +384,7 @@ void HighlightReadout::onTimer(uint32_t id) {
 }
 
 void HighlightReadout::onFrame(double now) {
-  if (solo_.on() && (on_ == On::None || !paneOf(on_).visible() || soloElsewhere())) solo_.end();  // (nothing in the card to end it with)
+  if (holdsSolo() && (on_ == On::None || !paneOf(on_).visible() || soloElsewhere())) letSolo();  // (nothing in the card to end it with)
   if (on_ == On::None || !active().has() || !onScreen(paneOf(on_))) return;  // (arrange, when it is again)
   if (on_ == On::Stereo) {
     if (std::exchange(sound_, false)) measure_.readSound(stereo_, now);
@@ -451,7 +467,7 @@ void HighlightReadout::writeRows(const HighlightShares& s) {
   // VS.19: who is soloed here and has no row: he gets one.
   const auto addSoloed = [&](std::vector<uint32_t>& own) {
     for (uint32_t i = 0; i < sources_.size(); ++i)
-      if (solo_.made(sources_[i].track) && std::find(own.begin(), own.end(), i) == own.end()) own.push_back(i);
+      if (staysRow(sources_[i].track) && std::find(own.begin(), own.end(), i) == own.end()) own.push_back(i);
   };
   if (s.power > 0.0 && 10.0 * std::log10(s.power) >= static_cast<double>(kNothingDb)) {
     // Their order: by power; while the numbers move a row passes another one only when it is clearly louder, and none does
@@ -486,7 +502,7 @@ void HighlightReadout::writeRows(const HighlightShares& s) {
     addSoloed(own);
     std::erase_if(rest, [&](uint32_t i) { return std::find(own.begin(), own.end(), i) != own.end(); });
     for (size_t k = own.size(); k-- > 0 && own.size() + (rest.empty() ? 0 : 1) > room;)  // (the quiet ones make way)
-      if (!solo_.made(sources_[own[k]].track) && !(pointed.valid() && sources_[own[k]].track == pointed)) rest.push_back(own[k]), own.erase(own.begin() + static_cast<ptrdiff_t>(k));
+      if (!staysRow(sources_[own[k]].track) && !(pointed.valid() && sources_[own[k]].track == pointed)) rest.push_back(own[k]), own.erase(own.begin() + static_cast<ptrdiff_t>(k));
     for (const uint32_t i : own) rows_.push_back({static_cast<int32_t>(i), sources_[i].name, {}, {}, by[i] != nullptr ? by[i]->share : 0.0f, by[i] != nullptr && by[i]->outdated > kTold});
     if (!rest.empty()) {
       Row o;
@@ -589,14 +605,14 @@ void HighlightReadout::reposition(bool numbers) {
     const auto x0 = static_cast<int32_t>(std::clamp(m.xOf(t.x0), -1e6f, 1e6f)), x1 = static_cast<int32_t>(std::clamp(m.xOf(t.x1), -1e6f, 1e6f));
     const auto y0 = static_cast<int32_t>(std::clamp(m.yOf(b.row1), -1e6f, 1e6f)), y1 = static_cast<int32_t>(std::clamp(m.yOf(b.row0), -1e6f, 1e6f));
     IRect region = intersect({x0, y0, x1 - x0 + 1, y1 - y0 + 1}, m.rect);
-    if (region.empty() && solo_.on() && !m.rect.empty())  // VS.19: scrolled out of sight, but what it solos is heard: the card waits at that edge
+    if (region.empty() && holdsSolo() && !m.rect.empty())  // VS.19: scrolled out of sight, but what it solos is heard: the card waits at that edge
       region = {std::clamp(x0, m.rect.x, m.rect.right() - 1), std::clamp(y0, m.rect.y, m.rect.bottom() - 1), 1, 1};
     bool stays = false;
     if (land != nullptr) {
       const std::optional<IRect> lies = land->placeOf(active().shape());
       const bool plays = ctx_.transport().playhead().playing;
-      stays = !card_.empty() && !drags && (lies ? plays && numbers : plays || solo_.on());
-      region = lies.value_or(solo_.on() ? IRect{print_.rect().right() - 1, print_.rect().y, 1, 1} : IRect{});
+      stays = !card_.empty() && !drags && (lies ? plays && numbers : plays || holdsSolo());
+      region = lies.value_or(holdsSolo() ? IRect{print_.rect().right() - 1, print_.rect().y, 1, 1} : IRect{});
     }
     if (!region.empty() || stays) {
       const IRect area = paint::inset(rect(), px(4.0f));
@@ -660,9 +676,12 @@ IRect HighlightReadout::lastButton(size_t i) const noexcept {
 }
 
 IRect HighlightReadout::soloRect(size_t i) const noexcept {
-  if (!isTrack(i)) return {};
-  const IRect eq = lastButton(i);
-  return {eq.x - px(kSoloW), eq.y, px(kSoloW - 4.0f), eq.h};
+  if (rows_[i].source < 0) return {};  // (the others)
+  const doc::TrackId t = sources_[static_cast<size_t>(rows_[i].source)].track;
+  if (t != kAddedTrack && doc::findTrackPtr(*ctx_.doc(), t) == nullptr) return {};
+  const IRect r = rowRect(i);  // (left of the EQ button's place, which a row that is no track may leave empty)
+  const int32_t h = std::min(r.h, px(15.0f));
+  return {card_.right() - px(kPad) - px(kEqW - 6.0f) - px(kSoloW), r.y + (r.h - h) / 2, px(kSoloW - 4.0f), h};
 }
 
 // (Its room is there with the first row: nothing moves when it comes or goes.)
@@ -714,7 +733,11 @@ bool HighlightReadout::onPointer(const PointerEvent& e) {
     const int i = hit(e.pos);
     const Part part = partAt(i, e.pos);
     const doc::TrackId track = i >= 0 ? sources_[static_cast<size_t>(rows_[static_cast<size_t>(i)].source)].track : doc::TrackId{};
-    if (part == Part::Solo) {  // (every press is one, however quick)
+    if (part == Part::Solo && track == kAddedTrack) {
+      const bool on = !added_;
+      if (onAdded) onAdded(on);
+      addedMine_ = on && added_;
+    } else if (part == Part::Solo) {  // (every press is one, however quick)
       solo_.press(track, (e.mods & mod::kCtrl) != 0);
     } else if (part == Part::Shows) {
       ViewPrefs p = ctx_.viewPrefs();
@@ -766,7 +789,7 @@ void HighlightReadout::paint(PaintContext& ctx) {
         paint::text(ctx, f.small, eq, "EQ", on ? kInk : kSoft, TextAlign::Center);
       }
       if (const IRect solo = soloRect(i); !solo.empty()) {  // lit as the mixer's
-        const bool lit = solo_.soloed(s->track), over = hovered && part_ == Part::Solo;
+        const bool lit = s->track == kAddedTrack ? added_ : solo_.soloed(s->track), over = hovered && part_ == Part::Solo;
         const Rgba fill = ctx.res.theme->mixer.soloOn;
         paint::box(dl, solo, static_cast<float>(px(3.0f)), lit ? (over ? paint::hoverOf(fill) : fill) : rgba(255, 255, 255, over ? 60 : hovered ? 34 : 16), lit ? fill : rgba(255, 255, 255, over ? 90 : 36));
         paint::text(ctx, lit ? f.bodyStrong : f.small, solo, "S", lit ? ctx.res.theme->mixer.activatorText : over ? kInk : kSoft, TextAlign::Center, 0, 0);
@@ -789,7 +812,7 @@ void HighlightReadout::paint(PaintContext& ctx) {
     paint::box(dl, box, static_cast<float>(px(2.0f)), on ? ctx.res.theme->mixer.soloOn : rgba(255, 255, 255, over ? 34 : 10), on ? ctx.res.theme->mixer.soloOn : rgba(255, 255, 255, over ? 130 : 80));
     if (on) dl.addRectFilled(paint::inset(box, px(3.0f)).toRect(), ctx.res.theme->mixer.activatorText);
     paint::text(ctx, f.small, {shows.x + px(kBox + 6.0f), shows.y, shows.w, shows.h}, kShows, on || over ? kInk : kSoft, TextAlign::Left);
-    if (on && solo_.on()) paint::text(ctx, f.small, {shows.right(), shows.y, right - shows.right(), shows.h}, kOfAll, kSoft, TextAlign::Right, px(kNameGap), 0);
+    if (on && (solo_.on() || added_)) paint::text(ctx, f.small, {shows.right(), shows.y, right - shows.right(), shows.h}, kOfAll, kSoft, TextAlign::Right, px(kNameGap), 0);
   }
   if (!rows_.empty()) y += px(kGapY) + static_cast<int32_t>(rows_.size()) * px(kRowH) + px(kFootGap) + px(kFootH);
   if (!lines_.empty()) y += px(kGapY);

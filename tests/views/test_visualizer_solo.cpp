@@ -181,7 +181,7 @@ TEST_CASE("VS.19 solo: a row's S is the mixer's: alone, the next one, off, Ctrl;
   CHECK_FALSE(s.ctx.playing());
 }
 
-TEST_CASE("VS.19 solo: no S for the others, nor for what the effects add") {
+TEST_CASE("VS.19 solo: no S for the others; what the effects add has one of its own (VS.52), which solos no track") {
   Card s;
   VisualizerChain c;
   c.track = s.ctx.doc()->master->id;
@@ -196,7 +196,11 @@ TEST_CASE("VS.19 solo: no S for the others, nor for what the effects add") {
   s.w->setSound(VisualizerWindow::Sound::After, true);
   s.around(4.0, 8.0, 300.0f, 900.0f);
   REQUIRE(s.card().rows()[s.row("Added")].source >= 0);
-  CHECK(s.card().soloRect(s.row("Added")).empty());
+  s.press("Added");
+  CHECK(s.port.addedAlone == c.track);
+  CHECK(s.soloed().empty());
+  s.press("Added");
+  CHECK_FALSE(s.port.addedAlone.valid());
   CHECK_FALSE(s.card().soloRect(s.row("Bass")).empty());
   // Heard only, and seen too: the numbers after the chain stay, the row of what it adds with them.
   const std::string said = s.says();

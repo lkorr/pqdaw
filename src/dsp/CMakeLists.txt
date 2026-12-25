@@ -17,6 +17,7 @@ pq_add_module(pq_dsp
     src/spectrogram.cpp
     src/source_analyzer.cpp  # VS.1: one source of the Visualizer: power, pan, width on 384 log rows
     src/chain_fit.cpp  # VS.12: what a chain does to all of its input alike, and what it adds
+    src/chain_solo.cpp  # VS.52: what a chain adds, as a sound
     src/print_store.cpp  # VS.1: the print: the sources' columns on the song's grid
     src/stereo.cpp  # VZ.5: the cross-spectrum (Stereo Image, Phase Scope) and the goniometer state (Stereo Field)
     src/waterfall.cpp     # VZ.7: the waterfall analysis (slices of the spectrum analysis)

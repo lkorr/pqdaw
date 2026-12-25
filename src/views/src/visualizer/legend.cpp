@@ -22,7 +22,7 @@ InfoText Legend::info() const {
   if (hover_ < 0 || static_cast<size_t>(hover_) >= items_.size() || items_[static_cast<size_t>(hover_)].track != kAddedTrack) return Control::info();
   return {kAddedName,
           "What the effects on the group or the master track put in themselves: a reverb's tail, echoes, the harmonics of a drive. A volume, an EQ or a slow "
-          "compressor puts in nothing. Click it to see it alone; it is quiet beside the tracks, so alone it is shown louder, and the picture says by how much, or that "
+          "compressor puts in nothing. Click it to see it alone, S to hear it alone; it is quiet beside the tracks, so alone it is shown louder, and the picture says by how much, or that "
           "nothing was added. Under long held "
           "notes most of a reverb is missing here: there it only makes the notes themselves louder or quieter."};
 }

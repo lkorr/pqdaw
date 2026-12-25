@@ -6,6 +6,7 @@
 #include <utility>
 
 #include "../mixer/internal.h"
+#include "added_sign.h"
 #include "pq/document/edit_core.h"
 #include "pq/ui/theme.h"
 
@@ -15,7 +16,7 @@ using namespace pq::ui;
 namespace mm = mixer_metrics;
 
 namespace {
-constexpr float kScrollH = 8.0f, kGap = 4.0f;  // logical px
+constexpr float kScrollH = 8.0f, kGap = 4.0f, kAddedLineW = 78.0f;  // logical px; the last: Added at one line
 }
 
 // What scrolls: the strips side by side, and the names over them.
@@ -24,22 +25,31 @@ public:
   explicit Row(SourceBar& bar) : Widget("row"), bar_(bar) { setLayout(LayoutKind::Custom); }
   ISize contentExtent(ISize viewport) const override {
     if (!bar_.mixing()) return viewport;
-    return {std::max(viewport.w, static_cast<int32_t>(bar_.strips_.size()) * bar_.stripWidth(viewport.w, tree() != nullptr ? tree()->scale() : 1.0f)), viewport.h};
+    return {std::max(viewport.w, bar_.cells(viewport.w, tree() != nullptr ? tree()->scale() : 1.0f).all), viewport.h};
   }
   void arrange(LayoutPass& pass) override {
     const IRect r = rect();
     std::vector<IRect> heads;
     if (bar_.mixing()) {
-      const int32_t w = bar_.stripWidth(bar_.scroll_->rect().w, pass.scale());
-      IRect at{r.x, r.y, w, r.h};
-      for (MixerStrip* s : bar_.strips_) {
+      const int32_t room = bar_.scroll_->rect().w;
+      const Cells c = bar_.cells(room, pass.scale());
+      const bool first = c.all > room && bar_.added_->visible();  // (Added, before the others)
+      int32_t x = r.x + (first ? c.added : 0);
+      for (size_t i = 0; i < bar_.strips_.size(); ++i) {
+        MixerStrip* const s = bar_.strips_[i];
+        const bool added = s == nullptr && bar_.names_->items()[i].track == kAddedTrack;
+        const IRect at{added && first ? r.x : x, r.y, added ? c.added : c.strip, r.h};
+        if (!(added && first)) x += at.w;
         IRect head{at.x, at.y, at.w - std::max(1, pass.px(1.0f)), bar_.line_ ? at.h : std::min(at.h, pass.px(mm::kBarNameH))};
         if (s != nullptr) {
           pass.place(*s, at);
           head = s->nameRect();
+        } else if (added) {
+          const IRect solo = mixer::barSoloRect(at, UiScale(pass.scale()));
+          pass.place(*bar_.added_, solo);
+          if (bar_.line_) head.w = std::max(0, solo.x - pass.px(2.0f) - head.x);
         }
         heads.push_back({head.x - r.x, head.y - r.y, head.w, head.h});
-        at.x += w;
       }
     }
     bar_.names_->setCells(std::move(heads));
@@ -56,6 +66,13 @@ SourceBar::SourceBar(ViewContext& ctx) : Widget("sources"), ctx_(ctx), high_(mm:
   scroll_ = &add<ScrollView>("strips", true, false);
   scroll_->setClipChildren(true);
   row_ = &scroll_->add<Row>(*this);
+  added_ = &row_->add<mixer::LiveToggle>("added-solo", mixer::LiveToggle::Kind::Added);
+  added_->setKeepsFocus(true);
+  added_->setVisible(false);
+  added_->onToggle = [this](bool on) {
+    if (onAdded) onAdded(on);
+  };
+  setAdded(false, false);
   names_ = &row_->add<Legend>();
   bar_ = &add<Scrollbar>("hscroll", *scroll_, Scrollbar::Axis::Horizontal);
   bar_->setFocusable(false);
@@ -82,6 +99,11 @@ const doc::Track* SourceBar::find(doc::TrackId t) const {
 MixerStrip* SourceBar::strip(doc::TrackId t) const noexcept {
   const auto it = std::find_if(all_.begin(), all_.end(), [&](const MixerStrip* s) { return s->trackId() == t; });
   return it != all_.end() ? *it : nullptr;
+}
+
+void SourceBar::setAdded(bool heard, bool shows) {
+  added_->setOn(heard);
+  added_->setInfo(kAddedSoloTitle, addedSoloHelp(false, shows));
 }
 
 void SourceBar::setMixing(bool on) {
@@ -123,6 +145,8 @@ void SourceBar::sync() {
   };
   strips_.clear();
   for (const Legend::Item& i : names_->items()) strips_.push_back(take(i.track, *row_));
+  const bool adds = on && std::any_of(names_->items().begin(), names_->items().end(), [](const Legend::Item& i) { return i.track == kAddedTrack; });
+  if (added_->visible() != adds) added_->setVisible(adds);
   group_ = groupName_->items().empty() ? nullptr : take(groupName_->items()[0].track, *this);
   master_ = masterName_->items().empty() ? nullptr : take(masterName_->items()[0].track, *this);
   gone_ = std::move(had);
@@ -180,10 +204,12 @@ void SourceBar::onFrame(double) {
 
 // ---- layout --------------------------------------------------------------------------------------------------------------
 
-int32_t SourceBar::stripWidth(int32_t room, float scale) const noexcept {
+SourceBar::Cells SourceBar::cells(int32_t room, float scale) const noexcept {
   const auto px = [&](float v) { return static_cast<int32_t>(std::lround(v * scale)); };
   const int32_t least = px(line_ ? mm::kBarLineW : mm::kBarChannelW), most = px(line_ ? mm::kBarLineMostW : mm::kBarChannelMostW);
-  return strips_.empty() ? least : std::clamp(room / static_cast<int32_t>(strips_.size()), least, most);
+  const int32_t own = line_ && added_->visible() ? std::min(px(kAddedLineW), room) : 0, n = static_cast<int32_t>(strips_.size()) - (own > 0 ? 1 : 0);
+  const int32_t w = n <= 0 ? least : std::clamp((room - own) / n, least, most);
+  return {w, own > 0 ? own : w, n * w + own};
 }
 
 int32_t SourceBar::sideWidth(float scale) const noexcept { return static_cast<int32_t>(std::lround((line_ ? mm::kBarLineW : mm::kBarChannelW) * scale)); }
@@ -197,7 +223,7 @@ int32_t SourceBar::heightFor(int32_t width, int32_t room, int32_t pictures, floa
   if (!mixing()) return names_->heightFor(width);
   const auto px = [&](float v) { return static_cast<int32_t>(std::lround(v * scale)); };
   line_ = room - pictures < px(mm::kBarChannelH + kScrollH);
-  const int32_t between = roomFor(width, scale), scroll = static_cast<int32_t>(strips_.size()) * stripWidth(between, scale) > between ? px(kScrollH) : 0;
+  const int32_t between = roomFor(width, scale), scroll = cells(between, scale).all > between ? px(kScrollH) : 0;
   if (!line_) most_ = std::min(static_cast<float>(room - pictures - scroll) / scale, mm::kBarChannelMostH);
   channel_ = px(line_ ? mm::kBarLineH : seen());
   return channel_ + scroll;
@@ -226,7 +252,7 @@ void SourceBar::arrange(LayoutPass& pass) {
   pin(master_, *masterName_, to - side);
   if (master_ != nullptr) to -= side + gap;
   const int32_t w = std::max(0, to - from);
-  const bool more = on && static_cast<int32_t>(strips_.size()) * stripWidth(w, pass.scale()) > w;
+  const bool more = on && cells(w, pass.scale()).all > w;
   pass.place(*scroll_, {from, r.y, w, high});
   if (bar_->visible() != more) bar_->setVisible(more);
   if (more) pass.place(*bar_, {from, r.y + high, w, std::max(0, std::min(pass.px(kScrollH), r.h - high))});

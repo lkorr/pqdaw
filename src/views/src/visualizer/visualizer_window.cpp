@@ -112,6 +112,7 @@ VisualizerWindow::VisualizerWindow(ViewContext& ctx, VisualizerPort& port) : Flo
   readout_->onEq = [this](doc::TrackId t, Vec2 at) { cardMenu(at, t); };
   print_->onMenu = [this](Vec2 at, const PointedAt& what) { pointedMenu(at, what); };
   readout_->onSolo = [this] { (void)followSolo(); };
+  addAdded();
   readout_->setFind(tools_->finding());
   readout_->onFind = [this](const FindSettings& f, bool done) {
     tools_->setFind(f);
@@ -143,6 +144,7 @@ VisualizerWindow::VisualizerWindow(ViewContext& ctx, VisualizerPort& port) : Flo
     refresh();
   });
   port_.changed = [this] {
+    settleAdded();
     refresh();
     settle();
     stereo_->printsChanged();
@@ -169,6 +171,7 @@ void VisualizerWindow::closed() {
   if (observing_ != nullptr) observing_->removeObserver(this);
   observing_ = nullptr;
   port_.changed = nullptr;
+  port_.hearAdded({});
   updateLooking();
   docSub_ = {};
   steps_ = nullptr;
@@ -180,10 +183,12 @@ void VisualizerWindow::updateLooking() {
   bar_->setWatched(on);
   port_.look(on);
   followBands();
+  if (sign_ != nullptr && !sign_->text().empty()) requestFrame();  // (settleAdded: this is in the middle of a layout)
 }
 
 void VisualizerWindow::onFrame(double now) {
   if (waits_) follow();
+  settleAdded();
   brush_->turn(now);  // (strokes that were let go: some of the work on them; it asks for the next frame as long as there are any)
 }
 
@@ -484,6 +489,7 @@ void VisualizerWindow::readChain() {
     }
   }
   summing_ = wantsSum && container_.valid(), after_ = wantsAfter && container_.valid();
+  if (leaveAdded(into)) return readChain();  // VS.52
   if (!after_ && std::exchange(addedOnly_, false)) return readChain();  // (it is not one sound any more: there may be a sum)
   summed.setEnabled(noSum.empty());
   summed.setInfo("Summed", noSum.empty() ? kSummedInfo : noSum);
@@ -1170,6 +1176,7 @@ void VisualizerWindow::refresh() {
   else readout_->setSources(std::move(measured), alone, std::move(of), cut);
   bar_->set(std::move(items), group, alone);
   back_->set({}, std::move(back), {});
+  tellAdded();
   applySources();
   putAway();
   invalidateArrange();
@@ -1294,6 +1301,7 @@ bool VisualizerWindow::onKey(const KeyEvent& e) {
     if (lines_->selected().valid() && (tools_->mode() != PlotMode::Find || turn().mode() == TurnMode::Flat)) return lines_->select({}), true;
     if (tools_->mode() != PlotMode::Find) return tools_->setMode(PlotMode::Find), true;
     if (closeResponse() || readout_->clear()) return true;
+    if (addedShown_ && addedOnly_) return hearAdded(false), true;  // VS.52: the picture is of what is heard: both end
     ++picks_;
     if (std::exchange(addedOnly_, false)) {
       refresh();
@@ -1343,6 +1351,10 @@ void VisualizerWindow::paint(PaintContext& ctx) {
 void VisualizerWindow::arrangeBody(LayoutPass& pass, const IRect& b) {
   constexpr float kButtonGap = 3.0f, kGroupGap = 9.0f, kFollowW = 98.0f, kFollowShortW = 62.0f;
   const int32_t m = pass.px(8.0f), top = pass.px(2.0f), gap = pass.px(4.0f), row = pass.px(Legend::kRowH), high = pass.px(18.0f);
+  if (sign_->visible()) {  // VS.52: in the title bar, behind the title
+    const int32_t x = rect().x + pass.px(88.0f), end = closeButton().rect().x - pass.px(8.0f);
+    pass.place(*sign_, {x, rect().y + (pass.px(kTitleH) - high) / 2, std::clamp(end - x, 0, std::max(0, sign_->width())), high});
+  }
   struct Button {
     Control* toggle;
     float width, after = kButtonGap;

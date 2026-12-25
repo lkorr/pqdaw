@@ -118,11 +118,14 @@ private:
 
 namespace mixer {
 
+// VS.52: where a strip of StripLayout::Bar that is placed at `r` has its S (the Visualizer's Added has one, and is no track).
+ui::IRect barSoloRect(const ui::IRect& r, ui::UiScale s) noexcept;
+
 // Activator / Solo / Arm / Pre-Post in Live's header style (square, 1 px dark border, flat fills). Remembers the
 // modifiers of the press that flipped it (Ctrl = additive solo / arm).
 class LiveToggle : public ui::Toggle {
 public:
-  enum class Kind : uint8_t { Activator, Solo, Arm, Post };
+  enum class Kind : uint8_t { Activator, Solo, Arm, Post, Added };  // Added: VS.52, an S that no drag across the others sets
   LiveToggle(std::string name, Kind kind);
   void setLabel(std::string_view s);
   void setSolo(bool heard, bool own);  // VS.19

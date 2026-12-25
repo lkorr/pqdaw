@@ -1685,9 +1685,9 @@ void ProjectProgram::setSourceTaps(std::shared_ptr<const SourceTaps> taps) {  //
 
 // VS.1: the looked-at sources' buses into their rings, and where in the song the block was. The one call is in process(),
 // right after afterUnits (transport_ still describes this block).
-void ProjectProgram::writeSourceTaps(uint32_t n) noexcept {  // RT-safe
+const SourceTaps* ProjectProgram::writeSourceTaps(uint32_t n) noexcept {  // RT-safe
   const std::shared_ptr<const SourceTaps>* held = sourceTaps_.load(std::memory_order_acquire);  // (x86: a plain load)
-  if (held == nullptr || n == 0) return;
+  if (held == nullptr || n == 0) return nullptr;
   const SourceTaps& s = **held;
   SourceClock& clock = *s.clock;
   const uint64_t frame = clock.frame.load(std::memory_order_relaxed);
@@ -1712,6 +1712,21 @@ void ProjectProgram::writeSourceTaps(uint32_t n) noexcept {  // RT-safe
   if (jump > 0) (void)clock.pieces.tryPush({frame, jump, t.playing, t.beat * kTicks, t.playing ? t.beatsPerFrame * kTicks : 0.0});
   if (jump < n) (void)clock.pieces.tryPush({frame + jump, n - jump, true, t.jumpBeat * kTicks, t.jumpBeatsPerFrame * kTicks});
   clock.frame.store(frame + n, std::memory_order_release);
+  return &s;  // (stands until process() is done: retired sets are freed after quiescent())
+}
+
+// VS.52 (added_solo.h): what a chain adds, instead of the output bus that lies in the device's block already. (A mono bus lies on
+// every channel: so does what is made of it.)
+void ProjectProgram::playAdded(const SourceTaps* s, const AudioBlock& block, uint32_t off, uint32_t n, uint32_t numOut) noexcept {  // RT-safe
+  float* const out[2] = {numOut > 0 ? block.out[0] + off : nullptr, numOut > 1 ? block.out[1] + off : nullptr};
+  const uint32_t ch = std::min(numOut, 2u);
+  AddedSolo::Played p;
+  if (s != nullptr && s->solo != nullptr) p = s->solo->play(s->added, s->clock->frame.load(std::memory_order_relaxed), out, ch, n);
+  else p.broke = addedStep_.heard();
+  if (p.heard || addedStep_.busy()) addedStep_.block(out, ch, n, p.heard, p.broke);
+  addedHides_ = p.hides;
+  if (topo_->output != nullptr && topo_->output->width == 1)
+    for (uint32_t c = 2; c < numOut; ++c) std::memcpy(block.out[c] + off, out[0], sizeof(float) * n);
 }
 
 const float* ProjectProgram::recordSource(uint32_t source, uint16_t channel) const noexcept {  // RT-safe
@@ -2681,7 +2696,7 @@ void ProjectProgram::process(const AudioBlock& block) noexcept {  // RT-safe
     if (cfg_.clipTasks.finish != nullptr) cfg_.clipTasks.finish(cfg_.clipTasks.user);  // MT.6
     Topology& t = *topo_;
     if (cfg_.afterUnits.fn != nullptr) cfg_.afterUnits.fn(cfg_.afterUnits.user, time, n);  // RT.2: the recorder
-    writeSourceTaps(n);  // VS.1
+    const SourceTaps* const looked = writeSourceTaps(n);  // VS.1
     for (const CaptureTap& tap : capture_) {  // EX.1: offline bus capture
       BusStore* b = tap.bus < t.stores.size() ? t.stores[tap.bus].get() : nullptr;
       for (uint16_t c = 0; c < tap.width; ++c) {
@@ -2708,6 +2723,7 @@ void ProjectProgram::process(const AudioBlock& block) noexcept {  // RT-safe
       }
       std::memcpy(dst, ob->channel(ob->width == 1 ? uint16_t{0} : static_cast<uint16_t>(c)), sizeof(float) * n);
     }
+    if ((looked != nullptr && looked->solo != nullptr) || addedStep_.busy()) [[unlikely]] playAdded(looked, block, off, n, numOut);  // VS.52
     ++stats_.blocks;
     if (parallel_) ++stats_.parallelBlocks;
     if (fadingNow_ > 0) ++stats_.fadeBlocks;
@@ -2718,7 +2734,7 @@ void ProjectProgram::process(const AudioBlock& block) noexcept {  // RT-safe
     }
     lastFrames_ = n;
   }
-  quiet_ = computeQuiet();  // before quiescent(): see computeQuiet
+  quiet_ = computeQuiet() && !addedHides_;  // before quiescent(): see computeQuiet
   reclaimer_.quiescent(reader_);
 }
 

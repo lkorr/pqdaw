@@ -202,6 +202,7 @@
 #include "pq/core/result.h"
 #include "pq/core/spsc_ring.h"
 #include "pq/core/tap_activity.h"
+#include "pq/engine/added_step.h"
 #include "pq/engine/audio_block.h"
 #include "pq/engine/image_runner.h"
 #include "pq/engine/note_events.h"
@@ -612,6 +613,7 @@ public:
   // VS.1 (pq/engine/source_taps.h): from the next block on, the buses of these source slots go into their rings; null:
   // nobody looks (one load per block). Non-RT, any thread, while the program runs or not; the set replaced is freed by
   // collect() once the audio thread has passed it. A slot is listed once.
+  // VS.52: with SourceTaps::solo the device hears what a chain adds instead of the output bus.
   void setSourceTaps(std::shared_ptr<const SourceTaps> taps);
   const ProgramImage* current(uint32_t unit) const noexcept;
   bool crossfading(uint32_t unit) const noexcept;
@@ -722,7 +724,8 @@ private:
     return static_cast<uint64_t>(static_cast<double>(parallelMinTicks_) * (1u << kCostShift) / std::max(meanFrames_, 1.0f));
   }
   void meter(BusStore& b, uint32_t frames) noexcept;
-  void writeSourceTaps(uint32_t frames) noexcept;  // VS.1: the postamble, after afterUnits
+  void playAdded(const SourceTaps* s, const AudioBlock& block, uint32_t off, uint32_t frames, uint32_t numOut) noexcept;  // VS.52: … after the output
+  const SourceTaps* writeSourceTaps(uint32_t frames) noexcept;  // VS.1: the postamble, after afterUnits; what it wrote, or null
   static void onTask(void* self, uint32_t task, uint32_t worker) noexcept {
     static_cast<ProjectProgram*>(self)->runTask(task, worker);
   }
@@ -837,6 +840,8 @@ private:
   uint32_t fadingNow_ = 0;                          // units that faded this block (atomic_ref while parallel)
   ProjectStats stats_;
   std::atomic<const std::shared_ptr<const SourceTaps>*> sourceTaps_{nullptr};  // VS.1 (owned; retired by reclaimer_)
+  AddedStep addedStep_;                             // VS.52 (audio thread)
+  bool addedHides_ = false;                         // … the output bus sounds and is not heard: not quiet
   std::vector<CaptureTap> capture_;                 // EX.1 (set while process() does not run)
   uint32_t captureAt_ = 0;
   bool valuesMoved_ = true;                         // audio thread: a bus value changed in the last block (true: none ran)

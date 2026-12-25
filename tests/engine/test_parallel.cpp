@@ -2900,6 +2900,9 @@ struct ToneRig {
     std::vector<float> l, r;
   };
   std::vector<Heard> heard;
+  std::vector<uint32_t> looked;
+  std::shared_ptr<eng::AddedSolo> solo;  // VS.52
+  eng::AddedPlan added;
   std::vector<eng::SourceClock::Piece> pieces;
   int64_t time = 0;
   Result res;
@@ -2968,9 +2971,11 @@ struct ToneRig {
   }
   // Looks at these tracks: the ones it looked at already keep their rings.
   void look(const std::vector<uint32_t>& ids) {
+    looked = ids;
     if (clock == nullptr) clock = std::make_shared<eng::SourceClock>();
     auto set = std::make_shared<eng::SourceTaps>();
     set->clock = clock;
+    set->solo = solo, set->added = added;
     for (const uint32_t id : ids) {
       auto it = std::find_if(heard.begin(), heard.end(), [&](const Heard& h) { return h.id == id && h.tap != nullptr; });
       if (it == heard.end()) it = heard.insert(heard.end(), {id, std::make_shared<eng::SourceTap>(8192u, kBlock), 0, {}, {}});
@@ -2979,6 +2984,27 @@ struct ToneRig {
     for (Heard& h : heard)
       if (std::find(ids.begin(), ids.end(), h.id) == ids.end()) h.tap = nullptr;  // its ring stands still from here on
     program->setSourceTaps(std::move(set));
+  }
+  // VS.52: only what the group makes of `members` is heard, through the master, which hears `beside` too.
+  void hearAdded(const std::vector<uint32_t>& members, const std::vector<uint32_t>& beside) {
+    if (solo == nullptr) solo = std::make_shared<eng::AddedSolo>(kSr, kBlock);
+    ++added.serial;
+    added.members.clear(), added.through.assign(1, {{of(kToneGroup).tap}, of(kToneMaster).tap});
+    for (const uint32_t id : members) added.members.push_back({of(id).tap, 0});
+    for (const uint32_t id : beside) added.through[0].before.push_back(of(id).tap);
+    added.after = of(kToneGroup).tap;
+    look(looked);
+  }
+  // The level of a track's tone at the device, left, in the last `blocks` blocks.
+  double atDevice(uint32_t id, size_t blocks = 100) const {
+    const size_t n = blocks * kBlock, from = res.out.size() / (2 * kBlock) - blocks;
+    double re = 0.0, im = 0.0;
+    for (size_t i = 0; i < n; ++i) {
+      const double w = 1.0 - std::cos(6.283185307179586 * static_cast<double>(i) / static_cast<double>(n)), a = 6.283185307179586 * (150 + 97 * id) / kSr * static_cast<double>(i);
+      const double x = res.out[(from + i / kBlock) * 2 * kBlock + i % kBlock];
+      re += w * x * std::cos(a), im += w * x * std::sin(a);
+    }
+    return 2.0 * std::sqrt(re * re + im * im) / static_cast<double>(n);
   }
   void close() {
     program->setSourceTaps(nullptr);
@@ -3107,6 +3133,34 @@ TEST_CASE("VS.1 oracle: source taps never carry another track's sound while trac
     CHECK(r.program->stats().topologySwitches == edits.size());
     r.res.zombieRuns = r.program->stats().zombieRuns;
     CHECK(r.res.zombieRuns > 0);
+    return r.res;
+  });
+}
+
+// Track 6 goes into the group, but the plan does not say so: its tone is what the group adds.
+TEST_CASE("VS.52 oracle: only what a group adds is heard, made of the rings after the graph; the prints stay, and nobody's sound is another's") {
+  const auto about = [](uint32_t id, double part) { return doctest::Approx(toneL(id)).epsilon(part).scale(0.0); };  // (Approx alone adds 1 to so quiet a level: silence would pass)
+  oracle([&about](eng::AudioWorkers* w) {
+    ToneRig r;
+    r.start({{1, false}, {2, false}, {5, true}, {6, true}}, w);
+    r.look({1, 2, 5, 6, kToneGroup, kToneMaster});
+    r.run(120);
+    for (const uint32_t id : {1u, 2u, 5u, 6u}) CHECK(r.atDevice(id) == about(id, 0.02));
+    r.hearAdded({5}, {1, 2});
+    r.run(400);
+    CHECK(r.atDevice(6) == about(6, 0.1));
+    for (const uint32_t id : {1u, 2u, 5u}) CHECK(r.atDevice(id) < 0.01 * toneL(6));
+    // The order and who is where change under it: the rings are the tracks' own, and it goes on.
+    r.change({{5, true}, {6, true}, {2, false}, {1, false}});
+    r.run(200);
+    CHECK(r.atDevice(6) == about(6, 0.1));
+    for (const uint32_t id : {1u, 2u, 5u}) CHECK(r.atDevice(id) < 0.01 * toneL(6));
+    for (const uint32_t id : {1u, 2u, 5u, 6u}) r.check(id, true);
+    r.allItsOwn();
+    // Closed from one block to the next.
+    r.close();
+    r.run(120);
+    for (const uint32_t id : {1u, 2u, 5u, 6u}) CHECK(r.atDevice(id) == about(id, 0.02));
     return r.res;
   });
 }

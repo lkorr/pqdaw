@@ -37,6 +37,7 @@
 #include "pq/views/view_context.h"
 #include "pq/views/view_steps.h"
 #include "pq/views/visualizer_port.h"
+#include "added_sign.h"
 #include "band_history.h"
 #include "band_level.h"
 #include "cut_here.h"
@@ -120,6 +121,8 @@ public:
   ui::Toggle& followToggle() const noexcept { return *follow_; }
   // VS.19: the pictures follow a solo that was made in the highlight's card.
   bool following() const noexcept { return kept_ != nullptr; }
+  // VS.52: only what the effects add is heard: the sign of it (visible: it is on).
+  AddedSign& addedSign() const noexcept { return *sign_; }
   void paint(ui::PaintContext& ctx) override;
   // VS.32: what was done here, to take back. watch(): it is in its layer now, the inputs of that tree are looked at.
   const ViewSteps& steps() const noexcept { return *steps_; }
@@ -205,6 +208,13 @@ private:
   // VS.19 (visualizer_solo.cpp). What is soloed may be another one. False: by somebody else, the pictures are to follow as ever.
   bool followSolo();
   std::vector<uint32_t> silenced() const;  // the sources that are not heard because of a solo that was made in the card
+  // VS.52 (visualizer_added.cpp)
+  void addAdded();
+  void hearAdded(bool on);
+  void tellAdded();
+  void followAdded();
+  void settleAdded();
+  bool leaveAdded(doc::TrackId into);
   // While the pictures follow it: the card, about what they showed before; its list, and what the EQs do to that.
   bool showBeside(doc::TrackId t);  // a row of somebody they do not show: him alone. False: they do
   std::vector<Oklch> colourAll(std::span<const uint32_t> named);  // shownColours_, and the card's; returns those of `named` (inBar)
@@ -280,6 +290,9 @@ private:
   bool addedOnly_ = false;                 // its name was clicked
   std::unique_ptr<Kept> kept_;             // VS.19; null: the pictures are the user's own, or follow somebody else's solo
   std::vector<uint32_t> silenced_;
+  AddedSign* sign_ = nullptr;              // VS.52
+  CardSolo::Tracks addedAmong_;            // who was soloed when it was asked for
+  std::optional<std::pair<SourcePick, bool>> addedShown_;  // the pictures show it alone: pick_ and addedOnly_ from before
   ViewContext::Subscription eqSub_, handSub_, selectionSub_;
   static constexpr const char *kFollowText = "Follow Selection", *kFollowShort = "Selection";  // (in a narrow window)
   ui::Toggle* follow_ = nullptr;           // VS.33

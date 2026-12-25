@@ -1,4 +1,5 @@
 set(PQ_VIEWS_VISUALIZER_SOURCES
+  src/visualizer/added_sign.cpp  # VS.52: hearing only what the effects add: the sign of it, what its S says
   src/visualizer/band_history.cpp
   src/visualizer/band_level.cpp
   src/visualizer/cut_here.cpp
@@ -37,6 +38,7 @@ set(PQ_VIEWS_VISUALIZER_SOURCES
   src/visualizer/eq_outline.cpp
   src/visualizer/eq_plane.cpp
   src/visualizer/eq_shape.cpp
+  src/visualizer/visualizer_added.cpp  # VS.52
   src/visualizer/visualizer_follow.cpp
   src/visualizer/visualizer_solo.cpp
   src/visualizer/visualizer_undo.cpp

@@ -14,6 +14,8 @@ namespace pq::views::visualizer {
 
 bool VisualizerWindow::followSolo() {
   const CardSolo& card = readout_->solo();
+  if (port_.addedHeard().valid() && card.now() != addedAmong_) hearAdded(false);  // VS.52
+  followAdded(), tellAdded();
   const auto show = [this] { refresh(); };  // (what is drawn on may be another EQ: the tool)
   if (card.on() && ctx_.viewPrefs().visualizerSoloShows) {
     if (kept_ != nullptr && solo_ == card.now()) return true;
