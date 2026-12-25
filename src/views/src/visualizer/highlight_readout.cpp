@@ -157,7 +157,7 @@ HighlightReadout::HighlightReadout(ViewContext& ctx, VisualizerPort& port, Stere
   songTool_.onClick = [this](const PointerEvent& e, HighlightPoint at) {
     if (songTool_.has() && !songTool_.shape().contains(at)) songTool_.clear();
     else if (songTool_.has()) touch(On::Song);
-    if (!print_.turn().on()) ctx_.placeStart(print_.snapped(at.x, e.mods));  // (turned, all of the land would slide to there)
+    ctx_.placeStart(print_.snapped(at.x, e.mods));
   };
   stereoTool_.onClick = [this](const PointerEvent&, HighlightPoint at) {
     if (!stereoTool_.has()) return;

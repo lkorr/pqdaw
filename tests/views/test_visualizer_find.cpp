@@ -851,11 +851,10 @@ TEST_CASE("visualizer find: turned, a stroke covers what it goes over there, lit
     s.settle();
     CHECK(window() == at);
   }
-  // The marker somewhere else, by hand: the box goes there as it always did.
+  // The marker somewhere else, by hand: it lies still for that too (VS.48).
   s.ctx.setStartMarker(8 * kBar);
   s.settle();
-  CHECK(window().first <= 8.0 * kB);
-  CHECK(window() != still);
+  CHECK(window() == still);
 }
 
 TEST_CASE("visualizer find: beside what lies on the land a card takes the side with the most room, keeps it, and goes no further than it must") {
@@ -1085,13 +1084,15 @@ TEST_CASE("visualizer find: turned, the light line is where it belongs also in t
   const LightLine higher = frame();
   CHECK(LightLine::apart(higher, turned) > 10.0);
   CHECK(LightLine::apart(higher, anew()) < 0.01);
-  // The song plays, one frame after the other; the land has gone under it for up to a bar and a half when it is looked at.
+  // The song plays and is scrolled meanwhile, one frame after the other; the land has gone under it for up to a bar and a half when it is
+  // looked at. (By itself nothing goes while something is highlighted.)
   s.ctx.play();
-  double at = 12.0, most = 0.0, moved = 1.0e9;
+  double at = 10.0, most = 0.0, moved = 1.0e9;  // (in view, also when it has been scrolled: else a page is turned)
   LightLine last = frame();
   for (int i = 1; i <= 180; ++i) {
     at += 1.0 / 120.0;
     s.transport.setPlayheadTick(static_cast<Ticks>(at * kB));
+    s.w->print().setTimeView(s.w->print().originTick() + kB / 120.0, s.w->print().pxPerTick());
     s.d.advance(1.0 / 60.0);
     LightLine now = frame();
     if (i % 23 != 0) continue;
@@ -1180,7 +1181,7 @@ TEST_CASE("visualizer find: turned, the card stands beside what is painted, on o
   const uint64_t frames = turn.frames();
   s.d.advance(1.0);
   CHECK(turn.frames() - frames <= 1);
-  // The song plays, and takes the highlight along; the card is where it was.
+  // The song plays: what is highlighted stays in view, and the land with it (VS.48).
   REQUIRE(place().has_value());
   s.transport.setPlayheadTick(static_cast<Ticks>(s.shape().bounds().x1));
   const IRect before = card.card(), lay = *place();
@@ -1193,7 +1194,7 @@ TEST_CASE("visualizer find: turned, the card stands beside what is painted, on o
     moved += card.card().x != before.x || card.card().y != before.y ? 1 : 0;
   }
   CHECK(moved == 0);
-  CHECK_FALSE(place() == lay);
+  CHECK(place() == lay);
   s.ctx.togglePlay();
   s.settle(1.0);
   if (place()) CHECK(sideOf() != 'o');

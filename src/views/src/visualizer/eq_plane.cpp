@@ -78,9 +78,7 @@ constexpr float kDepth = 0.40f;    // a cut at full depth goes down to where a s
 // is that much quieter stands lower itself: it is not reached.)
 constexpr float kRoom = 0.36f, kRoomUsed = 0.8f, kRoomUnder = 0.10f;
 constexpr float kLeastDb = 0.45f;  // less has no plumb line
-// The land's own light to these powers. Older, it goes more slowly than the land. What comes is only a guess of the sound, so the land is thin
-// there (a fifth); but the EQ that comes is known, and it is what one looks at while one paints ahead: a little weaker than just played.
-constexpr float kOlder = 0.6f, kComing = 0.2f;
+constexpr float kLight = 0.6f;     // the land's own light to this power: to the back it goes more slowly than the land
 constexpr int kReach = 6, kDrift = 5;  // cells: nothing higher within; a ridge moves by no more from line to line
 }  // namespace
 
@@ -322,10 +320,11 @@ void EqPlane::lift(const Frame& f, const Moved& moved, Terrain& to) {
     };
     if (!f.playing) std::for_each(lifts_.begin(), lifts_.end(), look);
     else
-      for (const Part& p : parts_) {
-        const auto slice = [&](double box) { return static_cast<int64_t>(std::floor((box + p.by) / f.each)); };
-        for (int64_t n = std::max(p.first, slice(std::max(p.from, f.near))), last = std::min(p.last, slice(std::min(p.to, f.now))); n <= last; ++n)
-          if (Lift& l = lifts_[p.slot(n)]; l.slice == n) look(l);
+      for (const TickSpan& s : f.fresh) {
+        const auto slice = [&](double tick) { return static_cast<int64_t>(std::floor(tick / f.each)); };
+        for (const Part& p : parts_)
+          for (int64_t n = std::max(p.first, slice(s.from)), last = std::min(p.last, s.empty() ? n - 1 : slice(s.to)); n <= last; ++n)
+            if (Lift& l = lifts_[p.slot(n)]; l.slice == n) look(l);
       }
   }
   const TickSpan acts = does_.gain != nullptr ? does_.gain->acts() : TickSpan{};
@@ -470,15 +469,13 @@ void EqPlane::lay(const TimeSigMap& sig, std::span<const TerrainRow> rows, std::
       for (int64_t n = p.first; n <= p.last; ++n, to += kCells) std::copy_n(db_.data() + size_t{p.slot(n)} * kCells, kCells, to);
     plane::plumbs(plumbDb_, kCells, plumbAt_, static_cast<uint32_t>(0.6 * bar / f.each), plumbs_);
   }
-  // (Before now they are as strong as the plane there.)
-  const float now = f.playing ? depth(f.now) : 1.0f;
   for (const plane::Plumb& x : plumbs_) {
     int64_t line = x.row;
     const Part* p = parts_.data();
     while (line >= p->lines()) line -= p->lines(), ++p;
     const float T = depth(p->box((static_cast<double>(p->first + line) + 0.5) * f.each));
     row = 0;
-    plumbIs_.push_back({T, (0.45f + 0.55f * (0.5f + 0.5f * T)) * (T > now ? std::pow(looks[rowAt(T)].alpha, plane::kComing) : 1.0f)});
+    plumbIs_.push_back({T, std::pow(looks[rowAt(T)].alpha, plane::kLight)});  // (as strong as the plane there)
   }
   plane::thin(plumbs_, plumbIs_, plumbBy_);
 }
@@ -486,7 +483,7 @@ void EqPlane::lay(const TimeSigMap& sig, std::span<const TerrainRow> rows, std::
 TerrainSheet EqPlane::sheet(const plane::Stand& stand, TextureId heights, float alpha, float scale) const noexcept {
   TerrainSheet s;
   s.heights = heights, s.at = stand.at, s.perDb = stand.perDb, s.alpha = alpha;
-  s.behind = plane::kOlder, s.before = plane::kComing;
+  s.behind = s.before = plane::kLight;
   s.even = stand.even, s.over = stand.over, s.under = stand.under;
   s.above = tint(kMarkBoost), s.below = tint(kMarkCut), s.flat = {0.72f, 0.76f, 0.84f};
   s.fill = 0.32f, s.rim = 0.65f, s.along = {0.05f, 0.34f}, s.across = {0.13f, 0.95f}, s.border = {0.25f, 0.7f};

@@ -26,8 +26,8 @@ constexpr const char* kNamesPick =
 }  // namespace
 
 void VisualizerWindow::addFollow() {
-  follow_ = &add<ui::Toggle>("follow", "Follow", ui::ToggleStyle::Accent, ctx_.viewPrefs().visualizerFollow);
-  follow_->setInfo("Follow",
+  follow_ = &add<ui::Toggle>("follow", kFollowText, ui::ToggleStyle::Accent, ctx_.viewPrefs().visualizerFollow);
+  follow_->setInfo(kFollowText,
                    "Shows what is selected in the arrangement: a track alone, the tracks of a group one by one, several tracks together, and everything while the "
                    "master track or nothing is selected. The names at the bottom select there, too. Switched off, what is shown stays, and the names only pick what is seen in here.");
   follow_->setFocusable(false);

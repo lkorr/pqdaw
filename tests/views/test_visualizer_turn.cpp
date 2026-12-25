@@ -882,10 +882,12 @@ TEST_CASE("visualizer turn: the wheel zooms towards the pointer, and scrolls in 
   s.d.wheel(s.middle(), 1.0f, 0.0f, mod::kAlt);
   CHECK(s.w->print().row0() > low);
   const Ticks marker = s.ctx.startMarker();
+  const double from = s.turn().window().t0;
   s.d.wheel(s.middle(), -2.0f, 0.0f, mod::kShift);
-  CHECK(s.ctx.startMarker() > marker);
   s.settle();
-  CHECK(s.turn().window().now == static_cast<double>(s.ctx.startMarker()));
+  CHECK(s.turn().window().t0 > from);  // (VS.48: it goes through the song, as flat; it was the start marker that went)
+  CHECK(s.turn().window().t0 == s.w->print().originTick());
+  CHECK(s.ctx.startMarker() == marker);
   CHECK(s.turn().pose() == s.home());
 }
 
@@ -951,10 +953,12 @@ TEST_CASE("visualizer turn: the left button draws a highlight on the land, what 
     s.ctx.setStartMarker(12 * kBar);
     s.settle();
   }
-  // A click: nothing slides away under the pointer.
+  // A click: the start marker is put there, as in the flat picture, and nothing slides away under the pointer.
   s.ctx.setStartMarker(12 * kBar);
+  const double lies = s.turn().window().t0;
   s.d.click(s.turn().onLand(a.first, a.second));
-  CHECK(s.ctx.startMarker() == 12 * kBar);
+  CHECK(static_cast<double>(s.ctx.startMarker()) == doctest::Approx(a.first).epsilon(0.005));
+  CHECK(s.turn().window().t0 == lies);
   // From the front there is no time to draw in: there the left button turns it.
   s.to("front");
   s.d.drag(s.middle(), {s.middle().x + 60.0f, s.middle().y + 40.0f});
@@ -1259,20 +1263,23 @@ TEST_CASE("visualizer turn: moved aside it is not lost when the window gets anot
   CHECK(s.turn().pose() == s.home());
 }
 
-TEST_CASE("visualizer turn: a touchpad's part of a notch sideways does not throw the song a beat on") {
+TEST_CASE("visualizer turn: a touchpad's parts of a notch sideways take the song as far as a whole one") {
   Turned s;
   s.two();
   s.show(4, 12);
   s.to("turned");
-  const Ticks was = s.ctx.startMarker();
-  for (int i = 0; i < 9; ++i) s.d.wheel(s.middle(), 0.0f, 0.1f), s.d.advance(0.02);
-  CHECK(s.ctx.startMarker() == was);
-  s.d.wheel(s.middle(), 0.0f, 0.1f);
-  s.settle();
-  const Ticks once = s.ctx.startMarker();
-  CHECK(once > was);
-  s.d.wheel(s.middle(), 0.0f, 1.0f);
-  CHECK(s.ctx.startMarker() - once == once - was);
+  const Ticks marker = s.ctx.startMarker();
+  const auto from = [&] { return s.turn().window().t0; };
+  const double was = from();
+  double last = was;
+  for (int i = 0; i < 10; ++i) {
+    s.d.wheel(s.middle(), 0.0f, 0.1f), s.d.advance(0.02);
+    CHECK(from() > last);
+    last = from();
+  }
+  s.d.wheel(s.middle(), 0.0f, 1.0f), s.d.advance(0.02);
+  CHECK(from() - last == doctest::Approx(last - was).epsilon(0.001));
+  CHECK(s.ctx.startMarker() == marker);
 }
 
 TEST_CASE("visualizer window: at every width all is there and apart, and no button moves when one is pressed") {
@@ -1375,62 +1382,58 @@ TEST_CASE("visualizer turn: the view is remembered with the window") {
 
 // ---- time ----------------------------------------------------------------------------------------------------------------------
 
-TEST_CASE("visualizer turn: now is the front edge: the start marker, the playhead") {
+// VS.48: the box is the stretch of the song that the flat picture shows, and now's edge stands where now is in it.
+TEST_CASE("visualizer turn: the front edge stands where now is: the start marker, the playhead; the land lies still") {
   Turned s;
   s.song();  // the marker is at bar 8
   s.show(6, 10);
   s.to("turned");
-  const double shown = s.w->print().plotRect().w / s.w->print().devicePxPerTick();
   const auto bar = [](double b) { return b * static_cast<double>(kBar); };
-  CHECK(shown == doctest::Approx(bar(4.0)).epsilon(0.001));
-  // As much time as Flat shows, the marker at its end.
-  CHECK(s.turn().window().now == bar(8.0));
-  CHECK(s.turn().window().t1 == doctest::Approx(bar(8.0)));
-  CHECK(s.turn().window().t0 == doctest::Approx(bar(4.0)).epsilon(0.001));
+  const auto box = [&] { return std::pair{s.turn().window().t0, s.turn().window().t1}; };
+  const auto lies = box();
+  CHECK(lies.first == s.w->print().originTick());
+  CHECK(lies.first == doctest::Approx(bar(6.0)).epsilon(0.001));
+  CHECK(lies.second == doctest::Approx(bar(10.0)).epsilon(0.001));
+  const auto edge = [&] { return s.turn().rows()[s.turn().frontRow()].T; };
+  const auto depth = [&](double tick) { return static_cast<float>(2.0 * (tick - lies.first) / (lies.second - lies.first) - 1.0); };
+  CHECK(s.turn().here());
+  CHECK(edge() == doctest::Approx(depth(bar(8.0))));
+  CHECK(s.turn().eqDepth() == edge());
+  // The marker somewhere else in it: only the edge goes there. All of the land is there, before it and after it.
+  s.ctx.setStartMarker(9 * kBar);
+  s.settle();
+  CHECK(box() == lies);
+  CHECK(edge() == doctest::Approx(depth(bar(9.0))));
+  CHECK(s.turn().eqDepth() == edge());
+  CHECK(s.turn().rows().front().T == doctest::Approx(-1.0f));
   CHECK(s.turn().rows().back().T == doctest::Approx(1.0f));
-  // Another place: it glides there.
-  s.ctx.setStartMarker(10 * kBar);
-  s.d.advance(0.1);
-  CHECK(s.turn().window().t1 > bar(8.01));
-  CHECK(s.turn().window().t1 < bar(9.99));
-  s.settle();
-  CHECK(s.turn().window().t1 == doctest::Approx(bar(10.0)));
-  // Close to the start there is not that much before it: the box holds the first bars, the rest lies in front, low and dim.
-  s.ctx.setStartMarker(kBar);
-  s.settle();
-  CHECK(s.turn().window().t0 == doctest::Approx(0.0));
-  CHECK(s.turn().window().t1 == doctest::Approx(shown));
-  CHECK(s.turn().window().now == bar(1.0));
-  {
-    const auto rows = s.turn().rows();
-    const auto looks = s.turn().looks();
-    REQUIRE(rows.size() == looks.size());
-    const float now = static_cast<float>(2.0 * bar(1.0) / shown - 1.0);
-    CHECK(rows.back().T == doctest::Approx(1.0f));
-    CHECK(looks.back().rise < 0.5f);
-    CHECK(looks.back().alpha < 0.6f);
-    for (size_t i = 0; i + 1 < rows.size(); ++i) {
-      CHECK(rows[i + 1].T >= rows[i].T);
-      if (rows[i].T < now - 1e-4f) CHECK(looks[i].rise == 1.0f);
-    }
+  for (size_t i = 0; i < s.turn().rows().size(); ++i) {
+    if (i > 0) CHECK(s.turn().rows()[i].T >= s.turn().rows()[i - 1].T);
+    CHECK(s.turn().looks()[i].rise == 1.0f);
+    CHECK(s.turn().looks()[i].alpha > 0.2f);
   }
-  // At the front view what lies after now would be before it: it is gone.
-  s.to("front");
-  for (size_t i = 0; i < s.turn().rows().size(); ++i)
-    if (s.turn().rows()[i].T > static_cast<float>(2.0 * bar(1.0) / shown - 1.0) + 1e-4f) CHECK(s.turn().looks()[i].alpha < 0.01f);
-  s.to("turned");
-  // Playing: the playhead, and nothing after it, also where the song has only begun.
-  s.ctx.play();
-  s.transport.setPlayheadTick(kBar + kBar / 2);
+  // Out of the box: there is no edge, and the EQ stands at the box' near end.
+  s.ctx.setStartMarker(2 * kBar);
   s.settle();
-  CHECK(s.turn().window().now == doctest::Approx(bar(1.5)));
-  CHECK(s.turn().window().t1 == doctest::Approx(bar(1.5)));
-  CHECK(s.turn().rows().back().T == doctest::Approx(1.0f));
-  CHECK(s.turn().looks().back().rise == 1.0f);
-  CHECK(s.turn().window().t0 < 0.0);
-  s.transport.setPlayheadTick(kBar + kBar / 2 + kBar / 64);  // (a frame on: no glide)
-  s.d.advance(0.01);
-  CHECK(s.turn().window().t1 == doctest::Approx(static_cast<double>(kBar + kBar / 2 + kBar / 64)));
+  CHECK(box() == lies);
+  CHECK_FALSE(s.turn().here());
+  CHECK(s.turn().terrain().picture().wallAlpha == 0.0f);
+  CHECK(s.turn().eqDepth() == 1.0f);
+  // From the front what lies after now would be before it: it is gone.
+  s.ctx.setStartMarker(8 * kBar);
+  s.to("front");
+  CHECK(s.turn().frontRow() + 1 == s.turn().rows().size());
+  CHECK(edge() == doctest::Approx(depth(bar(8.0))));
+  s.to("turned");
+  // Playing: the playhead, in the same land.
+  s.ctx.play();
+  for (const double at : {8.5, 8.515, 9.9}) {
+    s.transport.setPlayheadTick(static_cast<Ticks>(bar(at)));
+    s.settle();
+    CHECK(s.turn().window().now == doctest::Approx(bar(at)));
+    CHECK(edge() == doctest::Approx(depth(bar(at))));
+    CHECK(box() == lies);
+  }
   s.ctx.togglePlay();
 }
 
@@ -1444,12 +1447,14 @@ TEST_CASE("visualizer turn: the land ends at now: what the window showed after i
       vtest::print(s.port.store, s.port.list.back().source, 1, name, 0.0, 32.0, false);
       vtest::print(s.port.store, s.port.list.back().source, 1, name, 32.0, 64.0);
     }
-    s.ctx.setStartMarker((before ? 16 : 8) * kBar);
+    s.ctx.setStartMarker(8 * kBar);
     s.show(0, 8);
     s.to(mode);
     if (before) {
+      s.bars(*s.w, 8, 16);
+      s.settle(1.5);
       CHECK(s.turn().window().t1 == doctest::Approx(16.0 * static_cast<double>(kBar)));
-      s.ctx.setStartMarker(8 * kBar);
+      s.bars(*s.w, 0, 8);
       s.settle(1.5);
     }
     REQUIRE(s.turn().window().t1 == doctest::Approx(8.0 * static_cast<double>(kBar)));
@@ -1482,9 +1487,9 @@ TEST_CASE("visualizer turn: a long range keeps every peak, wherever the box stan
   s.show(0, 32);
   s.to("turned");
   float first = 0.0f;
-  for (const Ticks marker : {40 * kBar, 40 * kBar + kPpq / 7, 40 * kBar + kPpq / 3, 41 * kBar + kPpq / 2 + 5, 55 * kBar + 11}) {
-    CAPTURE(marker);
-    s.ctx.setStartMarker(marker);
+  for (const Ticks from : {8 * kBar, 8 * kBar + kPpq / 7, 8 * kBar + kPpq / 3, 9 * kBar + kPpq / 2 + 5, 23 * kBar + 11}) {
+    CAPTURE(from);
+    s.w->print().setTimeView(static_cast<double>(from), s.w->print().pxPerTick());
     s.settle();
     CHECK(s.turn().sliceColumns() > 1);
     const double each = s.w->print().picture().columnTicks() * static_cast<double>(s.turn().sliceColumns());
@@ -1506,11 +1511,14 @@ TEST_CASE("visualizer turn: a long range keeps every peak, wherever the box stan
   }
 }
 
-TEST_CASE("visualizer turn: while it plays one slice is uploaded for each new one") {
+TEST_CASE("visualizer turn: while it plays one slice is uploaded for each new one, and in place none that is there") {
+ for (const bool runs : {true, false}) {
+  CAPTURE(runs);
   Turned s;
   s.many(2);
   s.show(0, 4);
   s.to("turned");
+  s.w->print().setRuns(runs);
   s.ctx.play();
   double tick = 8.0 * static_cast<double>(kBar);
   s.transport.setPlayheadTick(static_cast<Ticks>(tick));
@@ -1530,8 +1538,9 @@ TEST_CASE("visualizer turn: while it plays one slice is uploaded for each new on
   const uint64_t live = uint64_t{s.turn().terrain().renders() - renders} * 3;
   const uint64_t uploaded = s.turn().terrain().slicesUploaded() - before;
   MESSAGE(frames << " frames, " << fresh << " new slices, " << uploaded << " uploads, " << live << " of them the wall's");
-  CHECK(static_cast<double>(uploaded) <= static_cast<double>(live) + fresh + 4.0);
+  CHECK(static_cast<double>(uploaded) <= static_cast<double>(live) + (runs ? fresh + 4.0 : 1.0));  // (in place the one that now stood in when the page came: it is whole when now has left it)
   s.ctx.togglePlay();
+ }
 }
 
 TEST_CASE("visualizer turn: between 3D and Front, and back from half way, it uploads what it does standing still") {
@@ -1542,7 +1551,7 @@ TEST_CASE("visualizer turn: between 3D and Front, and back from half way, it upl
     s.show(4, 12);
     s.ctx.setStartMarker(12 * kBar);
     s.to("turned");
-    if (ahead) s.press("ahead");
+    s.w->print().setAhead(ahead);
     double tick = 9.0 * static_cast<double>(kBar);
     // So many frames, 72 to a turn; the most slices uploaded in one of them. (Without render(), it is another update at the same time.)
     const auto frames = [&](int n, bool playing) {
@@ -1579,8 +1588,7 @@ TEST_CASE("visualizer turn: between 3D and Front, and back from half way, it upl
       CHECK(way() == 0.0f);
       CHECK(s.turn().terrain().renders() - renders > 150);  // (it did turn)
       MESSAGE(std::string(ahead ? "Ahead, " : "") << (playing ? "playing: " : "stopped: ") << still << " slices in a frame at most in 3D, " << front << " in Front, " << most << " on the way between them");
-      // (What comes next goes away on the way to Front: the box moves back by a third of itself, some 100 slices in a turn.)
-      CHECK(most <= std::max(still, front) + (ahead ? 6 : 1));
+      CHECK(most <= std::max(still, front) + 1);  // (VS.48: the box is the same one)
       if (!playing) CHECK(most == 0);
     }
     s.ctx.togglePlay();
@@ -1939,7 +1947,7 @@ TEST_CASE("visualizer turn: what is highlighted is lit, the rest is dark") {
   CAPTURE(under);
   CHECK(in > 2.0 * under);
   // Nothing of it in the box: nothing is dark for it.
-  s.ctx.setStartMarker(16 * kBar);
+  s.bars(*s.w, 12, 20);
   s.settle();
   REQUIRE(s.turn().window().t0 > h.x1);
   CHECK(light(s.picture(), 14.0 * static_cast<double>(kBar), 16.0 * static_cast<double>(kBar), 10.0, h.row0 - 12.0) > 1.5 * under);
@@ -2340,9 +2348,9 @@ TEST_CASE("visualizer turn: the wheel and a middle drag over the highlight's car
   CHECK(s.turn().pose().panX < -0.05f);
   CHECK(s.w->print().originTick() == origin);  // (Flat behind it stays where it was)
   CHECK(s.w->print().row0() == row0);
-  s.d.wheel(c, -2.0f, 0.0f, mod::kShift);
-  CHECK(s.w->print().originTick() == origin);
-  CHECK(s.ctx.startMarker() > marker);
+  s.d.wheel(c, -2.0f, 0.0f, mod::kShift);  // (through the song, as flat; it moved the start marker)
+  CHECK(s.w->print().originTick() > origin);
+  CHECK(s.ctx.startMarker() == marker);
   s.d.wheel(c, 1.0f);
   CHECK(s.turn().pose().zoom > 1.05f);
 }
@@ -2814,7 +2822,7 @@ TEST_CASE("visualizer land: painting in 3D, its marks and a dynamic line on a sc
   Turned s(1100, 560);
   s.two();
   s.w = &s.open({0, 0, 1100, 560});
-  s.bars(*s.w, 4, 12);
+  s.bars(*s.w, 5, 13);
   s.ctx.setStartMarker(12 * kBar);
   Screen v(s, true);
   if (!v.gpu->validationEnabled()) MESSAGE("the validation layer is not installed: only what is painted is checked");

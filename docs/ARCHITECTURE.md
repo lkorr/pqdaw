@@ -1626,11 +1626,25 @@ drew and repaints only on a change; `PanelTarget::transportPlaying`); the readou
   In Front nothing is eased: all slices stand in one plane there, beside a curve of single columns. A slice has both heights in the terrain, and
   one number a frame (`TurnView::front_`: how far it is turned) says how much of either is drawn, so the way there and back uploads nothing;
   `Land` keeps both too and answers with the same mix. The light makes nothing brighter than its colour where there is no height: the empty ground stays as dark as it is.
-- **Time in the land (VS.23, VS.31: `LandTime`, `TurnView::Piece`, `hear`)**: behind now lies what was heard, in its order: over a loop's seam the
-  box goes on without a jump. Each place of the song is there once, where it was heard last; its older places are empty floor. Up to now
-  only what this pass has printed is drawn, at the front edge and behind it, so a silent pass shows nothing of the one before it. "Ahead"
-  adds what comes next, as it was printed last. On the way from or to Flat (VS.38, `TurnView::Side`) the box slides; where a loop makes the
-  two show something else, or they have no stretch in common, both are drawn and fade into each other, never both weaker than all there.
+- **One stretch of the song (VS.48: `PrintPane::goAlong`, `TurnView::readTime`)**: Flat, 3D, Front and the ways between them show the same
+  stretch: the pane's `originTick()` and scale, nothing of the land's own. So turning moves the view and nothing else, wheel, zoom and undo go
+  through one time, and a slice of the terrain, fixed on the song's grid, lies still as long as the stretch does. In place (the default) the
+  playhead goes through it and it is a page when the playhead has left it, by the arrangement's rules; a loop that has room lies there whole and
+  moves nothing. *Follow Playhead* (`ViewPrefs::visualizerRuns`, a button of the pane): the playhead comes to its place (`kPlace`, or the end
+  without Ahead) and the song runs under it, but not in a loop that has room: there it stands. Where that changes (into a loop, one is switched on
+  or off or its brace dragged; the song is put elsewhere, `jumpTicks`) the stretch slides (`kSlide`) if now was in view, else it is there at once; never while a button is held, and who
+  scrolls has it until the playhead is in view again. A zoom (`zoomAt`) is about the playhead then, while it plays and that is in view, else about the
+  pointer. A page is not made in one frame: the picture comes in from the playhead on
+  (`PrintPicture::comeFrom`, `kComingCells` a frame) and the slices with it (`kComingSlices`); what is not there yet is not drawn. *Ahead* (on by default) shows what lies after the playhead as it was printed last, flat and
+  turned; without it that is gone while the song plays (`later()`: in 0.3 s), but for what was played already: where a loop goes back all of
+  that stands (`putPlayhead`, `stands()`), so nothing changes there either; only a jump makes it go.
+- **Now in the land (VS.23, VS.31, VS.48)**: now is `TransportPort::shownPlayhead()`, read once a frame (`TurnView::readTime`): the land, the
+  ring, the EQ's plane and what a tool is given all go by that one place. Its wall with the live curves and the EQ stand where it is on the land;
+  with now out of the stretch the EQ is at its near end and nothing is drawn for the playhead. Under a hand on the EQ it stands still and goes on
+  with now after that (`standsBy_`). The land's light doesn't know where now is, so nothing on it is another one where a loop goes back. Up to now
+  only what this pass has printed is drawn (`hear`), so a silent pass shows nothing of the one before it. In place a round uploads the slices
+  that are printed anew and no other: one that lies after now and only looks back to them waits (`Slot::older`). From the front, where all of them
+  stand in one plane, they are the fainter the longer they are over, a loop's by its rounds (`layRows`).
 - **Clips that left their place (VS.31: `src/app/src/visualizer_clips.h`, `PrintStore::hide` / `show`)**: a clip that is moved, deleted, cut
   shorter or switched off takes its print with it at once, in its track's print and in that of every group, return and the master it is
   heard in. Hidden is only what was printed while it lay there (by revision), and of a sum only where no track heard in it has an active
@@ -1643,16 +1657,9 @@ drew and repaints only on a change; `PanelTarget::transportPlaying`); the readou
   the gaps between a note's harmonics. Only a gesture's start is met on the land: from there on the pointer goes over the level
   plane at that height (`Land::led`; seen flatter than 30 degrees the plane rises to that), so a straight drag is a straight
   stroke, never a jump behind a ridge, whatever the land does under it. A thin line leads from a held pointer to its place when
-  that is elsewhere. The land runs on under a tool that is held (VS.23, `TurnView::carry`: a move every frame), so a hand that keeps
-  still paints on along the song. From a jump on (another place of the song, a loop too short to go round in) a tool whose gesture is
-  about time (`PlotTool::timing`) does nothing and shows no ring until the hand is over the song again (`TurnView::overSong`). A tool draws itself through `PlotTool::lines`, laid over the land, and what `grips` is taken where it is seen (`TurnView::touched`); the words at the pointer are Flat's, of that place
+  that is elsewhere. Where the song runs under a tool that is held (VS.23, `TurnView::carry`: a move every frame) a hand that keeps
+  still paints on along it; where the song jumps, the land stands until the hand has let go (VS.48). A tool draws itself through `PlotTool::lines`, laid over the land, and what `grips` is taken where it is seen (`TurnView::touched`); the words at the pointer are Flat's, of that place
   (`PrintPane::tell`). From the front there is no time: lines only.
-- **The land's time (VS.23: `land_time.h`)**: the box counts ticks of its own. At now they are the song's; over a loop's seam they run
-  on, so nothing in the box jumps where the song goes back. `LandTime` says which part of the song lies where (`Stretch`): behind now
-  what was played, as often as it was, before now what will be. A tool is given places of the song: a brush paints on
-  over a seam (`PlotTool::leaps`), the highlight lies across it (`runsOn`), a line stays on the side where it began. *Ahead* (`ViewPrefs::visualizerAhead`, off by default) takes now off the front edge and shows what comes before
-  it. Now is `TransportPort::shownPlayhead()`, read once a frame (`TurnView::readTime`): the land, the ring, the EQ's plane and what a
-  tool is given all go by that one place.
 - **Marks (VS.13: `eq_marks.h`, `eq_outline.h`)**: where the paint EQs' strokes and the named EQ's lines act. A tint, blended into the
   columns of `PrintPicture` (so both views have it, and only columns whose marks changed are made again), and an outline at half
   of the dB, lines that each view draws itself. Found from `PaintEq` alone (`SourceEqs::marked`, of every source that is seen and of the
@@ -1669,8 +1676,8 @@ drew and repaints only on a change; `PanelTarget::transportPlaying`); the readou
   ±48 or ±96 while the curve is higher (`EqPlane::axis`; never changed under a hand). The plane is there while its EQ does something anywhere in the song or a paint tool is in hand; towards Flat it settles
   onto the land, in Front it is the curve. Marks lie on the land under it as they do without it (they are also those of the other EQs, which
   the plane has not). Where the land is seen through the raised front edge the pointer is on the land, but for a strip along the curve. A slot of the terrain's ring is one line of 384 gains, worked out and uploaded once until the EQ is
-  another one there. Over a loop's seams and over what comes (Ahead) it is laid in the land's own stretches (`EqPlane::Part`), in the same
-  slots, and is as see-through before now as the land is there.
+  another one there. It is laid in two parts, up to now and after it (`EqPlane::Part`), in the land's own slots, and is as see-through before now as
+  the land is there.
   With 20 or 30 bands it stays readable (VS.30): the plumb lines together have no more light than the 8 strongest would (`plane::thin`), and from the
   7th band on in the front edge each one's own curve and fill step back, but not those of the selected band and the one the hand is at, which are drawn last.
 - **What was, in Front (VS.30: `TerrainPicture::back`)**: behind the front wall the land is nearer the ground and greyer (`kBack`), so that it

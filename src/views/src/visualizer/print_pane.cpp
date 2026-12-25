@@ -28,6 +28,8 @@ constexpr double kMaxColumnPx = 32.0;   // device px a grid column may take: the
 constexpr double kMinNodePx = 0.5;      // and the coarsest columns are never packed closer than this
 constexpr double kReach = 2.0;          // seconds behind the playhead the analysis may still be printing at
 constexpr double kShortFrame = 0.010;   // seconds: a display that wants the next one sooner
+constexpr double kJump = 0.25;          // … the playhead moves between two looks at most, unless it jumped
+constexpr double kEndPx = 2.0;          // device px from the end of the stretch to a playhead that stays there
 constexpr float kClickSlop = 3.0f;
 constexpr Rgba kGround = signal_theme::kBackground;
 
@@ -53,6 +55,7 @@ public:
   }
   std::optional<Ticks> playhead() const override { return p_.playhead(); }
   Widget* focusTarget() override { return &p_; }
+  float numbersEnd() const override { return p_.numbersEnd(); }
 
 private:
   PrintPane& p_;
@@ -73,7 +76,8 @@ public:
             "to read whose it is. Click to set where playback "
             "starts. Paint over a sound to read which tracks are in it: Shift adds, Alt + drag changes the brush's size, Region draws around it. Ctrl+wheel zooms in time, Ctrl+Alt+wheel in frequency; Shift+wheel and wheel scroll. "
             "Drag in from the bottom edge for a high-pass filter, from the top edge for a low-pass filter. "
-            "Drag with the middle button to move it, with the right one to turn it into the landscape that 3D shows. Z, or a double-click of the middle button, shows the whole song, X goes back.");
+            "Drag with the middle button to move it, with the right one to turn it into the landscape that 3D shows. Z, or a double-click of the middle button, shows the whole song, X goes back. "
+            "It lies still while the playhead goes through it; Follow Playhead lets the song run under the playhead instead.");
   }
   void paint(PaintContext& ctx) override { p_.paintPlot(ctx); }
   void onHoverChanged(bool hovered) override {
@@ -196,7 +200,29 @@ PrintPane::PrintPane(ViewContext& ctx, VisualizerPort& port) : Widget("spectrogr
   plot_ = &add<Plot>(*this);
   axis_ = &add<Axis>(*this);
   ruler_ = &add<arrangement::Ruler>(std::make_unique<PaneAxis>(*this, ctx), "ruler");
-  turn_ = &add<TurnView>(ctx, port, *this, picture_);  // (the last one: over all of it)
+  turn_ = &add<TurnView>(ctx, port, *this, picture_);  // (over all of it)
+  runs_ = &add<Toggle>("follow-playhead", "Follow Playhead", ToggleStyle::Accent, ctx.viewPrefs().visualizerRuns);
+  runs_->setInfo("Follow Playhead",
+                 "The playhead stays where it is and the song runs under it, flat and turned. Off: the song lies still and the playhead goes through it, page by page. "
+                 "A loop that fits into the view lies still either way, so you can draw on it while it plays.");
+  runs_->onToggle = [this](bool on) {
+    ViewPrefs p = ctx_.viewPrefs();
+    p.visualizerRuns = on;
+    ctx_.setViewPrefs(p);
+    slip_ = slid_ = 0.0, aside_ = -1.0, ran_ = false;
+    turn_->wake();
+  };
+  ahead_ = &add<Toggle>("ahead", "Ahead", ToggleStyle::Accent, ctx.viewPrefs().visualizerAhead);
+  ahead_->setInfo("Ahead",
+                  "While the song plays, what comes after the playhead is there too: as it was printed last, with the EQ as it is now. Paint on it, and hear it when "
+                  "the song gets there. Empty where nothing was played yet. Off: only what was heard.");
+  ahead_->onToggle = [this](bool on) {
+    ViewPrefs p = ctx_.viewPrefs();
+    p.visualizerAhead = on;
+    ctx_.setViewPrefs(p);
+    turn_->comesIn(), turn_->wake(), requestFrame();
+  };
+  for (Toggle* t : {runs_, ahead_}) t->setFocusable(false);
   // It opens on what the arrangement shows.
   const ViewContext::TimeWindow& w = ctx.timeWindow();
   origin_ = std::max(0.0, w.start);
@@ -217,6 +243,12 @@ void PrintPane::arrange(LayoutPass& pass) {
   pass.place(*plot_, plot);
   pass.place(*axis_, {r.x, r.y, std::min(axis, r.w), r.h});
   pass.place(*turn_, r);
+  int32_t right = r.right() - pass.px(kSwitchEdge);
+  for (const auto& [t, wide] : {std::pair{ahead_, kAheadW}, std::pair{runs_, kRunsW}}) {
+    right -= pass.px(wide);
+    pass.place(*t, {right, r.y + pass.px(kSwitchY), pass.px(wide), pass.px(kSwitchH)});
+    right -= pass.px(kSwitchGap);
+  }
   if (openSpan_ > 0.0 && plot.w > 0) setTimeView(origin_, static_cast<double>(plot.w) / static_cast<double>(pass.scale()) / std::exchange(openSpan_, 0.0));
   if (!marker_) refreshTransport();
   if (onMapped) onMapped();
@@ -279,21 +311,28 @@ void PrintPane::setTimeView(double origin, double pxPerTick) {
   origin_ = origin;
   pxPerTick_ = zoom;
   if (!gliding_) ++(paging_ ? paged_ : moved_);
-  if (!paging_) followStart_ = followHeld_ = false;  // the user's view wins (BR.E)
-  markTimeDirty();
+  if (!paging_) {  // the user's view wins (BR.E)
+    followStart_ = followHeld_ = false;
+    slip_ = slid_ = 0.0;
+    const bool there = playhead_ && std::fabs(static_cast<double>(*playhead_) - origin_ - placeOfPlayhead()) * devicePxPerTick() <= kEndPx;  // (a zoom about the playhead)
+    aside_ = there || tree() == nullptr ? -1.0 : tree()->now();
+  }
+  markTimeDirty(paging_ && ran_);
 }
 
-void PrintPane::markTimeDirty() {
-  if (lift_.on()) printsChanged();  // (something else of it is in view)
+// `step`: the song's, under the playhead: nothing that stands beside a place of it goes along, nor is all of it looked at again.
+void PrintPane::markTimeDirty(bool step) {
+  if (!step && lift_.on()) printsChanged();  // (something else of it is in view)
   turn_->wake();
   ruler_->markDirty();
   plot_->markDirty();
   readPointer();
-  if (onMapped) onMapped();
+  if (!step && onMapped) onMapped();
 }
 
 void PrintPane::zoomAt(float x, double factor) {
   if (!(factor > 0.0)) return;
+  if (runs() && playhead_ && inView(static_cast<double>(*playhead_))) x = xOfTick(static_cast<double>(*playhead_));  // (it stays where it is, also in a loop that stands)
   const double tick = tickAtX(x), zoom = pxPerTick_ * factor;
   const double device = zoom * static_cast<double>(tree() ? tree()->scale() : 1.0f);
   setTimeView(tick - (static_cast<double>(x) - static_cast<double>(plot_->rect().x)) / device, zoom);
@@ -605,6 +644,7 @@ std::optional<uint32_t> PrintPane::tell(Vec2 at, const PlotMap& map, std::vector
   } first, second;
   float amplitudes = 0.0f, apart = 0.0f;  // of all of them there (SumMixer::otherShare)
   const uint32_t here = rowIn(map.rowAt(at.y));
+  const bool hidden = map.tickAt(at.x) >= seenTo();
   const PrintStore::View view = port_.prints().view(false);
   const auto loudest = [&](uint32_t number, uint32_t& revision, float& pan, int64_t from, int64_t to) {
     uint8_t most = 0;
@@ -623,7 +663,7 @@ std::optional<uint32_t> PrintPane::tell(Vec2 at, const PlotMap& map, std::vector
   const PrintPicture::Chain& chain = picture_.chain();
   doc::SideGains sides;  // (what the chain's panning since makes of it)
   const float through = chain.gain != PrintPicture::Chain::kNone ? picture_.chainDb(port_.prints(), view, in0, in1, here, sides) : 0.0f;
-  for (const PrintPicture::Source& s : sources_) {
+  for (const PrintPicture::Source& s : hidden ? std::span<const PrintPicture::Source>() : std::span<const PrintPicture::Source>(sources_)) {
     uint32_t revision = 0;
     float pan = 0.0f;
     const uint8_t most = loudest(s.number, revision, pan, in0, in1);
@@ -637,11 +677,11 @@ std::optional<uint32_t> PrintPane::tell(Vec2 at, const PlotMap& map, std::vector
   const double row = map.rowAt(at.y);
   const float hz = dsp::sourceRowHz(static_cast<float>(row));
   // Cancelled: how much of what goes in does not come out, then who goes in. (Not how loud the sum is: it is next to nothing.)
-  const std::optional<float> lost = picture_.cancelled(port_.prints(), static_cast<int64_t>(std::max(0.0, std::floor(map.tickAt(at.x) / kColumn))) - picture_.earlier(map.tickAt(at.x), kColumn), here);
+  const std::optional<float> lost = hidden ? std::nullopt : picture_.cancelled(port_.prints(), static_cast<int64_t>(std::max(0.0, std::floor(map.tickAt(at.x) / kColumn))) - picture_.earlier(map.tickAt(at.x), kColumn), here);
   if (lost) lines.push_back({"Cancelled", rgba(255, 255, 255), rgba(255, 255, 255, 235), decibels(*lost)});
   // Summed: how loud the sum is, then what it is made of.
   float seen = first.db, other = 0.0f;
-  if (picture_.summed() && !lost) {
+  if (picture_.summed() && !lost && !hidden) {
     uint32_t revision = 0;
     float pan = 0.0f;
     const uint8_t most = loudest(chain.sum, revision, pan, c0, c1);
@@ -783,8 +823,7 @@ void PrintPane::setSources(std::span<const PrintPicture::Source> sources, RowGai
 // How loud what is seen of it is, in whichever view.
 bool PrintPane::lookLift() {
   if (plot_->rect().empty()) return false;  // (not laid out yet: the first look at the prints asks again)
-  const TickSpan s = turn_->on() ? turn_->span() : TickSpan{span().from, span().to()};
-  return lift_.look(port_.prints(), s.from, s.to, playhead_.has_value());
+  return lift_.look(port_.prints(), span().from, span().to(), playhead_.has_value());
 }
 
 void PrintPane::lifted() {
@@ -854,7 +893,12 @@ void PrintPane::onFrame(double now) {
     if (lift_.move(now - std::exchange(liftedAt_, now))) lifted();
     if (lift_.moving()) requestFrame();
   }
-  if (!turn_->on()) lastMove(true);
+  if (!turn_->on()) {  // (else its frames do that)
+    lastMove(true);
+    if (stepLater()) plot_->markDirty(), readPointer(), requestFrame();
+    if (slip_ != 0.0 && playhead_ && onScreen(*this))
+      if (const PlayheadSnapshot ph = ctx_.transport().shownPlayhead(); ph.playing) (void)goAlong(ph.tick);
+  }
   (void)look();
 }
 
@@ -883,11 +927,13 @@ void PrintPane::follow(PrintPicture::Look look, double from, double to) {
       if (!moved && lift_.moving()) liftedAt_ = t->now(), requestFrame();
     }
   }
-  if (turn_->on()) {  // (its box is another stretch of the song; while playing it looks for itself)
+  if (turn_->on()) {  // (while playing it looks for itself)
     if (look == PrintPicture::Look::All) turn_->printed(look);
     return;
   }
+  if (look != PrintPicture::Look::All && picture_.comes()) return printsChanged();  // (a page comes in with the frames, a part with each: not with the timer too)
   picture_.hurry(hurries() ? std::optional(PrintPicture::Hand{tickAtX(heldAt_.pos.x)}) : std::nullopt);
+  picture_.inFrame(t->now());
   const PrintPicture::Change c = picture_.sync(t->resources()->images, port_.prints(), span(), look, from, to);
   if (c.any()) damageTicks(c.from, c.to);
   if (c.any() && pointer_)
@@ -928,6 +974,16 @@ void PrintPane::paintPlot(PaintContext& ctx) {
   ctx.dl.addRectFilled(c.toRect(), kGround);
   ctx.dl.pushClip(c.toRect());
   picture_.draw(ctx.dl, s, r.toRect().y0, r.toRect().y1, row0_, row1_);
+  const auto cover = [&](float x0, float x1, float share) {
+    x0 = std::max(x0, static_cast<float>(c.x)), x1 = std::min(x1, static_cast<float>(c.right()));
+    if (x0 < x1) ctx.dl.addRectFilled({x0, static_cast<float>(c.y), x1, static_cast<float>(c.bottom())}, withAlpha(kGround, static_cast<uint8_t>(std::lround(255.0f * share))));
+  };
+  if (playhead_ && later_ < 1.0f) {
+    const float gone = std::floor(xOfTick(std::max(goes_, stands_)));  // (it is played past there: what was hidden stands now)
+    cover(std::floor(xOfTick(stands_)), gone, 1.0f - later_), cover(gone, static_cast<float>(c.right()), 1.0f);
+  }
+  if (const TickSpan& there = picture_.there(); there.from > s.from || there.to < s.to())  // (a page that is turned: the rest comes with the next frames)
+    cover(static_cast<float>(c.x), s.x(std::max(there.from, s.from)), 1.0f), cover(s.x(std::min(there.to, s.to())), static_cast<float>(c.right()), 1.0f);
   const PlotMap m = plotMap();
   FacePainter p(ctx.dl, {{0.0f, 0.0f}, 1.0f});
   const double dash = static_cast<double>((kMarkDash + kMarkGap) * m.scale) * m.ticksPerPx;  // (the dashes stay where they are in the song)
@@ -963,7 +1019,9 @@ void PrintPane::paintMarks(PaintContext& ctx) {
 
   // Never printed: a hatched ground, its lines fixed to the song.
   const float gap = std::max(4.0f, std::round(static_cast<float>(ctx.scale.px(9.0f))));
+  const double seen = seenTo();
   picture_.unprinted(s, [&](double t0, double t1) {
+    t1 = std::min(t1, seen);
     const float x0 = std::max(std::round(s.x(t0)), static_cast<float>(c.x)), x1 = std::min(std::round(s.x(t1)), static_cast<float>(c.right()));
     if (!(x1 > x0)) return;
     dl.addRectFilled({x0, f.y0, x1, f.y1}, rgba(255, 255, 255, 9));
@@ -995,6 +1053,7 @@ void PrintPane::paintMarks(PaintContext& ctx) {
   // Outdated: a line along the top (faded alone looks like quiet).
   const float mark = std::max(1.0f, std::round(static_cast<float>(ctx.scale.px(kOldLine))));
   picture_.outdated(s, [&](double t0, double t1) {
+    t1 = std::min(t1, seen);
     const float x0 = std::max(std::round(s.x(t0)), static_cast<float>(c.x)), x1 = std::min(std::round(s.x(t1)), static_cast<float>(c.right()));
     if (x1 > x0) dl.addRectFilled({x0, f.y0, x1, f.y0 + mark}, withAlpha(signal_theme::kMeterWarn, 200));
   });
@@ -1030,10 +1089,11 @@ void PrintPane::refreshTransport() {
     if (!playhead_) followStart_ = true;
     if (!playhead_ || *playhead_ != ph.tick) {
       if (playhead_) damageLine(*playhead_);
-      playhead_ = ph.tick;
+      putPlayhead(ph.tick);
       damageLine(ph.tick);
     }
     if (playTimer_ == 0) schedulePlayhead(ph.jumpsIn);
+    if (!ahead()) requestFrame();  // (what comes goes)
     return;
   }
   if (playhead_) {
@@ -1042,6 +1102,9 @@ void PrintPane::refreshTransport() {
     printsChanged();
   }
   followStart_ = followHeld_ = false;
+  slip_ = slid_ = 0.0, aside_ = -1.0;
+  if (std::exchange(ran_, false) && onMapped) onMapped();  // (it stands: what lies beside a place of it goes there)
+  if (later_ < 1.0f) requestFrame();
   if (playTimer_ != 0) cancelTimer(playTimer_);
   playTimer_ = 0;
 }
@@ -1051,7 +1114,7 @@ void PrintPane::schedulePlayhead(double jumpsIn) {
   const Ticks t = playhead_.value_or(0);
   const double ticksPerSecond = ctx_.doc()->timeline->tempoMap.bpmAt(t) / 60.0 * static_cast<double>(kPpq);
   lookedAt_ = tree() != nullptr ? tree()->now() : 0.0;
-  playTimer_ = requestFrameTimer(playheadWait(static_cast<double>(xOfTick(static_cast<double>(t))), devicePxPerTick() * ticksPerSecond, jumpsIn));
+  playTimer_ = requestFrameTimer(playheadWait(ran_ ? 0.0 : static_cast<double>(xOfTick(static_cast<double>(t))), devicePxPerTick() * ticksPerSecond, jumpsIn));
 }
 
 bool PrintPane::gestureInView() const noexcept {
@@ -1074,23 +1137,6 @@ void PrintPane::onTimer(uint32_t id) {
   else refreshTransport();
 }
 
-// VS.23: a page that is turned under a hand would tear away what it is drawing on, one that waits for it stands still for as long as it
-// draws. So it moves on with the song instead: from where the playhead is kStreamFrom of the way through it slower and slower, until it
-// stays at kStreamAt and all of the picture runs. Let go, it is a page again.
-void PrintPane::stream(Ticks now) {
-  constexpr double kStreamFrom = 0.75, kStreamAt = 0.94, kMost = 0.985;
-  if (holder_ == nullptr || turn_->on() || !ctx_.follow() || !playhead_ || now <= *playhead_) return;
-  const double wide = static_cast<double>(plot_->rect().w) / devicePxPerTick(), step = static_cast<double>(now - *playhead_), was = (static_cast<double>(*playhead_) - origin_) / wide;
-  if (!(wide > 0.0) || was < 0.0 || was >= 1.0 || step > 0.25 * wide) return;  // (it was not in view, or jumped)
-  const double at = (static_cast<double>(now) - origin_) / wide, share = std::clamp((at - kStreamFrom) / (kStreamAt - kStreamFrom), 0.0, 1.0);
-  const double to = std::max(origin_ + share * step, static_cast<double>(now) - kMost * wide);
-  if (!(to > origin_)) return;
-  paging_ = true;
-  setTimeView(to, pxPerTick_);
-  paging_ = false;
-  carry();
-}
-
 void PrintPane::lastMove(bool frame) {
   const std::optional<PointerEvent> e = frame ? moves_.frame() : moves_.last();
   if (!e || holder_ == nullptr) return;
@@ -1098,9 +1144,9 @@ void PrintPane::lastMove(bool frame) {
   (void)holder_->pointer(*e, movesMap_);
 }
 
-// The picture moved under a hand that holds a tool: what it does there goes on, also while the pointer is still.
+// The picture moved under a hand that holds a tool: what it does there goes on, also while the pointer is still. (Turned: TurnView's.)
 void PrintPane::carry() {
-  if (holder_ == nullptr || !holder_->timing()) return;
+  if (holder_ == nullptr || !holder_->timing() || turn_->on()) return;
   PointerEvent e = heldAt_;
   e.type = PointerType::Move;
   (void)toolPointer(e, plotMap());
@@ -1113,37 +1159,171 @@ void PrintPane::readPlayhead() {
     refreshTransport();
     return;
   }
-  stream(ph.tick);
-  const IRect r = plot_->rect();
-  auto inView = [&](Ticks t) {
-    const float x = xOfTick(static_cast<double>(t));
-    return x >= static_cast<float>(r.x) && x < static_cast<float>(r.right() - 1);
-  };
-  if (ctx_.follow() && r.w > 0 && !inView(ph.tick) && (followStart_ || followHeld_ || !playhead_ || inView(*playhead_))) {
-    if (gestureInView() || heldView_) {
-      followHeld_ = true;
-    } else {
-      followStart_ = followHeld_ = false;
-      paging_ = true;
-      setTimeView(static_cast<double>(ph.tick), pxPerTick_);
-      paging_ = false;
-    }
-  }
-  followStart_ = false;
-  if (!playhead_ || *playhead_ != ph.tick) {
-    const bool moved = !playhead_ || std::floor(xOfTick(static_cast<double>(*playhead_))) != std::floor(xOfTick(static_cast<double>(ph.tick)));
-    if (moved && playhead_) damageLine(*playhead_);
-    playhead_ = ph.tick;
-    if (moved) damageLine(ph.tick);
-  }
+  const Ticks now = goAlong(ph.tick);
   sinceFull_ += tree()->now() - lookedAt_;
   if (sinceFull_ >= kFullLook) {
     follow(PrintPicture::Look::All);
   } else {
-    const double reach = kReach * ctx_.doc()->timeline->tempoMap.bpmAt(ph.tick) / 60.0 * static_cast<double>(kPpq);
-    follow(PrintPicture::Look::Near, std::max(0.0, static_cast<double>(ph.tick) - reach), static_cast<double>(ph.tick) + kColumn);
+    const double reach = kReach * ctx_.doc()->timeline->tempoMap.bpmAt(now) / 60.0 * static_cast<double>(kPpq);
+    follow(PrintPicture::Look::Near, std::max(0.0, static_cast<double>(now) - reach), static_cast<double>(now) + kColumn);
   }
   schedulePlayhead(ph.jumpsIn);
 }
+
+// ---- with the playhead (VS.48) ---------------------------------------------------------------------------------------------
+
+double PrintPane::shown() const noexcept { return static_cast<double>(plot_->rect().w) / devicePxPerTick(); }
+
+bool PrintPane::inView(double tick) const noexcept {
+  const IRect r = plot_->rect();
+  const float x = xOfTick(tick);
+  return x >= static_cast<float>(r.x) && x < static_cast<float>(r.right() - 1);
+}
+
+std::optional<TickSpan> PrintPane::roomFor(Ticks now) const {
+  const doc::LoopRegion& loop = ctx_.doc()->loop;
+  if (!loop.enabled || now < loop.start || now >= loop.end || (static_cast<double>(loop.end - loop.start) - shown()) * devicePxPerTick() > 1.0) return std::nullopt;
+  return TickSpan{static_cast<double>(loop.start), static_cast<double>(loop.end)};
+}
+
+double PrintPane::jumpTicks(Ticks at) const noexcept { return kJump * ctx_.doc()->timeline->tempoMap.bpmAt(at) / 60.0 * static_cast<double>(kPpq); }
+
+double PrintPane::seenTo() const noexcept { return playhead_ && later_ < 1.0f ? stands_ : std::numeric_limits<double>::infinity(); }
+
+double PrintPane::placeOfPlayhead() const noexcept { return ahead() ? kPlace * shown() : shown() - kEndPx / devicePxPerTick(); }
+
+void PrintPane::moveTo(double origin) {
+  paging_ = true;
+  setTimeView(origin, pxPerTick_);
+  paging_ = false;
+}
+
+Ticks PrintPane::goAlong(Ticks told) {
+  const doc::Project& p = *ctx_.doc();
+  if (playhead_ && p.loop.enabled && *playhead_ < p.loop.end && told >= p.loop.end && static_cast<double>(told - p.loop.end) < jumpTicks(told)) told = p.loop.end - 1;
+  const double was = origin_;
+  if (!glide_ && plot_->rect().w > 0) runs() ? run(told) : page(told);
+  followStart_ = false;
+  if (!playhead_ || *playhead_ != told) {
+    const bool moved = !playhead_ || std::floor(xOfTick(static_cast<double>(*playhead_))) != std::floor(xOfTick(static_cast<double>(told)));
+    if (moved && playhead_) damageLine(*playhead_);
+    putPlayhead(told);
+    if (moved) damageLine(told);
+  }
+  if (origin_ != was) carry();
+  if (turn_->on() && inView(static_cast<double>(told))) turn_->wake();
+  return told;
+}
+
+// Where it goes back in a loop nothing of what was played goes away (stands_): a jump in the picture at every round. Put before that by hand it goes, in a
+// while, as when it begins to play.
+void PrintPane::putPlayhead(Ticks told) {
+  const double now = static_cast<double>(told), stood = stands_;
+  const doc::LoopRegion& loop = ctx_.doc()->loop;
+  const double jump = jumpTicks(told);
+  if (!playhead_) {
+    stands_ = now, goes_ = std::numeric_limits<double>::infinity();
+  } else if (const double was = static_cast<double>(*playhead_); now >= was - jump) {
+    stands_ = std::max(stands_, now);
+  } else if (loop.enabled && told >= loop.start && *playhead_ >= loop.start && *playhead_ < loop.end) {
+    if (static_cast<double>(loop.end) - was <= jump) stands_ = std::max(stands_, static_cast<double>(loop.end));  // (it was told a little before its end)
+  } else {
+    stands_ = now;
+    // (Not 1: in this frame too nothing is seen from goes_ on.)
+    if (!ahead()) goes_ = stood, later_ = laterFrom_ = std::nextafter(1.0f, 0.0f), laterTo_ = 0.0f, laterSince_ = tree()->now(), plot_->markDirty(), requestFrame();
+  }
+  if (!ahead() && stands_ > stood && std::floor(xOfTick(stood)) != std::floor(xOfTick(stands_))) damageTicks(stood, stands_);
+  playhead_ = told;
+  if (const double at = pointer_ && !ahead() ? tickAtX(pointer_->x) : -1.0; at >= stood && at < stands_) readPointer();  // (there is something to tell now)
+}
+
+// In place: a page when the playhead has left it (the rules of ArrangementView::readPlayhead).
+void PrintPane::page(Ticks now) {
+  ran_ = false;
+  stream(now);
+  if (!ctx_.follow() || inView(static_cast<double>(now)) || !(followStart_ || followHeld_ || !playhead_ || inView(static_cast<double>(*playhead_)))) return;
+  if (gestureInView() || heldView_) {
+    followHeld_ = true;
+    return;
+  }
+  followStart_ = followHeld_ = false;
+  const std::optional<TickSpan> loop = roomFor(now);
+  const double to = loop ? loop->from : static_cast<double>(now);  // (all of the loop: it is the last one)
+  if (to == origin_) return;  // (a loop as wide as the view, and now at its last pixel)
+  picture_.comeFrom(static_cast<double>(now)), turn_->comesIn();
+  moveTo(to);
+}
+
+// VS.23: a page that is turned under a hand would tear away what it is drawing on, one that waits for it stands still for as long as it
+// draws. So it moves on with the song instead: from where the playhead is kStreamFrom of the way through it slower and slower, until it
+// stays at kStreamAt and all of the picture runs. Let go, it is a page again. (Not where the end of a loop is in view: there it goes back.)
+void PrintPane::stream(Ticks now) {
+  constexpr double kStreamFrom = 0.75, kStreamAt = 0.94, kMost = 0.985;
+  if (holder_ == nullptr || !ctx_.follow() || !playhead_ || now <= *playhead_) return;
+  const double wide = shown(), step = static_cast<double>(now - *playhead_), was = (static_cast<double>(*playhead_) - origin_) / wide;
+  if (!(wide > 0.0) || was < 0.0 || was >= 1.0 || step > std::min(0.25 * wide, jumpTicks(now))) return;  // (it was not in view, or jumped)
+  if (const doc::LoopRegion& loop = ctx_.doc()->loop; loop.enabled && now < loop.end && static_cast<double>(loop.end) <= origin_ + wide) return;
+  const double at = (static_cast<double>(now) - origin_) / wide, share = std::clamp((at - kStreamFrom) / (kStreamAt - kStreamFrom), 0.0, 1.0);
+  const double to = std::max(origin_ + share * step, static_cast<double>(now) - kMost * wide);
+  if (to > origin_) moveTo(to);
+}
+
+// Follow Playhead: where the stretch belongs now, and the way there.
+void PrintPane::run(Ticks told) {
+  const UiTree& t = *tree();
+  const double now = static_cast<double>(told), wide = shown(), time = t.now();
+  const bool ran = std::exchange(ran_, false), again = playhead_ && *playhead_ == told;  // (told twice in a frame: by the timer and by the turned view)
+  if (ran && heldView_ && onMapped) onMapped();
+  if (heldView_) return;
+  if (followStart_ || !playhead_) aside_ = -1.0;
+  if (aside_ >= 0.0) {  // the user's
+    if (!inView(now) || time - aside_ < kAside) return;
+    aside_ = -1.0;
+  }
+  const double is = origin_ - slid_;  // … if it did not slide
+  double to = now - placeOfPlayhead();
+  if (const std::optional<TickSpan> loop = roomFor(told)) {
+    // It stands anywhere from where the loop's end comes into view to where its beginning is the first thing there.
+    const double least = std::max(0.0, loop->to - wide);
+    to = is < least ? std::min(least, std::max(is, to)) : std::min(is, loop->from);
+  } else if (now >= is) {
+    to = std::max(is, to);  // (the playhead comes to its place by itself)
+  }
+  to = std::max(0.0, to);
+  const double move = to - is, step = playhead_ ? std::max(0.0, now - static_cast<double>(*playhead_)) : 0.0;
+  const bool along = move >= 0.0 && step <= jumpTicks(told) && move <= step + kEndPx / devicePxPerTick();  // (else it was put elsewhere, or nobody has looked for a while)
+  if (t.captured() != nullptr && (!along || slip_ != 0.0)) {  // no slide under a hand: when it has let go
+    slip_ = slid_ = 0.0;
+    return;
+  }
+  if (!along) {
+    slip_ = origin_ - to, slides_ = time;
+    if (now < is || now >= is + wide) slip_ = 0.0, picture_.comeFrom(now), turn_->comesIn();  // (now was not in it: a page, not a race through the song)
+  }
+  const double way = std::clamp((time - slides_) / kSlide, 0.0, 1.0), slid = slip_ * (1.0 - way * way * (3.0 - 2.0 * way));
+  if (way >= 1.0) slip_ = 0.0;
+  if (slip_ != 0.0) requestFrame();
+  ran_ = move > 0.0 || slip_ != 0.0 || (ran && again);
+  if (to + slid != origin_) moveTo(std::max(0.0, to + slid));
+  slid_ = origin_ - to;
+}
+
+bool PrintPane::stepLater() {
+  const float to = ahead() || !playhead_ ? 1.0f : 0.0f, was = later_;
+  const double now = tree() != nullptr ? tree()->now() : 0.0;
+  if (std::exchange(laterTo_, to) != to) laterFrom_ = later_, laterSince_ = now, goes_ = std::numeric_limits<double>::infinity();
+  const auto way = static_cast<float>(std::clamp((now - laterSince_) / kLaterSeconds, 0.0, 1.0));
+  later_ = way >= 1.0f ? to : laterFrom_ + (to - laterFrom_) * way * way * (3.0f - 2.0f * way);
+  return later_ != was || later_ != to;
+}
+
+void PrintPane::setRuns(bool on) {
+  if (on != runs()) runs_->setOn(on), runs_->onToggle(on);
+}
+void PrintPane::setAhead(bool on) {
+  if (on != ahead()) ahead_->setOn(on), ahead_->onToggle(on);
+}
+float PrintPane::numbersEnd() const noexcept { return static_cast<float>(runs_->rect().x); }
+void PrintPane::showSwitches(bool on) { runs_->setVisible(on), ahead_->setVisible(on); }
 
 }  // namespace pq::views::visualizer

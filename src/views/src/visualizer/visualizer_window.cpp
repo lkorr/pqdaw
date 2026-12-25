@@ -1040,7 +1040,7 @@ void VisualizerWindow::remember() {
   p.visualizerTurn = turn().mode();
   p.visualizerSummed = soundToggle(Sound::Summed).on(), p.visualizerAfter = soundToggle(Sound::After).on(), p.visualizerCancelled = soundToggle(Sound::Marks).on();
   p.visualizerMarks = marks_->on() ? look_ : MarkLook::Off, p.visualizerMarkLook = look_, p.visualizerMarkLines = markLines_;
-  p.visualizerPlane = plane_->on(), p.visualizerAhead = turn().ahead(), p.visualizerTilt = turn().slope(), p.visualizerFollow = follow_->on(), p.visualizerMixer = mixer_->on(), p.visualizerMixerH = static_cast<uint8_t>(std::lround(bar_->high()));
+  p.visualizerPlane = plane_->on(), p.visualizerAhead = print_->ahead(), p.visualizerRuns = print_->runs(), p.visualizerTilt = turn().slope(), p.visualizerFollow = follow_->on(), p.visualizerMixer = mixer_->on(), p.visualizerMixerH = static_cast<uint8_t>(std::lround(bar_->high()));
   p.visualizerResponse = stereo_->response();
   p.visualizerFindRegion = tools_->finding().region, p.visualizerFindSize = static_cast<uint8_t>(tools_->finding().size);
   if (tools_->mode() != PlotMode::EqBrush)  // (the brush has its own in the strip)
@@ -1341,7 +1341,7 @@ void VisualizerWindow::paint(PaintContext& ctx) {
 }
 
 void VisualizerWindow::arrangeBody(LayoutPass& pass, const IRect& b) {
-  constexpr float kButtonGap = 3.0f, kGroupGap = 9.0f, kFollowW = 46.0f;
+  constexpr float kButtonGap = 3.0f, kGroupGap = 9.0f, kFollowW = 98.0f, kFollowShortW = 62.0f;
   const int32_t m = pass.px(8.0f), top = pass.px(2.0f), gap = pass.px(4.0f), row = pass.px(Legend::kRowH), high = pass.px(18.0f);
   struct Button {
     Control* toggle;
@@ -1387,7 +1387,8 @@ void VisualizerWindow::arrangeBody(LayoutPass& pass, const IRect& b) {
   if (under) (void)put(from, right, line + row);
   mixer_->setVisible(bar_->hasMixer());
   if (mixer_->visible()) free = put(std::span(&mix, 1), free - pass.px(kGroupGap), line);
-  const int32_t beside = b.x + m + pass.px(kFollowW), h = rows * row;
+  follow_->setText(menu ? kFollowShort : kFollowText);
+  const int32_t beside = b.x + m + pass.px(menu ? kFollowShortW : kFollowW), h = rows * row;
   pass.place(*follow_, {b.x + m, line + (row - high) / 2, beside - b.x - m, high});
   pass.place(*back_, {beside + pass.px(kButtonGap), line, std::max(0, free - beside - 2 * pass.px(kButtonGap)), row});
   const int32_t toolY = line + h + gap / 2;

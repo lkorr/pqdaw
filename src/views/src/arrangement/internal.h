@@ -1243,6 +1243,7 @@ public:
   virtual void selectTime(Ticks /*start*/, Ticks /*end*/) {}
   virtual std::optional<Ticks> playhead() const = 0;
   virtual ui::Widget* focusTarget() = 0;
+  virtual float numbersEnd() const { return std::numeric_limits<float>::infinity(); }  // device x: a number that would go past it is not drawn (something lies on the ruler there)
 };
 
 class Ruler : public ui::Control {

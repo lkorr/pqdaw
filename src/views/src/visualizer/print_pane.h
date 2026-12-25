@@ -10,8 +10,7 @@
 //   └──────┴───────────────────────────────┘
 // Pointed at: the strongest source there with its level, the runner-up if it is within kRunnerDb, frequency, note and place in
 // the song (pointer_box.h). Painted again only when one of these is another one.
-// It pages after the playhead as the arrangement does (ViewContext::follow). A click moves the start marker, never what
-// plays. Brighter: louder; colour: whose; faded, and under a yellow
+// A click moves the start marker, never what plays. Brighter: louder; colour: whose; faded, and under a yellow
 // line at the top: printed before its track's last edit; hatched: never printed.
 //
 // Tools (plot_tool.h; VS.3 – VS.5) get the picture's pointer events before the pane does and paint over the picture, under
@@ -23,10 +22,19 @@
 //
 // VS.10: turn() is the same picture seen from anywhere else, over all of this pane; flat, it is not there.
 //
+// The stretch of the song that is seen (VS.48) is one, however it is turned: this pane's. While the song plays:
+//   in place          it stands, and the playhead goes through it. When it leaves, a page is turned as the arrangement does it
+//                     (ViewContext::follow); a loop that has room is then in view as a whole, and nothing moves any more.
+//   Follow Playhead   (a switch) the playhead stays where it is and the song runs under it. While it is in a loop that has room, the
+//                     stretch stands round that loop instead: nothing moves where the song goes back.
+// From one state into the other it slides; it neither slides nor turns a page while a button is held, but after that. A user who
+// moves it has it, until the playhead is in view again. Ahead (a switch): what lies after the playhead is seen while it plays.
+//
 // UI thread. Frames: none while nothing moves; while playing one per pixel the playhead moves, of the columns that changed.
 // Not on the screen (on_screen.h) it follows nothing, and asks four times a second, while playing, whether it is back.
 
 #include <functional>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <utility>
@@ -56,6 +64,12 @@ public:
   static constexpr float kPointedPx = 1.5f;               // logical px around the pointer that count as under it
   static constexpr float kRunnerDb = 12.0f;
   static constexpr float kOldLine = 3.0f;                 // logical px: the line over what is outdated
+  static constexpr double kPlace = 2.0 / 3.0;             // Follow Playhead: so far through the stretch it stays, with Ahead (else at its end)
+  static constexpr double kSlide = 0.35;                  // seconds from where the stretch is to where it belongs,
+  static constexpr double kAside = 0.6;                   // … after the user has moved it last
+  static constexpr double kLaterSeconds = 0.3;            // what lies after the playhead comes or goes
+  static constexpr float kSwitchY = 2.0f, kSwitchH = 16.0f, kSwitchGap = 3.0f, kSwitchEdge = 8.0f;  // logical px: the switches, in the ruler's row of numbers …
+  static constexpr float kRunsW = 94.0f, kAheadW = 44.0f;                                          // … from the right
 
   PrintPane(ViewContext& ctx, VisualizerPort& port);
   ~PrintPane() override;
@@ -106,6 +120,23 @@ public:
   static constexpr double kGlide = 0.3;  // seconds
   Place place() const;
   void goTo(const Place& to);  // in a glide; who moves the view meanwhile has it
+  // ---- with the playhead (VS.48) ----
+  bool runs() const noexcept { return runs_->on(); }    // Follow Playhead
+  void setRuns(bool on);
+  bool ahead() const noexcept { return ahead_->on(); }  // what lies after the playhead is seen while it plays
+  void setAhead(bool on);
+  // Without Ahead: what was played since it plays, or since it was put elsewhere, stands also when a loop has gone back before it, up to stands(). Of
+  // what lies after that later() is seen (0 … 1), and nothing from goes() on.
+  float later() const noexcept { return later_; }
+  double stands() const noexcept { return stands_; }
+  double goes() const noexcept { return goes_; }
+  double seenTo() const noexcept;  // stands() while it hides something, else no end. (Flat the outlines of the EQ's marks go on over the dark: what was drawn there can be taken again.)
+  // While it plays: the stretch goes where it belongs when the playhead is told to be there. Any number of times, by whoever comes first: the
+  // timer flat, the frames turned. Returns where it is: one that is told a little after the loop's end has not gone back yet.
+  Ticks goAlong(Ticks told);
+  bool stepLater();  // … and later(); true: it is another one, or still on its way
+  void showSwitches(bool on);                           // (from the front there is no time to be seen)
+  float numbersEnd() const noexcept;                    // … they lie over the ruler: its numbers end before them
   // How often its time was moved by the user, and by itself, after the playhead.
   uint32_t moves() const noexcept { return moved_; }
   uint32_t pages() const noexcept { return paged_; }
@@ -147,9 +178,9 @@ public:
   // What the box beside the pointer says (empty: there is none), and where it is.
   std::span<const PointerLine> pointerLines() const noexcept { return pointed_; }
   ui::IRect pointerRect() const noexcept { return pointedBox_; }
-  // plotMap() is another one: scrolled, zoomed, placed anew (also while it is laid out).
+  // plotMap() is another one: scrolled, zoomed, placed anew (also while it is laid out). Not for a song that runs under the playhead.
   std::function<void()> onMapped;
-  // On: it does not page after the playhead (what is highlighted stays in view). Off: it does so again at once.
+  // On: it does not go after the playhead (what is highlighted stays in view). Off: it does so again at once.
   void holdView(bool on) noexcept { heldView_ = on; }
 
   void arrange(ui::LayoutPass& pass) override;
@@ -182,7 +213,15 @@ private:
   void catchUp();  // shown (again), laid out or only painted: what it missed, and it follows playback at once
   void schedulePlayhead(double jumpsIn);
   bool gestureInView() const noexcept;
-  void markTimeDirty();
+  void markTimeDirty(bool step);
+  // goAlong(), its two ways; the ticks in view; a loop that has room in them and the playhead in it.
+  void page(Ticks now);
+  void run(Ticks now);
+  double shown() const noexcept;
+  std::optional<TickSpan> roomFor(Ticks now) const;
+  bool inView(double tick) const noexcept;
+  double placeOfPlayhead() const noexcept;  // Follow Playhead: so many ticks after the first one in view it stays
+  void moveTo(double origin);               // by itself
   void glide(double now);
   void readPointer();
   // A run of the wheel that moves the view goes on with that: a line or a band that comes by under the pointer is not what it means.
@@ -233,6 +272,16 @@ private:
   std::optional<Ticks> playhead_;
   std::optional<Ticks> marker_;  // the start marker as drawn
   bool followStart_ = false, followHeld_ = false, paging_ = false;
+  ui::Toggle* runs_ = nullptr;   // "Follow Playhead"
+  ui::Toggle* ahead_ = nullptr;  // "Ahead"
+  double slip_ = 0.0, slid_ = 0.0, slides_ = 0.0;  // it began to slide so far from where it belongs, is so far from there, since
+  double aside_ = -1.0;          // when the user moved it from there last (below 0: not since)
+  bool ran_ = false;             // the last step was the song's, under the playhead
+  float later_ = 1.0f, laterFrom_ = 1.0f, laterTo_ = 1.0f;
+  double laterSince_ = 0.0;
+  double stands_ = 0.0, goes_ = std::numeric_limits<double>::infinity();
+  void putPlayhead(Ticks told);
+  double jumpTicks(Ticks at) const noexcept;  // … it moves between two looks at most, unless it was put elsewhere
   uint32_t playTimer_ = 0;
   double lookedAt_ = 0.0, sinceFull_ = 0.0;
   bool pending_ = false;  // a look at everything is due

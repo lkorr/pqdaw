@@ -257,7 +257,7 @@ struct Live : Hits {
     const TurnView& t = w->turn();
     const PlotMap m = pressed ? t.landMap() : w->print().plotMap();
     const TurnView::Window& box = t.window();
-    const double tick0 = pressed ? box.t0 : m.tick0;  // (over the loop's end the land may go on with its beginning: the box' own time)
+    const double tick0 = m.tick0;
     const auto beatAt = [&](float x) { return (tick0 + static_cast<double>(x - static_cast<float>(m.rect.x)) * m.ticksPerPx) / kPpq; };
     double lo = 1e9, hi = -1e9;
     w->brush().lines(m, [&](const PlotTool::Line& line) {
@@ -282,7 +282,7 @@ struct Live : Hits {
     s.strength = 24.0, s.size = size, s.softness = 0.3;
     w->tools().setSettings(s);
     if (turned) press("turned");
-    if (ahead) press("ahead");
+    w->print().setAhead(ahead);
     frames(8.0);
     const std::array<double, 16> was = round();
     for (size_t k = 0; k < was.size(); ++k) CHECK((was[k] > -10.0) == (k % 2 == 0));
@@ -297,7 +297,8 @@ struct Live : Hits {
       TurnView& t = w->turn();
       CAPTURE(t.window().t0 / kPpq);
       CAPTURE(t.window().t1 / kPpq);
-      CHECK((t.window().t1 > t.window().now + 2.0 * kPpq) == ahead);
+      CHECK(t.window().t0 == w->print().originTick());
+      CHECK(t.window().t1 >= 7.99 * kPpq);  // (all of the loop is in it: it lies still, VS.48)
       // Where nothing of the land stands before that hit: the ring lies there, and the words at the pointer are of there.
       double seen = 0.0;
       for (double b = 4.02; b < 4.2 && seen == 0.0; b += 0.01) {
@@ -694,15 +695,15 @@ TEST_CASE("VS.13: a stroke painted in 3D while the song goes round a loop is hea
   Live x;
   const DeviceId eq = x.eq(x.a);
   x.start();
-  // The loop's end lies behind its beginning: the land runs on under the hand, to the next beat.
-  CHECK(x.paintBeat4(eq, true, 14.0, "3d").under == std::vector<double>{4.0, 5.0});
+  // VS.48: the land lies still under the hand, also where the loop goes round. (It ran on, to the next beat.)
+  CHECK(x.paintBeat4(eq, true, 14.0, "3d").under == std::vector<double>{4.0});
 }
-TEST_CASE("VS.23: … and with what comes lying before now" * doctest::test_suite("slow")) {
+TEST_CASE("VS.23: … and with what comes after now to be seen" * doctest::test_suite("slow")) {
   Live x;
   const DeviceId eq = x.eq(x.a);
   x.start();
   x.ahead = true;
-  CHECK(x.paintBeat4(eq, true, 14.0, "3d_ahead").under == std::vector<double>{4.0, 5.0});
+  CHECK(x.paintBeat4(eq, true, 14.0, "3d_ahead").under == std::vector<double>{4.0});
 }
 TEST_CASE("VS.23: a stroke painted in 3D that is let go before the loop's end is on the beat it was painted over, and on no other") {
   Live x;

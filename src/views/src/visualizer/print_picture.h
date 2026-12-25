@@ -12,7 +12,8 @@
 //   composing  a column is composed (print_compose.h) when it comes into view, when one of the shown sources printed it
 //              anew (its stamps), or when what is shown changed (setSources: the set, a colour, a hover, an edit that
 //              outdates it). Only those columns, only then. What merely changed its looks is spread over frames
-//              (kFrameCells a look; around a hand that drags something on a fast display first, hurry()); what is missing never waits.
+//              (kFrameCells a look; around a hand that drags something on a fast display first, hurry()); what is missing never waits,
+//              but in a page that is turned (comeFrom()).
 //   the paint EQ (VS.4)   a print holds what was heard, the EQ of that moment included. Source::then says which gain that
 //              was, by the revision a column was printed at, Source::now what it is now; the column is drawn as printed ×
 //              now / then (power, row by row, at the column's ticks). So an edit of the EQ is seen at once, without playing,
@@ -164,7 +165,12 @@ public:
     int64_t shift = 0;
   };
   Change sync(ui::TexturePool* pool, dsp::PrintStore& store, std::span<const Piece> pieces, double pxPerTick, Look look, std::span<const TickSpan> near);
-  std::span<const TickSpan> changes() const noexcept { return changes_; }  // what of each piece the last one changed
+  std::span<const TickSpan> changes() const noexcept { return changes_; }  // what of each piece the last one changed; of one alone, each place that did
+  // VS.48: another stretch of the song is shown: it comes in from `tick` on, first what lies before it, as much a frame as there is time for. (Else
+  // what is missing never waits.) there(): where the picture is without a gap; what is outside of it is not drawn.
+  void comeFrom(double tick) noexcept { around_ = tick, there_ = {}; }
+  const TickSpan& there() const noexcept { return there_; }
+  bool comes() const noexcept { return around_.has_value(); }
   // How far a piece has to be moved that goes on `ticks` earlier in the song than the one before it ends, in a picture of `shown` columns:
   // 0 where the ring has room for all that lies between.
   static int64_t shiftFor(double columns, double shown) noexcept;
@@ -181,7 +187,7 @@ public:
   // The stretches of the span no shown source was ever printed in: f(tick0, tick1), in order.
   template <class F>
   void unprinted(const Span& span, F&& f) const {
-    stretches(span, [&](int64_t n) { return !printed(n); }, f);
+    stretches(span, [&](int64_t n) { return !printed(n) && !(around_ && (ring_.empty() || at(n).node != n)); }, f);  // (what is still to come: nobody knows yet)
   }
   // Those some shown source's print is older in than its track's last edit.
   template <class F>
@@ -262,7 +268,10 @@ public:
     int64_t shift = 0;
   };
   void hurry(std::optional<Hand> hand) noexcept { hand_ = hand; }
+  // The look that follows is one of the frame at that time: what comes in is rationed by the frame, however often one looks in it.
+  void inFrame(double now) noexcept { again_ = now == frameAt_, frameAt_ = now; }
   static constexpr uint32_t kHurriedCells = 45u << 10;
+  static constexpr uint32_t kComingCells = 48u << 10;   // … of a stretch that comes in (comeFrom), a frame: some 190 columns of 16 sources, 1 to 1.5 ms
 
 private:
   static constexpr uint32_t kTile = 64;         // columns composed together
@@ -390,6 +399,11 @@ private:
   std::vector<std::pair<int64_t, int64_t>> looked_;
   std::vector<TickSpan> changes_;
   std::optional<Hand> hand_;   // hurry()
+  double frameAt_ = -1.0;      // inFrame()
+  bool again_ = false;         // … and that has been looked in before
+  uint32_t came_ = 0;          // cells of what comes in that were composed in it
+  std::optional<double> around_;             // comeFrom(), until all of it is there
+  TickSpan there_ = TickSpan::all();
   int64_t resume_ = -1;        // the tile the last look had no more time for, by its place in the ring's row (−1: it was through)
   uint32_t looks_ = 1;         // rises when every column's looks changed
   std::vector<Column> ring_;   // a power of two

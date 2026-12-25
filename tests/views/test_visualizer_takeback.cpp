@@ -75,7 +75,7 @@ struct Held : Turned {
     settle();
     if (h == Hand::Node || h == Hand::Strength) w->lines().select(bandsOf("Pad")[0].id), settle(0.1);
     if (h == Hand::StrokeStrength) {
-      const Vec2 on = view == "flat" ? flatAt(7.0 * kBarTicks, 500.0) : turn().onLand(7.0 * kBarTicks, 500.0);
+      const Vec2 on = onStroke(7.0);
       d.down(on, PointerButton::Left, mod::kCtrl), d.up(on, PointerButton::Left, mod::kCtrl);
       settle(0.1);
       REQUIRE(brush().selected() != nullptr);
@@ -101,14 +101,23 @@ struct Held : Turned {
         way = flat ? flatAt(8.0 * kBarTicks, 900.0) : turn().onLand(8.0 * kBarTicks, 900.0);
         break;
       case Hand::Erase:
-        press = flat ? flatAt(6.0 * kBarTicks, 500.0) : turn().onLand(6.0 * kBarTicks, 500.0);
+        press = onStroke(6.0);
         way = flat ? flatAt(8.0 * kBarTicks, 500.0) : turn().onLand(8.0 * kBarTicks, 500.0);
         break;
       case Hand::Move:
-        press = flat ? flatAt(7.0 * kBarTicks, 500.0) : turn().onLand(7.0 * kBarTicks, 500.0);
+        press = onStroke(7.0);
         way = flat ? flatAt(7.0 * kBarTicks, 1200.0) : turn().onLand(7.0 * kBarTicks, 1200.0);
         break;
     }
+  }
+  // On the stroke at that bar, or a little after it: turned where it is in sight (what the land has before it may hide it).
+  Vec2 onStroke(double bar) {
+    if (view == "flat") return flatAt(bar * kBarTicks, 500.0);
+    for (double at = bar + 0.05; at < bar + 0.95; at += 0.05)
+      for (const double hz : {500.0, 480.0, 520.0, 460.0, 540.0})
+        if (inSight(*this, at * kBarTicks, hz)) return turn().onLand(at * kBarTicks, hz);
+    FAIL("nothing of the stroke is in sight from bar " << bar << " on");
+    return {};
   }
   Mods mods() const { return hand == Hand::Move ? mod::kCtrl : mod::kNone; }
   bool holding() const { return w->lines().holding() || w->brush().holding(); }

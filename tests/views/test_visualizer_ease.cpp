@@ -484,16 +484,12 @@ TEST_CASE("visualizer ease: where nothing sounds the ground is as dark as it is,
   }
 }
 
-TEST_CASE("visualizer ease: what lies over a seam has no say, what is printed anew before a slice has") {
+TEST_CASE("visualizer ease: what is printed anew before a slice has a say in it") {
   const int64_t hit = columnAt(8.0);
   Hilly s(hit);
   const int64_t n = hit / s.per() + 1;
   CHECK(s.eased(n)[kHit] > 0.0f);
-  // The song jumps there right after the hit.
-  std::vector<float> cut(kRows);
-  TurnView::Coat coat;
-  (void)s.turn().slice(n, cut.data(), coat, {hit + 1});
-  CHECK(cut[kHit] == 0.0f);
+  // What lies over an edge has none, near it.
   CHECK(LandEase::near({hit + 1}, n, s.per()).first == hit + 1);
   CHECK(LandEase::near({hit + 1}, n + 40, s.per()) == LandEase::Part{});  // (far behind it a slice is the same with and without)
   // The hit is gone: so is the slope after it, and the land gets those slices again, not all of them.

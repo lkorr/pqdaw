@@ -470,7 +470,7 @@ struct Undo : vtest::Turned {
     TurnView::Place turn;
     double origin, pxPerTick, row0, row1;
     visualizer::HighlightShape song, stereo;
-    std::array<bool, 7> on;
+    std::array<bool, 8> on;
     Ticks start;
     MarkLook marks;
     bool lines;  // (VS.37: as they are remembered: with the marks off they are not seen)
@@ -483,7 +483,7 @@ struct Undo : vtest::Turned {
     const PrintPane& p = w->print();
     Look l{turn().place(), p.originTick(), p.pxPerTick(), p.row0(), p.row1(), w->readout().tool(On::Song).shape(), w->readout().tool(On::Stereo).shape(), {}, ctx.startMarker(), w->print().picture().marks().look, ctx.viewPrefs().visualizerMarkLines, {}, {}};
     l.on = {w->shown(VisualizerWindow::View::Stereo), w->shown(VisualizerWindow::View::Spectrogram), w->soundToggle(Sound::Summed).on(), w->soundToggle(Sound::After).on(), w->soundToggle(Sound::Marks).on(),
-            on("eq-plane"), turn().ahead()};
+            on("eq-plane"), p.ahead(), p.runs()};
     l.drawn = w->drawn();
     l.slope = turn().slope();
     for (const auto& i : w->legend().items()) l.names.push_back(i.track);
@@ -576,6 +576,8 @@ TEST_CASE("view undo, Visualizer: the switches: each a step, there and back") {
   s.to("turned");
   s.step("EQ Plane", [&] { s.press("eq-plane"); });
   s.step("Ahead", [&] { s.press("ahead"); });
+  s.step("Follow Playhead", [&] { s.press("follow-playhead"); });
+  s.step("Move View", [&] { (void)s.d.wheel(s.plot(), -1.0f, 0.0f, mod::kShift); });  // (VS.48: the picture's own time, turned as well)
   {  // VS.43: a drag of Tilt is one step, whatever it passes on the way; no edit, and kept for the next window
     const auto tilt = [&] { return s.turn().slope(); };
     const float was = tilt();

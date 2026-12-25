@@ -281,6 +281,7 @@ private:
   std::unique_ptr<Kept> kept_;             // VS.19; null: the pictures are the user's own, or follow somebody else's solo
   std::vector<uint32_t> silenced_;
   ViewContext::Subscription eqSub_, handSub_, selectionSub_;
+  static constexpr const char *kFollowText = "Follow Selection", *kFollowShort = "Selection";  // (in a narrow window)
   ui::Toggle* follow_ = nullptr;           // VS.33
   std::vector<doc::TrackId> taken_;        // the selection that is shown
   bool waits_ = false;                     // there is a newer one, and a hand at work

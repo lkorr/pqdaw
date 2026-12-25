@@ -124,12 +124,12 @@ public:
     int64_t lines() const noexcept { return std::max<int64_t>(0, last - first + 1); }
   };
   struct Frame {
-    double t0 = 0.0, t1 = 0.0, now = 0.0;  // the box, and now, in its ticks
+    double t0 = 0.0, t1 = 0.0, now = 0.0;  // the box, and now (in it, or elsewhere in the song)
     double each = 1.0;                     // ticks a slice
     std::span<const Part> parts;           // from the back to the front, now between two of them while it plays
     int64_t bars = 1;                      // TerrainRowLook::bar counts so many of them, from a whole number of plane::kMostApart on
     uint64_t motion = 0;                   // BandMotion::stamp …
-    double near = 0.0;                     // … and from where on, up to now, it may know something else by another one while it plays
+    std::array<TickSpan, 2> fresh{};       // … and where it may know something else by another one while it plays
     float edge = 0.0f;                     // the most the EQ does in the front edge, or a band there at its Gain, dB
     bool playing = false;
   };

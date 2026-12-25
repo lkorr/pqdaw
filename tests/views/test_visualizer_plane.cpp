@@ -1026,6 +1026,7 @@ TEST_CASE("visualizer plane: while the song plays past a stroke the land stays a
   REQUIRE(s.turn().stand().there == 1.0f);
   const auto wide = [&] { return s.turn().projector()(1.0f, -turn::kHeight, 1.0f).x - s.turn().projector()(-1.0f, -turn::kHeight, 1.0f).x; };
   const float was = wide();
+  s.w->print().setRuns(true), s.w->print().setAhead(false);
   s.ctx.play();
   bool gone = false;
   for (int f = 0; f < 240; ++f) {
@@ -1228,7 +1229,7 @@ TEST_CASE("visualizer plane: zoomed in, a turn by hand begins where the land lie
   }
 }
 
-TEST_CASE("visualizer plane: at rest nothing is uploaded; while the song plays a line a slice; a stroke only what is under it") {
+TEST_CASE("visualizer plane: at rest nothing is uploaded; while the song plays none in place, and a line a slice where it runs; a stroke only what is under it") {
   Turned s;
   s.two();
   s.show(4, 12);
@@ -1248,15 +1249,26 @@ TEST_CASE("visualizer plane: at rest nothing is uploaded; while the song plays a
     return std::pair{t.sheetsUploaded() - sheets, t.renders() - renders};
   };
   CHECK(run(120, [](int) {}) == std::pair<uint64_t, uint64_t>{0, 0});
-  // Playing over still bands: each new slice once; the front edge does not change.
-  s.ctx.play();
-  (void)run(30, [&](int f) { s.transport.setPlayheadTick(static_cast<Ticks>((8.0 + f / 120.0) * kBarTicks)); });
-  const auto [lines, drawn] = run(240, [&](int f) { s.transport.setPlayheadTick(static_cast<Ticks>((8.25 + f / 120.0) * kBarTicks)); });
-  const double slices = 2.0 * kBarTicks / planeOf(s).frame().each;
-  CHECK(static_cast<double>(lines) <= slices + 3.0);
-  CHECK(static_cast<double>(lines) >= slices - 4.0);  // (each once it is known as a whole)
-  CHECK(drawn >= 230);
-  s.ctx.togglePlay();
+  // Playing over still bands: in place the plane is there; with Follow Playhead each new slice comes once. The front edge does not change.
+  // (Without Ahead, and where it was not yet: else they are there already.)
+  s.w->print().setAhead(false);
+  for (const bool runs : {false, true}) {
+    CAPTURE(runs);
+    s.w->print().setRuns(runs);
+    s.ctx.play();
+    const double from = runs ? 12.5 : 8.0;
+    (void)run(30, [&](int f) { s.transport.setPlayheadTick(static_cast<Ticks>((from + f / 120.0) * kBarTicks)); });
+    const auto [lines, drawn] = run(240, [&](int f) { s.transport.setPlayheadTick(static_cast<Ticks>((from + 0.25 + f / 120.0) * kBarTicks)); });
+    const double slices = 2.0 * kBarTicks / planeOf(s).frame().each;
+    CHECK(static_cast<double>(lines) <= (runs ? slices : 0.0) + 3.0);
+    if (runs) CHECK(static_cast<double>(lines) >= slices - 4.0);  // (each once it is known as a whole)
+    CHECK(drawn >= 230);
+    s.ctx.togglePlay();
+    s.settle(0.5);
+  }
+  s.w->print().setRuns(false);
+  s.bars(*s.w, 4, 12);  // (the song has run on)
+  s.settle(2.0);
   // A stroke of a bar on the land: no more than what lies under it, a step at a time.
   s.hold(PlotMode::EqBrush);
   s.brushOf(3.0, 20.0, 0.7);

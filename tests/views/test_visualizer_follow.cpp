@@ -747,7 +747,7 @@ TEST_CASE("VS.33 follow: the button Follow is a step, and so are the names while
   b.header("Keys");
   b.d.click(centre(b.w->followToggle().rect()));
   b.d.advance(0.1);
-  CHECK(b.ctx.undoLabel() == "Follow");
+  CHECK(b.ctx.undoLabel() == "Follow Selection");
   b.pick("Piano");
   CHECK(b.ctx.undoLabel() == "Show Piano");
   b.all();

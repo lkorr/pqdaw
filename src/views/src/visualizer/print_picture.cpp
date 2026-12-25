@@ -679,14 +679,23 @@ PrintPicture::Change PrintPicture::sync(ui::TexturePool* pool, PrintStore& store
   // gets its turn. Before them, every time, those around the hand.
   const auto placeOf = [&](const Tile& t) { return t.first + pieces[t.piece].shift; };
   size_t lead = 0, before = 0, turned = 0;
-  if (look != Look::None && hand_) {
+  // (What comes in: from there back, then from there on, so that it has no gap.)
+  const bool waits = around_.has_value() && pieces.size() == 1;
+  if (waits) {
+    const int64_t at = std::clamp(static_cast<int64_t>(std::floor(*around_ / node)), low, high - 1);
+    std::reverse(tiles_.begin(), std::ranges::upper_bound(tiles_, at, {}, &Tile::first));
+  }
+  bool left = false;                     // some of it is not there yet
+  if (!std::exchange(again_, false)) came_ = 0;
+  int64_t thereFrom = 0, thereTo = 0;    // what is
+  if (look != Look::None && hand_ && !waits) {
     const int64_t at = static_cast<int64_t>(std::floor(hand_->tick / node)) + hand_->shift;
     const auto near_ = [&](const Tile& t) { return std::abs(placeOf(t) + kTile / 2 - at) < kAroundHand; };
     const auto a = std::find_if(tiles_.begin(), tiles_.end(), near_), b = std::find_if_not(a, tiles_.end(), near_);
     lead = static_cast<size_t>(b - a), before = static_cast<size_t>(a - tiles_.begin());
     std::rotate(tiles_.begin(), a, b);
   }
-  if (look != Look::None && resume_ >= 0) {
+  if (look != Look::None && resume_ >= 0 && !waits) {
     // (The pieces may lie in the row in another order than here. It is among those of the hand now: then what came after them.)
     const auto rest = tiles_.begin() + static_cast<std::ptrdiff_t>(lead);
     const auto from = [&](auto first, auto last) { return std::find_if(first, last, [&](const Tile& t) { return placeOf(t) == resume_; }); };
@@ -707,6 +716,16 @@ PrintPicture::Change PrintPicture::sync(ui::TexturePool* pool, PrintStore& store
       else if (c.looks != looks_) stale |= uint64_t{1} << (n - t);
       else if (!c.lit) dull |= uint64_t{1} << (n - t);
     }
+    const bool comes = waits && missing != 0;
+    if (comes && (i > 0 || came_ > 0) && (left || came_ >= kComingCells || (look == Look::None && !there_.empty()))) {  // (None: a paint, after the frame's own look)
+      left = true;
+      continue;
+    }
+    if (waits) {
+      if (thereTo == thereFrom) thereFrom = a, thereTo = b;
+      else if (b == thereFrom) thereFrom = a;
+      else if (a == thereTo) thereTo = b;
+    }
     for (const auto& [l0, l1] : looked_)
       if (const int64_t x = std::max(a, l0), y = std::min(b, l1); y > x) missing |= changedIn(view, x, y) << (x - t);
     uint64_t todo = missing;
@@ -721,6 +740,7 @@ PrintPicture::Change PrintPicture::sync(ui::TexturePool* pool, PrintStore& store
     dull &= ~todo;
     if ((todo | dull) == 0) continue;
     const uint32_t cells = todo != 0 ? compose(store, view, t, todo, stamp) : 0;
+    if (comes) came_ += cells;
     if ((todo & stale) != 0 && i >= lead) recoloured += cells;
     for (uint64_t m = dull; m != 0; m &= m - 1) {
       const uint32_t took = light(t + std::countr_zero(m), static_cast<size_t>(std::countr_zero(m)));
@@ -746,12 +766,25 @@ PrintPicture::Change PrintPicture::sync(ui::TexturePool* pool, PrintStore& store
       upload(texture_, texels_.data(), t, todo);
       lay(t, todo, strokes);
     }
-    TickSpan& had = changes_[tile.piece];
-    had = had | TickSpan{static_cast<double>(t + std::countr_zero(todo)) * node, static_cast<double>(t + 64 - std::countl_zero(todo)) * node};
+    const TickSpan is{static_cast<double>(t + std::countr_zero(todo)) * node, static_cast<double>(t + 64 - std::countl_zero(todo)) * node};
+    if (pieces.size() == 1) {  // (one for all between a loop's two ends, or between now and a page that comes in, and the land there was made again too)
+      const double near_ = kTile * node;
+      const auto beside = std::ranges::find_if(changes_, [&](const TickSpan& c) { return c.empty() || (is.from <= c.to + near_ && c.from <= is.to + near_); });
+      if (beside == changes_.end()) changes_.push_back(is);
+      else *beside = *beside | is;
+    } else {
+      changes_[tile.piece] = changes_[tile.piece] | is;
+    }
   }
   shift_ = 0;
+  if (waits && left) {  // (the filter reads half a column past the edges)
+    constexpr TickSpan kAll = TickSpan::all();
+    there_ = {thereFrom <= low ? kAll.from : static_cast<double>(thereFrom + 1) * node, thereTo >= high ? kAll.to : static_cast<double>(thereTo - 1) * node};
+  } else {
+    around_.reset(), there_ = TickSpan::all();
+  }
   Change out;
-  out.more = more;
+  out.more = more || (waits && left);
   for (const TickSpan& c : changes_)
     if (!c.empty()) out.from = out.any() ? std::min(out.from, c.from) : c.from, out.to = std::max(out.to, c.to);
   return out;

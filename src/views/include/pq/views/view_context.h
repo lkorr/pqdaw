@@ -367,7 +367,7 @@ struct ViewPrefs {
   bool visualizerStereo = true, visualizerSpectrogram = true;
   VisualizerTurn visualizerTurn = VisualizerTurn::Flat;  // VS.10
   bool visualizerSummed = false, visualizerAfter = false, visualizerCancelled = false;  // VS.12: Summed | After | the marks
-  bool visualizerAhead = false;                          // VS.23: the land shows what comes next
+  bool visualizerAhead = true;                           // VS.23, VS.48: what lies after the playhead is seen while it plays
   MarkLook visualizerMarks = MarkLook::Cloud;            // VS.13, VS.17: what the EQ's lines and strokes leave in the picture
   MarkLook visualizerMarkLook = MarkLook::Cloud;         // … and when they are switched on again (never Off)
   bool visualizerMarkLines = false;                      // VS.37: a line along the middle of each too
@@ -378,6 +378,7 @@ struct ViewPrefs {
   bool visualizerFindRegion = false;                     // VS.39: Find draws a loop or a box; else it has a brush
   uint8_t visualizerFindSize = 24;                       // … of this radius, px
   uint8_t visualizerMixerH = 64;                         // VS.34: how high the small mixer's strips are, px (the bar keeps it in its range)
+  bool visualizerRuns = false;                           // VS.48 "Follow Playhead": the song runs under the playhead; else that goes through the song
   float visualizerLineDb = 6.0f, visualizerLineWidth = 0.5f;  // VS.4: its EQ Line's strength and width (octaves)
   float visualizerBrushDb = 1.0f;                              // VS.16: what one pass of its EQ Brush gives
   VisualizerResponse visualizerResponse;  // VS.3

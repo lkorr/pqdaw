@@ -243,6 +243,23 @@ directly connected to the mixer. So this visualizer mode is essentially going to
   (`takePaintOnly`): the printed columns are shown louder or quieter at once, along the whole song. Pan likewise in the Stereo Image if it is as
   exact; automated volumes and a group with a chain that is not linear are played again as today.
 
+## VS.48 👁 One stretch of the song in every view, in place (ticket 2026-12-24_10-11-37)
+The user: the 3D view "constantly scrolls, but the spectrogram is able to just loop over in place"; both are to behave alike, so that switching between
+them is smooth, nothing jumps where a loop begins again, and one can draw on what stands still. Decided 2026-12-24:
+- Flat, 3D, Front and the way between them have ONE stretch of the song: the flat picture's, one state. (Replaces VS.10's "the front edge is the box' end",
+  VS.23's box with a time of its own and its rounds laid one behind the other, VS.38's two boxes that fade into each other.)
+- By default it stands and the playhead moves through it, a page when it is left, as Flat did. A loop that has room moves nothing.
+- *Follow Playhead*, for all of them: the playhead stays and the song runs under it, but in a loop that has room it stands too. The way between the two is a
+  slide of 0.35 s, never under a hand. A loop longer than the stretch jumps where it begins again, in both.
+- *Ahead* decides what lies after the playhead, in both, and is on by default.
+- The live edge (spectrum, light line, dynamic bands, the EQ's curve) moves with the playhead over the standing land. The land's light doesn't know where the
+  playhead is.
+- Shift + wheel scrolls the stretch in 3D too (it moved the start marker), Ctrl + wheel zooms about the place under the pointer; with *Follow Playhead* on while the
+  song plays about the playhead, as long as that is in view. The header's Follow (tracks) is
+  called *Follow Selection*.
+- What only the rounds beside one another needed goes in a patch of its own (`land_time.h`, `PlotTool::leaps` / `runsOn`, a highlight folded round a loop, the
+  brush's three pens, `PrintPicture` with several pieces).
+
 ## Order and lanes
 **2026-12-22 evening: VS.3 with the stereo image's response (merged) → VS.4 with VS.4b → VS.5 → VS.10 → VS.11 → VS.12 / VS.13. The rest waits.**
 VS.0 alone now. VS.1 once BR22.F's `tap_activity.h` is on main (both change the tap ring, `project_program`, `analysis`). Then VS.2 → VS.3 → VS.4 →

@@ -387,6 +387,7 @@ void Ruler::paint(PaintContext& ctx) {
     dl.addRectFilled({x, numY + std::round(static_cast<float>(numH) * 0.4f), x + 1.0f, tickB}, at.rulerText);
     if (ts && font != kNoFont && (!compact_ || numH >= cap)) {  // TL.4: a strip too thin: ticks only
       const size_t n = formatRulerPosition(rulerPosition(g), buf);
+      if (std::isfinite(ax_->numbersEnd()) && x + 2.0f * static_cast<float>(s.px(3.0f)) + static_cast<float>(ts->measure(font, {buf, n})) > ax_->numbersEnd()) continue;
       ts->draw(dl, font, {x + static_cast<float>(s.px(3.0f)), numY + static_cast<float>((numH + cap) / 2)}, {buf, n},
                g.strength == GridStrength::Bar ? at.rulerText : withAlpha(at.rulerText, 170));
     }

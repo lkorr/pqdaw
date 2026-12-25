@@ -1,12 +1,11 @@
 // VS.32: the Visualizer's own undo steps (view_steps.h): what is a step here, what it is called, and the way back.
 //
 //   a step    how the picture is seen (turned, moved, zoomed, Flat | 3D | Front), its time and frequency, the highlights, the switches that
-//             say what is in the pictures: Summed, After, Ø, Marks, its look and Lines, EQ Plane, Ahead, Tilt, Stereo Image, Spectrogram, Follow, Mixer.
+//             say what is in the pictures: Summed, After, Ø, Marks, its look and Lines, EQ Plane, Ahead, Follow Playhead, Tilt, Stereo Image, Spectrogram, Follow Selection, Mixer.
 //             Whose sound is shown, where a name in here was clicked (picks_), with the selection of the arrangement that went with it
 //   not one   what is done in the mixer along the bottom (those are edits); what is selected in the arrangement itself, though it is shown here; the solo in the highlight's card; the tools and their
-//             settings; the window's place and the height of its halves; the page that follows the playhead
-//   with one  the start marker, where the step moved it: a highlight that is drawn does, and Shift + wheel over the land, which is how
-//             one goes through the song there. By itself it is no more a step here than anywhere else.
+//             settings; the window's place and the height of its halves; where the picture went by itself, after the playhead
+//   with one  the start marker, where the step moved it: a highlight that is drawn does. By itself it is no more a step here than anywhere else.
 // On the way back the camera glides (TurnView::goTo, PrintPane::goTo). It is where it is going already for the next step.
 
 #include <array>
@@ -37,7 +36,7 @@ struct VisualizerWindow::Seen final : ViewState {
   std::shared_ptr<const HighlightShape> song, stereo;
   HighlightReadout::On on = HighlightReadout::On::None;
   MarkLook marks = MarkLook::Off, look = MarkLook::Cloud;
-  enum Switch : size_t { Image, Spectrogram, Summed, After, Cancelled, Plane, Ahead, Follow, Mixer, Lines, kSwitches };
+  enum Switch : size_t { Image, Spectrogram, Summed, After, Cancelled, Plane, Ahead, Runs, Follow, Mixer, Lines, kSwitches };
   std::array<bool, kSwitches> on_{};
   float slope = 0.0f;
   uint32_t picks = 0;
@@ -67,7 +66,7 @@ ViewStatePtr VisualizerWindow::viewState() const {
   s->song = readout_->tool(HighlightReadout::On::Song).settled(), s->stereo = readout_->tool(HighlightReadout::On::Stereo).settled();
   s->on = readout_->on();
   s->marks = marks_->on() ? look_ : MarkLook::Off, s->look = look_;
-  s->on_ = {stereoToggle_->on(), printToggle_->on(), soundToggle(Sound::Summed).on(), soundToggle(Sound::After).on(), soundToggle(Sound::Marks).on(), plane_->on(), turn().ahead(), follow_->on(), mixer_->on(), markLines_};
+  s->on_ = {stereoToggle_->on(), printToggle_->on(), soundToggle(Sound::Summed).on(), soundToggle(Sound::After).on(), soundToggle(Sound::Marks).on(), plane_->on(), print_->ahead(), print_->runs(), follow_->on(), mixer_->on(), markLines_};
   s->slope = turn().slope();
   s->picks = picks_, s->shown = s->own = {pick_, master_, addedOnly_}, s->whole = whole_;
   if (kept_ != nullptr) s->own = {kept_->pick, kept_->master, kept_->addedOnly};
@@ -82,7 +81,7 @@ std::string VisualizerWindow::stepName(const ViewState& from, const ViewState& t
     if (std::string shown = shownName(a, b); !shown.empty()) return shown;
   const bool twice = by != nullptr && by->type == PointerType::Down && by->button == PointerButton::Middle && by->clickCount == 2;
   if (b.turn.mode != a.turn.mode) return b.turn.mode == TurnMode::Flat ? "Flat View" : b.turn.mode == TurnMode::Front ? "Front View" : b.turn.atHome ? "3D View" : "Turn View";
-  constexpr const char* kSwitched[Seen::kSwitches] = {"Stereo Image", "Spectrogram", "Summed", "After", "Cancelled", "EQ Plane", "Ahead", "Follow", "Mixer", "Lines"};
+  constexpr const char* kSwitched[Seen::kSwitches] = {"Stereo Image", "Spectrogram", "Summed", "After", "Cancelled", "EQ Plane", "Ahead", "Follow Playhead", "Follow Selection", "Mixer", "Lines"};
   if (b.on_[Seen::Cancelled] && !a.on_[Seen::Cancelled]) return kSwitched[Seen::Cancelled];  // (it brings Summed)
   for (size_t i = 0; i < Seen::kSwitches; ++i)
     if (a.on_[i] != b.on_[i]) return kSwitched[i];
@@ -105,7 +104,6 @@ std::string VisualizerWindow::stepName(const ViewState& from, const ViewState& t
     if (twice) return "Reset View";
     return (time && a.print.pxPerTick != b.print.pxPerTick) || (rows && std::fabs((b.print.row1 - b.print.row0) - (a.print.row1 - a.print.row0)) > 1e-6) ? "Zoom View" : "Move View";
   }
-  if (a.start != b.start && b.turn.mode != TurnMode::Flat && by != nullptr && by->type == PointerType::Wheel && rect().contains(by->pos)) return "Move View";
   return {};
 }
 
@@ -124,7 +122,8 @@ void VisualizerWindow::goTo(const ViewState& from, const ViewState& to) {
   for (const auto& [s, sound] : kOfSound)
     if (differs(s)) soundToggle(sound).setOn(b.on_[s]), sources = true;
   if (differs(Seen::Plane)) plane_->setOn(b.on_[Seen::Plane]), turn().setPlaneOn(b.on_[Seen::Plane]);
-  if (differs(Seen::Ahead)) turn().setAhead(b.on_[Seen::Ahead]);
+  if (differs(Seen::Ahead)) print_->setAhead(b.on_[Seen::Ahead]);
+  if (differs(Seen::Runs)) print_->setRuns(b.on_[Seen::Runs]);
   if (a.slope != b.slope) turn().setSlope(b.slope);
   if (a.marks != b.marks || differs(Seen::Lines)) {
     look_ = b.look, markLines_ = b.on_[Seen::Lines];
