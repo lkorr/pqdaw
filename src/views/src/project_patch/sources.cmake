@@ -17,6 +17,7 @@ set(PQ_VIEWS_PROJECT_PATCH_SOURCES
   src/project_patch/lane_window.cpp  # T5.x-one-circuit: the MIDI / audio sources as windows onto their lanes
   src/project_patch/lane_edit.cpp  # TX.lane-edit: the windows as an edit surface of the arrangement
   src/project_patch/node_menu_edits.cpp  # TX.node-menu: spawn, insert on a cable, dissolve, push-apart
+  src/project_patch/chain_buttons.cpp  # SV.2: a rack's chain: M and S on its block and in its menu, a silent one veiled
   src/project_patch/series_drop.cpp  # CD.1: blocks dropped on a block or a cable go into the signal path there
   src/project_patch/sample_place.cpp  # SM.8: audio files dropped on the circuit place Samplers
   src/project_patch/editor_face.cpp  # VP.6: a plugin device in Node mode drawn as its captured editor

@@ -5427,3 +5427,13 @@ stripes), and the Display tab golden with the new rows. Not checked live.
 - What is in the middle keeps its spectrum, but its phase turns around the line. Listen to a kick with Mono Low on and off.
 - With Mix below 100 % the dry sides come back, and the sound around the line is coloured a little.
 - Not tried in the live app.
+
+## SV.2 👁 A rack's chains in the circuit: M and S (2026-12-24)
+- Each chain of a rack has the M and S of a track's mixer on its block, beside the Bypass square; on a closed chain at its lower right. M is lit
+  while the chain is on. A chain your Ableton set had switched off or soloed shows it.
+- S: this chain alone; Ctrl+click: beside the ones that are soloed. With several chains selected, both do it to all of them. One undo step.
+- Right-click a chain, or its Mixer: Chain On, Solo Chain.
+- A chain that is silent is dimmed: switched off, another one soloed, or its volume all the way down.
+- The Bypass square beside them is something else: a bypassed chain of an effect rack lets its input through, one switched off with M is silent.
+- To judge: are M and S large enough when you look at a whole track? They are left out where they would be smaller than 8 pixels.
+- Not tried in the live app.

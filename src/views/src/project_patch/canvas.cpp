@@ -943,6 +943,7 @@ void ProjectCanvas::paintNodeOverlay(ui::PaintContext& ctx) {
         }
       }
     }
+    paintChains(ctx);  // SV.2: the silent chains' veils, their M and S (chain_buttons.cpp)
     // BP.1: every module's Bypass button, over its face and over its veil (full strength while bypassed): the device
     // chain activator's square, lit while the module is on.
     for (uint32_t i = 0; i < pp.nodes.size(); ++i) {
@@ -1898,6 +1899,7 @@ bool ProjectCanvas::onPointer(const ui::PointerEvent& e) {
       else if (const LaneTabHit th = laneTabAt(e.pos); th.valid()) key = (uint64_t{2} << 62) | (uint64_t{th.node} << 8) | th.lane;
       else if (const uint32_t pg = lanePageAt(e.pos); pg != kNone) key = (uint64_t{3} << 62) | (uint64_t{pg} << 8);
       else if (const uint32_t bp = bypassAt(e.pos); bp != kNone) key = (uint64_t{1} << 61) | (uint64_t{bp} << 8);  // BP.1
+      else if (const ChainButton cb = chainButtonAt(e.pos); cb.node != kNone) key = (uint64_t{3} << 61) | (uint64_t{cb.node} << 8) | (cb.solo ? 1u : 0u);  // SV.2
       if (key != laneInfoKey_) {
         laneInfoKey_ = key;
         infoChanged();
@@ -2025,6 +2027,7 @@ bool ProjectCanvas::onPointer(const ui::PointerEvent& e) {
       markDirty();
       return true;
     }
+  if (drag_ == Drag::None && chainPointer(e)) return true;  // SV.2: a chain's M and S
   if (drag_ == Drag::None && e.type == ui::PointerType::Down && e.button == ui::PointerButton::Left && !(e.mods & ui::mod::kAlt) &&
       !(e.mods & ui::mod::kCtrl) && backWireHeld() && pressBackWire(e))  // (Ctrl+W is the circuit key)
     return true;
@@ -4929,6 +4932,7 @@ ui::InfoText ProjectCanvas::info() const {
             "signal; every other output gives its default; nothing of it runs) or on again. On a selected module: every "
             "selected one. One undo step (0 does the same for the selection)."};
   }
+  if (ui::InfoText chain = chainButtonInfo(); !chain.empty()) return chain;  // SV.2
   if (drag_ == Drag::Stretch || (drag_ == Drag::None && stretchEdgeAt(pointer_) != kNone))  // DT.3
     return {"Stretch module",
             "Drag the edge to widen the module (its height stays): a longer slider, more markings and labels. One undo step; "
