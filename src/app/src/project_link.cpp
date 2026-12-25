@@ -1577,13 +1577,13 @@ void ProjectLink::applyDeviceParams(const doc::Project& p, std::span<const doc::
       const float kv = static_cast<float>(m.scale), cv = static_cast<float>(m.offset);
       if (automated_[ks] || automated_[cs] || (written_[ks] == kv && written_[cs] == cv)) continue;
       std::vector<engine::Engine::ParamWrite> pair = {{ks, kv}, {cs, cv}};
-      for (const engine::Engine::ParamWrite& w : {pair[0], pair[1]})  // VS.49: an older graph may have one of the two or both in slots of its own
-        for (const engine::Engine::ParamWrite& o : olderWrites(w.index, w.value)) pair.push_back(o);
+      for (const engine::Engine::ParamWrite& k : {pair[0], pair[1]})  // VS.49: an older graph may have one of the two or both in slots of its own
+        for (const engine::Engine::ParamWrite& o : olderWrites(k.index, k.value)) pair.push_back(o);
       if (engine_->setParams(pair)) {
-        for (const engine::Engine::ParamWrite& w : pair) written_[w.index] = w.value;
+        for (const engine::Engine::ParamWrite& k : pair) written_[k.index] = k.value;
         stats_.paramWrites += 2;
       } else {  // ring full: retried at the next change
-        for (const engine::Engine::ParamWrite& w : pair) written_[w.index] = std::numeric_limits<float>::quiet_NaN();
+        for (const engine::Engine::ParamWrite& k : pair) written_[k.index] = std::numeric_limits<float>::quiet_NaN();
         wirePolarity_.erase(ref.owner);
       }
       continue;
