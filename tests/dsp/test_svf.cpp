@@ -861,15 +861,8 @@ double peakOver(const SvfParams& p) {
 //   peak       the peak itself (peakOver) at most kPeakOver dB over the prototype's, up to `peakTo` dB of gain a section
 //              (the highest: 7 stages at Q 1.9, +24 dB, 17.6 kHz at 44.1 kHz, their sharpest section at Q 12, 1.22 dB; it
 //              has a case of its own below). Not looked at: the curve beside it. With 30 dB and more in all, which no knob
-//              has, it lies up to 4 dB too high near the top. One place may be further over, by the sharpest section: its
-//              pole from 0.01 rad, where the matched design begins, to 0.015 (76 to 115 Hz at 48 kHz), a section Q over
-//              300 and under 0.03 dB a section (16 stages and more, the whole shelf under 2 dB). There pole and zero lie
-//              closer together than rounding in the fit can tell, and the peak comes out up to 6.4 dB too high (measured;
-//              kPeakRounded). Everything else holds there as it does everywhere.
-constexpr double kSoon = 200.0, kPeakOver = 1.25, kPeakRounded = 8.0;
-bool roundingCounts(const SvfProto& sharpest, double dbSection) {
-  return sharpest.wp < 0.015 && sharpest.qp > 300.0 && dbSection < 0.03;
-}
+//              has, it lies up to 4 dB too high near the top.
+constexpr double kSoon = 200.0, kPeakOver = 1.25;
 std::string wrongShelf(const SvfParams& p, double peakTo) {
   SvfSection s[kSvfMaxStages], flat[kSvfMaxStages];
   SvfProto a[kSvfMaxStages];
@@ -898,8 +891,7 @@ std::string wrongShelf(const SvfParams& p, double peakTo) {
   }
   if (std::fabs(p.gainDb) / n > peakTo) return "";  // (tens of dB over what the knobs have)
   const double over = peakOver(p);
-  const double most = roundingCounts(a[sharp], std::fabs(p.gainDb) / n) ? kPeakRounded : kPeakOver;
-  return over > most ? "its peak is " + std::to_string(over) + " dB too high" : "";
+  return over > kPeakOver ? "its peak is " + std::to_string(over) + " dB too high" : "";
 }
 
 SvfParams shelfParams(bool low, double hz, double q, double db, uint32_t stages, double sr = kSr) {
@@ -1087,27 +1079,28 @@ TEST_CASE("svf (SH.1): a shelf's highest peak near the top: 6 and 7 stages, the 
   CHECK(most > 1.0);  // (it is the highest place still)
 }
 
-// The one place where the peak may be more than kPeakOver too high (wrongShelf), drawn densely: nothing else is wrong there.
-TEST_CASE("svf (SH.1): where rounding in a shelf's fit counts, its peak is bounded and it dies away as its prototype") {
+// SH.2: many sharp stages with a tiny gain at a low corner: a section's pole and zero lie 1/10,000 of an octave apart. The
+// fit in f1 and f2 as they stand lost that to rounding, between 0.010 and 0.014 rad: peaks up to 6.4 dB too high.
+TEST_CASE("svf (SH.2): many sharp stages with a tiny gain at a low corner have their prototype's peak") {
   std::mt19937 rng(22);
   std::uniform_real_distribution<double> u(0.0, 1.0);
-  int wrong = 0, there = 0;
-  std::string first;
+  double most = 0.0;
+  int wrong = 0;
+  std::string first, highest;
   for (int i = 0; i < 6000; ++i) {
     const uint32_t stages = std::array{16u, 24u, 32u, 48u, 64u}[static_cast<size_t>(i % 5)];
     const double q = 5.0 * std::pow(8.0, u(rng)), db = (u(rng) < 0.5 ? -0.002 : 0.002) * std::pow(1000.0, u(rng));
-    const double rad = 0.01 * std::pow(1.5, u(rng)), sr = i % 2 != 0 ? 44100.0 : 48000.0;
+    const double rad = 0.0099 * std::pow(1.5, u(rng)), sr = i % 2 != 0 ? 44100.0 : 48000.0;
     const SvfParams p = shelfParams(u(rng) < 0.5, rad * sr / (2.0 * kPi), q, db, stages, sr);
-    std::array<SvfProto, kSvfMaxStages> a;
-    const uint32_t n = svfPrototype(p, a.data());
-    const auto blunter = [](const SvfProto& x, const SvfProto& y) { return x.qp < y.qp; };
-    there += roundingCounts(*std::max_element(a.begin(), a.begin() + n, blunter), std::fabs(db) / n) ? 1 : 0;
     const std::string w = wrongShelf(p, 24.0);
     if (!w.empty() && wrong++ == 0) first = shelfName(p) + ": " + w;
+    const double over = std::fabs(peakOver(p));
+    if (over > most) most = over, highest = shelfName(p);
   }
   INFO(first);
   CHECK(wrong == 0);
-  CHECK(there > 2000);
+  INFO(highest);
+  CHECK(most < 0.1);
 }
 
 TEST_CASE("svf (SH.1): a shelf in the kernel rings no longer than the bilinear one: where it whistled, and moving through") {

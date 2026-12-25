@@ -128,7 +128,10 @@ SvfSection bilinear(const SvfProto& p, double tanHalf) noexcept {  // tanHalf = 
 }
 
 // Least-squares fit of B1, B2 (Vicanek eq. 25) to the prototype for a shelf, B0 fixed (exact DC gain). False: it has none to give.
-bool shelfFit(const SvfProto& p, const Poles& pl, double B0, double& B1, double& B2) noexcept {
+// f1 and f2 = 4·f0·f1 are all but the same function low down, so fitted as they stand they come out as small differences that
+// rounding fills: a sharp shelf at 80 Hz got a peak up to 6 dB too high (SH.2). f2 − 4·f1 = −4·f1² in place of f2 is the same
+// fit, for C1 = B1 + 4·B2 and B2.
+bool shelfFit(const SvfProto& p, const Poles& pl, double B0, double& B1, double& C1) noexcept {
   const double A0 = pl.P * pl.P, A1 = pl.M * pl.M, A2 = -4.0 * pl.a2;
   constexpr int kN = 16;
   const double lo = std::log(std::min(0.25 * p.wp, 0.5 * kPi)), hi = std::log(kPi);
@@ -138,7 +141,7 @@ bool shelfFit(const SvfProto& p, const Poles& pl, double B0, double& B1, double&
     const double sh = std::sin(0.5 * w), ch = std::cos(0.5 * w);
     const double f1 = sh * sh, f0 = ch * ch, f2 = 4.0 * f0 * f1;
     const double T = protoMag2(p, w) * (A0 * f0 + A1 * f1 + A2 * f2);
-    const double u = f1 / T, v = f2 / T, b = 1.0 - B0 * f0 / T;
+    const double u = f1 / T, v = -4.0 * f1 * u, b = 1.0 - B0 * f0 / T;
     s11 += u * u;
     s12 += u * v;
     s22 += v * v;
@@ -146,9 +149,9 @@ bool shelfFit(const SvfProto& p, const Poles& pl, double B0, double& B1, double&
     r2 += v * b;
   }
   const double det = s11 * s22 - s12 * s12;
-  B1 = (r1 * s22 - r2 * s12) / det;
-  B2 = (s11 * r2 - s12 * r1) / det;
-  return det > 0.0 && B1 > 0.0 && std::isfinite(B1) && std::isfinite(B2);
+  C1 = (r1 * s22 - r2 * s12) / det;
+  B1 = C1 - 4.0 * (s11 * r2 - s12 * r1) / det;
+  return det > 0.0 && B1 > 0.0 && std::isfinite(B1) && std::isfinite(C1);
 }
 
 // The output mix from B0, B1, B2 with Vicanek's minimum-phase root (eq. 29): cLp = √B0 / P, cHp = √B1 / M, cBp = 2·√(W² + B2) / (g·M).
@@ -180,27 +183,23 @@ void mixFromB(const Poles& pl, double B0, double B1, double B2, SvfSection& s) n
 //     slower of the two rings by: they come out at k > 2 over the whole range (measured), so nothing there can ring. One
 //     hundredth less is let pass, so that an ordinary shelf, whose fit is a few thousandths off, keeps its bits.
 // False: no fit (then the section is bilinear).
-// (Known: with its pole between 0.01 and 0.015 rad, a section over Q 300 with under 0.03 dB has pole and zero closer
-// together than rounding in the fit can tell, and its peak comes out some dB too high: roundingCounts in test_svf.cpp.)
 constexpr double kFitQ = 8.0, kPeakQ = 12.0, kNear = 1.04, kZeroMargin = 0.99;
 bool shelfZeros(const SvfProto& p, const Poles& pl, SvfSection& s) noexcept {
   const bool sharp = p.qp > kPeakQ;
   SvfProto blunt = p;
   Poles bl = pl;
-  SvfSection f = s;
   if (sharp) {
     blunt.qp = kPeakQ;
     blunt.cBp = p.cBp * (p.qp / kPeakQ);  // (its zeros have its Q)
     bl = matchedPoles(p.wp, kPeakQ);
-    f.g = std::sqrt(bl.P / bl.M);
   }
   const double B0 = p.cLp * p.cLp * (bl.P * bl.P);
-  double B1 = 0.0, B2 = 0.0;
-  if (!shelfFit(blunt, bl, B0, B1, B2)) return false;
-  mixFromB(bl, B0, B1, B2, f);
-  s.cLp = f.cLp;
-  s.cHp = f.cHp;
-  s.cBp = f.cBp;
+  double B1 = 0.0, C1 = 0.0;
+  if (!shelfFit(blunt, bl, B0, B1, C1)) return false;
+  // (mixFromB with 4·(W² + B2) = B0 + 2·√(B0·B1) + C1)
+  s.cLp = p.cLp;
+  s.cHp = std::sqrt(B1) / bl.M;
+  s.cBp = std::sqrt(std::max(B0 + 2.0 * std::sqrt(B0 * B1) + C1, 0.0) / (bl.P * bl.M));
   if (p.qp <= 0.5) return true;
   const double x = std::sqrt(s.cLp / s.cHp), wz = p.wp * std::sqrt(p.cLp / p.cHp);  // the zero: x = γ / g, and the prototype's
   if (p.qp > kFitQ) {

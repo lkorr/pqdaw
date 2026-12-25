@@ -5488,3 +5488,8 @@ stripes), and the Display tab golden with the new rows. Not checked live.
 - NV.2: `Shift+F` makes the window you clicked last as large as the app, again: back to its place. Or double click its title.
 - Missing until the next steps: clip lanes in the circuit.
 - Questions: are the groups' names in the right place (right, over their own modules) or should they stand at the top left as the tracks' do? Is one layer per Esc right? Ctrl+drag makes a copy in Islands, while in Classic it moves a module without rewiring it: should Classic copy too?
+
+## VS.53, SH.2 👁 The area of an EQ's strokes (2026-12-25)
+- Paint a few strokes on a track and look at its EQ in the circuit or the panel window: a faint area behind the curve shows the least and the most the EQ does over the song. Is it faint enough, and does it help?
+- The curves should look as before, also zoomed in; playing with many moving bands costs less.
+- Nothing tried by hand or heard.

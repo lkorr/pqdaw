@@ -5,7 +5,8 @@
 //              spectrum). x = log(1 + f / 10 Hz) over 0 … 20 kHz (0 Hz at the left edge: the band Frequency knob's own
 //              travel), y = dB (±6 / 12 / 24 / 48: the zoom chip). Layers: the analyser behind (devices::SpectrumPlot,
 //              on the same axis), the grid, each band's own curve (faint, filled toward 0 dB in its colour), the total
-//              (bright, glowing; dashed when Approximate, none and "no curve" when Unavailable), the nodes. The bound
+//              (bright, glowing; dashed when Approximate, none and "no curve" when Unavailable), the nodes; behind them, of an
+//              EQ with strokes, the area its curve goes through over the song (VS.53, stroke_reach.h). The bound
 //              group decides what is drawn:
 //                an EQ (doc::eqInfo)   the ACTIVE CHAIN's total (the chain group's response: Stereo / L/R / M/S alike;
 //                                      the Edit Chain block picks it) and its bands as nodes; in L/R and M/S the other
@@ -46,10 +47,12 @@
 // Cost: the curves come from views::GroupResponses (the app's compile's lowering, prepared once per structural
 // revision; one evaluation per changed response, shared by the panel's displays); a display re-derives a curve's dB / phase only when that evaluation is
 // new, so a drag on one band of 32 re-evaluates that band and its chain, nothing else. The geometry is drawn every
-// paint (the curves are live layers); a band's fill and line cover only the span where it is off 0 dB.
+// paint (the curves are live layers); a band's fill and line cover only the span where it is off 0 dB, and have only the points
+// they need (VS.53: eq_plot.h thinCurve, as the Visualizer's); zoomed in, where they lie apart, all of them, with a spline through them.
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <complex>
 #include <cstdio>
@@ -61,11 +64,14 @@
 #include <vector>
 
 #include "band_gain.h"
+#include "curve_db.h"
 #include "elements_internal.h"
 #include "eq_plot.h"
+#include "stroke_reach.h"
 #include "pq/document/edit_modules.h"
 #include "pq/document/modules_eq.h"
 #include "pq/document/lanes.h"
+#include "pq/document/paint_eq.h"
 #include "pq/dsp/band_dynamics.h"
 #include "pq/ui/fine_drag.h"
 #include "pq/ui/lines.h"
@@ -300,12 +306,8 @@ void deriveDb(const GroupResponses::Curve* c, Derived& d, uint16_t ch) {
   d.ch = ch;
   d.kind = c->kind;
   d.v.resize(kPoints);
-  float last = 0.0f;
-  for (uint32_t k = 0; k < kPoints; ++k) {
-    const double a = std::abs(laneAt(*c, k, ch));
-    const float db = std::isfinite(a) ? static_cast<float>(20.0 * std::log10(std::max(a, 1e-9))) : last;  // (a singular point)
-    d.v[k] = last = db;
-  }
+  const size_t i = std::min<uint16_t>(ch, static_cast<uint16_t>(c->in - 1)), j = std::min<uint16_t>(ch, static_cast<uint16_t>(c->out - 1));
+  curveDb(c->h.data() + i * c->out + j, size_t{c->in} * c->out, kPoints, d.v.data());
 }
 
 // The grid shifted by ε_k = 10⁻³ of the step to the next point (the delay area's second evaluation).
@@ -499,6 +501,7 @@ public:
     layout(t);
     zoom_ = t.viewValue(id(), "zoom", 24.0);
     refresh(t);
+    syncReach(t);
     probe_.seen(MetaFace::clockNow());  // VS.11: as the spectra: the paint takes the taps, a poll does not
     busy_ = true;
     (void)pollShares(t);
@@ -705,6 +708,9 @@ public:
     if (!shown) letGo();
   }
   void stillShown() override { probe_.seen(MetaFace::clockNow()); }
+  // VS.53: the area of its strokes is worked out a step at a time, between the paints: it is drawn anew when it is there.
+  bool ticking() const noexcept override { return reachRead_ || (reach_ != nullptr && reach_->busy()); }
+  bool frameTick(PanelTarget& t) override { return workReach(t); }
   bool animating() const noexcept override {
     if (out_.feed() != nullptr && out_.feed()->live()) return true;
     const auto& v = shown_.bands[shown_.active];
@@ -721,6 +727,7 @@ public:
     if (!nowTotal_.valid()) return std::numeric_limits<float>::quiet_NaN();
     return nowTotal_.v[static_cast<size_t>(std::lround(std::clamp(x / desc_.w, 0.0f, 1.0f) * (kPoints - 1)))];
   }
+  void drawAllPoints(bool all) noexcept { allPoints_ = all; }
   void showSpectrum(devices::SpectrumSnapshot s) { out_.setShownForTest(std::move(s), 256.0f); }
   float drawnDb(float x) const {
     const Derived& d = total_[shown_.active];
@@ -728,6 +735,12 @@ public:
     const float k = std::clamp(x / desc_.w, 0.0f, 1.0f) * (kPoints - 1);
     return d.v[static_cast<size_t>(std::lround(k))];
   }
+  std::optional<test::Reach> reach(float x) const {  // VS.53
+    if (reach_ == nullptr || reach_->low().empty()) return std::nullopt;
+    const auto k = static_cast<size_t>(std::lround(std::clamp(x / desc_.w, 0.0f, 1.0f) * (StrokeReach::kPlaces - 1)));
+    return test::Reach{reach_->low()[k], reach_->high()[k], reachFill_};
+  }
+  const StrokeReach* reachWork() const noexcept { return reach_.get(); }
   float ghostPhase(float x) const {  // BR.A
     if (!ghostPhase_.valid()) return std::numeric_limits<float>::quiet_NaN();
     return ghostPhase_.v[static_cast<size_t>(std::lround(std::clamp(x / desc_.w, 0.0f, 1.0f) * (kPoints - 1)))];
@@ -939,6 +952,35 @@ private:
     const float lo = area_[kMag].y0 - 4.0f, hi = area_[kMag].y1 + 4.0f;
     for (uint32_t k = a; k < b; ++k) out[k - a] = {pointX(k), std::clamp(yOf(db[k]), lo, hi)};
   }
+  // VS.53: where the points lie less than 1.5 px apart a line gets only those it needs, straight in between. Zoomed in, where they lie
+  // further apart, it gets all of them: ui::strokeSeries lays a spline through them (from the same 1.5 px on).
+  bool thins(const ui::FacePainter& p, uint32_t points) const noexcept {
+    return !allPoints_ && desc_.w * p.transform().scale < 1.5f * static_cast<float>(points - 1);
+  }
+  static void curveLine(ui::FacePainter& p, std::span<const Vec2> pts, bool thinned, float wide, Rgba c) {
+    if (thinned) p.polyline(pts, wide, c);
+    else p.series(pts, wide, c);
+  }
+  // The points [a, b) of a curve as its line and its fill need them, into pts_, and their dB into dbs_. Whether they are thinned.
+  bool linePoints(const ui::FacePainter& p, const std::vector<float>& db, uint32_t a, uint32_t b) {
+    if (!thins(p, kPoints)) {
+      curvePoints(db, a, b, pts_);
+      dbs_.assign(db.begin() + a, db.begin() + b);
+      return false;
+    }
+    const ui::FaceTransform& ft = p.transform();
+    curvePoints(db, a, b, full_);
+    for (Vec2& x : full_) x = ft.map(x);
+    thinCurve(full_, std::span<const float>(db).subspan(a, b - a), pts_);
+    dbs_.resize(pts_.size());
+    size_t k = 0;
+    for (size_t i = 0; i < pts_.size(); ++i, ++k) {
+      while (k + 1 < full_.size() && (full_[k].x != pts_[i].x || full_[k].y != pts_[i].y)) ++k;
+      pts_[i] = ft.unmap(pts_[i]);
+      dbs_[i] = db[a + k];
+    }
+    return true;
+  }
   const BandRef& band(int32_t i) const { return *shown_.bands[shown_.active][static_cast<size_t>(i)]; }
   // A node: at its gain for the gain types, else on its own curve at its frequency.
   Vec2 nodePos(const BandRef& b, uint32_t chain = ~0u) const {
@@ -1092,6 +1134,124 @@ private:
         for (uint32_t k = 0; k < kPoints; ++k) nowTotal_.v[k] += now_[i].v[k] - band_[i].v[k];
   }
 
+  // VS.53: how far its strokes take the EQ over the song. A paint says when the document or what is overridden is another one (syncReach);
+  // the EQ is read and worked out between the paints, a step of kReachUs a frame (workReach).
+  static constexpr double kReachUs = 400.0;
+  void syncReach(PanelTarget& t) {
+    GroupResponses* r = t.responses();
+    if (r == nullptr || !shown_.eq || shown_.split() || !shown_.snap || !area_[kMag].open) {
+      dropReach();
+      return;
+    }
+    const std::span<const doc::ParamRef> off = r->overrides();
+    const bool rests = reachRate_ == r->sampleRate() && std::equal(off.begin(), off.end(), reachOff_.begin(), reachOff_.end());
+    if (reachOf_ == shown_.snap && rests) return;
+    if (reachBound_ != shown_.bound) dropReach();
+    const doc::Track* track = doc::findDevice(*shown_.snap, shown_.bound).track;
+    // (Snapshots share what an edit did not touch: another track's, a fader, a clip has nothing to do with this EQ.)
+    const doc::Track* was = reachOf_ != nullptr && track != nullptr ? doc::findTrackPtr(*reachOf_, track->id) : nullptr;
+    const bool same = was != nullptr && reachOf_->wires == shown_.snap->wires && (was == track || (was->devices == track->devices && was->lanes == track->lanes));
+    reachOf_ = shown_.snap;
+    reachBound_ = shown_.bound;
+    reachRate_ = r->sampleRate();
+    reachOff_.assign(off.begin(), off.end());
+    if (!same || !rests) reachRead_ = true;
+  }
+  void dropReach() noexcept {
+    reach_.reset();
+    reachOf_ = nullptr;
+    reachRead_ = false;
+    reachDrawn_ = 0;  // (another one counts its versions from there again)
+  }
+  // Between the paints; true: the area is another one. One step a frame, whoever asks (the transport, the readout timer, a document that
+  // changed): the tree's time is one value for a frame.
+  bool workReach(PanelTarget& t) {
+    if (!ticking()) return false;
+    const ui::Widget* w = host_ != nullptr ? host_->hostWidget() : nullptr;
+    if (w != nullptr && w->tree() != nullptr)
+      if (const double now = w->tree()->now(); std::exchange(reachNow_, now) == now) return false;
+    const auto t0 = std::chrono::steady_clock::now();
+    const uint64_t was = reach_ != nullptr ? reach_->version() : 0;
+    double left = kReachUs;
+    if (reachRead_ && (reach_ == nullptr || !reach_->busy())) {  // (what is begun is ended first: while a knob is dragged there is another document each frame)
+      reachRead_ = false;
+      GroupResponses* r = t.responses();  // (there: syncReach asked it)
+      reachOf_ = r->doc();                // (it may have gone on since the paint)
+      reachRate_ = r->sampleRate();
+      reachOff_.assign(r->overrides().begin(), r->overrides().end());
+      std::vector<doc::PaintEq> eqs;  // it alone
+      if (const doc::Track* track = doc::findDevice(*reachOf_, reachBound_).track; track != nullptr && !track->lanes.empty())
+        for (const doc::PaintEq& e : r->paintEqs(track->id))
+          if (e.id == reachBound_) eqs.push_back(e);
+      doc::playKnobs(eqs, reachOff_);
+      std::shared_ptr<const doc::PaintEq> eq = eqs.empty() ? nullptr : std::make_shared<const doc::PaintEq>(std::move(eqs.front()));
+      if (eq != nullptr && reach_ == nullptr) reach_ = std::make_unique<StrokeReach>();
+      if (reach_ != nullptr) (void)reach_->set(std::move(eq), reachRate_);
+      left -= std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t0).count();
+    }
+    if (reach_ != nullptr && left > 0.0) (void)reach_->work(left);
+    return reach_ != nullptr && reach_->version() != was;
+  }
+
+  // The area between the least and the most, faint, and its edges where it is open. Not scaled down: what is beyond the display's range is
+  // cut at its frame. The more of the display it covers, the fainter its fill: all over it says nothing, and only the edges are left.
+  void paintReach(ui::FacePainter& p, const ui::Theme& th) {
+    if (reach_ == nullptr || reach_->low().empty()) return;
+    const std::vector<float>&lo = reach_->low(), &hi = reach_->high();
+    constexpr uint32_t n = StrokeReach::kPlaces;
+    const ui::FaceTransform& ft = p.transform();
+    const bool thinned = thins(p, n);
+    const std::array<float, 6> key = {static_cast<float>(zoom_), area_[kMag].y0, area_[kMag].y1, desc_.w, ft.scale, thinned ? 1.0f : 0.0f};
+    if (reachDrawn_ != reach_->version() || reachKey_ != key) {
+      reachDrawn_ = reach_->version();
+      reachKey_ = key;
+      reachPts_.resize(2 * size_t{n});
+      const auto z = static_cast<float>(zoom_);
+      float covered = 0.0f;
+      for (uint32_t k = 0; k < n; ++k) {
+        const float x = desc_.w * static_cast<float>(k) / (n - 1);
+        reachPts_[k] = {x, yOf(hi[k])};
+        reachPts_[n + k] = {x, yOf(lo[k])};
+        covered += std::clamp(hi[k], -z, z) - std::clamp(lo[k], -z, z);
+      }
+      const float open = 1.0f - covered / (2.0f * z * static_cast<float>(n));
+      reachFill_ = open * open;
+      reachIdx_.clear();
+      for (uint32_t k = 0; k + 1 < n; ++k)
+        if (hi[k] - lo[k] > kReachOpen || hi[k + 1] - lo[k + 1] > kReachOpen)
+          for (const uint32_t i : {k, n + k, k + 1, n + k, n + k + 1, k + 1}) reachIdx_.push_back(i);
+      // The edges, where it is open: as linePoints().
+      reachEdge_.clear();
+      reachEdges_.clear();
+      for (uint32_t k = 0; k < n;) {
+        while (k < n && hi[k] - lo[k] <= kReachOpen) ++k;
+        uint32_t e = k;
+        while (e < n && hi[e] - lo[e] > kReachOpen) ++e;
+        if (e - k > 1)
+          for (const uint32_t side : {0u, n}) {
+            if (thinned) {
+              ui::PxPolyline line(pts_);
+              for (uint32_t i = side + k; i < side + e; ++i) line.add({reachPts_[i].x * ft.scale, reachPts_[i].y * ft.scale});
+              line.finish();
+              for (const Vec2 x : pts_) reachEdge_.push_back({x.x / ft.scale, x.y / ft.scale});
+            } else {
+              reachEdge_.insert(reachEdge_.end(), reachPts_.begin() + side + k, reachPts_.begin() + side + e);
+            }
+            reachEdges_.push_back(reachEdge_.size());
+          }
+        k = e;
+      }
+    }
+    const Rgba c = th.device.response;
+    reachCols_.assign(reachPts_.size(), ui::mulAlpha(c, kReachFill * reachFill_));
+    p.mesh(reachPts_, reachCols_, reachIdx_);
+    size_t from = 0;
+    for (const size_t to : reachEdges_) {
+      curveLine(p, std::span<const Vec2>(reachEdge_).subspan(from, to - from), thinned, 0.8f, ui::mulAlpha(c, kReachEdge));
+      from = to;
+    }
+  }
+
   // ---- the areas ----
   Rect devRect(const ui::FacePainter& p, const Span& a) const noexcept {
     const ui::FaceTransform& tr = p.transform();
@@ -1129,12 +1289,13 @@ private:
     const auto y = [this](double db) { return yOf(db); };
     paintDbRules(p, th, w, zoom_, y);
     const float y0 = yOf(0.0);
+    paintReach(p, th);
     // The inactive chain's total, translucent behind.
     if (shown_.split()) {
       const Derived& o = total_[1 - shown_.active];
       if (o.valid()) {
-        curvePoints(o.v, 0, kPoints, pts_);
-        p.series(pts_, 1.2f, ui::mulAlpha(th.device.response, 0.35f));
+        const bool thinned = linePoints(p, o.v, 0, kPoints);
+        curveLine(p, pts_, thinned, 1.2f, ui::mulAlpha(th.device.response, 0.35f));
       }
     }
     // Each band's own curve, faint, filled toward 0 dB.
@@ -1143,32 +1304,32 @@ private:
       for (size_t i = 0; i < bands.size() && i < band_.size(); ++i) {
         if (!band_[i].valid() || bands[i]->off) continue;
         if (now_[i].valid()) {  // VS.11: the most it does, faint; below as it is now
-          curvePoints(band_[i].v, 0, kPoints, pts_);
-          p.series(pts_, 0.9f, ui::mulAlpha(bandColour(bands[i]->index), 0.3f));
+          const bool thinned = linePoints(p, band_[i].v, 0, kPoints);
+          curveLine(p, pts_, thinned, 0.9f, ui::mulAlpha(bandColour(bands[i]->index), 0.3f));
         }
         const Derived& d = now_[i].valid() ? now_[i] : band_[i];
         uint32_t a = 0, b = 0;
         if (!bandSpan(d.v, a, b)) continue;
-        curvePoints(d.v, a, b, pts_);
+        (void)linePoints(p, d.v, a, b);
         const Rgba c = bandColour(bands[i]->index);
         const bool sel = bands[i]->group == t.selectedGroup();
         p.fillUnder(pts_, y0, ui::mulAlpha(c, bandFill(sel)), ui::mulAlpha(c, kBandFill0));
-        paintBandLine(p, pts_, std::span<const float>(d.v).subspan(a), c, sel, dev_, cols_);
+        paintBandLine(p, pts_, dbs_, c, sel, dev_, cols_);
       }
     // The total.
     if (nowTotal_.valid()) {  // VS.11: with every dynamic band at its Gain, faint; below as it is now
-      curvePoints(total_[shown_.active].v, 0, kPoints, pts_);
-      p.series(pts_, 1.0f, ui::mulAlpha(th.device.response, 0.4f));
+      const bool thinned = linePoints(p, total_[shown_.active].v, 0, kPoints);
+      curveLine(p, pts_, thinned, 1.0f, ui::mulAlpha(th.device.response, 0.4f));
     }
     const Derived& tot = nowTotal_.valid() ? nowTotal_ : total_[shown_.active];
     if (tot.valid()) {
-      curvePoints(tot.v, 0, kPoints, pts_);
+      const bool thinned = linePoints(p, tot.v, 0, kPoints);
       const Rgba m = th.device.response;
       p.fillUnder(pts_, y0, ui::mulAlpha(m, kTotalFill), ui::mulAlpha(m, kTotalFill0));
       if (tot.kind == graph::ResponseKind::Approximate) {
         p.dashed(pts_, 1.5f, 4.0f, 3.0f, m);
       } else {
-        paintTotalLine(p, pts_, m);
+        paintTotalLine(p, pts_, m, thinned);
       }
     }
     if (const std::string s = unknownText(tot); !s.empty()) p.text({w * 0.5f, A.y0 + 12.0f}, s, 6.5f, th.device.displayText);
@@ -1649,10 +1810,29 @@ private:
   Rgba selColour_ = 0;
   double phaseLo_ = -180.0, phaseHi_ = 180.0, delayLo_ = 0.0, delayHi_ = 1.0;  // their scales (last paint)
   float delayFloorY_ = 0.0f;                                                    // the y of 0 ms (last paint)
+  // VS.53: how far its strokes go (null: no strokes), what it was read from, and its area as it was drawn last.
+  std::unique_ptr<StrokeReach> reach_;
+  doc::Snapshot reachOf_;
+  doc::DeviceId reachBound_;
+  double reachRate_ = 0.0;
+  bool reachRead_ = false;   // reachOf_ is to be read
+  double reachNow_ = -1.0;  // the frame it had its step in
+  std::vector<doc::ParamRef> reachOff_;
+  static constexpr float kReachFill = 0.13f, kReachEdge = 0.175f, kReachOpen = 0.1f;  // (dB)
+  uint64_t reachDrawn_ = 0;
+  std::array<float, 6> reachKey_{};
+  float reachFill_ = 0.0f;
+  std::vector<Vec2> reachPts_;  // the upper edge, then the lower one
+  std::vector<Rgba> reachCols_;
+  std::vector<uint32_t> reachIdx_;
+  std::vector<Vec2> reachEdge_;       // the edges as they are drawn, one stretch after the other
+  std::vector<size_t> reachEdges_;    // where each ends
   std::vector<float> wraps_;  // the phase total's wrap markers' x (last paint; tests)
   std::vector<std::pair<float, float>> denseSpans_;  // BR.G: its dense spans' x0, x1 (last paint; tests)
   std::vector<uint8_t> dense_;                       // denseSteps' mask (reused)
-  std::vector<Vec2> pts_, dev_;
+  std::vector<Vec2> pts_, dev_, full_;
+  std::vector<float> dbs_;   // … of linePoints()
+  bool allPoints_ = false;  // (tests: nothing is thinned)
   std::vector<Rgba> cols_;
   double zoom_ = 24.0;
   int32_t hover_ = -1, hoverChip_ = -1;
@@ -1787,11 +1967,26 @@ std::optional<float> nowDb(const Element& e, float x) {
   if (r == nullptr) return std::nullopt;
   return r->nowDb(x);
 }
+void drawAllPoints(Element& e, bool all) {
+  if (auto* r = dynamic_cast<ResponseDisplay*>(&e); r != nullptr) r->drawAllPoints(all);
+}
 uint32_t responsePoints() noexcept { return kPoints; }
 double responseHz(uint32_t k) noexcept { return grid()[std::min(k, kPoints - 1)]; }
 float responseX(const Element& e, uint32_t k) {
   const auto* r = dynamic_cast<const ResponseDisplay*>(&e);
   return r != nullptr ? r->pointX(k) : 0.0f;
+}
+std::optional<Reach> reach(const Element& e, float x) {
+  const auto* r = dynamic_cast<const ResponseDisplay*>(&e);
+  return r != nullptr ? r->reach(x) : std::nullopt;
+}
+uint64_t reachMoments(const Element& e) {
+  const auto* r = dynamic_cast<const ResponseDisplay*>(&e);
+  return r != nullptr && r->reachWork() != nullptr ? r->reachWork()->moments() : 0;
+}
+bool reachBusy(const Element& e) {
+  const auto* r = dynamic_cast<const ResponseDisplay*>(&e);
+  return r != nullptr && r->ticking();
 }
 std::optional<float> ghostDb(const Element& e, float x) {
   const auto* r = dynamic_cast<const ResponseDisplay*>(&e);
