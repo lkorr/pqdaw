@@ -72,9 +72,8 @@ bool nothingFree(const doc::Project& p, doc::TrackId track) {
   const doc::Track* t = track.valid() ? doc::findTrackPtr(p, track) : nullptr;
   if (t == nullptr || t->devices.empty()) return true;
   const doc::MainPath path = doc::mainPath(p, *t);
-  return std::all_of(t->devices.begin(), t->devices.end(), [&](const doc::DevicePtr& d) {
-    return path.contains(d->id) || (d->group.valid() && t->deviceIndex(d->group) >= 0);
-  });
+  const std::vector<const doc::Device*> top = doc::topLevelBlocks(*t);
+  return std::all_of(top.begin(), top.end(), [&](const doc::Device* d) { return path.contains(d->id); });
 }
 // … what is built of it: the rack's band, without a block.
 ProjectPatch emptyRack(const doc::Project& p, doc::TrackId track) {

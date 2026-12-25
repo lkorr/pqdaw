@@ -21,6 +21,7 @@
 #include "pq/document/edit_tracks.h"
 #include "pq/document/lower.h"
 #include "pq/document/main_path.h"
+#include "pq/document/panel.h"
 #include "pq/ui/gpu.h"
 #include "pq/ui/image.h"
 #include "pq/ui/test_driver.h"
@@ -201,6 +202,33 @@ TEST_CASE("free rack: free devices are not frames of the chain; the rack holds e
   u.d.step();
   CHECK(u.rack().rackTrack() == other);
   CHECK(u.rack().patch().nodes.empty());
+}
+
+TEST_CASE("VS.27 free rack: what is in no group of a large track is not searched for block by block, in the rack and in the circuit") {
+  Ui u(8);  // (8 LFO modules: a thousand and more blocks in groups. Block by block that were a million steps, four times as many for twice the track)
+  u.open();
+  const size_t devices = doc::findTrackPtr(*u.ctx.doc(), u.ids.lead)->devices.size();
+  REQUIRE(devices > 1000);
+  const uint64_t rebuilds = u.rack().stats().rebuilds;
+  const auto made = doc::ops::createTrack(*u.ctx.doc(), u.ctx.store().ids(), doc::TrackKind::Midi, u.ids.lead, "Other");
+  REQUIRE(made.ok());
+  REQUIRE(u.ctx.store().dispatch(made->command).ok());
+  uint64_t from = doc::deviceIndexSteps();
+  u.rack().sync();
+  CHECK(doc::deviceIndexSteps() - from <= devices);
+  CHECK(u.rack().stats().rebuilds > rebuilds);
+  const auto low = doc::lower(*u.ctx.doc(), doc::LowerOptions{&library().library(), &library()});
+  REQUIRE(low.ok());
+  from = doc::deviceIndexSteps();
+  const ProjectPatch all = buildProjectPatch(*u.ctx.doc(), *low, &library());
+  const uint64_t steps = doc::deviceIndexSteps() - from;
+  CHECK(all.nodes.size() > devices);  // (all groups open)
+  // What is still searched for: whose cable goes into a group that is no module, once for each such group (its strip: doc::offersGroupMix).
+  from = doc::deviceIndexSteps();
+  doc::forEachTrack(*u.ctx.doc(), [&](const doc::Track& t, const doc::Track*) {
+    for (const doc::DevicePtr& d : t.devices) (void)doc::offersGroupMix(*u.ctx.doc(), t, *d);
+  });
+  CHECK(steps <= doc::deviceIndexSteps() - from + devices);
 }
 
 TEST_CASE("VS.27 free rack: with nothing in it nothing is lowered or laid out; what is shown is what would be built" * doctest::test_suite("shelved")) {

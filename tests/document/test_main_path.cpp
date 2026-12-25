@@ -177,6 +177,48 @@ TEST_CASE("main path: branches, merges, a broken path, group members, loops") {
   CHECK(d.path(d.keys) == std::vector<std::string>{"Basic Synth", "Utility", "VCA"});
 }
 
+TEST_CASE("VS.27 main path: the blocks in no group, as Track::deviceIndex says it, without a search for each") {
+  const auto device = [](uint32_t id, uint32_t group) {
+    auto d = std::make_shared<Device>();
+    d->id = DeviceId{id}, d->group = DeviceId{group};
+    return d;
+  };
+  const auto ids = [](const std::vector<const Device*>& of) {
+    std::vector<uint32_t> out;
+    for (const Device* d : of) out.push_back(d->id.value);
+    return out;
+  };
+  Track t;
+  CHECK(topLevelBlocks(t).empty());
+  t.devices = {device(7, 0), device(3, 0)};
+  CHECK(ids(topLevelBlocks(t)) == std::vector<uint32_t>{7, 3});
+  // A member before its group, a group in a group, a member of a group that is on no such track (it is drawn by itself).
+  t.devices = {device(12, 40), device(7, 0), device(40, 0), device(5, 41), device(41, 40), device(9, 99), device(3, 0), device(6, 41)};
+  CHECK(ids(topLevelBlocks(t)) == std::vector<uint32_t>{7, 40, 9, 3});
+
+  std::mt19937 random{27};
+  for (int round = 0; round < 50; ++round) {
+    const uint32_t n = 1 + random() % 60;
+    t.devices.clear();
+    for (uint32_t i = 0; i < n; ++i) t.devices.push_back(device(i + 1, random() % 3 == 0 ? 0 : 1 + random() % (n + n / 4)));
+    std::shuffle(t.devices.begin(), t.devices.end(), random);
+    std::vector<uint32_t> one;
+    for (const DevicePtr& d : t.devices)
+      if (!d->group.valid() || t.deviceIndex(d->group) < 0) one.push_back(d->id.value);
+    const uint64_t from = deviceIndexSteps();
+    CHECK(ids(topLevelBlocks(t)) == one);
+    CHECK(deviceIndexSteps() == from);
+  }
+  // What is counted.
+  t.devices = {device(7, 0), device(3, 0), device(4, 0), device(8, 0)};
+  uint64_t from = deviceIndexSteps();
+  CHECK(t.deviceIndex(DeviceId{4}) == 2);
+  CHECK(deviceIndexSteps() == from + 3);
+  from = deviceIndexSteps();
+  CHECK(t.deviceIndex(DeviceId{5}) == -1);
+  CHECK(deviceIndexSteps() == from + 4);
+}
+
 TEST_CASE("main path: insert, move, dissolve, take off, splice — each one undo step, the path stays connected") {
   Doc d;
   const DeviceId u = d.add("utility");

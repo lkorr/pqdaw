@@ -138,6 +138,7 @@ struct DocDerived {
     doc::MainPath path;                    // TX.all-free: its main path (doc::mainPath)
     std::vector<doc::ChainStage> stages;   // TMM.10-fix1: doc::trackStages (empty without a meta block or group)
     std::vector<doc::RackInfo> racks;      // GU.9: doc::findRacks
+    std::vector<const doc::Device*> top;   // doc::topLevelBlocks
   };
   std::unordered_map<uint32_t, PerTrack> tracks;
   // A closed group's block: what is inside it at any depth, the ports its wires cross its edge by (as first added to
@@ -1750,12 +1751,11 @@ struct Builder {
           }))
         td.stages = doc::trackStages(p, t, td.path);
       td.racks = doc::findRacks(p, t, derived->contexts);
+      td.top = doc::topLevelBlocks(t);
     }
     const doc::MainPath& path = td.path;
     bandStages = &td.stages;
-    for (const doc::DevicePtr& d : t.devices) {
-      // TX.groups: a member is drawn inside its group's capsule (or, closed, is part of its block).
-      if (d->group.valid() && t.deviceIndex(d->group) >= 0) continue;
+    for (const doc::Device* d : td.top) {  // TX.groups: a member is drawn inside its group's capsule (or, closed, is part of its block)
       if (doc::isGroupDevice(*d)) {
         out.bands[bi].devices.push_back(groupNode(bi, *d, t, tp));
         continue;

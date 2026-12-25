@@ -83,6 +83,19 @@ struct PathScratch {
   std::vector<uint32_t> ids;  // the track's device ids, sorted
 };
 
+// SW.P1: a module's members are thousands of devices (an LFO module: ~270): their groups are looked up in a sorted id list (`ids`: scratch),
+// not by Track::deviceIndex per member (was O(devices²): 1.4 ms per call on 8 LFOs, every cable refresh).
+void topLevelInto(const Track& t, std::vector<uint32_t>& ids, std::vector<const Device*>& out) {
+  out.clear();
+  ids.clear();
+  if (std::any_of(t.devices.begin(), t.devices.end(), [](const DevicePtr& d) { return d->group.valid(); })) {
+    for (const DevicePtr& d : t.devices) ids.push_back(d->id.value);
+    std::sort(ids.begin(), ids.end());
+  }
+  for (const DevicePtr& d : t.devices)
+    if (!d->group.valid() || !std::binary_search(ids.begin(), ids.end(), d->group.value)) out.push_back(d.get());
+}
+
 template <class Range, class Get>
 MainPath pathOver(const Track& t, const Range& wires, Get get) {
   // A track holds a handful of blocks: small vectors searched linearly beat hashing (this runs on every Device view
@@ -92,18 +105,7 @@ MainPath pathOver(const Track& t, const Range& wires, Get get) {
   thread_local PathScratch scratch;
   // The blocks a link may enter: the track's own, group members apart (they are inside their group).
   std::vector<const Device*>& blocks = scratch.blocks;
-  blocks.clear();
-  // SW.P1: a module's members are thousands of devices (an LFO module: ~270): their groups are looked up in a sorted id
-  // list, not by Track::deviceIndex per member (was O(devices²): 1.4 ms per call on 8 LFOs, every cable refresh).
-  std::vector<uint32_t>& ids = scratch.ids;
-  ids.clear();
-  if (std::any_of(t.devices.begin(), t.devices.end(), [](const DevicePtr& d) { return d->group.valid(); })) {
-    for (const DevicePtr& d : t.devices) ids.push_back(d->id.value);
-    std::sort(ids.begin(), ids.end());
-  }
-  const auto inTrack = [&](DeviceId id) { return std::binary_search(ids.begin(), ids.end(), id.value); };
-  for (const DevicePtr& d : t.devices)
-    if (!d->group.valid() || !inTrack(d->group)) blocks.push_back(d.get());
+  topLevelInto(t, scratch.ids, blocks);
   auto blockOf = [&](DeviceId id) -> const Device* {
     for (const Device* d : blocks)
       if (d->id == id) return d;
@@ -212,6 +214,13 @@ std::span<const std::pair<uint32_t, const Wire*>> MainLinks::of(TrackId t) const
 
 MainPath mainPath(const Track& t, const MainLinks& links) {
   return pathOver(t, links.of(t.id), [](const std::pair<uint32_t, const Wire*>& e) -> const Wire& { return *e.second; });
+}
+
+std::vector<const Device*> topLevelBlocks(const Track& t) {
+  std::vector<const Device*> out;
+  std::vector<uint32_t> ids;
+  topLevelInto(t, ids, out);
+  return out;
 }
 
 std::vector<DevicePtr> flowOrder(const Track& t, const MainPath& path) {

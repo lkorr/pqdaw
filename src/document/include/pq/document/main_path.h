@@ -70,6 +70,12 @@ private:
 };
 MainPath mainPath(const Track& t, const MainLinks& links);
 
+// The track's top-level blocks (in no group of the track: a group's members are inside it), in list order: O(n log n) for the whole track,
+// where Track::deviceIndex for each block's group is O(n²) (30 million steps for a track of 7,800).
+std::vector<const Device*> topLevelBlocks(const Track& t);
+// How many devices Track::deviceIndex has looked at on this thread: tests count them.
+uint64_t deviceIndexSteps() noexcept;
+
 // The track's top-level blocks in FLOW order: the main path's in signal order, then every other block in list order.
 std::vector<DevicePtr> flowOrder(const Track& t, const MainPath& path);
 

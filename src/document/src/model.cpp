@@ -6,6 +6,7 @@
 #include <numeric>
 
 #include "checks.h"
+#include "pq/document/main_path.h"
 #include "pq/document/modules_lanes.h"
 #include "pq/tuning/mos_tuning.h"
 
@@ -684,11 +685,18 @@ const std::vector<DevicePtr>& DeviceLoc::list() const noexcept {
   return track != nullptr ? track->devices : kNone;
 }
 
-int32_t Track::deviceIndex(DeviceId device) const noexcept {
-  for (size_t i = 0; i < devices.size(); ++i)
-    if (devices[i]->id == device) return static_cast<int32_t>(i);
-  return -1;
+namespace {
+thread_local uint64_t indexSteps = 0;  // deviceIndexSteps()
 }
+
+int32_t Track::deviceIndex(DeviceId device) const noexcept {
+  const auto at = std::find_if(devices.begin(), devices.end(), [&](const DevicePtr& d) { return d->id == device; });
+  const auto i = static_cast<size_t>(at - devices.begin());
+  indexSteps += i + (at != devices.end() ? 1 : 0);
+  return at != devices.end() ? static_cast<int32_t>(i) : -1;
+}
+
+uint64_t deviceIndexSteps() noexcept { return indexSteps; }
 
 ParamRange paramRange(ParamKind k) noexcept {
   switch (k) {
