@@ -1061,6 +1061,10 @@ void UiTree::setFocus(Widget* w, bool keyboard) {
   if (w == focus_) return;
   Widget* old = focus_;
   focus_ = w;
+  for (Widget* p = old; p; p = p->parent_)
+    if (!w || (p != w && !p->isAncestorOf(*w))) p->onFocusWithin(false);
+  for (Widget* p = w; p; p = p->parent_)
+    if (!old || (p != old && !p->isAncestorOf(*old))) p->onFocusWithin(true);
   if (old) {
     old->set(Widget::kFocused, false);
     old->onFocusChanged(false);

@@ -390,6 +390,9 @@ public:
   virtual bool onLeftoverKey(const KeyEvent&) { return false; }
   virtual void onHoverChanged(bool /*hovered*/) {}
   virtual void onFocusChanged(bool /*focused*/) {}
+  // The focus came into this widget's subtree (itself included) from outside it, or left it. For what the widget shows of it (a
+  // window's title bar): the handler changes neither the tree nor the focus.
+  virtual void onFocusWithin(bool /*within*/) {}
   virtual void onCaptureLost() {}  // capture ended without a button release (widget removed, window lost focus)
   // BR.AJ: the middle-button pan, one mechanism for every view. A middle press that nothing under the pointer took
   // (onPointer false all the way up) is offered to that widget and its ancestors, nearest first: the first whose
