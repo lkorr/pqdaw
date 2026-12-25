@@ -205,6 +205,8 @@ struct StoreEvent {
 //   undo                           takes the newest of them back, and nothing else
 //   reset                          drops them: they belong to the document that goes
 // Not while a gesture is open: they come after it, as steps of their own.
+// VS.49: the oldest of them may have a gesture itself: the stroke that was heard while it was painted, whose last step is still being worked out when
+// the button is up (DocumentStore::leaveGesture). To everybody else that gesture is over, and what is waited for is this edit, as any other late one.
 class LateEdits {
 public:
   virtual ~LateEdits() = default;
@@ -213,6 +215,7 @@ public:
   virtual uint64_t latePlace() const noexcept = 0;           // VS.32: … and the place it took when it was made (DocumentStore::nextPlace)
   virtual void finishLate() = 0;                             // all of them, in their order, each through DocumentStore::dispatchLate
   virtual void dropLate() = 0;                               // the newest one
+  virtual bool growing() const noexcept { return false; }    // VS.49: one is heard already and not whole yet: what is heard now is not what stays
 };
 
 // VS.27: a command carried out AWAY from the store, on a snapshot of its document: what dispatching it there would have given, ready to be
@@ -259,6 +262,10 @@ public:
   // open (`takes`; else an error and nothing happens): then it is the step that dispatching its command now would be.
   bool takes(const Applied& a) const noexcept { return !gesture_ && a.before == current_ && a.idsBefore.peek() == ids_.peek(); }
   Status dispatchLate(Applied a, uint64_t place);
+  // VS.49: the open gesture goes on as one of the late edits (which has to be waiting() by now, and the oldest): inGesture() is false, undo() has it dropped
+  // (LateEdits::dropLate: cancelGesture), whatever else comes has it finished first (its last dispatchReplacing, and commitLate).
+  Status leaveGesture();
+  Status commitLate(uint64_t place, std::string_view label = {});  // commitGesture, with the place it took when the button was let go, and as what (none: the gesture's own label)
   // VS.32: the order of what the user does, for views that have undo steps of their own (pq/views/view_steps.h). Every
   // entry of the history has its place in it (History::Entry::made, at), a late edit has it from when it was made. This
   // takes the next one, for something that is no edit; no later edit joins an entry from before it (dispatchCoalescing).
@@ -296,7 +303,8 @@ public:
   Status beginGesture(std::string label = {});
   Status commitGesture();
   Status cancelGesture();
-  bool inGesture() const noexcept { return gesture_.has_value(); }
+  bool inGesture() const noexcept { return gesture_.has_value() && !gesture_->left; }  // (left: leaveGesture)
+  bool gestureOpen() const noexcept { return gesture_.has_value(); }  // … or left
   // Whether the open gesture has changed param `r`, or any param of device `d` (false when none is open).
   bool gestureChanged(const ParamRef& r) const noexcept;
   bool gestureChanged(DeviceId d) const noexcept;
@@ -309,6 +317,19 @@ public:
   // that step, and `c` applies on top of both. Listeners hear Dispatch with what this step and the one it replaced
   // touched. Outside a gesture: an error.
   Status dispatchReplacing(const Command& c);
+  // VS.49: … carried out away from here, on stepBase() (`takesStep`; else an error and nothing happens).
+  bool takesStep(const Applied& a) const noexcept { return gesture_ && a.before == stepBase() && a.idsBefore.peek() == ids_.peek(); }
+  Status dispatchReplacing(Applied a);
+  // VS.49: dispatch() in an open gesture, carried out away from here on current() (`takesAway`; else an error and nothing happens). `base`: after a step, the same
+  // command on stepBase() too: it goes into the document the next step starts from (AQ.21).
+  bool takesAway(const Applied& a, const std::optional<Applied>& base) const noexcept {
+    return inGesture() && a.before == current_ && a.idsBefore.peek() == ids_.peek() && (!replacing() || (base && base->before == stepBase()));
+  }
+  Status dispatchAway(Applied a, std::optional<Applied> base = std::nullopt);
+  // The last thing that happened is such a step: another one takes its place, or the gesture ends.
+  bool replacing() const noexcept { return gesture_ && gesture_->replacing && current_ == gesture_->stepResult; }
+  // What the next one is applied to: a builder of such steps works from this document.
+  const Snapshot& stepBase() const noexcept { return replacing() ? gesture_->stepBase : current_; }
 
   // Undo/redo restore the stored snapshot pointer. Both return false when there is nothing to do or a gesture is
   // in progress (commit or cancel it first). While late edits wait undo() takes the newest of them back instead: the
@@ -316,7 +337,7 @@ public:
   bool undo();
   bool redo();
   // What undo() would do, and its label.
-  bool canUndo() const noexcept { return !gesture_ && (waiting() || history_.canUndo()); }
+  bool canUndo() const noexcept { return !inGesture() && (waiting() || history_.canUndo()); }
   std::string_view undoLabel() const noexcept { return waiting() ? late_->lateLabel() : history_.undoLabel(); }
 
   // Replaces the document (open/new) and clears the history; ids continue after the new document's largest id.
@@ -351,6 +372,7 @@ private:
     ChangeSet changes;
     // dispatchReplacing: the document before its last step, what that step made, what it touched.
     bool replacing = false;
+    bool left = false;  // VS.49: leaveGesture
     Snapshot stepBase, stepResult;
     ChangeSet stepChanges;
     std::shared_ptr<const CircuitPlaces> homes;  // IS.7: as they were before it
@@ -358,6 +380,7 @@ private:
 
   void notify(StoreEventKind kind, const Snapshot& before, const Snapshot& after, const ChangeSet& changes, bool endOnly = false);
   void settle();
+  Status replaceStep(Snapshot next, bool replace, std::string_view said);  // … by `next`, which step_ says the changes of
   // … up to current_, as a new entry. `homes`: ViewState::circuitHomes before it.
   void record(std::string label, const Snapshot& before, ChangeSet changes, std::shared_ptr<const CircuitPlaces> homes);
   static uint64_t nextSerial() noexcept;

@@ -138,6 +138,8 @@ bool suits(const PaintBand& b, const Need& need) noexcept {
          (!b.dynamic || (same(b.ratio, own.ratio) && same(b.attack, own.attack) && same(b.release, own.release) && sameHearing(b.hears, own.hears)));
 }
 namespace {
+// Whether a stroke in it takes points alone.
+bool hasLanes(const PaintBand& b) noexcept { return b.frequency.lane && b.q.lane && b.gain.lane && (!b.dynamic || b.threshold.lane); }
 // VS.16: … and what a new stroke may become one with: its bell may end up in another band, so its Attack and Release have to be the brush's too.
 bool joins(const PaintBand& b, bool dynamic) noexcept {
   const auto as = [](const PaintParam& p, double seconds) { return !p.lane && std::fabs(std::log(p.at(0.0) / seconds)) < 0.02; };
@@ -508,6 +510,14 @@ uint32_t strokeRoom(const std::optional<PaintEq>& eq, Ticks from, Ticks to, bool
   const std::vector<Free> open = freeBands(*eq, from, to, gone);
   return static_cast<uint32_t>(std::count_if(open.begin(), open.end(), [&](const Free& f) { return suits(*f.band, {dynamic}); })) + kMaxBandsPerChain - static_cast<uint32_t>(std::min<size_t>(eq->bands.size(), kMaxBandsPerChain));
 }
+std::vector<LiveBells::Band> liveBands(const std::optional<PaintEq>& eq, Ticks at, bool dynamic) {
+  std::vector<LiveBells::Band> out;
+  for (const Free& f : eq ? freeBands(*eq, at, at) : std::vector<Free>{})
+    if (suits(*f.band, {dynamic}) && hasLanes(*f.band)) out.push_back({f.band->id, f.before, f.after.value_or(LiveBells::kNoEnd)});
+  // (An EQ has its bands by frequency: a new one can lie before those that were there.)
+  std::stable_partition(out.begin(), out.end(), [](const LiveBells::Band& b) { return b.from > 0 || b.to != LiveBells::kNoEnd; });
+  return out;
+}
 std::string noStrokeRoom(const std::optional<PaintEq>& eq, Ticks from, Ticks to, bool dynamic) {
   return noRoom(eq ? freeBands(*eq, from, to) : std::vector<Free>{}, {dynamic});
 }
@@ -666,14 +676,27 @@ struct Part : BrushTrack {
   DeviceId again;  // VS.16: the band that has what it was made of: it stays there, so that nodes and lanes do not change places with each pass
 };
 
+StrokeNeed needsOf(std::span<const Free> open, const Need& need, uint32_t want) {
+  StrokeNeed out;
+  for (const bool ready : {true, false})
+    for (const Free& f : open)
+      if (want > 0 && suits(*f.band, need) && hasLanes(*f.band) == ready) {
+        --want;
+        if (!ready) out.lanes.push_back(f.band->id);
+      }
+  out.bands = want;
+  return out;
+}
+
+constexpr double kSameKnob = 1e-4;  // of the knob's travel: 0.1 % of a frequency
+
 // Each of `tracks` (all from `from` to `to`) into a band that is free all the while. Adds the bands to `used`.
 Status place(Steps& k, IdSource& ids, const PaintTarget& target, std::span<const Part> tracks, Ticks from, Ticks to, std::vector<DeviceId>& used, DeviceId& eqId) {
   const std::optional<PaintEq> eq = paintEq(k.doc(), target);
   std::vector<Free> open = eq ? freeBands(*eq, from, to) : std::vector<Free>{};
   constexpr int kClose = 32;
-  constexpr double kSame = 1e-4;  // of the knob's travel: 0.1 % of a frequency
   const auto stands = [](const PaintParam& at, const std::vector<Breakpoint>& want) {
-    return !at.lane && want.size() == 1 && std::fabs(at.position - want.front().value) < kSame;
+    return !at.lane && want.size() == 1 && std::fabs(at.position - want.front().value) < kSameKnob;
   };
   // The only stroke of its band: the knob, so that turning it in the strip makes no lane, and there is nothing to compile.
   const auto turns = [](const Free& f, const PaintParam& at, const std::vector<Breakpoint>& want) { return f.before == 0 && !f.after && !at.lane && want.size() == 1; };
@@ -980,8 +1003,90 @@ Status editable(const Project& p, const PaintTarget& target) {
   return ok();
 }
 
+// The end of a stroke that was heard while it was painted (edit_eq_brush.h "HEARD WHILE IT IS PAINTED").
+struct Heard {
+  const StrokeReady* made = nullptr;
+  const PaintEq* now = nullptr;     // what is heard, and where
+  double tick = 0.0;
+};
+
+// What is heard at that moment stays in the band it is in: each bell in the one there that is nearest to it, at most an octave away.
+void stayIn(std::span<Part> tracks, const PaintEq& now, double tick) {
+  struct Way {
+    double far;  // octaves, and as much for 12 dB
+    Part* part;
+    DeviceId band;
+  };
+  std::vector<Way> ways;
+  for (Part& t : tracks) {
+    const auto at = [&](const std::vector<Breakpoint>& points) { return evalAutomation(std::span<const Breakpoint>(points), tick); };
+    if (t.gain.empty() || tick < static_cast<double>(t.gain.front().tick) || tick > static_cast<double>(t.gain.back().tick) || isZero(away(static_cast<float>(at(t.gain))))) continue;
+    const double hz = paintUnits(BandRole::Frequency, at(t.frequency)), db = paintUnits(BandRole::Gain, at(t.gain));
+    for (const PaintBand& b : now.bands)
+      if (b.strokes && b.dynamic == !t.threshold.empty() && !isZero(b.gain.positionAt(tick) - 0.5))
+        if (const double octaves = std::fabs(std::log2(std::max(1.0, hz) / std::max(1.0, b.frequency.at(tick)))); octaves < 1.0)
+          ways.push_back({octaves + std::fabs(db - b.gain.at(tick)) / 12.0, &t, b.id});  // (a bell of half a dB is not to have the band of a loud one that goes on beside it)
+  }
+  std::stable_sort(ways.begin(), ways.end(), [](const Way& a, const Way& b) { return a.far < b.far; });
+  for (const Way& w : ways)
+    if (!w.part->again.valid() && std::none_of(tracks.begin(), tracks.end(), [&](const Part& t) { return t.again == w.band; })) w.part->again = w.band;
+}
+
+// What readyStroke made for nothing goes: its bands without a stroke, and its lanes on others without one; of those with strokes the points before their first
+// one and after their last, and the lanes that say what a knob can.
+Status settleMade(Steps& k, IdSource& ids, const PaintTarget& target, const StrokeReady& made) {
+  std::vector<DeviceId> both = made.bands;
+  both.insert(both.end(), made.lanes.begin(), made.lanes.end());
+  for (size_t i = 0; i < both.size(); ++i) {
+    const DeviceId id = both[i];
+    const std::optional<PaintEq> eq = paintEq(k.doc(), target);
+    const PaintBand* const b = eq ? bandOf(*eq, id) : nullptr;
+    if (b == nullptr || b->moved) continue;
+    const std::vector<Stretch> all = stretches(*b);
+    if (all.empty()) {
+      if (i < made.bands.size()) {
+        if (rests(*b)) PQ_DOC_TRY(k.add(removeBand(k.doc(), ids, id)));
+        continue;
+      }
+      for (const PaintParam* const param : {&b->gain, &b->frequency, &b->q, &b->threshold})  // (they say what the knobs say)
+        if (param->lane && std::all_of(param->lane->points.begin(), param->lane->points.end(), [&](const Breakpoint& x) { return std::fabs(static_cast<double>(x.value) - param->position) < 1e-6; }))
+          PQ_DOC_TRY(k.add(RemoveAutomationLane{target.track, param->lane->id}));
+      continue;
+    }
+    const std::optional<BandInfo> blocks = bandInfo(k.doc(), id);
+    if (!blocks) continue;
+    // Heard is what a lane says while the gain is not at rest. Before and after that it may hold still at what it has there: earlier than it has to, never later.
+    const auto first = static_cast<double>(all.front().from), last = static_cast<double>(all.back().to);
+    for (const auto& [param, block, role] : {std::tuple{&b->gain, blocks->gain, BandRole::Gain}, std::tuple{&b->frequency, blocks->frequency, BandRole::Frequency}, std::tuple{&b->q, blocks->q, BandRole::Q},
+                                             std::tuple{&b->threshold, blocks->threshold, BandRole::Threshold}}) {
+      if (!param->lane || (role == BandRole::Threshold && !b->dynamic)) continue;
+      const std::vector<Breakpoint>& points = param->lane->points;
+      if (role != BandRole::Gain) {
+        const auto at = [&](Ticks tick) { return evalAutomation(std::span<const Breakpoint>(points), static_cast<double>(tick)); };
+        const double is = at(all.front().from);
+        const auto same = [&](double x) { return std::fabs(x - is) < kSameKnob; };
+        if (std::all_of(all.begin(), all.end(), [&](const Stretch& s) {
+              return same(at(s.from)) && same(at(s.to)) && std::all_of(points.begin(), points.end(), [&](const Breakpoint& x) { return x.tick <= s.from || x.tick >= s.to || same(x.value); });
+            })) {
+          PQ_DOC_TRY(k.add(RemoveAutomationLane{target.track, param->lane->id}));
+          PQ_DOC_TRY(k.add(SetDeviceParam{block, std::string(kValueParam), is}));
+          continue;
+        }
+      }
+      auto from = std::find_if(points.begin(), points.end(), [&](const Breakpoint& x) { return static_cast<double>(x.tick) > first; });
+      if (from != points.begin()) --from;  // (what it is at the first moment, and where the way to the next point begins)
+      const auto to = std::find_if(from, points.end(), [&](const Breakpoint& x) { return static_cast<double>(x.tick) >= last; });
+      std::vector<BreakpointId> idle;
+      for (auto x = points.begin(); x != points.end(); ++x)
+        if (x < from || (to != points.end() && x > to)) idle.push_back(x->id);
+      if (!idle.empty()) PQ_DOC_TRY(k.add(RemoveBreakpoints{target.track, param->lane->id, std::move(idle)}));
+    }
+  }
+  return ok();
+}
+
 // paintStroke into the EQ that `target` names (editable): without gatherPaintEqs.
-EditResult paintStrokeThere(const Project& p, IdSource& ids, const PaintTarget& target, const BrushFit& fit, std::span<const double> thresholds, const StrokesUnder& under) {
+EditResult paintStrokeThere(const Project& p, IdSource& ids, const PaintTarget& target, const BrushFit& fit, std::span<const double> thresholds, const StrokesUnder& under, const Heard& heard = {}) {
   const bool dynamic = !thresholds.empty();
   if (dynamic && thresholds.size() != fit.tracks.size()) return invalid("a threshold for each track of a dynamic stroke");
   Steps k(p);
@@ -1027,21 +1132,110 @@ EditResult paintStrokeThere(const Project& p, IdSource& ids, const PaintTarget& 
       const bool given = std::any_of(tracks.begin(), tracks.end(), [&](const Part& t) { return t.again == part.band; });
       if (nearest != nullptr && !given) nearest->again = part.band;
     }
+  if (heard.now != nullptr) stayIn(tracks, *heard.now, heard.tick);
   if (!tracks.empty()) PQ_DOC_TRY(place(k, ids, target, tracks, fit.from, fit.to, used, used.front()));
   PQ_DOC_TRY(sweepStrokes(k, ids, target, had));
+  if (heard.made != nullptr) PQ_DOC_TRY(settleMade(k, ids, target, *heard.made));
   PQ_DOC_TRY(markStrokes(k, p, used.front().valid() ? PaintTarget(target.track, used.front()) : target, true));
   if (!used.front().valid()) used.clear();
   return finish(k, fit.boost ? "Paint EQ Boost" : "Paint EQ Cut", std::move(used));
+}
+
+EditResult paintWhole(const Project& p, IdSource& ids, const PaintTarget& target, const BrushFit& fit, std::span<const double> thresholds, const StrokesUnder& under, const Heard& heard) {
+  if (!fit.tracks.empty())  // VS.46
+    if (const std::optional<GatheredEqs> one = gatherPaintEqs(p, ids, target))
+      if (EditResult r = one->after(paintStrokeThere(one->doc, ids, one->target, fit, thresholds, under, heard)); r.ok()) return r;  // (no room there: as they are)
+  return paintStrokeThere(p, ids, target, fit, thresholds, under, heard);
 }
 
 }  // namespace
 
 EditResult paintStroke(const Project& p, IdSource& ids, const PaintTarget& target, const BrushFit& fit, std::span<const double> thresholds, const StrokesUnder& under) {
   PQ_DOC_TRY(editable(p, target));
-  if (!fit.tracks.empty())  // VS.46
+  return paintWhole(p, ids, target, fit, thresholds, under, {});
+}
+
+namespace {
+EditResult readyThere(const Project& p, IdSource& ids, const PaintTarget& target, const StrokeNeed& need, const StrokeLike& like) {
+  const std::optional<PaintEq> eq = paintEq(p, target);
+  std::vector<PaintBandEdit> edits;
+  // (One point would do; a lane is made from two.)
+  const auto stands = [](double position) { return std::vector<Breakpoint>{{0, static_cast<float>(position), 0.0f, {}}, {kPpq, static_cast<float>(position), 0.0f, {}}}; };
+  for (const DeviceId id : need.lanes) {
+    const PaintBand* const b = eq ? bandOf(*eq, id) : nullptr;
+    if (b == nullptr) return notFound("the stroke is gone");
+    PaintStretch s;
+    for (const auto& [at, into] : {std::pair{&b->frequency, &s.frequency}, std::pair{&b->q, &s.q}, std::pair{&b->gain, &s.gain}})
+      if (!at->lane) *into = stands(at->position);
+    if (b->dynamic && !b->threshold.lane) s.threshold = stands(b->threshold.position);
+    PaintBandEdit& e = edits.emplace_back();
+    e.band = id;
+    e.stretches.push_back(std::move(s));
+  }
+  const size_t have = eq ? eq->bands.size() : 0, most = std::min<size_t>(need.bands, kMaxBandsPerChain - std::min<size_t>(have, kMaxBandsPerChain));
+  for (size_t i = 0; i < most; ++i) {
+    PaintBandEdit& e = edits.emplace_back();
+    e.strokes = true, e.dynamic = like.thresholdDb.has_value();
+    e.hz = like.hz, e.q = like.q, e.gainDb = 0.0, e.thresholdDb = like.thresholdDb;
+    PaintStretch s;
+    s.frequency = stands(paintPosition(BandRole::Frequency, like.hz)), s.q = stands(paintPosition(BandRole::Q, like.q)), s.gain = stands(static_cast<double>(kStrokeRest));
+    if (like.thresholdDb) s.threshold = stands(paintPosition(BandRole::Threshold, *like.thresholdDb));
+    e.stretches.push_back(std::move(s));
+  }
+  EditResult made = detail::paintBandsThere(p, ids, target, edits, "Paint EQ");
+  if (made.ok() && made->devices.size() > need.lanes.size()) made->devices.erase(made->devices.begin() + 1, made->devices.begin() + 1 + static_cast<std::ptrdiff_t>(need.lanes.size()));
+  return made;
+}
+}  // namespace
+
+StrokeNeed strokeNeeds(const std::optional<PaintEq>& eq, Ticks from, Ticks to, Ticks reach, bool dynamic, uint32_t want) {
+  if (!eq) return needsOf({}, {dynamic}, want);
+  StrokeNeed out = needsOf(freeBands(*eq, std::max<Ticks>(0, from - reach), to + reach), {dynamic}, want);
+  for (const Free& f : freeBands(*eq, from, to))
+    if (out.lanes.size() < want && suits(*f.band, {dynamic}) && !hasLanes(*f.band) && std::find(out.lanes.begin(), out.lanes.end(), f.band->id) == out.lanes.end()) out.lanes.push_back(f.band->id);
+  return out;
+}
+
+EditResult readyStroke(const Project& p, IdSource& ids, const PaintTarget& target, const StrokeNeed& need, const StrokeLike& like) {
+  PQ_DOC_TRY(editable(p, target));
+  if (need.bands > 0)  // (as paintStroke does it, so that nothing is left for the steps)
     if (const std::optional<GatheredEqs> one = gatherPaintEqs(p, ids, target))
-      if (EditResult r = one->after(paintStrokeThere(one->doc, ids, one->target, fit, thresholds, under)); r.ok()) return r;  // (no room there: as they are)
-  return paintStrokeThere(p, ids, target, fit, thresholds, under);
+      if (EditResult r = one->after(readyThere(one->doc, ids, one->target, need, like)); r.ok()) return r;
+  return readyThere(p, ids, target, need, like);
+}
+
+EditResult layBells(const Project& p, IdSource& ids, const PaintTarget& target, std::span<const LiveBells::Track> tracks, std::optional<double> thresholdDb) {
+  PQ_DOC_TRY(editable(p, target));
+  const std::optional<PaintEq> eq = paintEq(p, target);
+  const Track* const t = findTrackPtr(p, target.track);
+  Steps k(p);
+  Batch all;
+  for (const LiveBells::Track& x : tracks) {
+    const PaintBand* const b = eq ? bandOf(*eq, x.band) : nullptr;
+    if (b == nullptr || !hasLanes(*b) || t == nullptr) return notFound("a band of the stroke is gone");
+    const auto lay = [&](const PaintParam& at, const std::vector<Breakpoint>& points) -> Status {
+      if (points.empty()) return ok();
+      const AutomationLane* const l = findLane(*t, at.lane->id);
+      if (l == nullptr) return notFound("lane not found");
+      emitLaneDiff(all, target.track, *l, rewritten(l->points, points.front().tick, points.back().tick, false, points, ids, ids.peek()));
+      return ok();
+    };
+    PQ_DOC_TRY(lay(b->gain, x.gain));
+    PQ_DOC_TRY(lay(b->frequency, x.frequency));
+    PQ_DOC_TRY(lay(b->q, x.q));
+    if (!b->dynamic || !thresholdDb || x.frequency.empty()) continue;
+    const auto at = static_cast<float>(paintPosition(BandRole::Threshold, *thresholdDb));
+    PQ_DOC_TRY(lay(b->threshold, {{x.frequency.front().tick, at, 0.0f, {}}, {x.frequency.back().tick, at, 0.0f, {}}}));
+  }
+  PQ_DOC_TRY(k.addAll(all.commands));
+  return finish(k, "Paint EQ", {target.eq});
+}
+
+EditResult finishStroke(const Project& p, IdSource& ids, const PaintTarget& target, const BrushFit& fit, std::span<const double> thresholds, const StrokesUnder& under, const StrokeReady& made,
+                        const PaintEq* now, double tick) {
+  PQ_DOC_TRY(editable(p, target));
+  if (fit.tracks.empty() && under.bells.empty() && under.gone.empty()) return makeEdit("Paint EQ");
+  return paintWhole(p, ids, target, fit, thresholds, under, {&made, now, tick});
 }
 
 EditResult moveStroke(const Project& p, IdSource& ids, const PaintTarget& target, const PaintedStroke& stroke, Ticks dt, double octaves) {

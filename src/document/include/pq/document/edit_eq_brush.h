@@ -80,6 +80,7 @@
 
 #include "pq/document/edit_core.h"
 #include "pq/document/eq_brush.h"
+#include "pq/document/eq_brush_live.h"
 #include "pq/document/paint_eq.h"
 
 namespace pq::doc {
@@ -182,6 +183,8 @@ bool strokesToAddTo(const Project& p, const PaintEq& eq, Ticks from, Ticks to, b
 // more, and what to say when there is none. `dynamic`: a dynamic one (VS.11): it shares bands with its own kind only.
 uint32_t strokeRoom(const std::optional<PaintEq>& eq, Ticks from, Ticks to, bool dynamic = false, std::span<const PaintedStroke> gone = {});
 std::string noStrokeRoom(const std::optional<PaintEq>& eq, Ticks from, Ticks to, bool dynamic = false);
+// VS.49: the bands of `eq` that can take a stroke around `at` while it is painted: free there, and with all their lanes.
+std::vector<LiveBells::Band> liveBands(const std::optional<PaintEq>& eq, Ticks at, bool dynamic);
 
 // VS.41: what an eraser makes of the strokes of an EQ (eq_eraser.h).
 struct GainAnew {  // of a stroke's gain lane: these points from `from` to `to`
@@ -209,6 +212,35 @@ namespace ops {
 // `thresholds`: a dynamic stroke, dB for each of the fit's tracks (none: a static one). Over others: those that count stay.
 // `under`: what it was fitted over (StrokeFitJob::under, of the same `p`; Error: it is not there any more).
 EditResult paintStroke(const Project& p, IdSource& ids, const PaintTarget& target, const BrushFit& fit, std::span<const double> thresholds = {}, const StrokesUnder& under = {});
+// VS.49: A STROKE THAT IS HEARD WHILE IT IS PAINTED. While a gesture of the store is open the stroke, as far as it goes, is laid many times a second in simple
+// bells (eq_brush_live.h), each time in place of the last (DocumentStore::dispatchReplacing). None of those may make or remove a thing, or each would be a
+// compile:
+//   readyStroke     makes what they take, at the press: a reserve of bands that rest, and lanes that say what the knobs say. Nothing is heard of it; one compile
+//   layBells        points of the lanes of those bands (ChangeSet::automationOnly), on top of whatever else is there; nothing is marked as painted yet
+//   finishStroke    paintStroke into the document of readyStroke, and what was made for nothing (`made`) goes, bands and lanes: the document is what paintStroke alone would have made of the one before the press, but for the ids. Empty: that would have
+//                   done nothing (the document of the press is what is wanted then)
+struct StrokeNeed {
+  uint32_t bands = 0;            // more, that are free
+  std::vector<DeviceId> lanes;   // bands that have strokes of the brush, and stand on a knob there
+  bool any() const noexcept { return bands > 0 || !lanes.empty(); }
+};
+// So that `want` bands in `eq` are free as far as `reach` before `from` and after `to`: those that are first, or an EQ had more bands with each stroke.
+// `lanes` also has those that are free from `from` to `to` alone (`want` in all, at most): the stroke begins there, in one that was there before it.
+StrokeNeed strokeNeeds(const std::optional<PaintEq>& eq, Ticks from, Ticks to, Ticks reach, bool dynamic, uint32_t want);
+// `like`: what the first of them will be, as far as that is known. Edit::devices: the EQ, then the new bands (no more than an EQ can have).
+struct StrokeLike {
+  double hz = 1000.0, q = 1.0;
+  std::optional<double> thresholdDb;  // of a dynamic stroke
+};
+struct StrokeReady {  // what came of it
+  std::vector<DeviceId> bands;  // new ones
+  std::vector<DeviceId> lanes;  // … that were there, and got lanes: they stay, whatever becomes of those
+};
+EditResult readyStroke(const Project& p, IdSource& ids, const PaintTarget& target, const StrokeNeed& need, const StrokeLike& like);
+EditResult layBells(const Project& p, IdSource& ids, const PaintTarget& target, std::span<const LiveBells::Track> tracks, std::optional<double> thresholdDb = {});
+// `now`, `tick`: the EQ as it is heard at the moment, and where: what is heard then stays in its band, so that nothing sweeps from one place to another.
+EditResult finishStroke(const Project& p, IdSource& ids, const PaintTarget& target, const BrushFit& fit, std::span<const double> thresholds, const StrokesUnder& under, const StrokeReady& made,
+                        const PaintEq* now = nullptr, double tick = 0.0);
 // `s` as paintedStrokes read it from the same `p` (Error: it is not there any more).
 // Later by dt (not before the song's start) and higher by `octaves` (its loudest frequencies stay within 20 Hz … 20 kHz): in its
 // own bands where they are free there, else in others that are set like them (MOVING, above). Refused for an endless one.

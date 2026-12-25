@@ -1886,6 +1886,7 @@ bool VisualizerService::lookBehind(uint64_t landed) {
 }
 
 void VisualizerService::land() {
+  if (link_.editGrowing()) return;  // VS.49 (its prints stay loose until it is whole)
   // (A document that is not compared yet may say of any track that it waits; what a plugin outdates is known to lookBehind().)
   if ((!landing_ && waited_ == 0) || answered_ < askedDoc_) return;
   const uint64_t landed = link_.landedUpTo();

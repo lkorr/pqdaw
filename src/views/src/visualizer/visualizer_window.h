@@ -220,6 +220,7 @@ private:
   std::vector<Oklch> colourAll(std::span<const uint32_t> named);  // shownColours_, and the card's; returns those of `named` (inBar)
   void tellCard();
   void weighCard();
+  doc::Snapshot pictured() const;  // the document the picture is of: VS.49: while a stroke is heard that is still painted, the one under it
   bool eqsMoved() const;  // of what is drawn, or of what the card is about
   struct Kept {                       // all of that is as it was before
     SourcePick pick;

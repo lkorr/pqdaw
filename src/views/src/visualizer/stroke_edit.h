@@ -39,6 +39,20 @@ struct StrokeWork {
   std::atomic<bool> found{false};  // its bells are
 };
 
+// VS.49: a stroke that is heard while it is painted: the bands it takes, a step of it, or its end (pq/document/edit_eq_brush.h readyStroke, layBells,
+// finishStroke).
+struct StrokeHeard {
+  bool last = false;                       // the button is up; else (then nothing else of the job is looked at but its document, and for `need` what is shown):
+  doc::ops::StrokeNeed need;               // … any(): this is to be made …
+  doc::ops::StrokeLike like;
+  doc::Snapshot base;                      // … also in this document, where the next step starts from (null: that is the job's)
+  std::vector<doc::LiveBells::Track> bells;  // … none: the lanes that are others since the last step
+  doc::ops::StrokeReady made;              // what was made for it
+  std::shared_ptr<const doc::PaintEq> now;  // the EQ as it is heard now, while it plays: at …
+  double tick = 0.0;
+  std::optional<double> thresholdDb;       // a dynamic one's, while it is painted
+};
+
 struct StrokeJob {
   doc::Snapshot document;
   doc::IdSource ids;  // a copy of the store's
@@ -51,6 +65,7 @@ struct StrokeJob {
   const doc::DeviceLibrary* devices = nullptr;
   std::shared_ptr<const doc::LoweredProject> shown;  // what the circuits show now (ViewContext::viewLoweringShown); null: none is shown
   std::shared_ptr<StrokeWork> work;
+  std::optional<StrokeHeard> heard;  // (its end: then `document` is the one its steps start from, DocumentStore::stepBase)
 };
 
 struct StrokeMade {
@@ -59,15 +74,18 @@ struct StrokeMade {
   std::shared_ptr<const StrokeFound> fit;    // null: stopped, or no room
   std::optional<doc::ops::EditResult> edit;  // none: a dynamic stroke without its thresholds
   std::optional<doc::Applied> applied;       // none: there is nothing to apply, or it was refused (then `edit` says why)
+  std::optional<doc::Applied> base;          // … the same in StrokeHeard::base
   std::shared_ptr<const doc::CablePlan> plan;  // of applied->after; none: there is no library, or it was in a hurry
   std::shared_ptr<const doc::LoweredProject> lowered;  // … for the circuits; none: `shown` was none
+  double ms = 0.0;                           // how long it took
 };
 
 // Why no band is free for it on that EQ.
 std::string noRoomFor(const std::optional<doc::PaintEq>& eq, const GrowingStroke& stroke);
 
 // The edit that brings it into `p`, where the EQ is the one it was found for.
-doc::ops::EditResult strokeEdit(const doc::Project& p, doc::IdSource& ids, const doc::PaintTarget& t, const StrokeFound& found, const std::optional<std::vector<double>>& thresholds);
+doc::ops::EditResult strokeEdit(const doc::Project& p, doc::IdSource& ids, const doc::PaintTarget& t, const StrokeFound& found, const std::optional<std::vector<double>>& thresholds,
+                                const StrokeHeard* heard = nullptr);
 
 // Any thread but the audio thread.
 StrokeMade makeStroke(const StrokeJob& job);

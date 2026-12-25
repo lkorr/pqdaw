@@ -37,8 +37,18 @@
 // VS.15: behind a Track Delay the picture has the sound later than the lanes that act on it. Here every tick is a lane's; the map
 // the pane hands over is told about it (inLanes()), so a stroke acts on the sound it was painted over, and is drawn, found and
 // moved where that is.
-// While painting, the picture itself shows the result (preview()): the sound follows with the edit, when the button is let go
-// — a compile per pointer move, for bands that are not known before the stroke is whole, would be of no use.
+// While painting, the picture itself shows the result (preview()).
+//
+// VS.49: IT IS HEARD WHILE IT IS PAINTED, too. With the first paint the store's gesture is this tool's, and what the stroke takes is made: bands at rest, one
+// compile, and none where the EQ has free ones with lanes (doc::ops::readyStroke). From then on the stroke as far as it goes, one bell for each pass (doc::LiveBells), is laid into them some thirty times
+// a second (hear(): makeStroke with StrokeHeard, on the other thread; DocumentStore::dispatchReplacing): points of lanes and no more, so nothing is compiled. A step begins
+// when the one before is in, and not sooner than twice the time that took: a long scribble is heard a little later, and no frame waits for it. When the button is up
+// the gesture is left to the stroke (DocumentStore::leaveGesture), which is found as well as any and takes the last step's place, without what was made in vain: one undo
+// step. Esc: the document of the press.
+//   the picture     is of the document at the press (under()), with the paint on it: the steps are not in it, or they would be there twice
+//   the prints      do not say what a stroke was that was still growing (LateEdits::growing; app/visualizer_service.h land)
+//   not heard before the button is up: what is drawn as a line (VS.42), the eraser, a stroke while the one before it is still looked for (it is some ms), or another
+//                   gesture is open
 //
 // Finding a stroke's bands (doc::StrokeFitJob) takes less than a millisecond for a dab and up to some hundred for a scribble over
 // a whole song (over others as long as over none: it is only fitted anew from its beginning to its end). So a stroke that was let go
@@ -68,6 +78,7 @@
 // UI thread.
 
 #include <array>
+#include <chrono>
 #include <cstdint>
 #include <functional>
 #include <future>
@@ -122,7 +133,8 @@ public:
   void settingsTurned(ToolStrip::Phase p);
   // … another shape was picked (ToolStrip::onShape): what is drawn next, so nothing is selected any more.
   void shapePicked();
-  // The strokes of that EQ play again, where a control of theirs was moved by hand (whoever paints one is to hear it).
+  // The strokes of that EQ play again, where a control of theirs was moved by hand (whoever paints one is to hear it: from the press on, and Esc does
+  // not switch them off again).
   void letStrokesOn(const doc::PaintTarget& t);
   // As if Ctrl were held.
   void setSelecting(bool on);
@@ -154,6 +166,18 @@ public:
   static constexpr int kMisses = 2;  // VS.27: so often a stroke is asked for again before it is brought in here
   // All of it.
   void finish();
+  // VS.49: the document the picture is to be of while a stroke is heard that is not whole; null: as it is.
+  doc::Snapshot under() const noexcept { return live_ ? live_->under : nullptr; }
+  const doc::PaintEq* eq() const noexcept { return eq_ ? &*eq_ : nullptr; }  // … its target's EQ there; null: none
+  static constexpr double kStep = 0.03;    // seconds between the beginnings of two steps, at least
+  // The bands they have: this many that are free as far as kReach from the press, on either side. They are made with the first paint, on another thread
+  // with all that such an edit costs; that is the one compile; no step makes any. Only when they were too few for this long (seconds: a scribble over one
+  // place) there are as many again, once.
+  static constexpr uint32_t kReserve = 8;
+  static constexpr Ticks kReach = 32 * kPpq;
+  static constexpr double kTightFor = 0.5;
+  double tightFor = kTightFor;             // (tests)
+  int steps() const noexcept { return stepped_; }  // (tests: laid so far, of all strokes)
 
   bool pointer(const ui::PointerEvent& e, const PlotMap& map) override;
   void leave() override;
@@ -236,6 +260,16 @@ private:
   void paintTo(const ui::PointerEvent& e, const PlotMap& map);
   void finishPaint();
   void upToDate(Waiting& w);
+  // VS.49:
+  void hear();
+  bool readied(StrokeMade made);
+  void begun();
+  bool laid(StrokeMade made);
+  void silence();  // the gesture is over, and the document is that of the press
+  bool isLive(const Waiting& w) const noexcept { return live_ && live_->stroke == w.stroke; }
+  const doc::Snapshot& documentOf(const Waiting& w) const noexcept { return isLive(w) ? ctx_.store().stepBase() : ctx_.doc(); }
+  const doc::PaintTarget& targetOf(const Waiting& w) const noexcept { return isLive(w) ? live_->target : w.target; }
+  std::optional<StrokeHeard> heardOf(const std::shared_ptr<GrowingStroke>& s);
   bool start(Waiting& w, int quick = 0);
   Rests restOf(const std::optional<doc::PaintEq>& eq) const;
   void noRoom(const std::string& why);
@@ -292,6 +326,7 @@ private:
   uint64_t latePlace() const noexcept override { return waiting_.back().place; }
   void finishLate() override { finish(); }
   void dropLate() override;
+  bool growing() const noexcept override { return live_.has_value(); }
   void end(bool keep);
   void redraw() { if (damage) damage({}); }
   void paintDisc(ui::PaintContext& ctx, const PlotMap& map) const;
@@ -335,6 +370,31 @@ private:
   bool due_ = false;                       // … the line has gone on since it was shown
   double notches_ = 0.0;                   // of the wheel, less than one yet
   std::vector<Waiting> waiting_;           // in the order they were painted
+  // VS.49: the stroke that is heard: stroke_, and then the first of waiting_. The store's gesture is its.
+  struct Live {
+    explicit Live(const doc::EqBrush& brush) : bells(brush) {}
+    std::shared_ptr<GrowingStroke> stroke;
+    doc::PaintTarget target;               // the EQ it goes into, which may have been made for it
+    doc::Snapshot under;                   // the document at the press (or with what somebody else did since) …
+    doc::Snapshot base;                    // … as the steps start from it: with the bands that were made for them
+    std::optional<doc::PaintEq> eq;        // … target_'s there
+    doc::ops::StrokeNeed need;             // what is to be made for it before it goes on
+    doc::ops::StrokeReady made;            // … and what was
+    std::optional<double> thresholdDb;     // a dynamic one's
+    std::future<StrokeMade> step;          // valid: one is being made (while there is a `need`: that) …
+    std::shared_ptr<StrokeWork> work;
+    doc::LiveBells bells;                  // … of these, as far as it goes
+    doc::ChangeSet touched;                // … and touched: a step takes the place of all of them
+    std::optional<std::chrono::steady_clock::time_point> tight;  // since when they have had too few bands …
+    bool full = false;                     // … and there will be no more than were asked for by now
+    Ticks at = 0;                          // where it was begun
+    size_t asked = 0, laid = 0;            // GrowingStroke::painted.size() of that one, and of the last that is in
+    std::chrono::steady_clock::time_point begun{};
+    double ms = 0.0;                       // the last one took
+  };
+  std::optional<Live> live_;
+  bool deaf_ = false;                      // … no (more) steps of this one: what it takes cannot be made
+  int stepped_ = 0;
   std::shared_ptr<const EqShape> erased_;  // VS.41: the EQ an eraser is over
   doc::DeviceId overLine_;                 // … the line that is lit: its click would take it
   doc::DeviceId clickLine_;                // … what was lit under it when it was put down: that line …

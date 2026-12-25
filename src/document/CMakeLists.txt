@@ -39,6 +39,7 @@ pq_add_module(pq_doc
     src/paint_eq.cpp  # VS.4: the paint EQ (the bands drawn in the Visualizer)
     src/paint_mixer.cpp  # VS.34: what volume, mute and pan do to a print
     src/eq_brush.cpp  # VS.5: a brush stroke as bells (mask, fit, lanes)
+    src/eq_brush_live.cpp  # VS.49: the bells of a stroke while it is painted
     src/edit_eq_brush.cpp  # VS.5: brush strokes in the paint EQ's lanes
     src/edit_eq_path.cpp  # VS.42: a filter's movement drawn over time, as a stroke
     src/eq_eraser.cpp  # VS.41: the eraser: what it takes away from them

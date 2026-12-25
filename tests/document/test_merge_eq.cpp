@@ -381,6 +381,25 @@ TEST_CASE("VS.46 one EQ: two that painting made become one with the next stroke,
   CHECK(d.eqs().size() == 2);
 }
 
+TEST_CASE("VS.49 one EQ: … and so with a stroke that was heard while it was painted, where no band had to be made for it") {
+  Doc d;
+  const auto [a, b] = d.apart("stereo_imager");
+  BrushMask m(EqBrush{kBeat, 1.0, 1.0, -9.0});
+  m.moveTo(6.0 * kBeat, 700.0);
+  const BrushFit fit = fitBrush(m);
+  IdSource ids = d.store.ids(), same = ids;
+  const auto once = ops::paintStroke(d.doc(), ids, {d.track, b}, fit), heard = ops::finishStroke(d.doc(), same, {d.track, b}, fit, {}, {}, {});
+  REQUIRE(once.ok());
+  REQUIRE(heard.ok());
+  CHECK(heard->devices.at(0) == a);
+  ChangeSet changes, others;
+  const auto one = apply(d.store.current(), once->command, changes), other = apply(d.store.current(), heard->command, others);
+  REQUIRE(one.ok());
+  REQUIRE(other.ok());
+  CHECK(**one == **other);
+  CHECK(paintEqs(**other, d.track).size() == 1);
+}
+
 TEST_CASE("VS.46 one EQ: erasing and moving strokes in one of two leave both where they are, though it takes new bands") {
   Doc d;
   const auto [a, b] = d.apart("stereo_imager");

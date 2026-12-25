@@ -61,6 +61,7 @@ EqBrushTool::EqBrushTool(ViewContext& ctx, ToolStrip& strip) : ctx_(ctx), strip_
 }
 
 EqBrushTool::~EqBrushTool() {
+  silence();  // (a window that is closed has seen to it before: closed())
   if (ctx_.store().lateEdits() == this) ctx_.store().setLateEdits(nullptr);
   recall();
 }
@@ -93,7 +94,12 @@ void EqBrushTool::setTime(const LaneTime& t) {
 }
 
 void EqBrushTool::documentChanged() {
-  const doc::PaintEq* now = ctx_.paintEq(target_);
+  if (live_) {
+    if (own_) return;  // (what is under the stroke is what it was)
+    if (const doc::Snapshot& now = ctx_.store().stepBase(); now != live_->base) live_->under = live_->base = now;  // (else another track is shown, and that is all)
+    live_->eq = doc::paintEq(*live_->under, target_);
+  }
+  const doc::PaintEq* now = !live_ ? ctx_.paintEq(target_) : live_->eq ? &*live_->eq : nullptr;
   const auto one = [](const doc::PaintBand& a, const doc::PaintBand& b) { return a.id == b.id && a.strokes == b.strokes; };
   if (now == nullptr ? !eq_ : eq_ && *now == *eq_ && now->id == eq_->id && std::equal(now->bands.begin(), now->bands.end(), eq_->bands.begin(), eq_->bands.end(), one)) return;
   if (open_ && !own_ && eq_ && (!now || now->id != eq_->id)) {  // the EQ is gone with the stroke that the strip is changing (as EqLines has it)
@@ -151,11 +157,25 @@ const doc::Project& EqBrushTool::settled() {
 bool EqBrushTool::dispatch(const doc::ops::EditResult& r, const char* label, const Waiting* waited, StrokeMade* made) {
   if (!r.ok()) return refuse(label, r.error().message, {}, waited), false;
   if (r->empty()) return true;
-  const bool had = target_.eq.valid() && doc::findDevice(*ctx_.doc(), target_.eq).device != nullptr;
+  const bool heard = waited != nullptr && isLive(*waited);
+  const bool had = target_.eq.valid() && doc::findDevice(heard ? *live_->under : *ctx_.doc(), target_.eq).device != nullptr;
   const ViewContext::NoTouch still(ctx_);  // (a new band's knobs, while automation is recorded: no lanes but the stroke's)
   own_ = true;
   std::shared_ptr<const doc::CablePlan> before;  // of the document as it is
   if (made != nullptr) before = ctx_.setNext(made->applied->after, ctx_.deviceLibrary(), std::move(made->plan), std::move(made->lowered));  // (recall(): that library made them)
+  if (heard) {
+    Status last = made != nullptr ? ctx_.store().dispatchReplacing(std::move(*made->applied)) : ctx_.store().dispatchReplacing(r->command);
+    if (last.ok()) live_.reset(), last = ctx_.store().commitLate(waited->place, doc::label(r->command));  // (reset first: with the gesture's end the picture is of what is there)
+    if (last.ok() && had && !r->devices.empty() && doc::findDevice(*ctx_.doc(), target_.eq).device == nullptr) {
+      target_ = {target_.track, r->devices.front(), target_.fresh};
+      if (onEq) onEq(target_);
+    }
+    own_ = false;
+    if (before != nullptr) freeAway(std::move(before));
+    if (last.ok()) documentChanged();
+    else refuse(label, last.error().message, {}, waited);
+    return last.ok();
+  }
   const Status st = made != nullptr     ? ctx_.store().dispatchLate(std::move(*made->applied), waited->place)
                     : waited != nullptr ? ctx_.store().dispatchLate(r->command, waited->place)
                                         : ctx_.store().dispatch(r->command);
@@ -544,9 +564,14 @@ void EqBrushTool::paintTo(const PointerEvent& e, const PlotMap& map) {
     if (std::exchange(penTurn_[static_cast<size_t>(pen)], turn) != turn) mask.lift(pen);
     a = std::max(a - reach, map.time.heard(0.0) - by), b += reach;
     if (std::max(from, to) >= a && std::min(from, to) <= b) {
-      for (const double t : {std::clamp(from, a, b), std::clamp(to, a, b)})
-        mask.moveTo(std::max(0.0, map.time.lane(t + by)), from == to ? hz1 : hz0 * std::pow(hz1 / hz0, (t - from) / (to - from)), pen);
+      const bool heard = live_ && live_->stroke == stroke_;
+      for (const double t : {std::clamp(from, a, b), std::clamp(to, a, b)}) {
+        const double at = std::max(0.0, map.time.lane(t + by));
+        if (heard) live_->bells.moves(mask, at, pen);
+        mask.moveTo(at, from == to ? hz1 : hz0 * std::pow(hz1 / hz0, (t - from) / (to - from)), pen);
+      }
       if (const doc::BrushMask::Range r = mask.takeChanged(); r.to > r.from) {
+        if (heard) live_->bells.painted(r);
         const TickSpan now = stroke_->step(r);
         if (damage) damage(columnsOf(now.from, now.to, map, cell_ + 1.0));  // (a cell of the tint may reach out of it)
         more = true;
@@ -558,6 +583,7 @@ void EqBrushTool::paintTo(const PointerEvent& e, const PlotMap& map) {
   if (map.ends < HUGE_VAL) part(map.ends, HUGE_VAL, map.after, map.turn + 1);
   part(map.begins, map.ends, 0.0, map.turn);
   if (more) showPaint();
+  if (more && !deaf_ && !(stroke_->erases > 0.0) && turnWanted) turnWanted();  // (hear)
 }
 
 // Everything painted on this track that is not in the document. (With an eraser there is nothing else: Down.)
@@ -581,10 +607,14 @@ void EqBrushTool::showPaint() {
 }
 
 void EqBrushTool::finishPaint() {
-  if (stroke_->mask.empty()) return stroke_.reset(), showPaint();  // (all of it before the song's start)
+  if (stroke_->mask.empty()) return stroke_.reset(), showPaint();  // (all of it before the song's start: it was never heard. What is, is the one before it)
   Waiting& w = waiting_.emplace_back();
   w.stroke = std::exchange(stroke_, nullptr), w.cell = cell_, w.target = target_, w.place = ctx_.store().nextPlace();
   if (waiting_.size() == 1) waitsSince_ = 0.0;
+  if (isLive(w)) {  // (it is the only one: the gesture began when none waited)
+    if (live_->step.valid()) live_->work->stop.store(true, std::memory_order_relaxed), dropped_.push_back(std::move(live_->step));
+    if (!ctx_.store().leaveGesture().ok()) silence();
+  }
   turn();  // (the clock starts with the next frame)
 }
 
@@ -592,16 +622,19 @@ void EqBrushTool::finishPaint() {
 
 // Of a stroke for `t`, by what is heard where it ends up: VS.46: the EQ may be put into one before it.
 std::vector<double> EqBrushTool::thresholdsAt(const doc::PaintTarget& t, const doc::BrushFit& fit) const {
-  const std::optional<doc::PaintHome> home = ctx_.paintHome(t);
+  const std::optional<doc::PaintHome> home = live_ ? ctx_.trackEqs(*live_->under, t.track)->home(t) : ctx_.paintHome(t);  // (as the picture has it)
   return thresholdsOf(home ? doc::PaintTarget{t.track, home->eq.id, t.fresh} : t, fit);
 }
 
 // What was found for it is no use when the EQ is another one by now.
 void EqBrushTool::upToDate(Waiting& w) {
-  if (w.in == ctx_.doc()) return;
-  std::optional<doc::PaintEq> eq = eqOf(w.target);
-  if (std::exchange(w.in, ctx_.doc()) != nullptr && w.on == eq) return;
-  w.on = std::move(eq), w.rest = restOf(w.on);
+  const doc::Snapshot& now = documentOf(w);
+  if (w.in == now) return;
+  std::optional<doc::PaintEq> eq = isLive(w) ? doc::paintEq(*now, live_->target) : eqOf(w.target);
+  if (std::exchange(w.in, now) != nullptr && w.on == eq) return;
+  w.on = std::move(eq);
+  if (isLive(w)) w.rest = restOf(doc::paintEq(*live_->under, w.target));  // (its own one, whatever is shown by now, without the bands at rest: they are no others' doing)
+  else w.rest = restOf(w.on);
   w.job.reset(), w.erase.reset(), w.found = false;
   w.fit = nullptr, w.thresholds.reset();
 }
@@ -632,6 +665,7 @@ EqBrushTool::Rests EqBrushTool::restOf(const std::optional<doc::PaintEq>& eq) co
 void EqBrushTool::noRoom(const std::string& why) {
   const Waiting gone = std::move(waiting_.front());
   waiting_.erase(waiting_.begin());
+  if (isLive(gone)) silence();
   showPaint();
   refuse(kLabel, why, {}, &gone);  // (last: the box at the pointer is read anew, and is without its paint by now)
   redraw();
@@ -641,7 +675,7 @@ void EqBrushTool::noRoom(const std::string& why) {
 void EqBrushTool::ask(Waiting& w) {
   upToDate(w);
   w.work = std::make_shared<StrokeWork>();
-  StrokeJob job{ctx_.doc(), ctx_.store().ids(), w.target, w.stroke, w.on, w.rest[w.stroke->dynamic ? 1 : 0], w.fit, w.thresholds, ctx_.deviceLibrary(), ctx_.viewLoweringShown(), w.work};
+  StrokeJob job{documentOf(w), ctx_.store().ids(), targetOf(w), w.stroke, w.on, w.rest[w.stroke->dynamic ? 1 : 0], w.fit, w.thresholds, ctx_.deviceLibrary(), ctx_.viewLoweringShown(), w.work, heardOf(w.stroke)};
   try {
     w.made = std::async(std::launch::async, [job = std::move(job)] { return makeStroke(job); });
   } catch (const std::system_error&) {  // no thread to be had
@@ -655,18 +689,19 @@ bool EqBrushTool::take() {
   Waiting& w = waiting_.front();
   StrokeMade made = w.made.get();
   const doc::DocumentStore& store = ctx_.store();
-  if (!made.noRoom.empty() && made.document == ctx_.doc()) {
+  const bool same = made.document == documentOf(w);
+  if (!made.noRoom.empty() && same) {
     noRoom(made.noRoom);
     return true;
   }
   if (made.fit != nullptr) w.fit = made.fit;
-  if (made.applied && store.takes(*made.applied)) {
+  if (made.applied && (isLive(w) ? store.takesStep(*made.applied) : store.takes(*made.applied))) {
     Waiting first = std::move(w);
     waiting_.erase(waiting_.begin());
     landed(std::move(first), *made.edit, &made);
     return true;
   }
-  if (made.edit && !made.applied && made.document == ctx_.doc()) {  // nothing to do, or refused
+  if (made.edit && !made.applied && same) {  // nothing to do, or refused
     Waiting first = std::move(w);
     waiting_.erase(waiting_.begin());
     landed(std::move(first), *made.edit, nullptr);
@@ -682,6 +717,11 @@ bool EqBrushTool::take() {
 
 // Another device library: what runs reads the one before. (Then the strokes are asked for again.)
 void EqBrushTool::recall() {
+  if (live_ && live_->step.valid()) {
+    live_->work->stop.store(true, std::memory_order_relaxed);
+    (void)live_->step.get();
+    live_->asked = live_->laid;
+  }
   for (Waiting& w : waiting_)
     if (w.made.valid()) w.work->stop.store(true, std::memory_order_relaxed);
   for (Waiting& w : waiting_)
@@ -692,6 +732,7 @@ void EqBrushTool::recall() {
 void EqBrushTool::turn(double now) {
   now_ = now;
   if (due_ && state_ == State::Drawing) showPath();
+  if (state_ == State::Painting) hear();
   const auto more = [&] { if (turnWanted) turnWanted(); };
   std::erase_if(dropped_, [](std::future<StrokeMade>& f) { return f.wait_for(std::chrono::seconds(0)) == std::future_status::ready; });
   if (waiting_.empty()) {
@@ -744,7 +785,8 @@ void EqBrushTool::land() {
     w.fit = std::make_shared<const StrokeFound>(std::move(found));
   }
   if (w.stroke->dynamic && !w.thresholds) w.thresholds = thresholdsAt(w.target, w.fit->fit);
-  const doc::ops::EditResult r = strokeEdit(*ctx_.doc(), ctx_.store().ids(), w.target, *w.fit, w.thresholds);
+  const std::optional<StrokeHeard> heard = heardOf(w.stroke);
+  const doc::ops::EditResult r = strokeEdit(*documentOf(w), ctx_.store().ids(), targetOf(w), *w.fit, w.thresholds, heard ? &*heard : nullptr);
   landed(std::move(w), r, nullptr);
 }
 
@@ -768,7 +810,9 @@ void EqBrushTool::landed(Waiting w, const doc::ops::EditResult& r, StrokeMade* m
     redraw();
     return;
   }
-  if (dispatch(r, kLabel, &w, made)) {
+  const bool did = dispatch(r, kLabel, &w, made);
+  if (isLive(w)) silence();  // (nothing came of it)
+  if (did) {
     if (w.fit->folded && !r->empty()) {
       const std::string all = "all " + std::to_string(doc::kMaxBandsPerChain) + " bands of this EQ are in use here", off = std::to_string(static_cast<int>(std::ceil(w.fit->fit.heardDb)));
       refuse(kLabel, all + ": to make room two that are much alike became one. What is heard is up to " + off + " dB from what was painted.", "All " + std::to_string(doc::kMaxBandsPerChain) + " bands in use: two became one", &w);
@@ -820,7 +864,9 @@ void EqBrushTool::letGo(Waiting& w) {
 
 void EqBrushTool::dropLate() {
   if (Waiting& w = waiting_.back(); w.made.valid()) letGo(w);
+  const bool heard = isLive(waiting_.back());
   waiting_.pop_back();
+  if (heard) silence();
   if (waiting_.empty()) breath_ = 1.0f;
   showPaint();
   redraw();
@@ -852,6 +898,156 @@ void EqBrushTool::finish() {
     }
     land();
   }
+}
+
+// ---- a stroke that is heard while it is painted (VS.49) -------------------------------------------------------------------------
+
+// `s` is the one: what its end is to know of what is heard.
+std::optional<StrokeHeard> EqBrushTool::heardOf(const std::shared_ptr<GrowingStroke>& s) {
+  if (!live_ || live_->stroke != s) return std::nullopt;
+  StrokeHeard out;
+  out.last = true, out.made = live_->made;
+  if (const PlayheadSnapshot at = ctx_.transport().playhead(); at.playing && !at.countingIn)
+    if (const doc::PaintEq* const now = ctx_.paintEq(live_->target)) out.now = std::make_shared<const doc::PaintEq>(*now), out.tick = time_.lane(static_cast<double>(at.tick));
+  return out;
+}
+
+void EqBrushTool::silence() {
+  if (!live_) return;
+  if (live_->step.valid()) live_->work->stop.store(true, std::memory_order_relaxed), dropped_.push_back(std::move(live_->step));
+  live_.reset();  // (first: whoever hears of the gesture's end finds the document as it is)
+  if (ctx_.store().gestureOpen())  // (else another project was opened: it went with the old one)
+    if (const Status st = ctx_.store().cancelGesture(); !st.ok()) ctx_.setStatus(st.error().message);
+  documentChanged();
+  showPaint();
+}
+
+// The bands it takes are made: into the document with them. False: they are to be asked for again, or they cannot be, and the stroke is laid when it is whole.
+bool EqBrushTool::readied(StrokeMade made) {
+  if (made.document != ctx_.doc() || !made.edit) return false;  // (somebody else's edit came between)
+  const bool full = made.edit->ok() && (*made.edit)->empty();  // every band is in use: it is heard as well as those there are can do it, until it is whole
+  Status st = made.edit->ok() ? Status{Ok{}} : Status{made.edit->error()};
+  if (st.ok() && !full) {
+    if (!made.applied || !ctx_.store().takesAway(*made.applied, made.base)) return false;
+    std::shared_ptr<const doc::CablePlan> before = ctx_.setNext(made.applied->after, ctx_.deviceLibrary(), std::move(made.plan), std::move(made.lowered));  // (recall(): that library made them)
+    const ViewContext::NoTouch still(ctx_);
+    own_ = true;
+    st = ctx_.store().dispatchAway(std::move(*made.applied), std::move(made.base));
+    own_ = false;
+    if (before != nullptr) freeAway(std::move(before));
+    if (!live_) return false;  // (who heard of it has ended the stroke)
+  }
+  if (!st.ok()) return deaf_ = true, silence(), false;
+  const doc::ops::StrokeNeed need = std::exchange(live_->need, {});
+  if (full) live_->full = true;
+  if (const std::vector<doc::DeviceId>& is = (*made.edit)->devices; !full && !is.empty()) {
+    live_->target = {live_->target.track, is.front(), live_->target.fresh};
+    live_->made.bands.insert(live_->made.bands.end(), is.begin() + 1, is.end());
+    live_->made.lanes.insert(live_->made.lanes.end(), need.lanes.begin(), need.lanes.end());
+  }
+  live_->base = ctx_.store().stepBase();
+  begun();
+  return live_.has_value();
+}
+
+// It has the bands it takes.
+void EqBrushTool::begun() {
+  const doc::PaintTarget t = live_->target;
+  letStrokesOn(t);
+  if (live_) live_->bells.add(doc::liveBands(doc::paintEq(*ctx_.store().stepBase(), t), live_->at, live_->stroke->dynamic));
+}
+
+// The stroke as far as it goes, into what is heard: what was asked for goes in if it is through, and the next is asked for: the bands it takes, then one step
+// after the other.
+void EqBrushTool::hear() {
+  if (deaf_ || stroke_ == nullptr || stroke_->erases > 0.0 || stroke_->mask.empty()) return;
+  using Clock = std::chrono::steady_clock;
+  const bool away = ctx_.backgroundEdits() && turnMs < kNoLimit;
+  const auto more = [&] { if (turnWanted) turnWanted(); };
+  // (The one before is looked for: what there is, bands and gesture, is that one's. Or somebody else's gesture is open.)
+  if (live_ ? live_->stroke != stroke_ : !waiting_.empty() || ctx_.store().inGesture()) return more();
+  if (!live_) {
+    if (!ctx_.store().beginGesture(kLabel).ok()) return;
+    live_.emplace(stroke_->mask.brush());
+    live_->bells.painted({stroke_->mask.from(), stroke_->mask.to()});
+    live_->at = static_cast<Ticks>(std::max(0.0, 0.5 * (stroke_->mask.from() + stroke_->mask.to())));
+    live_->stroke = stroke_, live_->target = target_, live_->under = live_->base = ctx_.doc(), live_->eq = eq_;
+    live_->need = doc::ops::strokeNeeds(eq_, std::max<Ticks>(0, std::llround(stroke_->mask.from())), std::llround(stroke_->mask.to()), kReach, stroke_->dynamic, kReserve);
+    if (!live_->need.any()) begun();
+  }
+  const auto through = [&](StrokeMade made) { return live_->need.any() ? readied(std::move(made)) : laid(std::move(made)); };
+  if (live_ && live_->step.valid()) {
+    if (live_->step.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return more();
+    if (!through(live_->step.get())) return more();
+  }
+  for (int tries = 0; live_; ++tries) {
+    if (live_->tight && !live_->full) {
+      if (std::chrono::duration<double>(Clock::now() - *live_->tight).count() < tightFor) more();  // (the hand may be somewhere else by then)
+      else live_->tight.reset(), live_->full = true, live_->need = {kReserve, {}};
+    }
+    StrokeHeard next;
+    const bool reserve = live_->need.any();
+    if (reserve) {
+      next.need = live_->need;
+      next.like.hz = std::clamp(heldHz_, doc::BrushMask::kLowHz, doc::BrushMask::kHighHz), next.like.q = stroke_->mask.brush().q();
+      if (stroke_->dynamic) next.like.thresholdDb = live_->thresholdDb.value_or(doc::kBandThresholdDb);
+      if (ctx_.store().replacing()) next.base = ctx_.store().stepBase();
+    } else {
+      if (live_->laid == stroke_->painted.size()) return;
+      if (away && std::chrono::duration<double>(Clock::now() - live_->begun).count() < std::max(kStep, 0.002 * live_->ms)) return more();
+      live_->asked = stroke_->painted.size();
+      next.bells = live_->bells.next(stroke_->mask);
+      if (!live_->bells.tight()) live_->tight.reset();
+      else if (!live_->tight) live_->tight = Clock::now();
+      if (next.bells.empty()) return void(live_->laid = live_->asked);
+      if (stroke_->dynamic && !live_->thresholdDb) {  // (that of what is under it as it begins)
+        doc::BrushFit begins;
+        for (const doc::LiveBells::Track& t : next.bells)
+          if (!t.frequency.empty()) begins.tracks.push_back({t.frequency, t.q, t.gain}), begins.from = t.from, begins.to = t.to;
+        const std::vector<double> db = thresholdsAt(target_, begins);
+        live_->thresholdDb = db.empty() ? doc::kBandThresholdDb : db.front();
+      }
+      next.thresholdDb = live_->thresholdDb;
+      live_->begun = Clock::now();
+    }
+    live_->work = std::make_shared<StrokeWork>();
+    if (!away) live_->work->hurry.store(true, std::memory_order_relaxed);  // (whoever wants the plan makes it)
+    StrokeJob job{ctx_.doc(), ctx_.store().ids(), live_->target, nullptr, std::nullopt, {}, nullptr, std::nullopt, ctx_.deviceLibrary(), reserve ? ctx_.viewLoweringShown() : nullptr, live_->work, std::move(next)};
+    if (!away) {
+      if (!through(makeStroke(job)) && tries > 3) return;
+      continue;
+    }
+    try {
+      live_->step = std::async(std::launch::async, [job = std::move(job)] { return makeStroke(job); });
+    } catch (const std::system_error&) {  // no thread to be had
+      return;
+    }
+    return more();
+  }
+}
+
+// False: it is to be asked for again.
+bool EqBrushTool::laid(StrokeMade made) {
+  live_->ms = made.ms;
+  if (made.applied) {
+    if (made.document != ctx_.doc()) return false;  // (somebody else's edit came between)
+    // It was made of what is heard now. To the store it is, with all the steps before it, one that takes their place.
+    made.applied->before = ctx_.store().stepBase();
+    made.applied->changes.merge(live_->touched);
+    made.applied->changes.normalize();
+    doc::ChangeSet touched = made.applied->changes;
+    if (!ctx_.store().takesStep(*made.applied)) return false;
+    const ViewContext::NoTouch still(ctx_);
+    own_ = true;
+    const Status st = ctx_.store().dispatchReplacing(std::move(*made.applied));
+    own_ = false;
+    if (!st.ok() || !live_) return false;  // (none: who heard of it has ended the stroke)
+    ++stepped_;
+    live_->touched = std::move(touched);
+  }
+  live_->bells.laid();
+  live_->laid = live_->asked;
+  return true;
 }
 
 // ---- the strokes ---------------------------------------------------------------------------------------------------------------
@@ -967,6 +1163,7 @@ bool EqBrushTool::pointer(const PointerEvent& e, const PlotMap& picture) {
         return vain_ = true;
       }
       stroke_ = std::make_shared<GrowingStroke>(brush);
+      deaf_ = false;
       stroke_->dynamic = !erase && strip_.settings().dynamic;
       swept_ = false;
       if (erase) stroke_->erase(strip_.settings().rub), erased_ = eq_ ? std::make_shared<const EqShape>(*eq_, ctx_.sampleRate()) : nullptr;
@@ -1070,6 +1267,7 @@ bool EqBrushTool::cancel() {
   const State was = std::exchange(state_, State::Idle);
   const bool any = was != State::Idle || open_;
   if (was == State::Sizing) strip_.setSettings(before_);
+  if (live_ && live_->stroke == stroke_) silence();  // (else it is one that was let go)
   stroke_.reset();
   will_.reset();
   is_.reset();

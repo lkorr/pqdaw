@@ -890,11 +890,12 @@ std::optional<Loudness> VisualizerWindow::loudAt(const doc::PaintTarget& t, cons
     for (const VisualizerSource& s : port_.sources())
       if (s.track == t.track) own.push_back({s.source, nullptr, nullptr});
   if (track == nullptr || (!shown && own.empty())) return std::nullopt;
-  const doc::PaintEq* const eq = ctx_.paintEq(t);
+  const std::shared_ptr<const doc::TrackEqs> there = ctx_.trackEqs(*pictured(), t.track);
+  const doc::PaintEq* const eq = doc::paintEqIn(there->eqs, t);
   const doc::DeviceId before = eq != nullptr ? eq->id : doc::DeviceId{};
   // The print is behind the EQ and, VS.46, behind those that come after it.
   std::vector<RowGainPtr> behind;
-  for (bool reached = false; const doc::PaintEq& e : ctx_.paintEqs(t.track)) {
+  for (bool reached = false; const doc::PaintEq& e : there->eqs) {
     reached = reached || e.id == before;
     if (reached && e.active && (e.id == before || e.exact())) behind.push_back(std::make_shared<const EqShape>(e, ctx_.sampleRate()));
   }
@@ -1205,6 +1206,11 @@ PrintPicture::Chain VisualizerWindow::through(const VisualizerChain& c, const So
   return chain;
 }
 
+doc::Snapshot VisualizerWindow::pictured() const {
+  const doc::Snapshot under = brush_ != nullptr ? brush_->under() : nullptr;
+  return under != nullptr ? under : ctx_.doc();
+}
+
 void VisualizerWindow::applySources() {
   const std::span<const VisualizerSource> all = port_.sources();
   // Pointed at a name right after an edit: the list may be a newer one already, `changed` (refresh()) is on its way.
@@ -1214,7 +1220,8 @@ void VisualizerWindow::applySources() {
   std::vector<PrintPicture::Source> whole(shown_.size());
   for (size_t i = 0; i < shown_.size(); ++i) whole[i].number = all[shown_[i]].source;
   const PaintedOn on = paintedOn(all, shown_, master_);
-  eqs_.apply(ctx_.doc(), [this](doc::TrackId t) { return ctx_.trackEqs(*ctx_.doc(), t); }, ctx_.sampleRate(), ctx_.automationOverrides(), all, shown_, after_ ? container_ : chainOf(on), whole);
+  const doc::Snapshot of = pictured();
+  eqs_.apply(of, [&](doc::TrackId t) { return ctx_.trackEqs(*of, t); }, ctx_.sampleRate(), ctx_.automationOverrides(), all, shown_, after_ ? container_ : chainOf(on), whole);
   eqs_.applyThen(after_ ? chain_.paint : nullptr);
   // VS.12: after the chain, what its EQs did is in what was measured of it, and only their edits since come on top.
   PrintPicture::Chain chain;
@@ -1268,7 +1275,7 @@ void VisualizerWindow::applySources() {
     }
   // VS.25: the plane is of the EQ in the front edge alone.
   EqMarks::Layer its = marked.empty() ? EqMarks::Layer{} : on_.what == PaintedOn::What::One ? marked.front() : through.valid() ? marked.back() : EqMarks::Layer{};
-  const doc::PaintEq* eq = its.gain != nullptr ? ctx_.paintEq(target()) : nullptr;
+  const doc::PaintEq* eq = its.gain == nullptr ? nullptr : of != ctx_.doc() && brush_->target() == target() ? brush_->eq() : ctx_.paintEq(target());
   its.gain = plane::gainOf(its.gain, eq != nullptr ? eq->id : doc::DeviceId{});
   turn().setPlane(std::move(its));
   print_->setMarked(std::move(marked));

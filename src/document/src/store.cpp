@@ -74,9 +74,26 @@ struct Flag {  // set for a scope, whatever leaves it
 }  // namespace
 
 void DocumentStore::settle() {
-  if (gesture_ || !waiting()) return;
+  if (inGesture() || !waiting()) return;
   const Flag on(bringing_);
   late_->finishLate();
+  if (gesture_ && gesture_->left) (void)cancelGesture();  // (its last step never came: what it had until then is not what was to stay)
+}
+
+Status DocumentStore::leaveGesture() {
+  if (!inGesture()) return Error{ErrorCode::InvalidArgument, "no gesture in progress", {}};
+  if (!waiting()) return Error{ErrorCode::InvalidArgument, "no late edit to leave it to", {}};
+  gesture_->left = true;
+  return Ok{};
+}
+
+Status DocumentStore::commitLate(uint64_t place, std::string_view label) {
+  const Flag on(bringing_);
+  if (gesture_ && !label.empty()) gesture_->label = std::string(label);
+  latePlace_ = place;
+  Status s = commitGesture();
+  latePlace_ = 0;
+  return s;
 }
 
 Status DocumentStore::dispatchLate(const Command& c, uint64_t place) {
@@ -176,6 +193,23 @@ Status DocumentStore::dispatch(const Command& c) {
   return Ok{};
 }
 
+Status DocumentStore::dispatchAway(Applied a, std::optional<Applied> base) {
+  if (!takesAway(a, base)) return Error{ErrorCode::InvalidArgument, "the document has changed since", {}};
+  coalesceKey_ = 0;
+  last_ = &empty_;
+  ids_ = a.ids;
+  if (a.after == current_) return Ok{};
+  Gesture& g = *gesture_;
+  if (replacing()) g.stepBase = std::move(base->after), g.stepResult = a.after;
+  if (g.label.empty()) g.label = std::move(a.label);
+  step_ = std::move(a.changes);
+  g.changes.merge(step_);
+  last_ = &step_;
+  const Snapshot before = std::exchange(current_, std::move(a.after));
+  notify(StoreEventKind::Dispatch, before, current_, step_);
+  return Ok{};
+}
+
 Status DocumentStore::dispatchReplacing(const Command& c) {
   if (!gesture_) return Error{ErrorCode::InvalidArgument, "no gesture in progress", {}};
   coalesceKey_ = 0;
@@ -185,7 +219,22 @@ Status DocumentStore::dispatchReplacing(const Command& c) {
   last_ = &empty_;
   Result<Snapshot> r = apply(replace ? g.stepBase : current_, c, step_);
   if (!r) return std::move(r).error();
-  Snapshot next = std::move(r).value();
+  return replaceStep(std::move(r).value(), replace, label(c));
+}
+
+Status DocumentStore::dispatchReplacing(Applied a) {
+  if (!takesStep(a)) return Error{ErrorCode::InvalidArgument, "the document has changed since", {}};
+  coalesceKey_ = 0;
+  last_ = &empty_;
+  ids_ = a.ids;
+  step_ = std::move(a.changes);
+  return replaceStep(std::move(a.after), replacing(), a.label);
+}
+
+Status DocumentStore::replaceStep(Snapshot next, bool replace, std::string_view said) {
+  Gesture& g = *gesture_;
+  std::optional<Flag> on;
+  if (g.left) on.emplace(bringing_);  // (as dispatchLate: who hears of it may ask for settled())
   if (!replace) {
     g.stepBase = current_;
     g.stepChanges.clear();
@@ -199,7 +248,7 @@ Status DocumentStore::dispatchReplacing(const Command& c) {
   step_.clear();
   g.stepResult = next;
   if (next == current_) return Ok{};
-  if (g.label.empty()) g.label = std::string(label(c));
+  if (g.label.empty()) g.label = std::string(said);
   g.changes.merge(touched);
   step_ = std::move(touched);
   last_ = &step_;
@@ -265,7 +314,7 @@ Status DocumentStore::cancelGesture() {
 
 bool DocumentStore::undo() {
   coalesceKey_ = 0;
-  if (gesture_) return false;
+  if (inGesture()) return false;
   if (waiting()) {
     late_->dropLate();
     return true;

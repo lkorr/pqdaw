@@ -18,6 +18,10 @@
 //   heard        a stroke never switches off its own automation (VS.24: a band's knob and its lane in one step); where a hand has
 //                switched off strokes the next stroke, or a change of one, lets all of them on again, and nothing of the user's
 //   away         made on another thread (VS.27): the same document to the last id, in their order; undo, edits, a gesture, another library
+//   growing      (VS.49) with the button down the stroke is in the document already, by points alone once its bands are made, and the picture is still of what
+//                was there before; the end is the stroke as if it had been laid once; Esc, undo, another command and another project while it is one or is
+//                being finished; on another thread too, where its bands are made as well; one that begins while the one before is still looked for has
+//                nothing to do with that one's bands
 //   the gain     what the preview says is the mask, and while a stroke is moved what the document will be
 //   "eq brush perf" (perf) prints what a pointer move, the preview, the turns of a fit and the drawing cost; "eq brush pictures" leaves
 //   eq_brush_*.png in the working directory for a person to look at
@@ -2343,4 +2347,451 @@ TEST_CASE("VS.27 brush tool: another device library, another project and a close
   toggleVisualizer(*y.from, y.ctx);  // closed
   y.d.advance(0.1);
   CHECK(y.strokes().size() == 1);
+}
+
+// VS.49: a stroke that is in the document while the button is down.
+namespace {
+
+struct Edits {  // what the store told while it lives
+  explicit Edits(doc::DocumentStore& s) : store(s), id(s.subscribe([this](const doc::StoreEvent& e) {
+    if (e.kind != doc::StoreEventKind::Dispatch) return;
+    if (e.changes.automationOnly()) ++points;
+    else ++other;
+  })) {}
+  ~Edits() { store.unsubscribe(id); }
+  Edits(const Edits&) = delete;
+  Edits& operator=(const Edits&) = delete;
+  doc::DocumentStore& store;
+  int points = 0, other = 0;
+  doc::ListenerId id;
+};
+double levelAt(const doc::Project& p, doc::TrackId t, double beat, double hz) {
+  double db = 0.0;
+  if (const auto eq = doc::paintEq(p, t))
+    for (const doc::PaintBand& b : eq->bands) db += doc::bellDb(b.frequency.at(beat * kBeat), b.q.at(beat * kBeat), b.gain.at(beat * kBeat), hz);
+  return db;
+}
+// The same EQ but for the ids: as many bands and lanes, the same level everywhere.
+void sameSound(const doc::PaintEq& a, const doc::PaintEq& b) {
+  CHECK(a.bands.size() == b.bands.size());
+  const auto lanes = [](const doc::PaintEq& e) {
+    size_t n = 0;
+    for (const doc::PaintBand& x : e.bands)
+      for (const doc::PaintParam* p : {&x.frequency, &x.q, &x.gain, &x.threshold}) n += p->lane ? 1 : 0;
+    return n;
+  };
+  CHECK(lanes(a) == lanes(b));
+  double off = 0.0;
+  for (double beat = 0.0; beat < 20.0; beat += 0.125)
+    for (double hz = 40.0; hz < 16000.0; hz *= 1.25) {
+      double db[2] = {};
+      for (int i = 0; i < 2; ++i)
+        for (const doc::PaintBand& x : (i == 0 ? a : b).bands) db[i] += doc::bellDb(x.frequency.at(beat * kBeat), x.q.at(beat * kBeat), x.gain.at(beat * kBeat), hz);
+      off = std::max(off, std::fabs(db[0] - db[1]));
+    }
+  CHECK(off < 0.02);
+}
+// Painted on, a frame after each move.
+void along(Stage& s, double from, double to, int n, double hz0, double hz1) {
+  for (int i = 1; i <= n; ++i) {
+    s.d.move(s.at(from + (to - from) * i / n, hz0 * std::pow(hz1 / hz0, static_cast<double>(i) / n)));
+    s.d.advance(0.016);
+  }
+}
+
+}  // namespace
+
+TEST_CASE("VS.49 brush tool: with the button down the stroke is in the document, by points alone once its bands are made, and the end is as if it had been laid once") {
+  Stage s, once;
+  for (Stage* x : {&s, &once}) x->settings(6.0, 24.0, 1.0);
+  const doc::Snapshot before = s.ctx.doc();
+  const size_t steps = s.steps();
+  Edits told(s.ctx.store());
+  s.d.down(s.at(3, 400));
+  CHECK(s.ctx.doc() == before);  // (a click without a frame between is laid as it always was)
+  s.d.advance(0.016);
+  REQUIRE(s.brush().painting());
+  CHECK(s.ctx.store().inGesture());
+  CHECK(told.other == 1);
+  CHECK(levelAt(*s.ctx.doc(), s.a, 3.0, 400.0) == doctest::Approx(-6.0).epsilon(0.05));
+  CHECK(levelAt(*s.ctx.doc(), s.a, 7.0, 400.0) == 0.0);
+  along(s, 3, 9, 12, 400, 1600);
+  CHECK(told.other == 1);
+  CHECK(told.points >= 12);
+  CHECK(levelAt(*s.ctx.doc(), s.a, 6.0, 800.0) == doctest::Approx(-6.0).epsilon(0.1));
+  CHECK(s.steps() == steps);
+  // The picture is of the document at the press, with the paint on it; nothing is marked as a stroke yet.
+  CHECK(s.brush().under() == before);
+  CHECK(s.brush().preview() != nullptr);
+  CHECK(s.brush().strokes().empty());
+  s.d.up(s.at(9, 1600));
+  CHECK_FALSE(s.ctx.store().inGesture());
+  CHECK(s.brush().under() == nullptr);
+  CHECK(s.brush().preview() == nullptr);
+  CHECK(s.steps() == steps + 1);
+  CHECK(s.ctx.store().history().entries().back().label == "Paint EQ Cut");
+  REQUIRE(s.brush().strokes().size() == 1);
+  // The same way without a frame: laid once.
+  once.d.down(once.at(3, 400));
+  for (int i = 1; i <= 12; ++i) once.d.move(once.at(3 + 0.5 * i, 400 * std::pow(4.0, i / 12.0)));
+  once.d.up(once.at(9, 1600));
+  const auto is = doc::paintEq(*s.ctx.doc(), s.a), should = doc::paintEq(*once.ctx.doc(), once.a);
+  REQUIRE(is);
+  REQUIRE(should);
+  sameSound(*is, *should);
+  REQUIRE(s.ctx.store().undo());
+  CHECK(s.ctx.doc() == before);
+  REQUIRE(s.ctx.store().redo());
+  CHECK(s.strokes().size() == 1);
+}
+
+TEST_CASE("VS.49 brush tool: Esc with the stroke in the document: the very document of the press; so with a second one over the first") {
+  Stage s;
+  s.settings(6.0, 24.0, 1.0);
+  for (int k = 0; k < 2; ++k) {
+    CAPTURE(k);
+    const doc::Snapshot before = s.ctx.doc();
+    const size_t steps = s.steps();
+    s.d.down(s.at(3, 400));
+    along(s, 3, 9, 8, 400, 1600);
+    CHECK(s.ctx.doc() != before);
+    s.d.press({key::kEscape, mod::kNone});
+    CHECK(s.ctx.doc() == before);
+    CHECK(s.steps() == steps);
+    CHECK_FALSE(s.ctx.store().inGesture());
+    CHECK(s.brush().preview() == nullptr);
+    along(s, 9, 12, 3, 1600, 1600);  // (the button is still down)
+    s.d.up(s.at(12, 1600));
+    CHECK(s.ctx.doc() == before);
+    s.d.drag(s.at(2, 400), s.at(8, 500), 10);
+    CHECK(s.steps() == steps + 1);
+  }
+  // Another track is shown, with the button down.
+  const doc::Snapshot before = s.ctx.doc();
+  s.d.down(s.at(3, 400));
+  along(s, 3, 5, 4, 400, 600);
+  CHECK(s.ctx.doc() != before);
+  s.brush().setTarget({s.b});
+  CHECK(s.ctx.doc() == before);
+  CHECK_FALSE(s.ctx.store().inGesture());
+  s.d.up(s.at(5, 600));
+}
+
+TEST_CASE("VS.49 brush tool: let go and still looked for, the stroke is one for everybody else: undo, another command, a gesture, another project") {
+  Stage s;
+  s.settings(6.0, 24.0, 1.0);
+  const auto painted = [&] {
+    s.brush().turnMs = std::numeric_limits<double>::infinity();
+    s.d.down(s.at(3, 400));
+    along(s, 3, 9, 8, 400, 1600);
+    s.brush().turnMs = 0.0;  // (the smallest pieces)
+    s.d.up(s.at(9, 1600));
+    REQUIRE(s.brush().waiting() == 1);
+    CHECK_FALSE(s.ctx.store().inGesture());
+    CHECK(s.ctx.store().canUndo());
+    CHECK(s.ctx.store().undoLabel() == "EQ Brush");
+  };
+  const doc::Snapshot before = s.ctx.doc();
+  const size_t steps = s.steps();
+  painted();
+  s.d.press({'z', mod::kCtrl});
+  CHECK(s.ctx.doc() == before);
+  CHECK(s.steps() == steps);
+  CHECK(s.brush().waiting() == 0);
+  CHECK(s.brush().preview() == nullptr);
+
+  painted();
+  REQUIRE(s.ctx.store().dispatch(doc::RenameTrack{s.b, "Other"}).ok());
+  CHECK(s.brush().waiting() == 0);
+  CHECK(s.steps() == steps + 2);
+  CHECK(s.strokes().size() == 1);
+  REQUIRE(s.ctx.store().undo());
+  CHECK(s.strokes().size() == 1);
+  REQUIRE(s.ctx.store().undo());
+  CHECK(s.ctx.doc() == before);
+
+  painted();
+  REQUIRE(s.ctx.store().beginGesture("Knob").ok());
+  CHECK(s.steps() == steps + 1);
+  CHECK(s.strokes().size() == 1);
+  REQUIRE(s.ctx.store().cancelGesture().ok());
+  CHECK(s.strokes().size() == 1);
+  REQUIRE(s.ctx.store().undo());
+
+  // One more is painted while it is looked for: laid when that is through, in their order.
+  painted();
+  s.d.down(s.at(12, 3000));
+  s.d.advance(0.016);
+  s.frames(0);
+  s.d.up(s.at(12, 3000));
+  s.frames(0);
+  CHECK(s.steps() == steps + 2);
+  CHECK(s.strokes().size() == 2);
+  REQUIRE(s.ctx.store().undo());
+  REQUIRE(s.ctx.store().undo());
+  CHECK(s.ctx.doc() == before);
+
+  // Another track is shown meanwhile: what is under the stroke is what was there at the press.
+  painted();
+  s.brush().setTarget({s.b});
+  CHECK(s.brush().waiting() == 1);
+  CHECK(s.brush().under() == before);
+  s.brush().setTarget({s.a});
+  REQUIRE(s.ctx.store().undo());
+  CHECK(s.ctx.doc() == before);
+
+  painted();
+  s.ctx.newProject();
+  CHECK(s.brush().waiting() == 0);
+  CHECK_FALSE(s.ctx.store().inGesture());
+  s.d.advance(0.05);
+}
+
+TEST_CASE("VS.49 brush tool: somebody else's edit while the button is down stays under the stroke, and a gesture that is open is waited for") {
+  Stage s;
+  s.settings(6.0, 24.0, 1.0);
+  s.d.down(s.at(3, 400));
+  along(s, 3, 6, 6, 400, 800);
+  REQUIRE(s.ctx.store().dispatch(doc::RenameTrack{s.b, "Other"}).ok());  // (a controller, a plugin)
+  along(s, 6, 9, 6, 800, 1600);
+  CHECK(levelAt(*s.ctx.doc(), s.a, 8.0, 1270.0) == doctest::Approx(-6.0).epsilon(0.1));
+  s.d.up(s.at(9, 1600));
+  CHECK(doc::findTrackPtr(*s.ctx.doc(), s.b)->name == "Other");
+  CHECK(s.strokes().size() == 1);
+
+  const size_t steps = s.steps();
+  REQUIRE(s.ctx.store().beginGesture("Knob").ok());
+  const doc::Snapshot before = s.ctx.doc();
+  s.d.down(s.at(12, 3000));
+  along(s, 12, 14, 4, 3000, 3000);
+  CHECK(s.ctx.doc() == before);
+  REQUIRE(s.ctx.store().commitGesture().ok());
+  along(s, 14, 15, 2, 3000, 3000);
+  CHECK(s.ctx.doc() != before);
+  s.d.up(s.at(15, 3000));
+  CHECK(s.steps() == steps + 1);
+  CHECK(s.strokes().size() == 2);
+}
+
+TEST_CASE("VS.49 brush tool: heard as it grows with the work on another thread: the same end, and nothing of it left behind") {
+  Away x(true), y(false);
+  for (const bool dynamic : {false, true})
+    for (int k = 0; k < 3; ++k) {
+      CAPTURE(dynamic);
+      CAPTURE(k);
+      const double at = 1.0 + 4.0 * k;
+      for (Away* s : {&x, &y}) {
+        s->settings(6.0, 24.0, 1.0), s->dynamic(dynamic);
+        const doc::Snapshot before = s->ctx.doc();
+        s->d.down(s->at(at, 300));
+        for (int i = 1; i <= 30; ++i) {
+          s->d.move(s->at(at + 0.1 * i, 300 * std::exp2(0.05 * i)));
+          std::this_thread::sleep_for(std::chrono::milliseconds(s == &x ? 4 : 0));
+          s->d.advance(0.016);
+        }
+        CHECK(s->ctx.doc() != before);
+        s->d.up(s->at(at + 3.0, 300 * std::exp2(1.5)));
+        REQUIRE(s->arrive());
+        CHECK_FALSE(s->ctx.store().gestureOpen());
+      }
+      const auto a = doc::paintEq(*x.ctx.doc(), x.a), b = doc::paintEq(*y.ctx.doc(), y.a);
+      REQUIRE(a);
+      REQUIRE(b);
+      sameSound(*a, *b);
+      CHECK(x.steps() == y.steps());
+    }
+  MESSAGE(x.brush().steps() << " steps on another thread, " << y.brush().steps() << " here");
+  CHECK(x.brush().steps() > 6);
+}
+
+TEST_CASE("VS.49 brush tool: a stroke begun while the one before is still looked for leaves that one's bands and its sound alone, also when it was short of bands") {
+  for (const bool away : {false, true}) {
+    CAPTURE(away);
+    Away s(away);
+    s.settings(24.0, 24.0, 1.0);
+    const doc::Snapshot before = s.ctx.doc();
+    const size_t steps = s.steps();
+    Edits told(s.ctx.store());
+    const auto frame = [&](int ms) {
+      if (away) std::this_thread::sleep_for(std::chrono::milliseconds(ms));
+      s.d.advance(0.016);
+    };
+    const auto heard = [&] { return levelAt(*s.ctx.doc(), s.a, 5.0, 150.0 * std::exp2(0.7)); };
+    s.brush().tightFor = std::numeric_limits<double>::infinity();
+    s.d.down(s.at(3, 150));
+    for (int i = 0; i < 5000 && told.other == 0; ++i) frame(1);
+    REQUIRE(told.other == 1);
+    // Ten ways over one place, each as loud as one band gives, for eight bands.
+    Vec2 last = s.at(3, 150);
+    for (int i = 0; i < 30; ++i) {
+      const int pass = i / 3;
+      const double way = (i % 3 + 1) / 3.0;
+      last = s.at(pass % 2 == 0 ? 3.0 + 4.0 * way : 7.0 - 4.0 * way, 150.0 * std::exp2(0.7 * (pass % 8)));
+      s.d.move(last);
+      frame(i == 29 ? 60 : 4);  // (then another step is asked for, and is not in when the button goes up)
+    }
+    CHECK(told.other == 1);
+    if (!away) s.brush().turnMs = 0.0;  // (the smallest pieces)
+    s.d.up(last);
+    REQUIRE(s.brush().waiting() == 1);
+    const double db = heard();
+    CHECK(db < -12.0);
+    const int laid = s.brush().steps();
+    s.brush().tightFor = 0.0;  // now it would get eight more, were it still being painted
+    s.d.down(s.at(12, 3000));
+    for (int i = 1; i <= 2; ++i) {
+      s.d.move(s.at(12 + i, 3000));
+      frame(3);
+      if (s.brush().waiting() == 0) break;  // (made on another thread: it may be in by now)
+      CHECK(told.other == 1);
+      CHECK(s.steps() == steps);
+      CHECK(s.brush().steps() == laid);
+      CHECK(heard() == db);
+    }
+    s.d.up(s.at(14, 3000));
+    if (!away) {
+      REQUIRE(s.brush().waiting() == 2);
+      CHECK(s.ctx.store().gestureOpen());  // (the first goes on being heard, though the second is let go too)
+      CHECK(heard() == db);
+      s.brush().turnMs = std::numeric_limits<double>::infinity();
+    }
+    REQUIRE(s.arrive());
+    CHECK_FALSE(s.ctx.store().gestureOpen());
+    CHECK(s.steps() == steps + 2);
+    const auto eq = doc::paintEq(*s.ctx.doc(), s.a);
+    REQUIRE(eq);
+    const std::vector<doc::PaintedStroke> all = doc::paintedStrokes(*eq);
+    const auto has = [&](doc::DeviceId id) {
+      return std::any_of(all.begin(), all.end(), [&](const doc::PaintedStroke& x) { return std::any_of(x.parts.begin(), x.parts.end(), [&](const doc::PaintedStroke::Part& p) { return p.band == id; }); });
+    };
+    CHECK(std::all_of(eq->bands.begin(), eq->bands.end(), [&](const doc::PaintBand& b) { return has(b.id); }));  // (none is left at rest)
+    CHECK(levelAt(*s.ctx.doc(), s.a, 13.0, 3000.0) < -12.0);
+    REQUIRE(s.ctx.store().undo());
+    REQUIRE(s.ctx.store().undo());
+    CHECK(s.ctx.doc() == before);
+  }
+}
+
+TEST_CASE("VS.49 brush tool: whoever hears that a stroke got its bands, or of a step of it, may end it there and then") {
+  for (const bool points : {false, true}) {
+    CAPTURE(points);
+    Stage s;
+    s.settings(6.0, 24.0, 1.0);
+    const doc::Snapshot before = s.ctx.doc();
+    const size_t steps = s.steps();
+    bool ended = false;
+    const doc::ListenerId id = s.ctx.store().subscribe([&](const doc::StoreEvent& e) {
+      if (ended || e.kind != doc::StoreEventKind::Dispatch || e.changes.automationOnly() != points) return;
+      ended = true;
+      (void)s.brush().cancel();
+    });
+    s.d.down(s.at(3, 400));
+    along(s, 3, 6, 4, 400, 800);
+    CHECK(ended);
+    CHECK(s.ctx.doc() == before);
+    CHECK_FALSE(s.ctx.store().gestureOpen());
+    s.d.up(s.at(6, 800));
+    s.ctx.store().unsubscribe(id);
+    CHECK(s.steps() == steps);
+    s.d.down(s.at(8, 400));
+    along(s, 8, 10, 4, 400, 500);
+    CHECK(s.ctx.doc() != before);
+    s.d.up(s.at(10, 500));
+    CHECK(s.steps() == steps + 1);
+    CHECK(s.strokes().size() == 1);
+  }
+}
+
+TEST_CASE("VS.49 brush tool: the bands a stroke takes are made on the other thread, with the plan and the circuits' lowering; what is painted until they are there is not lost") {
+  const auto lib = doc::loadDeviceLibrary(std::string(PQ_TEST_DATA_DIR) + "/../stdlib");
+  REQUIRE(lib.ok());
+  Away x(true), y(false);
+  for (Stage* s : {static_cast<Stage*>(&x), static_cast<Stage*>(&y)}) s->ctx.setDeviceLibrary(lib->get()), s->settings(6.0, 24.0, 1.0);
+  const auto shown = x.ctx.viewLowering();  // (a circuit is on the screen)
+  REQUIRE(shown.ok());
+  // By hand.
+  StrokeHeard what;
+  what.need.bands = EqBrushTool::kReserve;
+  StrokeJob job{x.ctx.doc(), x.ctx.store().ids(), x.a, nullptr, std::nullopt, {}, nullptr, std::nullopt, lib->get(), *shown, std::make_shared<StrokeWork>(), what};
+  const StrokeMade made = makeStroke(job);
+  REQUIRE(made.applied.has_value());
+  const auto eq = doc::paintEq(*made.applied->after, x.a);
+  REQUIRE(eq);
+  CHECK(eq->bands.size() == EqBrushTool::kReserve);
+  REQUIRE(made.plan != nullptr);
+  CHECK(made.plan->wireStates() == doc::wireStates(*made.applied->after, **lib));
+  const auto want = doc::lower(*made.applied->after, doc::viewLowerOptions(lib->get()));
+  REQUIRE(want.ok());
+  REQUIRE(made.lowered != nullptr);
+  CHECK(made.lowered->trackIds == want->trackIds);
+  CHECK(made.lowered->wires == want->wires);
+  CHECK(made.lowered->patches.size() == want->patches.size());
+
+  // Through the pointer: the frame after the press does none of it.
+  const doc::Snapshot before = x.ctx.doc();
+  const size_t steps = x.steps();
+  Edits told(x.ctx.store());
+  x.d.down(x.at(3, 400));
+  x.d.advance(0.016);
+  CHECK(x.ctx.store().inGesture());
+  CHECK(x.ctx.doc() == before);
+  x.d.move(x.at(6, 400));
+  x.d.move(x.at(3, 400));  // (there and back, and there is no band yet)
+  for (int i = 0; i < 5000 && x.brush().steps() == 0; ++i) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    x.d.advance(0.016);
+  }
+  REQUIRE(x.brush().steps() > 0);
+  CHECK(told.other == 1);
+  CHECK(levelAt(*x.ctx.doc(), x.a, 4.5, 400.0) == doctest::Approx(-12.0).epsilon(0.1));
+  const auto plan = x.ctx.cablePlan();
+  REQUIRE(plan != nullptr);
+  CHECK(plan->wireStates() == doc::wireStates(*x.ctx.doc(), **lib));
+  x.d.press({key::kEscape, mod::kNone});
+  x.d.up(x.at(3, 400));
+  CHECK(x.ctx.doc() == before);
+  CHECK(x.steps() == steps);
+
+  // Taken back before they are there, with Esc or, once the button is up, with Ctrl+Z: they do not come in afterwards.
+  for (const bool esc : {true, false}) {
+    CAPTURE(esc);
+    const auto had = told.other;
+    x.d.down(x.at(3, 400));
+    x.d.advance(0.016);
+    REQUIRE(x.ctx.store().inGesture());
+    x.d.move(x.at(6, 400));
+    if (esc) x.d.press({key::kEscape, mod::kNone});
+    x.d.up(x.at(6, 400));
+    if (!esc) x.d.press({'z', mod::kCtrl});
+    CHECK_FALSE(x.ctx.store().gestureOpen());
+    CHECK(x.brush().waiting() == 0);
+    for (int i = 0; i < 40; ++i) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(5));
+      x.d.advance(0.016);
+    }
+    CHECK(told.other == had);
+    CHECK(x.ctx.doc() == before);
+    CHECK(x.steps() == steps);
+  }
+
+  // Let go before they are there: laid as it always was.
+  const int laid = x.brush().steps();
+  for (Away* s : {&x, &y}) {
+    s->d.down(s->at(3, 400));
+    if (s == &x) s->d.advance(0.016);
+    s->d.move(s->at(6, 800));
+    s->d.move(s->at(9, 1600));
+    s->d.up(s->at(9, 1600));
+    REQUIRE(s->arrive());
+    CHECK_FALSE(s->ctx.store().gestureOpen());
+  }
+  CHECK(x.brush().steps() == laid);
+  CHECK(x.steps() == steps + 1);
+  const auto is = doc::paintEq(*x.ctx.doc(), x.a), should = doc::paintEq(*y.ctx.doc(), y.a);
+  REQUIRE(is);
+  REQUIRE(should);
+  sameSound(*is, *should);
+  REQUIRE(x.ctx.store().undo());
+  CHECK(x.ctx.doc() == before);
+  x.ctx.setDeviceLibrary(nullptr), y.ctx.setDeviceLibrary(nullptr);
 }

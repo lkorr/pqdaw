@@ -139,6 +139,11 @@ uint64_t ProjectLink::landedUpTo() {  // UI thread
   return waits ? 0 : upTo;
 }
 
+bool ProjectLink::editGrowing() const noexcept {
+  const doc::LateEdits* const late = ctx_ != nullptr ? ctx_->store().lateEdits() : nullptr;
+  return late != nullptr && late->growing();
+}
+
 void ProjectLink::setSourceWatch(SourceWatch* watch) { sourceWatch_ = watch; }
 
 std::span<const doc::ParamRef> ProjectLink::overriddenAutomation() const noexcept {

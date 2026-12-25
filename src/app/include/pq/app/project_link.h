@@ -603,6 +603,8 @@ public:
   uint64_t compilesAsked() const noexcept { return asks_; }
   uint64_t landedUpTo();
   doc::Snapshot playedDoc() const;  // the newest document that is known to have been heard as a whole (null: none yet). Any thread
+  // VS.49: something is heard that is still being made (a stroke of the EQ brush, doc::LateEdits::growing): what is printed of it is no state of the song.
+  bool editGrowing() const noexcept;
   void setSourceWatch(SourceWatch* watch);  // UI thread; null: none. Not owned
   // VS.54, UI thread: the plugin devices that have no instance yet (PluginPool "deferred"; one that did not load has: the missing one).
   std::vector<doc::DeviceId> pendingPlugins() const { return plugins_ ? plugins_->pendingDevices() : std::vector<doc::DeviceId>{}; }
