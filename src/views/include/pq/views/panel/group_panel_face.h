@@ -226,6 +226,7 @@ public:
     // SW.P7: of the elements drawn, those whose live layer (and ghost) was painted afresh (recorded) and those replayed
     // from their recording.
     uint32_t recorded = 0, replayed = 0;
+    uint32_t straight = 0;  // VS.53: of the recorded ones, those drawn straight into the frame: no recording is kept
   };
   const Stats& stats() const noexcept { return stats_; }
 
@@ -381,6 +382,12 @@ private:
     ui::ClipRect clip{0, 0, 0, 0};  // the clip it was drawn under (device px): replayed only inside it
     uint32_t glyphPages = 0;  // the glyph atlas pages it samples (bit per page): touched when it is replayed
     bool hovered = false, focused = false, ghost = false, sawGhost = false, perFrame = false;
+    // VS.53: what is recorded afresh every frame anyway is drawn straight into the frame, and nothing of it kept (`held` false). A
+    // recording of it only serves the other damage rects of its frame: it is made for the second one, and at once where the frame
+    // before had more than one (`several`).
+    bool held = false, several = false;
+    uint32_t passes = 0;  // … in frame passFrame
+    uint64_t passFrame = 0;
   };
   std::vector<LiveRec> recs_;
   std::vector<uint8_t> dirty_;  // per element: moved since its recording (markMoved)

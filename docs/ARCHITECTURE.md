@@ -1048,7 +1048,8 @@ recorded vertices (`GroupPanelFace::LiveRec`, replayed with `DrawList::appendRec
 its poll / tick / clock said it moved, its live key, hover or focus changed, the paint's clip reaches past the
 recording's, or the panel's generation moved (rebuild, re-layout, target revision, any input, theme, UI scale, text
 system, an evicted glyph page); a `kAnyChange` element, one that read a response (`GroupResponses::uses`) or whose
-recording samples tiles / images is drawn afresh once per frame it is painted in. `DevicePanel` / `PanelLayout` are deleted. In the circuit an atom is
+recording samples tiles / images is drawn afresh once per frame it is painted in: straight into the frame, without a
+recording (VS.53); one is made only for a second damage rect of the same frame, or at once if the frame before had several. `DevicePanel` / `PanelLayout` are deleted. In the circuit an atom is
 its symbol, a value block a knob, an engine its face. Opening a block opens a group (a leaf has no inside). Retired code: `retired/`.
 **Older bullets below**: wherever one still names stock devices, user devices (`Device::source`), panel descriptions
 (`.panel.json`), `Device::chainInput`, the device preview or the project-device circuit editor, that part is gone

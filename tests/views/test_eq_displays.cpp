@@ -2833,3 +2833,56 @@ TEST_CASE("VS.53 curve points: zoomed in, where the points lie 1.5 px and more a
     if (const char* dir = std::getenv("PQ_REACH_PICTURES"); dir != nullptr) CHECK(writePng((std::filesystem::path(dir) / ("curve_points_" + std::to_string(static_cast<int>(10.0f * scale)) + ".png")).string(), drawn).ok());
   }
 }
+
+TEST_CASE("VS.53 recordings: what is drawn anew each frame anyway keeps none, and is the same picture drawn whole, in one part and in two; what rests is right clipped and moved") {
+  EqUi u;
+  (void)paintTwo(u.st(), u.track, u.eq);
+  const panel::GroupPanelFace& face = *u.host().panelFace();
+  const auto picture = [&] {
+    auto r = u.d.render();
+    REQUIRE(r.ok());
+    return std::move(*r);
+  };
+  const auto whole = [&] {
+    u.d.tree().damage().addAll();
+    return picture();
+  };
+  const auto differ = [](const Image& a, const Image& b, const ClipRect& r) {
+    size_t n = 0;
+    for (int32_t y = r.y0; y < r.y1; ++y)
+      for (int32_t x = r.x0; x < r.x1; ++x)
+        n += std::equal(a.pixel(static_cast<uint32_t>(x), static_cast<uint32_t>(y)), a.pixel(static_cast<uint32_t>(x), static_cast<uint32_t>(y)) + 4,
+                        b.pixel(static_cast<uint32_t>(x), static_cast<uint32_t>(y))) ? 0u : 1u;
+    return n;
+  };
+  const auto rectOf = [&](std::string_view kind, float x0, float y0, float x1, float y1) {  // parts of the element
+    const panel::Element& e = u.element(kind);
+    const Vec2 a = u.at(kind, {x0 * e.desc().w, y0 * e.desc().h}), b = u.at(kind, {x1 * e.desc().w, y1 * e.desc().h});
+    return ClipRect{static_cast<int32_t>(std::lround(a.x)), static_cast<int32_t>(std::lround(a.y)), static_cast<int32_t>(std::lround(b.x)), static_cast<int32_t>(std::lround(b.y))};
+  };
+  for (const double beat : {9.0, 9.5, 10.0}) locate(u, static_cast<Ticks>(beat * kPpq));
+  CHECK(face.stats().straight >= 1u);
+  CHECK(face.stats().recorded >= face.stats().straight);
+  const ClipRect left = rectOf("response", 0.1f, 0.05f, 0.35f, 0.4f), right = rectOf("response", 0.6f, 0.1f, 0.9f, 0.5f), strip = rectOf("bandtype", 0.1f, 0.1f, 0.6f, 0.9f);
+  for (const double beat : {10.0, 11.0, 24.0, 40.0}) {
+    CAPTURE(beat);
+    locate(u, static_cast<Ticks>(beat * kPpq));
+    const Image all = whole();
+    // One part of it; two parts in one frame, and again (now it is recorded for the second one at once); one again; what rests, clipped.
+    for (const std::vector<ClipRect>& parts : std::vector<std::vector<ClipRect>>{{left}, {left, right}, {left, right}, {right}, {right}, {strip}}) {
+      u.d.tree().damage().clear();
+      for (const ClipRect& r : parts) u.d.tree().damage().addPixels(r);
+      REQUIRE_FALSE(u.d.tree().damage().full());
+      REQUIRE(u.d.tree().damage().rects().size() == parts.size());
+      const Image some = picture();
+      for (const ClipRect& r : parts) CHECK(differ(all, some, r) == 0);
+    }
+  }
+  // Moved by some pixels: as if everything were drawn anew there.
+  dynamic_cast<Splitter&>(*u.d.find("main/body")).setPosition(287.0f);
+  u.d.tree().layoutNow();
+  const Image moved = whole();
+  REQUIRE(u.d.setTheme(std::make_shared<Theme>(*u.d.resources().theme)).ok());
+  const Image anew = whole();
+  CHECK(differ(moved, anew, {0, 0, static_cast<int32_t>(moved.width), static_cast<int32_t>(moved.height)}) == 0);
+}

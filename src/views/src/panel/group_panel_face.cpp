@@ -1213,23 +1213,32 @@ void GroupPanelFace::paintLive(ui::FacePainter& p, const FaceEnv& env) {
       // SW.P7: its live layer and ghost from its recording, unless it may draw differently now (LiveRec).
       LiveRec& rec = recs_[i];
       const bool same = rec.gen == recGen_ && rec.origin.x == o.x && rec.origin.y == o.y && rec.scale == sc;
-      bool replay = same && dirty_[i] == 0 && rec.hovered == ee.hovered && rec.focused == ee.focused && clip.x0 >= rec.clip.x0 &&
+      if (env.frame == 0 || rec.passFrame != env.frame) {
+        rec.several = env.frame != 0 && rec.passes > 1;
+        rec.passes = 0;
+        rec.passFrame = env.frame;
+      }
+      ++rec.passes;
+      bool replay = same && rec.held && dirty_[i] == 0 && rec.hovered == ee.hovered && rec.focused == ee.focused && clip.x0 >= rec.clip.x0 &&
                     clip.y0 >= rec.clip.y0 && clip.x1 <= rec.clip.x1 && clip.y1 <= rec.clip.y1;
       if (replay && !(env.frame != 0 && rec.frame == env.frame)) {  // (within one frame nothing it shows moves)
         replay = !rec.perFrame && e.liveKey(*target_) == rec.key;
         if (replay) rec.frame = env.frame;
       }
       if (!replay) {
-        if (!recList_) recList_ = std::make_unique<ui::DrawList>();
-        ui::DrawList& rl = *recList_;
-        rl.reset(dl.targetWidth(), dl.targetHeight());
+        const bool straight = rec.gen == recGen_ && rec.perFrame && !rec.several && rec.passes == 1;
+        if (!straight && !recList_) recList_ = std::make_unique<ui::DrawList>();
+        ui::DrawList& rl = straight ? dl : *recList_;
+        const uint32_t idx0 = straight ? static_cast<uint32_t>(dl.indices().size()) : 0;
+        if (!straight) rl.reset(dl.targetWidth(), dl.targetHeight());
         // Drawn under this pass's clip (a kind may leave out what it cannot reach: ui::clipSeries), grown to the last
         // recording's when only the clip moved — the damage rects of a frame reaching it — so it serves them all.
         rec.clip = same ? ui::ClipRect{std::min(clip.x0, rec.clip.x0), std::min(clip.y0, rec.clip.y0), std::max(clip.x1, rec.clip.x1),
                                        std::max(clip.y1, rec.clip.y1)}
                         : clip;
-        rl.pushClip({static_cast<float>(rec.clip.x0), static_cast<float>(rec.clip.y0), static_cast<float>(rec.clip.x1),
-                     static_cast<float>(rec.clip.y1)});
+        if (!straight)
+          rl.pushClip({static_cast<float>(rec.clip.x0), static_cast<float>(rec.clip.y0), static_cast<float>(rec.clip.x1),
+                       static_cast<float>(rec.clip.y1)});
         ui::FacePainter q = p.on(rl, {o, sc});
         const uint64_t uses = responses != nullptr ? responses->uses() : 0;
         if (responses != nullptr) responses->clearSawGhost();
@@ -1247,14 +1256,24 @@ void GroupPanelFace::paintLive(ui::FacePainter& p, const FaceEnv& env) {
           ge.ghost = true;
           e.paintGhost(g, ge);
         }
-        rl.popClip();
+        if (!straight) rl.popClip();
         rec.key = e.liveKey(*target_);  // (after the paint: a kind may read what it shows lazily)
-        const std::span<const ui::Vertex> v = rl.vertices();
-        const std::span<const uint32_t> x = rl.indices();
-        const std::span<const ui::DrawCmd> c = rl.commands();
-        rec.vtx.assign(v.begin(), v.end());
-        rec.idx.assign(x.begin(), x.end());
-        rec.cmd.assign(c.begin(), c.end());
+        std::span<const ui::DrawCmd> c = rl.commands();
+        rec.held = !straight;
+        if (straight) {
+          // (Its own commands: those with indices behind the ones there were. Not by their number: it may have gone on with the last
+          // one, and the list drops one that stayed empty.)
+          size_t k = c.size();
+          while (k > 0 && c[k - 1].idxOffset + c[k - 1].idxCount > idx0) --k;
+          c = c.subspan(k);
+          ++stats_.straight;
+        } else {
+          const std::span<const ui::Vertex> v = rl.vertices();
+          const std::span<const uint32_t> x = rl.indices();
+          rec.vtx.assign(v.begin(), v.end());
+          rec.idx.assign(x.begin(), x.end());
+          rec.cmd.assign(c.begin(), c.end());
+        }
         bool sampled = false;  // tiles or images: they may be rebuilt or evicted between frames
         rec.glyphPages = 0;
         for (const ui::DrawCmd& k : c) {
@@ -1276,7 +1295,7 @@ void GroupPanelFace::paintLive(ui::FacePainter& p, const FaceEnv& env) {
       } else {
         ++stats_.replayed;
       }
-      dl.appendRecorded(rec.vtx, rec.idx, rec.cmd);
+      if (rec.held) dl.appendRecorded(rec.vtx, rec.idx, rec.cmd);
       if (rec.glyphPages != 0 && glyphs != nullptr) glyphs->touchMask(rec.glyphPages);  // (resident while replayed)
       if (greyed(i)) p.roundedRect(r, 2.0f, ui::mulAlpha(th.face.body, 0.62f));  // BR21.E: a veil of the plate over it
       displayGhost_ = displayGhost_ || rec.sawGhost;
