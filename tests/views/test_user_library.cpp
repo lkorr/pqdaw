@@ -428,7 +428,7 @@ TEST_CASE("user library: a module that does not pass the sound on stands beside 
     const float at = body->position();
     const size_t h = l.history(), n = l.track(l.audio).devices.size();
     l.ctx.setStatus("");
-    row("LFO");
+    row("LFO", library::Category::AudioEffects);
     REQUIRE(b.loadSelection());
     l.d.tree().layoutNow();
     l.d.step();
