@@ -1006,6 +1006,16 @@ std::vector<Case> cases() {
                  REQUIRE(g->panel != nullptr);
                  CHECK(g->panel->elements.size() == 1);
                }});
+  // ---- the circuit view's layouts (IS.7): meta, naming no track or device
+  c.push_back({"SetCircuitPlaces", [](Fixture& f) -> Command {
+                 return SetCircuitPlaces{CircuitLayout::Islands, {{{f.lead.value, PlacePart::Island}, SetCircuitPlaces::At{100.0f, -40.0f, 1}}}, {f.drums}};
+               }, M, [](Fixture& f, const ChangeSet& cs) {
+                 CHECK(cs.tracks.empty());
+                 CHECK(cs.devices.empty());
+                 REQUIRE(f.doc().circuitPlaces != nullptr);
+                 CHECK(f.doc().circuitPlaces->of(CircuitLayout::Islands).places.size() == 1);
+                 CHECK(f.doc().circuitPlaces->of(CircuitLayout::Islands).resetsOf(f.drums.value) == 1);
+               }});
   // ---- compound
   c.push_back({"Batch (param + sequence)", [](Fixture& f) -> Command {
                  return Batch{"Mixed", {SetTrackVolume{f.lead, -1.0f},
@@ -1106,6 +1116,7 @@ TEST_CASE("commands: no-op commands keep the snapshot and record nothing") {
       SetMtsEspSource{TrackId{}},  // VP.11: the default tuning
       SetLockEnvelopes{false},     // LK.1: unlocked by default
       SetLoopOversample{kDefaultLoopOversample},  // OS.1
+      SetCircuitPlaces{CircuitLayout::Cards, {{{f.lead.value, PlacePart::Island}, std::nullopt}}, {}},  // IS.7: not moved
   };
   for (const Command& c : noops) {
     CAPTURE(std::string(label(c)));
@@ -1172,6 +1183,7 @@ TEST_CASE("commands: invalid commands fail and leave the document untouched") {
       SetTrackOutput{f.drums, Output{OutputKind::Track, f.drums}},
       UpdateBreakpoints{f.lead, f.leadVolLane, {{0, 0.0f, 0.0f, BreakpointId{5555}}}},
       AddBreakpoints{f.lead, f.leadVolLane, {{0, 100.0f, 0.0f, ids.breakpoint()}}},  // above the volume range
+      SetCircuitPlaces{CircuitLayout::Cards, {{{f.lead.value, PlacePart::Row}, SetCircuitPlaces::At{}}}, {}},  // IS.7: a MIDI track has no sum
       Batch{"half bad", {SetTrackVolume{f.lead, -1.0f}, SetTrackVolume{f.lead, 99.0f}}},
   };
   {

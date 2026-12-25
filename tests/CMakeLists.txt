@@ -877,6 +877,7 @@ pq_add_test(pq_tests_document PERF  # FD.8: a chip's op + dispatch at 16 lanes (
     document/test_main_path.cpp  # TX.all-free: the main path, its rewiring builders, the 16 -> 17 migration, the lowering of the wiring
     document/test_knob_curves.cpp  # TX.knob-curves: knob curves, the wire laws they decide, schema 16 + migration
     document/test_carry.cpp  # TB.9: copies that go into another project (samples, sends, plugin states)
+    document/test_circuit_places.cpp  # IS.7: where things stand in the circuit view's layouts
     document/test_track_copy.cpp  # BR25.B: whole tracks duplicated, cut, copied, pasted (content, cables, sends, lanes, names, views)
     document/test_blocks.cpp  # GU.2: nested groups (rules, remove / move, nest / unnest), atom + value blocks, block sets, group presets
     document/test_one_hierarchy.cpp  # GU.11: every fixture and module preset holds only blocks, groups and native engines

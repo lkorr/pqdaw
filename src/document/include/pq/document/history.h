@@ -30,6 +30,9 @@ public:
     // VS.32: its places in the order of all that was done (DocumentStore::nextPlace): when it was made, and when it was
     // last done, undone or done again.
     uint64_t made = 0, at = 0;
+    // IS.7 (circuit_places.h "Undo"): the circuit's homes on the side of the step where the document is not now: before it
+    // while it is done, after it while it is undone.
+    std::shared_ptr<const CircuitPlaces> homes;
   };
 
   // Appends an entry after the cursor, discarding everything that could have been redone.
@@ -37,10 +40,15 @@ public:
 
   bool canUndo() const noexcept { return cursor_ > 0; }
   bool canRedo() const noexcept { return cursor_ < entries_.size(); }
-  // Moves the cursor back and returns the entry being undone (restore its `before`), or nullptr. `at`: Entry::at.
-  const Entry* stepBack(uint64_t at) noexcept { return canUndo() ? place(entries_[--cursor_], at) : nullptr; }
+  // Moves the cursor back and returns the entry being undone (restore its `before`), or nullptr. `at`: Entry::at. `homes`:
+  // the circuit's, which become those of the other side.
+  const Entry* stepBack(uint64_t at, std::shared_ptr<const CircuitPlaces>& homes) {
+    return canUndo() ? place(entries_[--cursor_], false, at, homes) : nullptr;
+  }
   // Moves the cursor forward and returns the entry being redone (restore its `after`), or nullptr.
-  const Entry* stepForward(uint64_t at) noexcept { return canRedo() ? place(entries_[cursor_++], at) : nullptr; }
+  const Entry* stepForward(uint64_t at, std::shared_ptr<const CircuitPlaces>& homes) {
+    return canRedo() ? place(entries_[cursor_++], true, at, homes) : nullptr;
+  }
 
   // For the undo panel: entries [0, cursor()) are applied, [cursor(), size) can be redone.
   const std::deque<Entry>& entries() const noexcept { return entries_; }
@@ -56,10 +64,7 @@ public:
   void amendLast(Snapshot after, const ChangeSet& more);
 
 private:
-  static const Entry* place(Entry& e, uint64_t at) noexcept {
-    e.at = at;
-    return &e;
-  }
+  static const Entry* place(Entry& e, bool forward, uint64_t at, std::shared_ptr<const CircuitPlaces>& homes);
   // A deque, not a vector: a push never relocates existing entries, so a commit costs the same at entry 10 and
   // entry 10^5 (a vector's reallocation moved every entry: measured 0.5 ms / ~1 MB spikes at 10k entries).
   std::deque<Entry> entries_;

@@ -1,4 +1,5 @@
 #include "pq/document/model.h"
+#include "pq/document/circuit_places.h"
 #include "pq/document/scan_count.h"
 
 #include <algorithm>
@@ -1110,7 +1111,7 @@ bool operator==(const Project& a, const Project& b) noexcept {
          deepEqList(a.tracks, b.tracks) && deepEqList(a.returns, b.returns) && deepEq(a.master, b.master) &&
          (a.wires == b.wires || wiresOf(a) == wiresOf(b)) && (a.samples == b.samples || samplesOf(a) == samplesOf(b)) &&
          a.punch == b.punch && a.record == b.record && a.mtsEspSource == b.mtsEspSource && a.lockEnvelopes == b.lockEnvelopes &&
-         a.loopOversample == b.loopOversample &&
+         a.loopOversample == b.loopOversample && deepEq(a.circuitPlaces, b.circuitPlaces) &&
          (a.controlMappings == b.controlMappings || controlMappingsOf(a) == controlMappingsOf(b));
 }
 

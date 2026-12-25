@@ -497,7 +497,7 @@ TEST_CASE("AF.0: every project field is either in the render document or known n
   // offline link reads depends on it: freezeDocument copies it (check below that it moves the key), or it is listed
   // with the fields that move nothing.
   const auto& [timeline, tunings, defaultTuning, grooves, masterGroove, locators, loop, tracks, returns, master, wires,
-               samples, punch, record, controlMappings, mtsEspSource, lockEnvelopes, loopOversample] = base;
+               samples, punch, record, controlMappings, mtsEspSource, lockEnvelopes, loopOversample, circuitPlaces] = base;
   (void)std::tie(timeline, tunings, defaultTuning, grooves, masterGroove, tracks, returns, master, wires, samples);  // the key's cases
   // Heard: the most oversampling a feedback loop runs at.
   {
@@ -531,6 +531,11 @@ TEST_CASE("AF.0: every project field is either in the render document or known n
   });
   same("MTS-ESP source", [&](Project& p) { p.mtsEspSource = mtsEspSource == f.mos ? f.lead : f.mos; });
   same("lock envelopes", [&](Project& p) { p.lockEnvelopes = !lockEnvelopes; });
+  same("places in the circuit view", [&](Project& p) {
+    CircuitPlaces places = circuitPlaces ? *circuitPlaces : CircuitPlaces{};
+    places.of(CircuitLayout::Islands).put({{f.lead.value, PlacePart::Island}, p.master->id.value, 1.0f, 2.0f, 0, 0});
+    p.circuitPlaces = std::make_shared<const CircuitPlaces>(std::move(places));
+  });
 }
 
 TEST_CASE("AF.0: the render key holds what a frozen track's own contribution is heard through, and nothing else") {

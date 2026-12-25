@@ -25,6 +25,7 @@
 
 #include "checks.h"
 #include "pq/document/audio_clip.h"
+#include "pq/document/circuit_places.h"
 #include "pq/document/instrument_groups.h"
 #include "pq/document/lanes.h"
 #include "pq/document/library_files.h"
@@ -1967,7 +1968,60 @@ private:
       }
       w_.endArray();
     }
+    circuitPlaces(p, v);
     w_.endObject();
+  }
+
+  // IS.7: what stands where in the circuit view's layouts (serialize.h "circuit"), only what holds and only when there is any.
+  void circuitPlaces(const Project& p, const ViewState& v) {
+    if (!p.circuitPlaces && !v.circuitHomes) return;
+    const PlaceIndex index(p);
+    bool any = false;
+    for (size_t l = 0; l < kCircuitLayouts; ++l) {
+      const LayoutPlaces* moved = p.circuitPlaces ? &p.circuitPlaces->layouts[l] : nullptr;
+      const LayoutPlaces* homes = v.circuitHomes ? &v.circuitHomes->layouts[l] : nullptr;
+      std::array<std::vector<const CircuitPlace*>, kPlaceParts> parts[2];
+      const auto take = [&](const LayoutPlaces* from, bool home) {
+        bool some = false;
+        if (from != nullptr)
+          for (const CircuitPlace& c : from->places)
+            if (index.parentOf(c.key) == c.parent && c.round == (home && moved != nullptr ? moved->resetsOf(c.parent) : 0)) {
+              parts[home][static_cast<size_t>(c.key.part)].push_back(&c);
+              some = true;
+            }
+        return some;
+      };
+      const bool some[2] = {take(moved, false), take(homes, true)};
+      if (!some[0] && !some[1]) continue;
+      if (!std::exchange(any, true)) {
+        w_.key("circuit");
+        w_.beginObject(true);
+      }
+      w_.key(kCircuitLayoutNames[l]);
+      w_.beginObject(true);
+      for (size_t s = 0; s < 2; ++s) {
+        if (!some[s]) continue;
+        w_.key(kPlaceSetNames[s]);
+        w_.beginObject(true);
+        for (size_t k = 0; k < kPlaceParts; ++k) {
+          if (parts[s][k].empty()) continue;
+          w_.key(kPlacePartNames[k]);
+          w_.beginArray(false);
+          for (const CircuitPlace* c : parts[s][k]) {
+            w_.beginArray(false);
+            w_.integer(c->key.id);
+            w_.integer(static_cast<int64_t>(c->x));
+            w_.integer(static_cast<int64_t>(c->y));
+            if (c->band != 0) w_.integer(c->band);
+            w_.endArray();
+          }
+          w_.endArray();
+        }
+        w_.endObject();
+      }
+      w_.endObject();
+    }
+    if (any) w_.endObject();
   }
 
   std::string& out_;
@@ -2102,6 +2156,7 @@ public:
     if (!mappings.empty()) np->controlMappings = std::make_shared<const ControlMappingList>(std::move(mappings));
     out.project = np;
     out.view = resolveView(PathSeg(&root, "view"), rawView, *np);
+    resolveCircuit(PathSeg(&root, "view"), rawView.places, *np, out.view);
     return out;
   }
 
@@ -4507,19 +4562,66 @@ private:
     PluginEditorView ed;
     size_t pos;
   };
+  struct RawPlace {  // IS.7
+    CircuitPlace place;
+    size_t layout, set;  // set: kPlaceSetNames
+    size_t i, pos;
+  };
   struct RawView {
     std::vector<RawViewEntry> tracks, lanes;
     std::vector<RawNudge> nudges;  // T4.13 (optional "patch")
     std::vector<RawWindow> windows;  // GU.5 (optional "panels")
     std::vector<RawEditor> editors;  // VP.6 (optional "editors")
+    std::vector<RawPlace> places;  // IS.7 (optional "circuit")
   };
+
+  // IS.7: {layout: {"moved" | "homes": {part: [[id, x, y] | [id, x, y, band], …]}}}. What an entry lacks or has wrong is
+  // said of the whole of it: without one of its numbers it would be another place (the repair cuts what is named).
+  void circuit(const PathSeg& at, std::vector<RawPlace>& out) {
+    Members layouts(r_, at, kCircuitLayoutNames);
+    for (int l; (l = layouts.next()) >= 0;) {
+      const PathSeg inLayout(&at, kCircuitLayoutNames[static_cast<size_t>(l)]);
+      Members sets(r_, inLayout, kPlaceSetNames);
+      for (int s; (s = sets.next()) >= 0;) {
+        const PathSeg inSet(&inLayout, kPlaceSetNames[static_cast<size_t>(s)]);
+        Members parts(r_, inSet, kPlacePartNames);
+        for (int k; (k = parts.next()) >= 0;) {
+          const PathSeg list(&inSet, kPlacePartNames[static_cast<size_t>(k)]);
+          r_.beginArray(list);
+          for (size_t i = 0; r_.nextElement(list); ++i) {
+            const PathSeg el(&list, i);
+            RawPlace e{{}, static_cast<size_t>(l), static_cast<size_t>(s), i, r_.pos()};
+            int64_t n[4] = {0, 0, 0, 0};
+            size_t count = 0;
+            r_.beginArray(el);
+            for (; r_.nextElement(el); ++count) {
+              const int64_t v = r_.readInt(el);
+              if (count < 4) n[count] = v;
+            }
+            constexpr int64_t kMost = static_cast<int64_t>(kMaxCircuitCoord);
+            if (count < 3 || count > 4 || n[0] < 1 || n[0] > kMaxId || std::max(std::abs(n[1]), std::abs(n[2])) > kMost ||
+                n[3] < std::numeric_limits<int32_t>::min() || n[3] > std::numeric_limits<int32_t>::max())
+              json::fail(el, "a place is [id, x, y] or [id, x, y, band], x and y whole and within ±10000000", ErrorCode::InvalidArgument, e.pos);
+            e.place.key = {static_cast<uint32_t>(n[0]), static_cast<PlacePart>(k)};
+            e.place.x = static_cast<float>(n[1]), e.place.y = static_cast<float>(n[2]);
+            e.place.band = static_cast<int32_t>(n[3]);
+            out.push_back(e);
+          }
+        }
+      }
+    }
+  }
 
   RawView view(const PathSeg& at) {
     RawView v;
-    static constexpr std::string_view K[] = {"tracks", "lanes", "patch", "panels", "editors"};
+    static constexpr std::string_view K[] = {"tracks", "lanes", "patch", "panels", "editors", "circuit"};
     Members m(r_, at, K);
     for (int k; (k = m.next()) >= 0;) {
       const PathSeg list(&at, K[static_cast<size_t>(k)]);
+      if (k == 5) {
+        circuit(list, v.places);
+        continue;
+      }
       if (k == 4) {  // VP.6: a plugin device's editor
         r_.beginArray(list);
         for (size_t i = 0; r_.nextElement(list); ++i) {
@@ -4762,6 +4864,27 @@ private:
       }
     }
     return v;
+  }
+
+  // IS.7: what each thing is in is not in the file (circuit_places.h: a place holds only where the thing is). Moved: the
+  // project's; the homes: the view's.
+  void resolveCircuit(const PathSeg& at, const std::vector<RawPlace>& raw, Project& p, ViewState& v) {
+    if (raw.empty()) return;
+    const PlaceIndex index(p);
+    CircuitPlaces sets[2];
+    const PathSeg circuitAt(&at, "circuit");
+    for (const RawPlace& e : raw) {
+      const PathSeg inLayout(&circuitAt, kCircuitLayoutNames[e.layout]), inSet(&inLayout, kPlaceSetNames[e.set]);
+      const PathSeg list(&inSet, kPlacePartNames[static_cast<size_t>(e.place.key.part)]), el(&list, e.i);
+      LayoutPlaces& places = sets[e.set].layouts[e.layout];
+      CircuitPlace c = e.place;
+      c.parent = index.parentOf(c.key);
+      if (c.parent == 0) json::fail(el, "nothing with this id has such a place in the circuit", ErrorCode::InvalidArgument, e.pos);
+      if (places.find(c.key) != nullptr) json::fail(el, "a second place for this id", ErrorCode::InvalidArgument, e.pos);
+      places.put(c);
+    }
+    if (!sets[0].empty()) p.circuitPlaces = std::make_shared<const CircuitPlaces>(std::move(sets[0]));
+    if (!sets[1].empty()) v.circuitHomes = std::make_shared<const CircuitPlaces>(std::move(sets[1]));
   }
 
   Reader r_;

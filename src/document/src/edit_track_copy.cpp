@@ -125,6 +125,20 @@ public:
       if (const auto it = wires_.find(l->param.owner); it != wires_.end()) add(track, *l, it->second.value, 0);
   }
 
+  // IS.7: what was moved in them in the circuit.
+  void places(const TrackSet& set) {
+    if (set.places.empty()) return;
+    std::unordered_map<uint32_t, uint32_t> ids;  // (tracks and blocks: one counter gives both their ids)
+    for (const auto& [from, to] : tracks_) ids.emplace(from, to.value);
+    for (const auto& [from, to] : devices_) ids.emplace(from, to.value);
+    for (size_t l = 0; l < kCircuitLayouts; ++l) {
+      SetCircuitPlaces c;
+      c.layout = static_cast<CircuitLayout>(l);
+      for (const CircuitPlace& p : copiedPlaces(set.places.layouts[l].places, ids)) c.places.push_back({p.key, SetCircuitPlaces::At{p.x, p.y, p.band}});
+      if (!c.places.empty()) after_.push_back(std::move(c));
+    }
+  }
+
   // What a cut took from the other tracks: theirs again, onto the track that is back.
   void others(const TrackSet& set) {
     const auto back = [&](TrackId t) {
@@ -324,6 +338,7 @@ EditResult place(const Project& p, IdSource& ids, const TrackSet& set, std::span
   }
   k.cables(set);
   k.others(set);
+  k.places(set);
   k.finish();
   return e;
 }
@@ -374,6 +389,10 @@ Result<TrackSet> copyTracks(const Project& p, std::span<const TrackId> tracks) {
   for (const ControlMapping& m : controlMappingsOf(p))
     if (ours(m.target) || inside.count(m.target.owner) != 0) out.mappings.push_back(m);  // (one counter gives all these ids)
   if (inside.count(p.mtsEspSource.value) != 0) out.mtsEsp = p.mtsEspSource;
+  if (p.circuitPlaces)
+    for (size_t l = 0; l < kCircuitLayouts; ++l)
+      for (const CircuitPlace& at : p.circuitPlaces->layouts[l].places)
+        if (inside.count(at.key.id) != 0) out.places.layouts[l].places.push_back(at);
   return out;
 }
 
@@ -421,6 +440,13 @@ void copyTrackViews(ViewState& view, const Edit& e, const TrackCopies& made) {
       view.panelWindows[to.value] = std::move(w);
     }
   }
+  if (view.circuitHomes) {  // IS.7: what is in a copied group stands as in its original
+    for (const auto& [from, to] : made.tracks) device.emplace(from.value, to.value);
+    CircuitPlaces homes = *view.circuitHomes;
+    for (LayoutPlaces& l : homes.layouts)
+      for (const CircuitPlace& h : copiedPlaces(l.places, device)) l.put(h);
+    view.circuitHomes = std::make_shared<const CircuitPlaces>(std::move(homes));
+  }
 }
 
 void forgetTrackViews(ViewState& view, const Edit& e, const TrackCopies& made) {
@@ -432,6 +458,14 @@ void forgetTrackViews(ViewState& view, const Edit& e, const TrackCopies& made) {
   for (const auto& [from, to] : e.copies) {
     view.patchNudges.erase(to.value);
     view.panelWindows.erase(to.value);
+  }
+  if (view.circuitHomes) {
+    std::unordered_set<uint32_t> copies;
+    for (const auto& [from, to] : made.tracks) copies.insert(to.value);
+    for (const auto& [from, to] : e.copies) copies.insert(to.value);
+    CircuitPlaces homes = *view.circuitHomes;
+    for (LayoutPlaces& l : homes.layouts) std::erase_if(l.places, [&](const CircuitPlace& h) { return copies.count(h.key.id) != 0; });
+    view.circuitHomes = std::make_shared<const CircuitPlaces>(std::move(homes));
   }
 }
 

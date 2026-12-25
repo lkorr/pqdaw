@@ -17,6 +17,7 @@
 #include "pq/document/samples.h"
 #include "pq/document/audio_clip.h"
 #include "pq/document/audio_in.h"
+#include "pq/document/circuit_places.h"
 #include "pq/document/commands.h"
 #include "pq/document/edit_devices.h"
 #include "pq/document/modules_eq.h"
@@ -2950,6 +2951,36 @@ Res apply_(const Snapshot& s, const SetMetaLanes& c, ChangeSet& cs) {  // SL.5
   return r;
 }
 
+// ---- The circuit view's layouts (IS.7) ----------------------------------------------------------------------------
+
+Res apply_(const Snapshot& s, const SetCircuitPlaces& c, ChangeSet& cs) {
+  if (static_cast<size_t>(c.layout) >= kCircuitLayouts) return invalid("no such circuit layout");
+  CircuitPlaces next = s->circuitPlaces ? *s->circuitPlaces : CircuitPlaces{};
+  LayoutPlaces& l = next.of(c.layout);
+  std::optional<PlaceIndex> index;  // (a reset asks for none)
+  for (const SetCircuitPlaces::One& o : c.places) {
+    if (!o.at) {
+      l.erase(o.key);
+      continue;
+    }
+    if (!index) index.emplace(*s);
+    const uint32_t parent = index->parentOf(o.key);
+    if (parent == 0) return notFound("nothing with this id has such a place in the circuit");
+    if (!finiteIn(o.at->x, -kMaxCircuitCoord, kMaxCircuitCoord) || !finiteIn(o.at->y, -kMaxCircuitCoord, kMaxCircuitCoord))
+      return invalid("a place in the circuit must be within ±1e7");
+    l.put({o.key, parent, std::round(o.at->x), std::round(o.at->y), o.at->band, 0});
+  }
+  for (const TrackId t : c.afresh) {
+    if (findTrackPtr(*s, t) == nullptr) return notFound("track not found");
+    l.reset(t.value);
+  }
+  if (s->circuitPlaces ? next == *s->circuitPlaces : next.empty()) return s;
+  auto np = copyOf(s);
+  np->circuitPlaces = next.empty() ? nullptr : std::make_shared<const CircuitPlaces>(std::move(next));
+  cs.mark(kChangeMeta);
+  return Snapshot(std::move(np));
+}
+
 // ---- Batch ---------------------------------------------------------------------------------------------------------
 
 Res applyAny(const Snapshot& s, const Command& c, ChangeSet& cs);
@@ -3195,6 +3226,7 @@ constexpr std::array<std::string_view, std::variant_size_v<CommandVariant>> kLab
     "Move Cable", "Route Cable",
     "Add Meta Module", "Delete Meta Module", "Rename Meta Module", "Meta Module Parameter", "Meta Module Setting",
     "Edit Meta Module Data", "Lane Data",
+    "Move in Circuit",
     "Batch"};
 
 }  // namespace
@@ -3302,6 +3334,24 @@ Snapshot finishControlMappings(const Snapshot& s, ChangeSet& cs) {
   if (kept.size() == v.size()) return s;
   auto np = copyOf(s);
   np->controlMappings = kept.empty() ? nullptr : std::make_shared<const ControlMappingList>(std::move(kept));
+  cs.mark(kChangeMeta);
+  return Snapshot(std::move(np));
+}
+
+// IS.7: after a structural command, the place of what is gone or in something else now goes with it (one undo step brings
+// both back): what is stored always holds. Free while nothing was moved in the circuit; else one walk over the blocks.
+Snapshot finishCircuitPlaces(const Snapshot& s, ChangeSet& cs) {
+  if (!s->circuitPlaces) return s;
+  const PlaceIndex index(*s);
+  CircuitPlaces next = *s->circuitPlaces;
+  size_t gone = 0;
+  for (LayoutPlaces& l : next.layouts) {
+    gone += std::erase_if(l.places, [&](const CircuitPlace& p) { return index.parentOf(p.key) != p.parent; });
+    gone += std::erase_if(l.resets, [&](const auto& r) { return index.parentOf({r.first, PlacePart::Island}) == 0; });
+  }
+  if (gone == 0) return s;
+  auto np = copyOf(s);
+  np->circuitPlaces = next.empty() ? nullptr : std::make_shared<const CircuitPlaces>(std::move(next));
   cs.mark(kChangeMeta);
   return Snapshot(std::move(np));
 }
@@ -3732,6 +3782,7 @@ Result<Snapshot> followUps(const Snapshot& s, Snapshot cur, ChangeSet& changes) 
     Res gates = finishRackGates(s, std::move(sc).value(), changes);  // SV.3a: a rack's Gates follow its chains
     if (!gates) return gates;
     cur = std::move(gates).value();
+    cur = finishCircuitPlaces(cur, changes);  // IS.7
     changes.normalize();
   }
   if (cur != s && (changes.structural() || cur->grooves != s->grooves)) {  // VP.9; AQ.4: a groove goes without a structural change

@@ -5,6 +5,7 @@
 #include <unordered_map>
 #include <utility>
 
+#include "pq/document/circuit_places.h"
 #include "pq/document/history.h"
 
 namespace pq::doc {
@@ -15,6 +16,15 @@ void History::push(Entry e) {
   entries_.erase(entries_.begin() + static_cast<std::ptrdiff_t>(cursor_), entries_.end());
   entries_.push_back(std::move(e));
   cursor_ = entries_.size();
+}
+
+const History::Entry* History::place(Entry& e, bool forward, uint64_t at, std::shared_ptr<const CircuitPlaces>& homes) {
+  e.at = at;
+  if (e.homes != homes) {
+    CircuitPlacesPtr there = homesAgain(e.homes, homes, forward ? *e.after : *e.before);
+    e.homes = std::exchange(homes, std::move(there));
+  }
+  return &e;
 }
 
 void History::amendLast(Snapshot after, const ChangeSet& more) {
@@ -94,16 +104,16 @@ Status DocumentStore::dispatchLate(Applied a, uint64_t place) {
   if (a.after == current_) return Ok{};
   const Snapshot before = std::exchange(current_, std::move(a.after));
   latePlace_ = place;
-  record(std::move(a.label), before, std::move(a.changes));
+  record(std::move(a.label), before, std::move(a.changes), view_.circuitHomes);
   last_ = &history_.entries().back().changes;
   notify(StoreEventKind::Dispatch, before, current_, *last_);
   return Ok{};
 }
 
-void DocumentStore::record(std::string label, const Snapshot& before, ChangeSet changes) {
+void DocumentStore::record(std::string label, const Snapshot& before, ChangeSet changes, CircuitPlacesPtr homes) {
   const uint64_t at = latePlace_ != 0 ? std::exchange(latePlace_, 0) : nextPlace();
   made_ = std::max(made_, at);
-  history_.push(History::Entry{std::move(label), before, current_, std::move(changes), at, at});
+  history_.push(History::Entry{std::move(label), before, current_, std::move(changes), at, at, std::move(homes)});
 }
 
 Status DocumentStore::dispatchCoalescing(const Command& c, uint64_t key) {
@@ -158,7 +168,7 @@ Status DocumentStore::dispatch(const Command& c) {
     last_ = &step_;
     notify(StoreEventKind::Dispatch, before, current_, step_);
   } else {
-    record(std::string(label(c)), before, std::move(step_));
+    record(std::string(label(c)), before, std::move(step_), view_.circuitHomes);  // (nobody has heard of the edit yet)
     step_.clear();  // moved-from: make it a valid empty set again
     last_ = &history_.entries().back().changes;
     notify(StoreEventKind::Dispatch, before, current_, *last_);
@@ -204,6 +214,7 @@ Status DocumentStore::beginGesture(std::string label) {
   coalesceKey_ = 0;
   if (gesture_) return Error{ErrorCode::InvalidArgument, "a gesture is already in progress", {}};
   gesture_ = Gesture{std::move(label), current_, {}};
+  gesture_->homes = view_.circuitHomes;
   return Ok{};
 }
 
@@ -213,11 +224,12 @@ Status DocumentStore::commitGesture() {
   gesture_.reset();
   last_ = &empty_;
   if (current_ == g.base) {  // nothing changed (or changed and changed back to the same pointer)
+    view_.circuitHomes = homesAgain(g.homes, view_.circuitHomes, *current_);
     notify(StoreEventKind::GestureCommit, current_, current_, empty_, true);
     return Ok{};
   }
   g.changes.normalize();
-  record(g.label.empty() ? std::string("Edit") : std::move(g.label), g.base, std::move(g.changes));
+  record(g.label.empty() ? std::string("Edit") : std::move(g.label), g.base, std::move(g.changes), std::move(g.homes));
   last_ = &history_.entries().back().changes;
   notify(StoreEventKind::GestureCommit, current_, current_, *last_);
   return Ok{};
@@ -237,6 +249,7 @@ Status DocumentStore::cancelGesture() {
   Gesture g = std::move(*gesture_);
   gesture_.reset();
   last_ = &empty_;
+  view_.circuitHomes = homesAgain(g.homes, view_.circuitHomes, *g.base);
   if (current_ == g.base) {
     notify(StoreEventKind::GestureCancel, current_, current_, empty_, true);
     return Ok{};
@@ -257,7 +270,7 @@ bool DocumentStore::undo() {
     late_->dropLate();
     return true;
   }
-  const History::Entry* e = history_.stepBack(nextPlace());
+  const History::Entry* e = history_.stepBack(nextPlace(), view_.circuitHomes);
   if (!e) return false;
   Snapshot before = std::move(current_);
   current_ = e->before;
@@ -270,7 +283,7 @@ bool DocumentStore::redo() {
   settle();
   coalesceKey_ = 0;
   if (gesture_) return false;
-  const History::Entry* e = history_.stepForward(nextPlace());
+  const History::Entry* e = history_.stepForward(nextPlace(), view_.circuitHomes);
   if (!e) return false;
   Snapshot before = std::move(current_);
   current_ = e->after;

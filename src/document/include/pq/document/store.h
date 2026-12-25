@@ -167,6 +167,9 @@ struct ViewState {
   std::unordered_map<uint32_t, PatchNudge> patchNudges;  // T4.13: by raw track or device id (TX.resize: + scale)
   std::unordered_map<uint32_t, PanelWindowView> panelWindows;  // GU.5: by group (device) id
   std::unordered_map<uint32_t, PluginEditorView> pluginEditors;  // VP.6: by plugin device id
+  // IS.7 (circuit_places.h): where the app's arrangement put what the user has not moved, a set per layout. Written by
+  // keepCircuitHomes, and by the store at an undo, a redo and a cancelled gesture. Null: none.
+  std::shared_ptr<const CircuitPlaces> circuitHomes;
   PluginEditorMode editorMode(uint32_t device) const noexcept {
     const auto it = pluginEditors.find(device);
     return it == pluginEditors.end() ? PluginEditorMode::Off : it->second.mode;
@@ -347,11 +350,13 @@ private:
     bool replacing = false;
     Snapshot stepBase, stepResult;
     ChangeSet stepChanges;
+    std::shared_ptr<const CircuitPlaces> homes;  // IS.7: as they were before it
   };
 
   void notify(StoreEventKind kind, const Snapshot& before, const Snapshot& after, const ChangeSet& changes, bool endOnly = false);
   void settle();
-  void record(std::string label, const Snapshot& before, ChangeSet changes);  // … up to current_, as a new entry
+  // … up to current_, as a new entry. `homes`: ViewState::circuitHomes before it.
+  void record(std::string label, const Snapshot& before, ChangeSet changes, std::shared_ptr<const CircuitPlaces> homes);
   static uint64_t nextSerial() noexcept;
 
   uint64_t serial_ = nextSerial();

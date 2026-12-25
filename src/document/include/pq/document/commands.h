@@ -28,6 +28,7 @@
 
 #include "pq/core/result.h"
 #include "pq/document/change_set.h"
+#include "pq/document/circuit_places.h"
 #include "pq/document/model.h"
 
 namespace pq::doc {
@@ -353,6 +354,26 @@ struct SetMetaData { DeviceId device; std::string path; meta::DataPtr data; };
 // (never a compile; ChangeSet::metaData lists the instance). The instance must exist; the same lane data is a no-op.
 struct SetMetaLanes { DeviceId device; std::string path; std::vector<DeviceValue> values; std::vector<MetaLaneData> data; };
 
+// ---- The circuit view's layouts (IS.7; circuit_places.h) ------------------------------------------------------------
+// Places of one layout: each is set (x, y as PlacePart says, rounded to whole numbers; within ±kMaxCircuitCoord) or, without
+// `at`, taken away (the thing goes back to where the app puts it). What it is in is looked up here: after a MoveTrack in
+// the same Batch that is the new group. `afresh`: the islands whose inside is to be arranged anew (their homes made so far
+// do not count any more). Refused: a track or block that is not there or has no such part (a block inside a device group: its
+// place is PatchNudge's). Meta, naming no track or device: none of them changes, and never a compile.
+struct SetCircuitPlaces {
+  struct At {
+    float x = 0.0f, y = 0.0f;
+    int32_t band = 0;
+  };
+  struct One {
+    PlaceKey key;
+    std::optional<At> at;
+  };
+  CircuitLayout layout = CircuitLayout::Islands;
+  std::vector<One> places;
+  std::vector<TrackId> afresh;
+};
+
 // ---- Compound --------------------------------------------------------------------------------------------------
 struct Command;
 // Several commands as one undo step, applied in order; fails as a whole if any fails. ChangeSet = union.
@@ -391,7 +412,8 @@ struct Batch {
     X(SetDeviceGroup) X(SetParamCurve) X(SetGroupPanel) X(AddWire) X(RemoveWire) X(SetWireAmount) X(SetWirePolarity) \
     X(SetWireLaw) X(SetWireReducer) X(SetWireSignal) X(SetWireTap) X(SetWireRoute) \
     X(AddMetaInstance) X(RemoveMetaInstance) X(RenameMetaInstance) X(SetMetaParam) X(SetMetaSetting) X(SetMetaData) \
-    X(SetMetaLanes)
+    X(SetMetaLanes) \
+    X(SetCircuitPlaces)
 
 #define PQ_DOC_COMMAND_ALTERNATIVE(T) T,
 using CommandVariant = std::variant<PQ_DOC_COMMANDS(PQ_DOC_COMMAND_ALTERNATIVE) Batch>;
