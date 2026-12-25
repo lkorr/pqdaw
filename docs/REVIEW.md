@@ -5495,3 +5495,8 @@ stripes), and the Display tab golden with the new rows. Not checked live.
 - Paint a few strokes on a track and look at its EQ in the circuit or the panel window: a faint area behind the curve shows the least and the most the EQ does over the song. Is it faint enough, and does it help?
 - The curves should look as before, also zoomed in; playing with many moving bands costs less.
 - Nothing tried by hand or heard.
+
+## VS.49 (b) 👁 Strokes heard while painted (2026-12-25)
+- Play the song and paint over the place that plays, a cut and a boost: the sound should follow the brush while the button is down, and go on without a dip or a click when you let go. Esc while painting takes it back.
+- In a big song: how long until the first sound of a stroke? It waits for one compile.
+- The eraser, a drawn low- or high-pass and the other shapes are heard when the button is up. Nothing tried by hand.
