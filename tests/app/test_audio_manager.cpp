@@ -354,7 +354,11 @@ TEST_CASE("settings: the view prefs section (T4.15) round-trips next to the audi
   AudioSettings s;
   s.sampleRate = 96000;
   REQUIRE(saveAudioSettings(path, s).ok());
-  CHECK(loadViewPrefs(path) == views::ViewPrefs{});  // no section
+  {
+    views::ViewPrefs fresh;
+    fresh.circuitLayout = doc::CircuitLayout::Islands;  // IS.14
+    CHECK(loadViewPrefs(path) == fresh);  // no section
+  }
   views::ViewPrefs v;
   v.circuitShowInactive = true;
   v.freeRackOpen = true;  // TX.free-rack: the Device view's free-device rack, expanded and its height
@@ -395,6 +399,10 @@ TEST_CASE("settings: the view prefs section (T4.15) round-trips next to the audi
   CHECK(loadAudioSettings(path)->settings.sampleRate == 96000);  // the audio section survives
   REQUIRE(saveAudioSettings(path, s).ok());
   CHECK(loadViewPrefs(path) == v);  // and the views section the audio save
+  { std::ofstream(path) << R"({"views": {"circuitLayout": "classic"}})"; }
+  CHECK_FALSE(loadViewPrefs(path).circuitLayout.has_value());  // IS.14: Classic chosen stays
+  { std::ofstream(path) << R"({"views": {"circuitLayout": "columns"}})"; }
+  CHECK(loadViewPrefs(path).circuitLayout == doc::CircuitLayout::Islands);  // not a choice: the default
   { std::ofstream(path) << R"({"views": {"circuitShowInactive": "yes"}})"; }
   CHECK_FALSE(loadViewPrefs(path).circuitShowInactive);  // the wrong type keeps the default
   { std::ofstream(path) << R"({"views": {"grid": {"adaptive": 1, "level": -40, "fixed": 99, "tuplet": 0}}})"; }  // GZ.1
