@@ -431,6 +431,7 @@ void copyTrackViews(ViewState& view, const Edit& e, const TrackCopies& made) {
       if (n.placeIn != 0) {
         const auto g = device.find(n.placeIn);
         n.placeIn = g != device.end() ? g->second : 0;
+        n.byHand = n.byHand && n.placeIn != 0;
       }
       view.patchNudges[to.value] = n;
     }

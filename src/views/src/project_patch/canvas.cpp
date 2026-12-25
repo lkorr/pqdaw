@@ -42,11 +42,11 @@ namespace {
 
 // TMM.10-fix2: a MIDI track's note source (TL.1: its lane), whose outputs start wires.
 bool isNoteSource(const ProjectPatch& pp, const Node& n) noexcept {
-  return n.kind == NodeKind::Lane && n.band < pp.bands.size() && pp.bands[n.band].kind == doc::TrackKind::Midi;
+  return playsTrack(n.kind) && n.band < pp.bands.size() && pp.bands[n.band].kind == doc::TrackKind::Midi;
 }
 // TX.all-free: a band's source (TL.1: its lane, or a Σ): its output 0 is the track's own signal (its notes, its clips,
 // its sum), a wire's kMainPort source.
-bool isTrackSource(const Node& n) noexcept { return n.kind == NodeKind::Lane || n.kind == NodeKind::Sum; }
+bool isTrackSource(const Node& n) noexcept { return playsTrack(n.kind) || n.kind == NodeKind::Sum; }
 // TL.1: a node the canvas draws and hits (a lane is no block; a folded band's blocks are hidden).
 bool shownNode(const Node& n) noexcept { return n.kind != NodeKind::Lane && !n.folded && !n.rootHost; }  // (MX.18: a rooted model's root module)
 // Whether a press on output pin `pin` starts a wire: a device's (TX.patching: any output, its main one too), a mixer's
@@ -72,7 +72,7 @@ static std::optional<doc::Wire> audioInStart(const ProjectPatch& pp, const Proje
   if (a.kind == NodeKind::Mixer) {
     if (port != "out") return std::nullopt;
     w.mixerOut = pp.bands[a.band].track;
-  } else if (a.kind == NodeKind::Lane || a.kind == NodeKind::Sum) {
+  } else if (isTrackSource(a)) {
     w.noteSource = pp.bands[a.band].track;
     if (from.port != 0) w.port = port;
   } else if (a.kind == NodeKind::Device || a.kind == NodeKind::Terminal) {
@@ -278,6 +278,8 @@ uint32_t ProjectCanvas::nodeAt(Vec2 d) const {
     }
     return kNone;
   }
+  if (!pp.islands.empty())  // IS.8
+    if (const uint32_t l = labelAt(w); l != kNone) return l;
   for (uint32_t i = static_cast<uint32_t>(pp.nodes.size()); i-- > 0;) {
     const Node& n = pp.nodes[i];
     if (!shownNode(n) || n.kind == NodeKind::Terminal || n.kind == NodeKind::Input || n.kind == NodeKind::AudioIn ||
@@ -340,6 +342,7 @@ bool ProjectCanvas::cablesUnder(uint32_t node, Vec2 d) const {
 bool ProjectCanvas::capsuleTitleAt(const Node& n, Vec2 d) const {
   // Zoomed out, the strip keeps a height that can be hit (at most half the frame).
   const float minH = kMinHitPx * (tree() ? tree()->scale() : 1.0f) / std::max(deviceScale(), 1e-6f);
+  if (n.labelK > 0.0f && labelAt(toWorld(d)) == static_cast<uint32_t>(&n - view_.patch().nodes.data())) return true;  // IS.8: (the line under its name may lie lower)
   return toWorld(d).y < n.y + std::max(metrics::kCapsuleTitle, std::min(minH, 0.5f * n.h));
 }
 
@@ -626,7 +629,8 @@ void ProjectCanvas::paintNodeOverlay(ui::PaintContext& ctx) {
       } else if (n.kind == NodeKind::Device && ((!n.lowered && !n.noteStage) || !n.active || !band.active || n.frozen)) {
         // Bypassed (deactivated, missing, on a deactivated track, a render in its place): veiled; the chain wire passes under it.
         const Rect r = snapRect(nr);
-        if (n.mathOp) {  // MX.18: a round one-operation face — its circle veiled; the dim glyph and the unlit button say it
+        const bool veiled = ground_->paintVeil(ctx, i);  // IS.4
+        if (n.mathOp && !veiled) {  // MX.18: a round one-operation face — its circle veiled; the dim glyph and the unlit button say it
           // (MX.24: the circle under the label strip — the panel's round shape, not the block's rect)
           const Rect cr = n.panelRound ? deviceRect(n.x + (n.roundX - n.roundR) * n.scale, n.y + (n.roundY - n.roundR) * n.scale,
                                                      2.0f * n.roundR * n.scale, 2.0f * n.roundR * n.scale)
@@ -634,8 +638,8 @@ void ProjectCanvas::paintNodeOverlay(ui::PaintContext& ctx) {
           dl.addCircleFilled({(cr.x0 + cr.x1) * 0.5f, (cr.y0 + cr.y1) * 0.5f}, (cr.y1 - cr.y0) * 0.5f, ui::mulAlpha(th.circuit.background, 0.55f));
           continue;
         }
-        dl.addRectFilled(r, ui::mulAlpha(th.circuit.background, 0.55f));
-        if (text) {
+        if (!veiled) dl.addRectFilled(r, ui::mulAlpha(th.circuit.background, 0.55f));
+        if (text && (!veiled || n.missing || n.frozen)) {
           const char* why = n.missing ? "missing" : !n.active ? "off" : n.frozen ? "frozen" : "inactive";
           const ui::IRect box{static_cast<int32_t>(r.x0), static_cast<int32_t>(r.y1 - std::round(14.0f * s)), static_cast<int32_t>(r.x1 - r.x0),
                               static_cast<int32_t>(std::round(12.0f * s))};
@@ -649,6 +653,7 @@ void ProjectCanvas::paintNodeOverlay(ui::PaintContext& ctx) {
         }
       }
     }
+    if (!liftPass) paintLabel(ctx);  // IS.8
     paintChains(ctx);  // SV.2: the silent chains' veils, their M and S (chain_buttons.cpp)
     // BP.1: every module's Bypass button, over its face and over its veil (full strength while bypassed): the device
     // chain activator's square, lit while the module is on.
@@ -682,7 +687,7 @@ void ProjectCanvas::paintNodeOverlay(ui::PaintContext& ctx) {
       const float pad = std::round(3.0f * us), lh = std::round(px + 4.0f * us);
       std::vector<Rect> placed;
       ground_->paintNames(ctx, placed);  // IS.2: the bands' names first: no block's goes over one
-      for (uint32_t i = 0; i < pp.nodes.size(); ++i) {
+      for (uint32_t i = 0; i < pp.nodes.size() && pp.islands.empty(); ++i) {  // (IS.4: there a block looks the same at every zoom)
         const Node& n = pp.nodes[i];
         if (i < ps.sceneNode.size() && ps.sceneNode[i] == kNone) continue;  // opened: its frame has the title
         if (!mine(n) || !shownNode(n)) continue;
@@ -1434,7 +1439,7 @@ void ProjectCanvas::paintOverlay(ui::PaintContext& ctx) {
       dl.addCircleFilled(c, 1.9f * cw + 3.0f * us, ui::mulAlpha(th.circuit.selected, 0.16f));
       dl.addCircleStroke(c, 1.9f * cw + 3.0f * us, ui::mulAlpha(th.circuit.selected, 0.85f), std::max(1.0f, std::round(1.5f * us)));
     }
-  if (drop_.node != kNone) paintDrop(ctx);  // CD.1
+  paintDrop(ctx);  // CD.1; IS.7a: a track's
   if (drag_ == Drag::Resize) {  // TX.resize: the block's outline and its scale at its bottom-right corner
     uint32_t rn = resizeTrack_.valid() ? kNone : pp.nodeOf(resizeDevice_);
     if (const uint32_t b = resizeTrack_.valid() ? pp.bandOf(resizeTrack_) : kNone; b != kNone) rn = pp.bands[b].mixer;  // TL.4
@@ -1560,7 +1565,12 @@ bool ProjectCanvas::onPointer(const ui::PointerEvent& e) {
     if (drag_ == Drag::None) {  // BP.1: a compact face's Bypass button shows while the pointer is over it
       uint32_t h = kNone;
       if (scene() && rect().contains(e.pos))
-        if (const uint32_t n = nodeAt(e.pos); n != kNone && view_.patch().nodes[n].bypassHover) h = n;
+        if (const uint32_t n = nodeAt(e.pos); n != kNone) {
+          const std::vector<Node>& nodes = view_.patch().nodes;
+          if (nodes[n].bypassHover) h = n;
+          for (uint32_t c = nodes[n].capsule; h == kNone && c != kNone; c = nodes[c].capsule)  // IS.8: the island it is in
+            if (nodes[c].labelK > 0.0f) h = c;
+        }
       if (h != bypassHover_) {
         bypassHover_ = h;
         markDirty();
@@ -1574,6 +1584,7 @@ bool ProjectCanvas::onPointer(const ui::PointerEvent& e) {
       else if (const uint32_t pg = lanePageAt(e.pos); pg != kNone) key = (uint64_t{3} << 62) | (uint64_t{pg} << 8);
       else if (const uint32_t bp = bypassAt(e.pos); bp != kNone) key = (uint64_t{1} << 61) | (uint64_t{bp} << 8);  // BP.1
       else if (const ChainButton cb = chainButtonAt(e.pos); cb.node != kNone) key = (uint64_t{3} << 61) | (uint64_t{cb.node} << 8) | (cb.solo ? 1u : 0u);  // SV.2
+      else (void)labelInfo(&key);  // IS.8
       if (key != laneInfoKey_) {
         laneInfoKey_ = key;
         infoChanged();
@@ -1581,6 +1592,7 @@ bool ProjectCanvas::onPointer(const ui::PointerEvent& e) {
     }
   }
   if (!scene()) return CircuitCanvas::onPointer(e);
+  if (settle_.on && e.type == ui::PointerType::Down) endSettle();  // IS.7a: what was let go is there
   // bug-wire-cut: a cut cable's halves hang on the pointer (no button held): a left click connects one (or, on empty
   // canvas, lets go), a right click lets go; the moves draw them; the wheel and a middle drag still zoom and pan.
   if (drag_ == Drag::Cut) {
@@ -1690,6 +1702,7 @@ bool ProjectCanvas::onPointer(const ui::PointerEvent& e) {
     swallowUp_ = false;
     return true;
   }
+  if (drag_ == Drag::None && labelPointer(e)) return true;  // IS.8
   // BP.1: a module's Bypass button (before its face's controls: the button sits over the face's corner).
   if (drag_ == Drag::None && e.type == ui::PointerType::Down && e.button == ui::PointerButton::Left && !(e.mods & ui::mod::kAlt))
     if (const uint32_t b = bypassAt(e.pos); b != kNone) {
@@ -1805,7 +1818,7 @@ bool ProjectCanvas::onPointer(const ui::PointerEvent& e) {
       }
       // GU.5: an opened capsule's panel-window button.
       if (node != kNone && pp.nodes[node].group && pp.nodes[node].groupOpen && !v.embedded() &&
-          deviceScale() * metrics::kCapsuleTitle >= 12.0f) {
+          pp.nodes[node].labelK <= 0.0f && deviceScale() * metrics::kCapsuleTitle >= 12.0f) {
         const LaneRect br = ProjectPatchView::panelButtonRect(pp.nodes[node]);
         const graph::Point2 w = toWorld(e.pos);
         if (w.x >= br.x0 && w.x <= br.x1 && w.y >= br.y0 && w.y <= br.y1) {
@@ -1834,6 +1847,7 @@ bool ProjectCanvas::onPointer(const ui::PointerEvent& e) {
         const doc::DeviceId g = n.device;
         if (e.clickCount >= 2 && n.groupOpen) {
           if (capsuleTitleAt(n, e.pos)) v.setGroupOpen(g, false);
+          else (void)v.goToLevel({ProjectPatchView::Level::Kind::Group, g.value});  // IS.5 (elsewhere: nothing)
           return true;
         }
         if (n.groupOpen && interiorAt(node, e.pos)) {
@@ -1961,7 +1975,8 @@ bool ProjectCanvas::onPointer(const ui::PointerEvent& e) {
       }
       // A band's title strip: nudge the band (TX.free-rack: the rack's band is only the space around its blocks).
       if (node == kNone && !v.freeRack()) {
-        if (const uint32_t b = bandAt(e.pos); b != kNone) {
+        const uint32_t named = trackNameAt(toWorld(e.pos));  // IS.8: (half of it stands outside its island)
+        if (const uint32_t b = named != kNone ? named : bandAt(e.pos); b != kNone) {
           if (ground_->takesHold(b, toWorld(e.pos))) {
             drag_ = Drag::Nudge;
             headerClick_ = false;
@@ -2061,6 +2076,7 @@ bool ProjectCanvas::onPointer(const ui::PointerEvent& e) {
           hoverClash_ = doc::WireClash::None;
         }
       }
+      if (heldPress(drag_)) return true;  // IS.5: a click, wherever it ends
       // GU.5: a block, an output's cable or a control's (W) over a panel window: the window shows it would take it.
       v.setPanelDropHover(e.pos, drag_ == Drag::MoveDevice || drag_ == Drag::Wire || drag_ == Drag::BackWire);
       switch (drag_) {
@@ -2115,8 +2131,21 @@ bool ProjectCanvas::onPointer(const ui::PointerEvent& e) {
           dragToPlace(e.pos, e.mods);  // TX.block-drag: the block itself at the pointer, its cables on its ports; CD.1
           break;
         case Drag::Nudge:
+          if (!pp.nudged) {  // IS.7a: a press with Ctrl held, or on a track's name: dragged, a copy of the block, or the track
+            if (std::max(std::fabs(e.pos.x - press_.x), std::fabs(e.pos.y - press_.y)) < drag::kClickSlop * us) break;
+            v.landPush();
+            dropRestKnown_ = false;
+            drag_ = dragNode_ == kNone ? Drag::MoveTrack : Drag::MoveDevice;
+            if (drag_ == Drag::MoveDevice) dragToPlace(e.pos, e.mods);
+            else liftDrag(), updateTrackDrop(e.pos);
+            break;
+          }
           if (!liftBuilt_) v.landPush();  // TX.block-drag: a push still gliding lands first
           liftDrag();
+          break;
+        case Drag::MoveTrack:  // IS.7a
+          liftDrag();
+          updateTrackDrop(e.pos);
           break;
         case Drag::Resize: {
           // The bottom-right corner follows the pointer along the block's diagonal (its top-left stays): the press-time
@@ -2180,6 +2209,9 @@ bool ProjectCanvas::onPointer(const ui::PointerEvent& e) {
     case ui::PointerType::Up: {
       const Drag d = drag_;
       if (d == Drag::MoveDevice) updateDrop(e.pos, e.mods);  // CD.1: what is lit at the release
+      if (d == Drag::MoveTrack) updateTrackDrop(e.pos);
+      last_ = e.pos;
+      Settle letGo = d == Drag::MoveDevice || d == Drag::MoveTrack ? heldNow() : Settle{};  // IS.7a
       drag_ = Drag::None;
       endMergeEdge();  // BR.AB: the hovered cable's highlight ends (finishWire finds the cable again)
       v.setPanelDropHover(e.pos, false);  // GU.5
@@ -2264,8 +2296,16 @@ bool ProjectCanvas::onPointer(const ui::PointerEvent& e) {
             (void)v.dropOnPanelWindow(*pw, bs, e.pos);
             break;
           }
+          if (!pp.nudged) {  // IS.7a
+            const auto held = std::find(dragDevices_.begin(), dragDevices_.end(), letGo.device) - dragDevices_.begin();
+            letGo.devices = finishIslandMove(e.pos);
+            if (held < std::ssize(letGo.devices)) letGo.device = letGo.devices[static_cast<size_t>(held)];
+            else letGo.on = false;
+            break;
+          }
           finishDeviceMove(e.pos);
           break;
+        case Drag::MoveTrack: finishTrackMove(); break;  // IS.7a
         case Drag::MaybeMoveDevice: {
           // A click on a selected block selects only it.
           const uint32_t sn = dragNode_ < v.scene().sceneNode.size() ? v.scene().sceneNode[dragNode_] : kNone;
@@ -2278,7 +2318,7 @@ bool ProjectCanvas::onPointer(const ui::PointerEvent& e) {
         case Drag::Nudge: {
           const float s = deviceScale();
           const float dx = (e.pos.x - press_.x) / s, dy = (e.pos.y - press_.y) / s;
-          const bool moved = std::max(std::fabs(e.pos.x - press_.x), std::fabs(e.pos.y - press_.y)) >= drag::kClickSlop * us;
+          const bool moved = !heldPress(d) && std::max(std::fabs(e.pos.x - press_.x), std::fabs(e.pos.y - press_.y)) >= drag::kClickSlop * us;
           if (moved && dragNode_ != kNone) {
             std::vector<uint32_t> ids;  // TX.block-drag: the selection it brought
             for (const doc::DeviceId dd : dragDevices_) ids.push_back(dd.value);
@@ -2330,6 +2370,7 @@ bool ProjectCanvas::onPointer(const ui::PointerEvent& e) {
       (void)CircuitCanvas::onPointer(e);
       endLift();  // TX.block-drag: the drop's scene placed the blocks (or they are back where they were)
       dragNode_ = dragBand_ = kNone;
+      settleFrom(std::move(letGo));  // IS.7a
       from_ = {};
       if (!sticky_) laneStart_.reset();  // TL.1
       hoverCursor_ = pressCursor(e.pos);
@@ -2515,7 +2556,8 @@ uint32_t ProjectCanvas::bypassAt(Vec2 pos) const {
 bool ProjectCanvas::bypassShown(uint32_t node, LaneRect& out) const {
   const Node& n = view_.patch().nodes[node];
   if (!shownNode(n) || !view_.bypassButton(n, out)) return false;
-  if (n.group && n.groupOpen && deviceScale() * metrics::kCapsuleTitle < 12.0f) return false;  // its strip too thin
+  if (n.labelK > 0.0f && !labelButtons(node) && n.active) return false;  // IS.8
+  if (n.group && n.groupOpen && n.labelK <= 0.0f && deviceScale() * metrics::kCapsuleTitle < 12.0f) return false;  // its strip too thin
   const Rect d = deviceRect(out.x0, out.y0, out.x1 - out.x0, out.y1 - out.y0);
   if (d.x1 - d.x0 < 8.0f) return false;  // too small to hit (far out)
   return !n.bypassHover || !n.active || bypassHover_ == node;  // a compact face: on hover (or while bypassed)
@@ -2539,7 +2581,7 @@ uint32_t ProjectCanvas::stretchEdgeAt(Vec2 pos, bool* left) const {
   const float us = tree() ? tree()->scale() : 1.0f;
   const float zone = std::min(kStretchEdgePx * us / std::max(deviceScale(), 1e-6f), 6.0f * n.scale);
   const float x = toWorld(pos).x;
-  const bool l = x - n.x <= zone, r = n.x + n.w - x <= zone;
+  const bool l = x - n.x <= zone && !fixedNode(node), r = n.x + n.w - x <= zone;  // (IS.5: its left edge has its place)
   if (!l && !r) return kNone;
   if (left != nullptr) *left = l && !(r && n.x + n.w - x < x - n.x);
   return node;
@@ -2584,9 +2626,13 @@ ui::Cursor ProjectCanvas::cursorAt(Vec2 pos) const {
   // TX.resize: S held over a block (what a press would do) and the resize drag itself.
   if (drag_ == Drag::Resize || (drag_ == Drag::None && !panning() && resizeHeld() && resizableAt(pos) != kNone))
     return ui::Cursor::ResizeNWSE;
+  if (heldPress(drag_)) return ui::Cursor::Arrow;  // IS.5
   switch (drag_) {
     case Drag::Wire: return wireCursor_;
-    case Drag::MoveDevice: return bandAt(pos) == kNone && !view_.freeRack() && !drop_.valid() ? ui::Cursor::NotAllowed : ui::Cursor::Move;
+    case Drag::MoveTrack: return ui::Cursor::Move;  // IS.7a
+    case Drag::MoveDevice:
+      if (!view_.patch().nudged) return target_.refused ? ui::Cursor::NotAllowed : ui::Cursor::Move;  // IS.7a
+      return bandAt(pos) == kNone && !view_.freeRack() && !drop_.valid() ? ui::Cursor::NotAllowed : ui::Cursor::Move;
     case Drag::MaybeMoveDevice:
     case Drag::Nudge: return ui::Cursor::Move;
     case Drag::MaybeMoveMixer: return ui::Cursor::Move;  // TX.mixer-look
@@ -2622,6 +2668,15 @@ ui::Cursor ProjectCanvas::cursorAt(Vec2 pos) const {
   return hoverCursor_;
 }
 
+// The one an edge or a corner is dragged of, else the one the pointer is on.
+uint32_t ProjectCanvas::stillNode() const {
+  const ProjectPatch& pp = view_.patch();
+  if (drag_ == Drag::Stretch) return pp.nodeOf(stretchDevice_);
+  if (drag_ == Drag::Resize && resizeTrack_.valid()) return pp.bandOf(resizeTrack_) == kNone ? kNone : pp.bands[pp.bandOf(resizeTrack_)].mixer;
+  if (drag_ == Drag::Resize) return pp.nodeOf(resizeDevice_);
+  return tree() != nullptr && scene() && rect().contains(tree()->pointerPos()) ? nodeAt(tree()->pointerPos()) : kNone;
+}
+
 ui::Cursor ProjectCanvas::pressCursor(Vec2 pos) const {
   // The order of onPointer's left press (Alt and the middle button pan: the canvas's).
   if (laneTabAt(pos).valid() || spreadButtonAt(pos).valid()) return ui::Cursor::Arrow;  // SW-A-06: a lane tab, a column cell
@@ -2642,10 +2697,11 @@ ui::Cursor ProjectCanvas::pressCursor(Vec2 pos) const {
     }
   if (node == kNone) {
     if (columnBandAt(pos) != kNone) return ui::Cursor::Arrow;  // CI.2: a click unfolds
-    if (const uint32_t b = bandAt(pos); b != kNone && ground_->takesHold(b, toWorld(pos))) return ui::Cursor::Move;
+    const uint32_t named = trackNameAt(toWorld(pos));  // IS.8
+    if (const uint32_t b = named != kNone ? named : bandAt(pos); b != kNone && dragsBand(b) && ground_->takesHold(b, toWorld(pos))) return ui::Cursor::Move;
     return ui::Cursor::Arrow;
   }
-  if (interiorAt(node, pos)) return ui::Cursor::Arrow;  // BR23.A: a selection box
+  if (interiorAt(node, pos) || !dragsNode(node)) return ui::Cursor::Arrow;  // BR23.A: a selection box; IS.5
   return pp.nodes[node].kind == NodeKind::Device || pp.nodes[node].kind == NodeKind::Mixer ? ui::Cursor::Move : ui::Cursor::Arrow;
 }
 
@@ -2834,7 +2890,7 @@ void ProjectCanvas::finishDeviceMove(Vec2 pos) {
       leaveOutside(pos);
       return;
     }
-    const uint32_t b = bandAt(pos);
+    const uint32_t b = v.keeperOf(bandAt(pos), pp.nodes[dragNode_].device);
     if (b == kNone) return;
     const doc::Track* now = doc::findDevice(*v.context().doc(), pp.nodes[dragNode_].device).track;
     if (now != nullptr && now->id == pp.bands[b].track) {
@@ -2894,7 +2950,7 @@ void ProjectCanvas::finishDeviceMove(Vec2 pos) {
     v.nudge(device.value, w.x - start.x, w.y - start.y);
     return;
   }
-  const uint32_t b = bandAt(pos);
+  const uint32_t b = v.keeperOf(bandAt(pos), pp.nodes[dragNode_].device);
   if (b == kNone) return;
   const Band& band = pp.bands[b];
   const Node& moved = pp.nodes[dragNode_];
@@ -3013,7 +3069,11 @@ bool ProjectCanvas::lanePointer(const ui::PointerEvent& e) {
 }
 
 bool ProjectCanvas::onKeyAtPointer(const ui::KeyEvent& e) {
-  if (e.key != ui::key::kTab || (e.mods & ui::mod::kChordMask) != ui::mod::kNone) return false;
+  if ((e.mods & ui::mod::kChordMask) != ui::mod::kNone) return false;
+  // IS.5: a track selected in the arrangement has flown the view to it, and the keys are still the arrangement's: Esc over the
+  // circuit goes out again. (The focus stays: the next Delete is not the circuit's.)
+  if (e.key == ui::key::kEscape) return e.down && view_.wholeSong() && view_.canZoomOut() && onKey(e);
+  if (e.key != ui::key::kTab) return false;
   tree()->setFocus(this);
   pointer_ = tree()->pointerPos();
   return onKey(e);
@@ -3140,7 +3200,7 @@ bool ProjectCanvas::onKey(const ui::KeyEvent& e) {
   if (mods == ui::mod::kNone && (e.key == ui::key::kDelete || e.key == ui::key::kBackspace)) {
     if (view_.deleteSelection(true)) return true;  // BR21.D: healed (each block's main sources joined to its targets)
     // MX.18: Backspace with nothing to delete: one container out (from inside a circuit area to the one around it).
-    if (e.key == ui::key::kBackspace && drag_ == Drag::None && view_.leaveInterior()) return true;
+    if (e.key == ui::key::kBackspace && drag_ == Drag::None && (view_.wholeSong() ? view_.zoomOut() : view_.leaveInterior())) return true;
     return swallow;
   }
 
@@ -3195,7 +3255,8 @@ bool ProjectCanvas::onKey(const ui::KeyEvent& e) {
     if (selection().nodes.empty() && selection().wires.empty()) return true;
   }
   if (mods == ui::mod::kNone && e.key == ui::key::kEscape && selection().nodes.empty() && selection().wires.empty()) {
-    view_.fitAll();  // Esc with nothing selected: back to the whole project (semantic zoom out)
+    if (view_.wholeSong()) (void)view_.zoomOut();  // IS.5: one layer
+    else view_.fitAll();  // Esc with nothing selected: back to the whole project (semantic zoom out)
     return true;
   }
   return CircuitCanvas::onKey(e);
@@ -3233,7 +3294,7 @@ void ProjectCanvas::buildLift() {
   liftModel_.assign(pp.nodes.size(), 0);
   if (dragNode_ == kNone && dragBand_ != kNone) {  // a band by its title: all of its nodes
     for (uint32_t i = 0; i < pp.nodes.size(); ++i)
-      if (pp.nodes[i].band == dragBand_) liftModel_[i] = 1;
+      if (pp.nodes[i].band == dragBand_ || (!pp.nudged && view_.within(pp.nodes[i].band, dragBand_))) liftModel_[i] = 1;  // (IS.7a: a group: its tracks)
   } else {
     for (const doc::DeviceId d : dragDevices_)
       if (const uint32_t n = pp.nodeOf(d); n != kNone) liftModel_[n] = 1;
@@ -3260,6 +3321,7 @@ void ProjectCanvas::liftDrag() {
   if (!liftBuilt_) buildLift();
   const float s = std::max(deviceScale(), 1e-6f);
   setNodeDrag(liftScene_, {(last_.x - press_.x) / s, (last_.y - press_.y) / s});
+  setDragCopies(copying_);  // IS.7a
   ground_->updateGrow();  // TX.drag-grow
   markDirty();
 }
@@ -3269,6 +3331,7 @@ void ProjectCanvas::endLift() {
   liftModel_.clear();
   liftScene_.clear();
   dragDevices_.clear();
+  copying_ = false, target_ = {}, settle_ = {};  // IS.7a
   ground_->clearGrow();
   clearNodeDrag();
   updateColumn(true);  // CI.2
@@ -3305,6 +3368,7 @@ void ProjectCanvas::onCaptureLost() {
 
 void ProjectCanvas::onInteractionCancelled() {
   if (drag_ == Drag::Cut) endCut(false);  // bug-wire-cut: Esc — the cut cable back exactly, nothing else changed
+  Settle letGo = (drag_ == Drag::MoveDevice || drag_ == Drag::MoveTrack) && !copying_ ? heldNow() : Settle{};  // IS.7a
   endLift();  // TX.block-drag: the blocks back in place, their cables swing back
   if (drag_ == Drag::Port && portPin_ != kNone) releasePort(portPin_);  // TX.orbit-ports: Esc: where it was
   portPin_ = kNone;
@@ -3332,6 +3396,7 @@ void ProjectCanvas::onInteractionCancelled() {
   from_ = {};
   CircuitCanvas::onInteractionCancelled();
   updateColumn(true);  // AQ.21: as onCaptureLost
+  settleFrom(std::move(letGo));  // IS.7a
 }
 
 // ---- TX.node-menu ----------------------------------------------------------------------------------------------------
@@ -3423,7 +3488,7 @@ void ProjectCanvas::afterRebuild() {
   keepNode_ = keepFrom_ = {};
   keepBand_ = {};
   const bool indexed = drag_ == Drag::Wire || drag_ == Drag::MaybeMoveDevice || drag_ == Drag::MoveDevice || drag_ == Drag::Nudge ||
-                       drag_ == Drag::MaybeMoveMixer || drag_ == Drag::MoveMixer || drag_ == Drag::MaybeMoveAlone;
+                       drag_ == Drag::MaybeMoveMixer || drag_ == Drag::MoveMixer || drag_ == Drag::MaybeMoveAlone || drag_ == Drag::MoveTrack;
   if (lost && (indexed || sticky_)) {
     // What the gesture held went away (an undo, another edit): it ends here, without an edit (its release does nothing).
     endLift();
@@ -3440,7 +3505,8 @@ void ProjectCanvas::afterRebuild() {
   liftModel_.clear();
   liftScene_.clear();
   if (liftDragging()) liftDrag();
-  else updateColumn(true);  // CI.2
+  else if (!settle_.on) updateColumn(true);  // CI.2
+  else if (!settleLift()) settle_ = {};  // IS.7a: on its way still
   // bug-wire-cut: the halves' ports found again (by the wire's ends); a cut whose gesture went (a reset) ends.
   if (drag_ == Drag::Cut) {
     if (!view_.context().store().inGesture()) {
@@ -4029,7 +4095,8 @@ void ProjectCanvas::endCut(bool keep) {
 
 void ProjectCanvas::onFrame(double now) {
   CircuitCanvas::onFrame(now);
-  if (rename_.editing() && blockOf(renameDevice_) == kNone) rename_.end(false);
+  stepSettle(now);  // IS.7a
+  if (rename_.editing() && (renameTrack_.valid() ? view_.patch().bandOf(renameTrack_) : blockOf(renameDevice_)) == kNone) rename_.end(false);
   rename_.frame();
   if (flip_.valid()) {  // FD.11: the page flip (frames only while it runs)
     if (flipT0_ < 0.0) flipT0_ = now;
@@ -4161,7 +4228,15 @@ ui::InfoText ProjectCanvas::info() const {
             "Esc puts the cable back. One undo step."};
   if (drag_ == Drag::MoveDevice && drop_.valid())  // CD.1
     return {drop_.edge != kNone ? "Into the cable" : drop_.at.kind == doc::ops::SeriesPlace::Kind::Before ? "Before this block" : "After this block",
-            "Released here it is wired into the signal path; where it was, the path closes. Hold Ctrl to only move it, Esc cancels."};
+            view_.patch().nudged ? "Released here it is wired into the signal path; where it was, the path closes. Hold Ctrl to only move it, Esc cancels."
+            : copying_ ? "Released here a copy is wired into the signal path. Esc cancels."
+                       : "Released here it is wired into the signal path; where it was, the path closes. Hold Ctrl to put a copy there, Esc cancels."};
+  if (drag_ == Drag::MoveDevice && !view_.patch().nudged && target_.region != kNone)  // IS.7a
+    return {copying_ ? "Copy onto the lit island" : "Onto the lit island",
+            copying_ ? "Released here a copy stands there, wired to nothing yet. Esc cancels."
+                     : "Released here it leaves its signal path, which closes, and stands there. Hold Ctrl to put a copy there, Esc cancels."};
+  if (drag_ == Drag::MoveTrack && target_.region != kNone)
+    return {"Move Track", "Released here the track goes into the group whose island is lit (the song's: out of its group), to the marked place in the order. Esc cancels."};
   if (drag_ == Drag::Resize || (drag_ == Drag::None && resizeHeld() && resizableAt(pointer_) != kNone)) {  // TX.resize
     const ProjectPatch& pp = view_.patch();
     const uint32_t at = drag_ == Drag::Resize ? (resizeTrack_.valid() ? kNone : pp.nodeOf(resizeDevice_)) : resizableAt(pointer_);
@@ -4236,6 +4311,7 @@ ui::InfoText ProjectCanvas::info() const {
             "selected one. One undo step (0 does the same for the selection)."};
   }
   if (ui::InfoText chain = chainButtonInfo(); !chain.empty()) return chain;  // SV.2
+  if (ui::InfoText label = labelInfo(); !label.empty()) return label;        // IS.8
   if (drag_ == Drag::Stretch || (drag_ == Drag::None && stretchEdgeAt(pointer_) != kNone))  // DT.3
     return {"Stretch module",
             "Drag the edge to widen the module (its height stays): a longer slider, more markings and labels. One undo step; "
@@ -4504,6 +4580,7 @@ void ProjectCanvas::paintLanePorts(ui::PaintContext& ctx) {
       const Rect cr = snapRect(deviceRect(n.x + kAudioInRing, n.y + dy, n.w - kAudioInRing, n.h));
       if (!overlaps(cr, clip)) continue;
       const bool hot = drag_ == Drag::None && audioInAt(pointer_) == b.audioIn;
+      if (ground_->paintAudioIn(ctx, b.audioIn, hot)) continue;  // IS.4
       const Rgba audio = th.circuit.wireAudio;
       dl.addRoundedRectFilled(cr, 2.0f * us, ui::lerp(th.circuit.background, audio, hot ? 0.40f : 0.20f));
       dl.addRoundedRectStroke(cr, 2.0f * us, ui::mulAlpha(audio, hot ? 1.0f : 0.7f), std::max(1.0f, std::round(us)));
@@ -4605,7 +4682,7 @@ bool ProjectCanvas::laneEdgePointer(const ui::PointerEvent& e) {
       v.embedded() || pp.scoped)
     return false;
   // The fold triangle in a band's title strip; TL.2: the automation toggle after it.
-  if (const uint32_t b = bandAt(e.pos); b != kNone && metrics::kTitle * deviceScale() >= 8.0f) {
+  if (const uint32_t b = pp.islands.empty() ? bandAt(e.pos) : kNone; b != kNone && metrics::kTitle * deviceScale() >= 8.0f) {
     const LaneRect fr = ProjectCanvas::foldButtonRect(pp.bands[b]);
     graph::Point2 w = toWorld(e.pos);
     if (pp.bands[b].folded) w.x -= columnShift();  // CI.2: its header where it is drawn
@@ -4742,7 +4819,7 @@ uint32_t ProjectCanvas::blockOf(doc::DeviceId device) const noexcept {
 bool ProjectCanvas::beginRename(doc::DeviceId device, std::function<void(const std::string&)> commit) {
   const uint32_t n = blockOf(device);
   if (n == kNone || rename_.shown()) return false;
-  renameDevice_ = device;
+  renameDevice_ = device, renameTrack_ = {};
   rename_.begin(*this, view_.patch().nodes[n].title, std::move(commit));
   return true;
 }
@@ -4758,6 +4835,7 @@ ui::IRect ProjectCanvas::renameRect(uint32_t node) const {
   const WorldRect f = frameNow(node);
   const Rect r = deviceRect(f.x0, f.y0, f.x1 - f.x0, f.y1 - f.y0);
   const float us = tree() != nullptr ? tree()->scale() : 1.0f, s = deviceScale();
+  if (n.labelK > 0.0f) return renameRect(LaneRect{n.labelX0, n.labelY - kLabelHalf * n.labelK, n.labelX, n.labelY + kLabelHalf * n.labelK});  // IS.8
   const bool open = n.group && n.groupOpen;
   const float strip = open ? metrics::kCapsuleTitle * s : metrics::kEditorTitleH * n.scale * s;
   // A field one can type in at any zoom: over a wide block no wider than a name, over a tiny one wider than the block.
@@ -4779,8 +4857,13 @@ void ProjectCanvas::arrange(ui::LayoutPass& pass) {
   CircuitCanvas::arrange(pass);
   updateColumn();  // CI.2
   if (rename_.shown()) {
-    const uint32_t n = blockOf(renameDevice_);
-    rename_.place(pass, n != kNone ? renameRect(n) : ui::IRect{});
+    if (renameTrack_.valid()) {  // IS.8
+      const uint32_t b = view_.patch().bandOf(renameTrack_);
+      rename_.place(pass, b != kNone ? renameRect(ground_->labelRect(b)) : ui::IRect{});
+    } else {
+      const uint32_t n = blockOf(renameDevice_);
+      rename_.place(pass, n != kNone ? renameRect(n) : ui::IRect{});
+    }
   }
   ui::Widget* ruler = view_.ruler();
   if (ruler == nullptr) return;

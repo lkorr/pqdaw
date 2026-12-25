@@ -1,0 +1,485 @@
+// IS.7a: drags in a layout that has the places itself (Islands: ProjectPatch::nudged off). What is dragged goes somewhere: into the
+// signal path (series_drop.cpp, as in Classic), onto another track's island, into an opened group's, out of its group; with
+// Ctrl a copy of it does; a track, by its island's name, into a group, out of one, to another place in the order. The island
+// that takes it is lit (ground_islands.cpp), and what a release would change nothing of goes back to where it stands.
+// The edits are Classic's (doc::ops). Nothing here runs by itself: a step of a drag looks at the islands once and tries an edit only
+// for a place not tried before; what was let go takes some 0.3 s to its place, as a lifted picture over a scene laid out once.
+#include <algorithm>
+#include <cmath>
+#include <optional>
+#include <string>
+
+#include "internal.h"
+#include "saved_places.h"
+#include "pq/document/devices.h"
+#include "pq/document/edit_devices.h"
+#include "pq/document/edit_tracks.h"
+#include "pq/document/instrument_groups.h"
+#include "pq/views/project_patch/project_patch_view.h"
+
+namespace pq::views::project_patch {
+
+namespace {
+
+constexpr float kLetGoOmega = 24.0f;  // as fast as blocks part (ProjectPatchView::stepPush)
+
+graph::Point2 middleOf(const Node& n) noexcept { return {n.x + 0.5f * n.w, n.y + 0.5f * n.h}; }
+// The node of `d` itself (not the closed group it is in), or kNone.
+uint32_t ownNode(const ProjectPatch& pp, doc::DeviceId d) noexcept {
+  const uint32_t n = d.valid() ? pp.nodeOf(d) : kNone;
+  return n < pp.nodes.size() && pp.nodes[n].device == d && !pp.nodes[n].folded ? n : kNone;
+}
+bool named(const doc::ops::SeriesPlace& at) noexcept { return at.block.valid() || at.wire.valid() || at.mixer.valid(); }
+// The document after `e`, or null.
+doc::Snapshot tried(const doc::Snapshot& p, const doc::ops::EditResult& e) {
+  if (!e) return nullptr;
+  if (e->empty()) return p;
+  doc::ChangeSet cs;
+  Result<doc::Snapshot> r = doc::apply(p, e->command, cs);
+  return r ? *r : nullptr;
+}
+
+}  // namespace
+
+// ---- what can be dragged ----------------------------------------------------------------------------------------------
+
+// IS.5: a track's own blocks, its mixer and the track itself stand where the layout has them (ProjectPatch::nudged off: no place
+// of theirs is kept).
+bool ProjectCanvas::fixedNode(uint32_t node) const noexcept {
+  const ProjectPatch& pp = view_.patch();
+  return !pp.nudged && node < pp.nodes.size() && pp.nodes[node].capsule == kNone;
+}
+bool ProjectCanvas::dragsNode(uint32_t node) const noexcept {
+  return !fixedNode(node) || view_.patch().nodes[node].kind == NodeKind::Device;
+}
+bool ProjectCanvas::dragsBand(uint32_t band) const noexcept {
+  const ProjectPatch& pp = view_.patch();
+  return pp.nudged || (band < pp.bands.size() && pp.bands[band].kind != doc::TrackKind::Master);
+}
+bool ProjectCanvas::heldPress(Drag d) const noexcept {
+  if (d != Drag::Nudge && d != Drag::MaybeMoveDevice && d != Drag::MaybeMoveAlone && d != Drag::MaybeMoveMixer) return false;
+  return dragNode_ == kNone ? !dragsBand(dragBand_) : !dragsNode(dragNode_);
+}
+
+bool ProjectCanvas::bandCarried(uint32_t band) const noexcept {
+  if (!liftBuilt_ || band == kNone) return false;
+  const uint32_t root = drag_ == Drag::MoveTrack ? dragBand_ : settle_.on && settle_.track.valid() ? view_.patch().bandOf(settle_.track) : kNone;
+  return root != kNone && (band == root || view_.within(band, root));
+}
+
+// ---- where a release goes ---------------------------------------------------------------------------------------------
+
+void ProjectCanvas::updateIslandDrop(ui::Vec2 pos) {
+  const ProjectPatchView& v = view_;
+  const ProjectPatch& pp = v.patch();
+  const doc::Snapshot& p = v.context().doc();
+  IslandDrop to;
+  if (drag_ == Drag::MoveDevice && p && dragNode_ < pp.nodes.size() && !dragDevices_.empty() && rect().contains(pos) && v.panelWindowAt(pos) == nullptr) {
+    const auto regionOf = [&](doc::TrackId track, doc::DeviceId group) {
+      for (; group.valid(); group = v.context().findDevice(group).device != nullptr ? v.context().findDevice(group).device->group : doc::DeviceId{})
+        for (uint32_t r = static_cast<uint32_t>(pp.bands.size()); r < pp.regions.size(); ++r)
+          if (pp.nodes[pp.regions[r].node].device == group) return r;
+      return pp.bandOf(track);
+    };
+    if (drop_.valid()) {
+      if (drop_.at.mixer.valid()) {
+        to.track = drop_.at.mixer;
+      } else if (drop_.at.block.valid()) {
+        const doc::DeviceLoc l = v.context().findDevice(drop_.at.block);
+        if (l.device != nullptr) to.track = l.track->id, to.group = l.device->group;
+      } else if (const doc::Wire* w = doc::findWire(*p, drop_.at.wire)) {
+        const doc::WireContainer c = doc::wireContainer(*p, *w);
+        to.track = c.track, to.group = c.group;
+      }
+      to.region = regionOf(to.track, to.group);
+    } else if (const uint32_t b = v.keeperOf(bandAt(pos), pp.nodes[dragNode_].device); b < pp.bands.size()) {
+      std::vector<uint32_t> ours;
+      for (const doc::DeviceId d : dragDevices_) ours.push_back(pp.nodeOf(d));
+      const uint32_t into = holderAt(toWorld(pos), b, ours);
+      to.track = pp.bands[b].track;
+      if (into != kNone) to.group = pp.nodes[into].device;
+      bool elsewhere = copying_;
+      for (const doc::DeviceId d : dragDevices_) {
+        const doc::DeviceLoc l = v.context().findDevice(d);
+        elsewhere = elsewhere || (l.device != nullptr && (l.track->id != to.track || l.device->group != to.group));
+      }
+      if (elsewhere) {
+        to.refused = !v.fitsOnIsland(dragDevices_, to.track, to.group, copying_);
+        if (!to.refused) to.region = regionOf(to.track, to.group);
+      }
+    }
+  }
+  if (to == target_) return;
+  target_ = to;
+  markDirty();
+}
+
+void ProjectCanvas::updateTrackDrop(ui::Vec2 pos) {
+  const ProjectPatchView& v = view_;
+  const ProjectPatch& pp = v.patch();
+  IslandDrop to;
+  if (dragBand_ < pp.bands.size() && rect().contains(pos)) {
+    const Band& own = pp.bands[dragBand_];
+    const bool send = own.kind == doc::TrackKind::Return;  // (they have an order of their own)
+    const graph::Point2 w = toWorld(pos);
+    uint32_t on = kNone;  // the innermost island there that is not its own
+    for (uint32_t b = 0; b < pp.bands.size() && b < pp.islands.size(); ++b)
+      if (b != dragBand_ && !v.within(b, dragBand_) && pp.islands[b].outline.contains(w) &&
+          (on == kNone || on == pp.master || (b != pp.master && pp.bands[b].depth >= pp.bands[on].depth)))
+        on = b;
+    const bool group = on != kNone && pp.bands[on].kind == doc::TrackKind::Group;
+    const bool track = on != kNone && !group && on != pp.master && (pp.bands[on].kind == doc::TrackKind::Return) == send;
+    if (on != kNone && (!send || track)) {
+      const uint32_t parent = group ? on : track ? pp.regions[on].parent : kNone;  // (kNone: the song)
+      std::vector<uint32_t> there;  // those it would stand among, in their order (the bands')
+      for (uint32_t b = 0; b < pp.bands.size() && b < pp.islands.size(); ++b)
+        if (b != dragBand_ && b != pp.master && (pp.bands[b].kind == doc::TrackKind::Return) == send && pp.regions[b].parent == parent) there.push_back(b);
+      // Beside the one it is over, else the nearest: before it over its upper half, after it under that.
+      size_t at = there.size();
+      double best = 1e300;
+      for (size_t i = 0; i < there.size(); ++i) {
+        const IslandRect& r = pp.islands[there[i]].outline.outerBounds;
+        const double d = there[i] == on ? -1.0 : std::hypot(std::max({r.x0 - w.x, 0.0f, w.x - r.x1}), std::max({r.y0 - w.y, 0.0f, w.y - r.y1}));
+        if (d < best) best = d, at = i;
+      }
+      uint32_t before = kNone;
+      if (at < there.size()) {
+        const IslandRect& r = pp.islands[there[at]].outline.outerBounds;
+        to.beside = there[at], to.under = w.y > 0.5f * (r.y0 + r.y1);
+        if (!to.under) before = there[at];
+        else if (at + 1 < there.size()) before = there[at + 1];
+      }
+      const auto next = std::find_if(there.begin(), there.end(), [&](uint32_t b) { return b > dragBand_; });
+      if (pp.regions[dragBand_].parent != parent || before != (next != there.end() ? *next : kNone)) {
+        to.region = parent != kNone ? parent : pp.master;
+        if (parent != kNone) to.track = pp.bands[parent].track;
+        if (before != kNone) to.before = pp.bands[before].track;
+      } else {
+        to = {};  // (it stands there)
+      }
+    }
+  }
+  if (to == target_) return;
+  target_ = to;
+  const std::string into = to.track.valid() ? " into " + pp.bands[pp.bandOf(to.track)].name : std::string();
+  view_.context().setStatus(to.region == kNone ? std::string() : "Move Track" + into);
+  markDirty();
+}
+
+// ---- the release ------------------------------------------------------------------------------------------------------
+
+std::vector<doc::DeviceId> ProjectCanvas::finishIslandMove(ui::Vec2 pos) {
+  ProjectPatchView& v = view_;
+  const ProjectPatch& pp = v.patch();
+  const SeriesDrop drop = drop_;
+  const IslandDrop to = target_;
+  const std::vector<doc::DeviceId> devices = dragDevices_;
+  setDrop({});
+  if (dragNode_ >= pp.nodes.size() || devices.empty()) return {};
+  const graph::Point2 w = toWorld(pos), start = toWorld(press_);
+  const float dx = w.x - start.x, dy = w.y - start.y;
+  if (!drop.valid() && to.region == kNone && !to.refused) {  // nowhere else: inside its own group a block is where it was put
+    std::vector<uint32_t> ids;
+    for (const doc::DeviceId d : devices) ids.push_back(d.value);
+    if (!copying_ && to.track.valid()) v.nudge(ids, dx, dy);
+    return copying_ ? std::vector<doc::DeviceId>{} : devices;
+  }
+  // What the picture is held by: the block it goes beside, else what is nearest to the pointer; never what is carried.
+  v.dropping_ = ProjectPatchView::Dropping{pos, copying_ ? std::vector<doc::DeviceId>{} : devices, {}};
+  const auto stands = [&](uint32_t n) {
+    for (uint32_t guard = 0; !copying_ && n < pp.nodes.size() && guard < 32; n = pp.nodes[n].capsule, ++guard)
+      if (std::find(devices.begin(), devices.end(), pp.nodes[n].device) != devices.end()) return false;
+    return true;
+  };
+  for (const uint32_t n : {drop.node, drop.edge < pp.edges.size() ? pp.edges[drop.edge].from : kNone, drop.edge < pp.edges.size() ? pp.edges[drop.edge].to : kNone})
+    if (n < pp.nodes.size() && pp.nodes[n].kind == NodeKind::Device && stands(n)) {
+      v.turning_ = pp.nodes[n].device;
+      break;
+    }
+  std::vector<doc::DeviceId> carried = devices;
+  if (copying_) {
+    carried = v.copyToIsland(devices, drop.valid() ? drop.at : doc::ops::SeriesPlace{}, to.track, to.group, dx, dy);
+  } else if (drop.valid()) {
+    (void)v.placeInSeries(devices, drop.at, dx, dy);
+  } else {
+    std::vector<graph::Point2> at;
+    bool here = true;
+    for (const doc::DeviceId d : devices) {
+      const uint32_t n = pp.nodeOf(d);
+      const graph::Point2 m = n < pp.nodes.size() ? middleOf(pp.nodes[n]) : w;
+      at.push_back({m.x + dx, m.y + dy});
+      const doc::DeviceLoc l = v.context().findDevice(d);
+      here = here && l.device != nullptr && l.track->id == to.track;
+    }
+    const uint32_t into = ownNode(pp, to.group);
+    if (here && into != kNone && !pp.nodes[into].circuit) (void)v.moveIntoGroup(devices, to.group, dx, dy);
+    else (void)v.moveToIsland(devices, to.track, to.group, at);
+  }
+  v.turning_ = {};
+  v.dropping_.reset();
+  return carried;
+}
+
+void ProjectCanvas::finishTrackMove() {
+  ProjectPatchView& v = view_;
+  if (dragBand_ >= v.patch().bands.size() || target_.region == kNone) return;
+  const IslandDrop to = target_;
+  const doc::TrackId track[1] = {v.patch().bands[dragBand_].track};
+  drag_ = Drag::MoveTrack;  // (bandCarried: what holds nothing)
+  v.dropping_ = ProjectPatchView::Dropping{last_, {}, track[0]};
+  const doc::ops::EditResult e = doc::ops::moveTracks(*v.context().doc(), track, to.track, to.before);
+  (void)v.apply(e, "Move Track");
+  v.sync();
+  v.dropping_.reset();
+  drag_ = Drag::None;
+  v.reveal(track[0]);
+}
+
+// ---- what was let go goes to its place --------------------------------------------------------------------------------
+
+ProjectCanvas::Settle ProjectCanvas::heldNow() const {
+  const ProjectPatch& pp = view_.patch();
+  Settle s;
+  if (pp.nudged || !liftBuilt_) return s;
+  uint32_t n = dragNode_;
+  if (dragNode_ == kNone && dragBand_ < pp.bands.size()) s.track = pp.bands[dragBand_].track, n = pp.bands[dragBand_].source;
+  if (n >= pp.nodes.size()) return s;
+  if (!s.track.valid()) s.device = pp.nodes[n].device, s.devices = dragDevices_;
+  const graph::Point2 m = middleOf(pp.nodes[n]), by = nodeDragOffset();
+  const ui::Vec2 at = toDevice({m.x + by.x, m.y + by.y});
+  s.from = {at.x, at.y};
+  s.on = true;
+  return s;
+}
+
+void ProjectCanvas::settleFrom(Settle s) {
+  const ProjectPatch& pp = view_.patch();
+  if (!s.on || pp.nudged || !view_.pushAnimated_ || !view_.shown()) return;
+  const uint32_t band = s.track.valid() ? pp.bandOf(s.track) : kNone;
+  const uint32_t n = s.track.valid() ? (band != kNone ? pp.bands[band].source : kNone) : ownNode(pp, s.device);
+  if (n >= pp.nodes.size()) return;
+  const graph::Point2 m = middleOf(pp.nodes[n]);
+  const ui::Vec2 at = toDevice(m);
+  const float k = std::max(deviceScale(), 1e-6f);
+  s.off = {(s.from.x - at.x) / k, (s.from.y - at.y) / k};
+  if (std::hypot(s.off.x, s.off.y) * k < 1.0f) return;
+  settle_ = std::move(s);
+  if (settleLift()) requestFrame();
+  else endSettle();
+}
+
+bool ProjectCanvas::settleLift() {
+  dragDevices_.swap(settle_.devices);
+  dragBand_ = settle_.track.valid() ? view_.patch().bandOf(settle_.track) : kNone;
+  buildLift();
+  dragBand_ = kNone;
+  dragDevices_.swap(settle_.devices);
+  if (liftScene_.empty()) return false;
+  setNodeDrag(liftScene_, settle_.off);
+  markDirty();
+  return true;
+}
+
+void ProjectCanvas::stepSettle(double now) {
+  if (!settle_.on) return;
+  if (settle_.last < 0.0) settle_.last = now - 1.0 / 60.0;
+  constexpr double kStep = 1.0 / 240.0;
+  const auto steps = std::clamp(static_cast<int>(std::ceil(std::clamp(now - settle_.last, 0.0, 0.05) / kStep)), 1, 12);
+  settle_.last = now;
+  constexpr auto dt = static_cast<float>(kStep);
+  for (int i = 0; i < steps; ++i) {  // critically damped
+    settle_.v.x += (-kLetGoOmega * kLetGoOmega * settle_.off.x - 2.0f * kLetGoOmega * settle_.v.x) * dt;
+    settle_.v.y += (-kLetGoOmega * kLetGoOmega * settle_.off.y - 2.0f * kLetGoOmega * settle_.v.y) * dt;
+    settle_.off.x += settle_.v.x * dt, settle_.off.y += settle_.v.y * dt;
+  }
+  if (std::hypot(settle_.off.x, settle_.off.y) * deviceScale() < 0.5f) return endSettle();
+  setNodeDrag(liftScene_, settle_.off);
+  requestFrame();
+}
+
+void ProjectCanvas::endSettle() {
+  if (settle_.on) endLift();
+  settle_ = {};
+  markDirty();
+}
+
+// ---- the edits --------------------------------------------------------------------------------------------------------
+
+ProjectPatchView::IslandFits& ProjectPatchView::islandFits(std::span<const doc::DeviceId> devices) const {
+  const doc::Snapshot& now = ctx_.doc();
+  IslandFits& f = islandFits_;
+  if (f.doc.lock() != now || !std::equal(f.devices.begin(), f.devices.end(), devices.begin(), devices.end())) {
+    f = {};
+    f.doc = now;
+    f.devices.assign(devices.begin(), devices.end());
+  }
+  return f;
+}
+
+const ProjectPatchView::IslandFits& ProjectPatchView::withCopies(std::span<const doc::DeviceId> devices) const {
+  IslandFits& f = islandFits(devices);
+  if (f.copied || devices.empty()) return f;
+  f.copied = true;
+  const doc::Snapshot& now = ctx_.doc();
+  const doc::DeviceLoc first = ctx_.findDevice(devices.front());
+  const Result<doc::BlockSet> set = doc::ops::copyBlocks(*now, devices);
+  if (!set || first.device == nullptr) return f;
+  f.ids = ctx_.store().ids();  // (a trial: the store's own ids are not used up)
+  const doc::ops::EditResult e = doc::ops::pasteBlocks(*now, f.ids, first.track->id, *set, first.device->group);
+  f.with = tried(now, e);
+  if (f.with == nullptr) return f;
+  const auto tops = std::count_if(set->devices.begin(), set->devices.end(), [](const doc::DevicePtr& d) { return !d->group.valid(); });
+  f.copies.assign(e->devices.begin(), e->devices.begin() + std::min(tops, std::ssize(e->devices)));
+  return f;
+}
+
+bool ProjectPatchView::copyFitsInSeries(std::span<const doc::DeviceId> devices, const doc::ops::SeriesPlace& at) const {
+  const doc::Snapshot& now = ctx_.doc();
+  if (!now || devices.empty()) return false;
+  const IslandFits& c = withCopies(devices);
+  if (c.with == nullptr) return false;
+  SeriesFits& f = seriesFits_;
+  if (f.doc.lock() != c.with || !std::equal(f.devices.begin(), f.devices.end(), c.copies.begin(), c.copies.end())) {
+    f.doc = c.with;
+    f.devices = c.copies;
+    f.known.clear();
+    f.ends = doc::ops::seriesEnds(*c.with, ctx_.deviceLibrary(), c.copies).has_value();
+  }
+  if (!f.ends) return false;
+  for (const auto& [place, fits] : f.known)
+    if (place == at) return fits;
+  doc::IdSource ids = c.ids;
+  const doc::ops::EditResult e = doc::ops::placeInSeries(*c.with, ids, ctx_.deviceLibrary(), c.copies, at);
+  f.known.emplace_back(at, e.ok() && !e->empty());
+  return f.known.back().second;
+}
+
+bool ProjectPatchView::fitsOnIsland(std::span<const doc::DeviceId> devices, doc::TrackId track, doc::DeviceId group, bool copies) const {
+  const doc::Snapshot& now = ctx_.doc();
+  if (!now || devices.empty()) return false;
+  IslandFits& f = islandFits(devices);
+  for (const IslandFits::Known& k : f.known)
+    if (k.track == track && k.group == group && k.copies == copies) return k.fits;
+  doc::IdSource ids = ctx_.store().ids();
+  const doc::DeviceLibrary* lib = ctx_.deviceLibrary();
+  bool fits = false;
+  if (copies) {
+    const Result<doc::BlockSet> set = doc::ops::copyBlocks(*now, devices);
+    fits = set.ok() && tried(now, doc::ops::pasteBlocks(*now, ids, track, *set, group)) != nullptr;
+  } else {
+    const doc::Snapshot there = tried(now, doc::ops::moveDevicesToTrack(*now, ids, lib, devices, track));
+    fits = there != nullptr && tried(there, doc::ops::setDevicesGroup(*there, ids, lib, devices, group)) != nullptr;
+  }
+  f.known.push_back({track, group, copies, fits});
+  return fits;
+}
+
+bool ProjectPatchView::moveToIsland(std::span<const doc::DeviceId> devices, doc::TrackId track, doc::DeviceId group, std::span<const graph::Point2> at) {
+  sync();
+  landPush();
+  const char* what = devices.size() > 1 ? "Move Devices" : "Move Device";
+  const uint32_t frame = ownNode(patch_, group);
+  const graph::Point2 was = frame != kNone ? graph::Point2{patch_.nodes[frame].x, patch_.nodes[frame].y} : graph::Point2{};
+  const std::vector<Place> before = places();
+  StoreGesture gesture(ctx_.store(), what);
+  settleHeld_ = true;  // all placed, then the overlap rule once
+  const auto step = [&](const doc::ops::EditResult& e) { return e.ok() && e->empty() ? true : apply(e, what); };
+  const bool moved = step(doc::ops::moveDevicesToTrack(*ctx_.doc(), ctx_.store().ids(), ctx_.deviceLibrary(), devices, track)) &&
+                     step(doc::ops::setDevicesGroup(*ctx_.doc(), ctx_.store().ids(), ctx_.deviceLibrary(), devices, group));
+  if (moved) {
+    (void)keepPlaces(before);
+    // In a group: where they were dropped in it (the group itself may stand elsewhere now).
+    sync();
+    if (const uint32_t now = ownNode(patch_, group); now != kNone && frame != kNone) {
+      const graph::Point2 by{patch_.nodes[now].x - was.x, patch_.nodes[now].y - was.y};
+      for (size_t i = 0; i < devices.size() && i < at.size(); ++i) placeAt(devices[i], {at[i].x + by.x, at[i].y + by.y});
+    }
+    gesture.commit();
+  }
+  settleHeld_ = false;
+  if (moved) (void)settleOverlaps();
+  return moved;
+}
+
+std::vector<doc::DeviceId> ProjectPatchView::copyToIsland(std::span<const doc::DeviceId> devices, const doc::ops::SeriesPlace& at, doc::TrackId track,
+                                                          doc::DeviceId group, float dx, float dy) {
+  sync();
+  landPush();
+  const doc::Snapshot start = ctx_.doc();
+  const doc::DeviceLoc first = doc::findDevice(*start, devices.front());
+  const Result<doc::BlockSet> set = doc::ops::copyBlocks(*start, devices);
+  if (!set || first.device == nullptr) {
+    ctx_.setStatus("Copy: " + (set ? std::string("the block is gone") : set.error().message));
+    return {};
+  }
+  // Into the path: made beside the originals and taken there, as a duplicate is. Else where they were dropped.
+  const bool path = named(at);
+  if (path) track = first.track->id, group = first.device->group;
+  std::vector<doc::DeviceId> from;
+  std::vector<graph::Point2> middles;
+  for (const doc::DevicePtr& d : set->devices)
+    if (!d->group.valid()) {
+      const uint32_t n = ownNode(patch_, d->id);
+      from.push_back(d->id);
+      const graph::Point2 m = n != kNone ? middleOf(patch_.nodes[n]) : graph::Point2{};
+      middles.push_back({m.x + dx, m.y + dy});
+    }
+  // CX.1: an instrument on a track whose notes go nowhere takes them.
+  const bool plays = !path && !group.valid() && from.size() == 1 && doc::isGroupDevice(**std::find_if(set->devices.begin(), set->devices.end(), [](const doc::DevicePtr& d) {
+    return !d->group.valid();
+  })) && doc::playsWholeNotes(set->devices, from.front());
+  const doc::ops::EditResult e = plays ? doc::ops::pasteBlocksAtNotes(*start, ctx_.store().ids(), track, *set)
+                                       : doc::ops::pasteBlocks(*start, ctx_.store().ids(), track, *set, group);
+  const std::string what = from.size() > 1 ? "Copy Devices" : "Copy Device";
+  if (!e) {
+    ctx_.setStatus(what + ": " + e.error().message);
+    return {};
+  }
+  const std::vector<doc::DeviceId> top(e->devices.begin(), e->devices.begin() + std::min(std::ssize(from), std::ssize(e->devices)));
+  SavedPlaces nudges = saved();
+  for (size_t i = 0; i < top.size(); ++i)  // as large as their originals
+    if (const doc::PatchNudge* its = nudges.find(from[i].value); its != nullptr && its->scale != 1.0f) {
+      const float k = its->scale;
+      nudges.at(top[i].value).scale = k;
+    }
+  const std::vector<Place> before = places();
+  PlaceStep step = placeStep(std::span<const doc::TrackId>(&track, 1));
+  ctx_.seedPluginCopies(*e);
+  StoreGesture gesture(ctx_.store(), what);
+  settleHeld_ = true;
+  bool done = apply(e, what.c_str());
+  if (done) {
+    (void)keepPlaces(before);
+    for (size_t i = 0; i < top.size() && i < middles.size(); ++i) placeAt(top[i], middles[i]);
+  }
+  settleHeld_ = false;
+  if (done && path) done = placeInSeries(top, at, 0.0f, 0.0f, &step);
+  if (!done) {
+    for (const doc::DeviceId d : top) nudges.drop(d.value);
+    return {};
+  }
+  gesture.commit();
+  if (path) {
+    for (const doc::DeviceId d : top) step.places.emplace_back(d.value, std::nullopt);
+    keepPlaceStep(std::move(step));
+  } else {
+    (void)settleOverlaps();
+  }
+  sync();
+  canvas_->clearSelection();
+  selectedGroup_ = {};
+  std::vector<uint32_t> nodes;
+  for (const doc::DeviceId d : top)
+    if (const uint32_t n = patch_.nodeOf(d); n < scene_.sceneNode.size() && scene_.sceneNode[n] != kNone) nodes.push_back(scene_.sceneNode[n]);
+  if (!nodes.empty()) canvas_->select(nodes, {});
+  else if (top.size() == 1 && doc::isGroupDevice(*ctx_.findDevice(top.front()).device)) selectGroup(top.front());
+  ctx_.setStatus("Copied " + std::to_string(top.size()) + (top.size() == 1 ? " block" : " blocks"));
+  // In the order asked for.
+  std::vector<doc::DeviceId> out;
+  for (const doc::DeviceId d : devices)
+    if (const auto i = std::find(from.begin(), from.end(), d); i != from.end() && static_cast<size_t>(i - from.begin()) < top.size())
+      out.push_back(top[static_cast<size_t>(i - from.begin())]);
+  return out;
+}
+
+}  // namespace pq::views::project_patch

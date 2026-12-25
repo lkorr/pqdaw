@@ -371,6 +371,7 @@ TEST_CASE("settings: the view prefs section (T4.15) round-trips next to the audi
   v.clipWindowOpen = false;                                                       // ZW.6
   v.circuitMode = views::CircuitMode::TrackRow;  // CW.1, CI.1
   v.circuitPinMixers = true;  // CI.3
+  v.circuitLayout = doc::CircuitLayout::Islands;  // IS.5
   v.circuitWindowX = 400.0f, v.circuitWindowY = 90.0f, v.circuitWindowW = 760.0f, v.circuitWindowH = 520.0f;
   v.visualizerX = 60.0f, v.visualizerY = 280.0f, v.visualizerW = 1100.0f, v.visualizerH = 480.0f;  // VS.2
   v.visualizerSplit = 180.0f, v.visualizerSpectrogram = false, v.visualizerTurn = pq::views::VisualizerTurn::Front, v.visualizerMarks = pq::views::MarkLook::Off, v.visualizerMarkLook = pq::views::MarkLook::Contours;

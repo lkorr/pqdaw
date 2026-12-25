@@ -1027,6 +1027,12 @@ void FloatingWindow::paint(PaintContext& ctx) {
   }
 }
 
+void FloatingWindow::onFocusWithin(bool) {
+  if (!tree()) return;
+  const IRect r = rect();
+  tree()->damagePart(*this, {r.x, r.y, r.w, static_cast<int32_t>(std::ceil(kTitleH * tree()->scale()))});
+}
+
 void FloatingWindow::paintOver(PaintContext& ctx) {
   const Theme* th = ctx.res.theme;
   if (!th) return;

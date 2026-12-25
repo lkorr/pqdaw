@@ -16,6 +16,7 @@
 #include "../common/paint.h"
 #include "../common/playhead_pace.h"
 #include "internal.h"
+#include "path_bar.h"
 #include "saved_places.h"
 #include "pq/document/plugin_devices.h"
 #include "pq/views/depth_arcs.h"
@@ -127,6 +128,11 @@ ProjectPatchView::ProjectPatchView(ViewContext& ctx) : Widget("project-patch"), 
   canvas_->setZoomLimits(1e-12, 1e12);
   canvas_->onZoomCap = [this](ui::Vec2 device) { return zoomCapAt(device); };
   canvas_->onViewMoved = [this] { viewMoved(); };
+  canvas_->onMovedByHand = [this] {  // IS.5: the wheel on the way somewhere: the user has the view (it flew on, over what the wheel did)
+    if (!viewAnim_.active) return;
+    viewAnim_.active = false;
+    animTarget_ = {};
+  };
   docSub_ = ctx_.subscribe([this](const doc::StoreEvent& e) { onDocument(e); });
   circuitsSub_ = ctx_.addCircuitsShown([this](std::vector<doc::TrackId>& out) { circuitsShown(out); });  // AF.2
   viewSub_ = ctx_.observe([this](uint32_t bits) {
@@ -135,6 +141,7 @@ ProjectPatchView::ProjectPatchView(ViewContext& ctx) : Widget("project-patch"), 
     if (bits & (view_change::kMidiMap | view_change::kKeyboard)) canvas_->markDirty();  // MM.1: the map tints, labels, the pick; VS.19: the S lamps
     if (bits & view_change::kAutomation) refreshAutomation();  // TL.6: overridden / re-enabled
     else if ((bits & view_change::kTransport) && !autoControls_.empty()) applyAutomation();  // TL.6: played, located
+    if (bits & view_change::kPrefs) followLayout(ctx_.viewPrefs().circuitLayout);  // IS.5
     if (bits & view_change::kTimeWindow) timeWindowChanged();  // TL.1: zoomed / scrolled here or in the arrangement
     if (bits & view_change::kModFocus) {  // MD.1: the knobs' depth arcs (faces and opened panels) follow the focus
       // MD.5: another view set the focus (the Device view's cable layer): the selection here sets it again when it is
@@ -269,17 +276,18 @@ void ProjectPatchView::setShown(bool on, bool animate) {
     return;
   }
   const bool fl = on && canFloat && floats();
-  if (fl) animate = false;
+  if (fl || wholeSong()) animate = false;  // (IS.5: there are no lanes that the arrangement's could become)
+  const bool fresh = !fitted_;
   if (on) {
     if (!fl && hideOthers) hideOthers();
     if (fl) placeFloating(true);
     else slot->setVisible(true);
     ensureTimeWindow();  // TL.1: the lanes show the arrangement's time window (set by it once it was laid out)
-    if (arr != nullptr) leaveRoots();  // MX.18: shown beside the arrangement at its rows (viewForArrangement)
+    if (arr != nullptr && !wholeSong()) leaveRoots();  // MX.18: shown beside the arrangement at its rows (viewForArrangement)
     (void)laneEditReady();  // TX.lane-edit: the windows get the arrangement's selection damage from now on
     const std::vector<doc::TrackId> chosen = embedded() ? std::vector<doc::TrackId>{} : selectedTracks();
     if (!embedded()) (void)setShownTracks(chosen);  // CV.2
-    stale_ = stale_ || built_ != ctx_.doc() || (!patch_.scoped && patch_.mixerColumn != floating());  // (CI.2)
+    stale_ = stale_ || built_ != ctx_.doc() || (!patch_.scoped && patch_.islands.empty() && patch_.mixerColumn != floating());  // (CI.2)
     if (!stale_) {  // TL.2: lanes shown / hidden in the arrangement meanwhile
       std::vector<SubLaneSpec> now;
       collectSubLanes(now);
@@ -287,7 +295,15 @@ void ProjectPatchView::setShown(bool on, bool animate) {
     }
     sync();
     refreshAutomation();  // TL.6: what changed while hidden (overrides, lanes)
-    if (fl && tree() != nullptr) {
+    if (wholeSong() && tree() != nullptr) {
+      // IS.5: at once on what is selected; opened again, the camera goes there from where it was.
+      if (pathBar_ != nullptr) pathBar_->showSwitch(!floating());
+      tree()->layoutNow();
+      const bool there = chosen == followed_;
+      followed_ = chosen;
+      if (fresh && (chosen.empty() || !goToTracks(chosen, false))) (void)goToLevel({}, false);
+      else if (!fresh && !there) (void)goToTracks(chosen);
+    } else if (fl && tree() != nullptr) {
       // CW.1: in its window, the selected track's band framed (none: the whole project).
       tree()->layoutNow();
       // CI.1: the window opens on the selected track(s), every other one (in a selected group; with allTracks) minimised.
@@ -508,9 +524,41 @@ void ProjectPatchView::captureArrangement() {
   }
 }
 
+namespace {
+// IS.5: from one track to another. As the zoom goes from the one's to the other's it goes out in between until both are about in
+// view, the further the more, and the middle travels evenly over the SCREEN: one sees the way, and nothing races by.
+// hw, hh: half the canvas in logical px; e: 0 … 1.
+circuit::CircuitCanvas::View flight(const circuit::CircuitCanvas::View& a, const circuit::CircuitCanvas::View& b, double hw, double hh,
+                                    double e) noexcept {
+  const double ax = a.x + hw / a.zoom, ay = a.y + hh / a.zoom, bx = b.x + hw / b.zoom, by = b.y + hh / b.zoom;
+  const double la = std::log(a.zoom), lb = std::log(b.zoom);
+  const double need = std::log(0.8 * std::min(2.0 * hw / std::max(std::fabs(bx - ax), 1e-9), 2.0 * hh / std::max(std::fabs(by - ay), 1e-9)));
+  const double out = std::max(0.0, std::min(la, lb) - need);
+  const auto zoomAt = [&](double t) { return la + (lb - la) * t - out * 4.0 * t * (1.0 - t); };
+  // The way done: ∫ 1 / zoom, by Simpson's rule.
+  const auto way = [&](double t0, double t1) {
+    constexpr int kSteps = 16;
+    double s = 0.0;
+    for (int i = 0; i <= kSteps; ++i)
+      s += (i == 0 || i == kSteps ? 1.0 : i % 2 != 0 ? 4.0 : 2.0) * std::exp(la - zoomAt(t0 + (t1 - t0) * i / kSteps));
+    return s * (t1 - t0);
+  };
+  const double done = way(0.0, e), left = way(e, 1.0), k = done / std::max(done + left, 1e-300);
+  circuit::CircuitCanvas::View v;
+  v.zoom = std::exp(zoomAt(e));
+  v.x = ax + (bx - ax) * k - hw / v.zoom;
+  v.y = ay + (by - ay) * k - hh / v.zoom;
+  return v;
+}
+}  // namespace
+
 void ProjectPatchView::onFrame(double now) {
   if (rebuildDeferred_ && shown()) sync();  // BR.B: a rebuild asked for during the canvas's paint
-  if (rootCheck_) rootCheck();  // MX.18: the view moved: the interior it is rooted in
+  if (std::exchange(reframe_, false) && wholeSong() && goTo(framed_, false)) framedView_ = canvas_->view();  // IS.5: another size: all of it again
+  if (rootCheck_) {
+    rootCheck();  // MX.18: the view moved: the interior it is rooted in
+    readLevels();
+  }
   // GU.5: windows whose group went (hidden at once by syncWindows) are removed here, outside any event of theirs.
   if (windowsStale_) {
     windowsStale_ = false;
@@ -534,10 +582,7 @@ void ProjectPatchView::onFrame(double now) {
       requestFrame();
     } else {
       push_.bodies.clear();
-      if (cascade_ < kPushCascade) {  // TX.block-drag: what the push grew into, next
-        ++cascade_;
-        (void)startPush();
-      }
+      (void)startPush(true);  // TX.block-drag: what the push grew into, next
     }
   }
   if (morph_.active) {
@@ -556,7 +601,8 @@ void ProjectPatchView::onFrame(double now) {
       circuit::CircuitCanvas::View to;
       if (animTargetView(to)) viewAnim_.to = to;
     }
-    const double p = std::clamp((now - viewAnim_.start) / kViewAnimSeconds, 0.0, 1.0);
+    const bool far = animTarget_.on && animTarget_.inProject();  // IS.5
+    const double p = std::clamp((now - viewAnim_.start) / (far ? kFlightSeconds : kViewAnimSeconds), 0.0, 1.0);
     const double e = static_cast<double>(smooth(static_cast<float>(p)));
     // Zoom interpolated geometrically, the centre linearly in world units.
     const double z = viewAnim_.from.zoom * std::pow(viewAnim_.to.zoom / viewAnim_.from.zoom, e);
@@ -578,14 +624,27 @@ void ProjectPatchView::onFrame(double now) {
     v.zoom = z;
     v.x = cx - hw / z;
     v.y = cy - hh / z;
+    if (animTarget_.on && animTarget_.inProject()) v = flight(viewAnim_.from, viewAnim_.to, hw, hh, e);  // IS.5
     canvas_->setView(p >= 1.0 ? viewAnim_.to : v);
-    if (p >= 1.0) viewAnim_.active = false, animTarget_.on = false;
-    else requestFrame();
+    if (p >= 1.0) {
+      viewAnim_.active = false;
+      if (std::exchange(animTarget_.on, false)) framedView_ = canvas_->view();  // IS.5
+    } else {
+      requestFrame();
+    }
   }
 }
 
 void ProjectPatchView::arrange(ui::LayoutPass& pass) {
-  pass.place(*canvas_, rect());
+  // IS.5: the path bar over the canvas.
+  const int32_t bar = pathBar_ != nullptr && pathBar_->visible() ? std::min(rect().h, pass.px(PathBar::kHeight)) : 0;
+  if (pathBar_ != nullptr) pass.place(*pathBar_, {rect().x, rect().y, rect().w, bar});
+  const ui::IRect before = canvas_->rect(), under{rect().x, rect().y + bar, rect().w, rect().h - bar};
+  if (bar > 0 && (before.w != under.w || before.h != under.h) && (framedNow() || reframe_)) {
+    reframe_ = true;
+    requestFrame();
+  }
+  pass.place(*canvas_, under);
   // GU.5: the panel windows over the canvas, where their view state puts them (logical px from the view's top-left),
   // kept so their title bars stay reachable; none while the view morphs.
   for (panel::PanelWindow* w : windows_) {
@@ -599,7 +658,7 @@ void ProjectPatchView::arrange(ui::LayoutPass& pass) {
     const int32_t hh = st.minimised ? pass.px(panel::PanelWindow::kTitleH) : std::min(rect().h, pass.px(std::max(st.h, panel::PanelWindow::kMinH)));
     const int32_t keep = pass.px(48.0f);
     const int32_t x = std::clamp(rect().x + pass.px(st.x), rect().x - ww + keep, rect().right() - keep);
-    const int32_t y = std::clamp(rect().y + pass.px(st.y), rect().y, rect().bottom() - pass.px(panel::PanelWindow::kTitleH));
+    const int32_t y = std::clamp(rect().y + pass.px(st.y), rect().y + bar, std::max(rect().y + bar, rect().bottom() - pass.px(panel::PanelWindow::kTitleH)));
     pass.place(*w, {x, y, ww, hh});
   }
   // TX.groups: an embedded view (a group's panel) builds itself once it has a size (it fits the capsule then).
@@ -653,7 +712,7 @@ void ProjectPatchView::paint(ui::PaintContext& ctx) {
           r.y0 > static_cast<float>(ctx.clip.bottom()))
         continue;
       if (g.node >= patch_.nodes.size() || patch_.nodes[g.node].folded) continue;  // TL.1: hidden on a folded band
-      const bool source = patch_.nodes[g.node].kind == NodeKind::Lane;
+      const bool source = playsTrack(patch_.nodes[g.node].kind);
       if (source) {  // TL.1: the band's lane (the arrangement's lane colour all along: it is the same lane)
         dl.addRectFilled(r, th->arrangement.lane);
         continue;
@@ -769,6 +828,9 @@ void ProjectPatchView::rebuild() {
   opt.onlyTracks = shownTracks_;
   opt.root = root();
   opt.mixerColumn = !embedded() && floating();  // CI.2
+  if (!embedded()) opt.layout = layout_;        // IS.4
+  if (const ui::IRect r = canvas_->rect(); !fitted_ && r.w > 0 && r.h > 0) aspect_ = static_cast<float>(r.w) / static_cast<float>(r.h);
+  opt.aspect = aspect_;
   opt.layoutCache = &layoutCache_;
   opt.snapshot = snap;
   opt.lowering = lowered_;
@@ -857,13 +919,17 @@ void ProjectPatchView::rebuild() {
   std::unordered_map<uint32_t, float> heldHeights;  // track → its band's circuit height as shown
   // (MX.18: not in a rooted model — it has no bands; the project's blocks keep their nudges untouched.)
   const bool rootedBuild = patch_.rooted || opt.root.valid();
-  if (!sameDoc && fitted_ && !rootedBuild) {
+  if (!sameDoc && fitted_ && !rootedBuild && patch_.nudged && opt.layout == patch_.layout) {  // (IS.4: where places are kept so)
     held = heldPlaces(), heldCables = bandCables();
     std::erase_if(held, [&](const Held& h) { return std::find(restored_.begin(), restored_.end(), h.device) != restored_.end(); });  // BR22.B
     for (const Band& b : patch_.bands)
       if (!b.folded) heldHeights[b.track.value] = b.h - laneBlock(b);
   }
   restored_.clear();
+  // IS.5: the song laid out anew stands still where one looks, and what was all in view stays so.
+  const bool whole = wholeSong() && fitted_ && !rootedBuild && opt.layout == patch_.layout;
+  const std::vector<Anchor> anchored = whole ? anchors() : std::vector<Anchor>{};
+  const bool wasFramed = whole && framedNow();
   for (int pass = 0; pass < 2; ++pass) {
     layoutCache_.placed.clear();
     patch_ = bare ? emptyRack(*snap, rackTrack_) : buildProjectPatch(*snap, *lowered_, devlib, opt);
@@ -972,10 +1038,18 @@ void ProjectPatchView::rebuild() {
   const circuit::CircuitCanvas::View keep = canvas_->view();
   canvas_->setScene(scene_.scene, !fitted_ && !embedded(), true);
   if (!fitted_ && embedded()) fitEmbedded();  // TX.groups / TX.free-rack: a panel shows all of its contents
-  if (fitted_) canvas_->setView(keep);
-  else if (patch_.rooted) canvas_->fitAll();  // (MX.18: a level lost: the interior that is left)
+  if (!anchored.empty()) {
+    const circuit::CircuitCanvas::View now = heldBy(anchored, keep);
+    for (circuit::CircuitCanvas::View* v : {&viewAnim_.from, &viewAnim_.to}) v->x += now.x - keep.x, v->y += now.y - keep.y;
+    canvas_->setView(now);
+  } else if (fitted_) {
+    canvas_->setView(keep);
+  } else if (patch_.rooted) {
+    canvas_->fitAll();  // (MX.18: a level lost: the interior that is left)
+  }
   fitted_ = true;
   rootBuilt();  // MX.18
+  levelsChanged(wasFramed);  // IS.5
   std::vector<uint32_t> nodes, wires;
   for (const doc::DeviceId d : selDevices) {
     const uint32_t n = patch_.nodeOf(d);
@@ -1004,13 +1078,10 @@ void ProjectPatchView::rebuild() {
   // BR.H: a group panel or the free rack settles only what its own gestures moved — a change made in the circuit (a
   // spawn there, before it has placed the block) is the circuit's to settle; both pushing the same blocks moved the
   // blocks already there.
-  const bool settles = !embedded() || !moved_.empty() || !resized_.empty();
+  const bool settles = !embedded() || !moved_.empty() || !resized_.empty();  // (IS.4: collectBodies: only what has a place of its own)
   if (settles && !settleHeld_ && !pushing() && !blockGestureRunning()) {
-    if (!moved_.empty() || !resized_.empty()) cascade_ = 0;
-    if (cascade_ < kPushCascade) {
-      ++cascade_;
-      if (!startPush()) cascade_ = 0;  // nothing overlaps: the next change starts afresh
-    }
+    if (!moved_.empty() || !resized_.empty()) rounds_.clear();
+    (void)startPush();
     moved_.clear();
     resized_.clear();
   }
@@ -1138,6 +1209,9 @@ bool ProjectPatchView::relabel(const doc::Project& before, const doc::Project& a
   };
   if (!sameList(before.tracks, after.tracks) || !sameList(before.returns, after.returns) || !same(same, before.master, after.master))
     return false;
+  if (!patch_.islands.empty())  // IS.4: a name has a place on its island and takes room there: laid out anew
+    for (const Label& l : labels)
+      if (const uint32_t b = patch_.bandOf(l.track); b != kNone && patch_.bands[b].name != *l.name) return false;
   for (const Label& l : labels)
     if (const uint32_t b = patch_.bandOf(l.track); b != kNone) {
       patch_.bands[b].name = *l.name;
@@ -1207,6 +1281,7 @@ void ProjectPatchView::fitAll(bool animate) {
     return;
   }
   focus_ = {};  // (FD.9: the groups stay as the user left them)
+  if (wholeSong()) return (void)goToLevel({}, animate);  // IS.5
   leaveRoots();  // MX.18: the whole project
   sync();
   if (!canvas_->scene()) return;
@@ -1217,6 +1292,7 @@ void ProjectPatchView::fitAll(bool animate) {
 }
 
 void ProjectPatchView::focusBand(doc::TrackId track, bool animate) {
+  if (wholeSong()) return (void)goToTracks({&track, 1}, animate);  // IS.5
   leaveRoots();
   sync();
   uint32_t b = patch_.bandOf(track);
@@ -1247,6 +1323,11 @@ void ProjectPatchView::setDeviceExpanded(doc::DeviceId device, bool on) {
   }
   if (on == groupOpen(device)) return;
   setGroupOpen(device, on);
+  if (wholeSong()) {  // IS.5
+    if (on) (void)goToLevel({Level::Kind::Group, device.value});
+    else if (const doc::DeviceLoc at = ctx_.findDevice(device); at.track != nullptr) focusBand(at.track->id);
+    return;
+  }
   leaveRoots();
   stale_ = true;
   sync();
@@ -1290,6 +1371,21 @@ bool ProjectPatchView::deviceWorldRect(doc::DeviceId device, LaneRect& out) cons
 }
 
 void ProjectPatchView::frameDevice(doc::DeviceId device, bool animate) {
+  if (wholeSong()) {  // IS.5: an opened group as a level; a block, or the closed one it is in, in the middle of its surroundings
+    if (goToLevel({Level::Kind::Group, device.value}, animate)) return;
+    if (!rootPath_.empty()) leaveRootsHere();
+    const doc::DeviceLoc at = ctx_.findDevice(device);
+    if (at.track == nullptr) return;
+    AnimTarget t;
+    std::vector<Level> in = pathTo(levelOf(at.track->id));  // … which are the group it is in, or its track
+    if (const uint32_t n = patch_.nodeOf(device); n != kNone) {
+      t.frame = patch_.nodes[n].device;
+      if (const uint32_t c = patch_.nodes[n].capsule; c != kNone)
+        if (std::vector<Level> p = pathTo({patch_.nodes[c].circuit ? Level::Kind::Area : Level::Kind::Group, patch_.nodes[c].device.value}); !p.empty()) in = std::move(p);
+    }
+    if (!go(t, std::move(in), animate)) focusBand(at.track->id, animate);
+    return;
+  }
   if (!rootPath_.empty()) {  // MX.18: in the project's frame
     leaveRoots();
     sync();
@@ -1324,7 +1420,7 @@ bool ProjectPatchView::openCircuit(doc::TrackId track, doc::DeviceId device, boo
     animate = false;
     if (tree()) tree()->layoutNow();
   }
-  leaveRoots();
+  if (!wholeSong()) leaveRoots();
   sync();
   if (!embedded() && !showsTrack(track)) {  // CV.2: … and so is its track
     (void)setShownTracks({track});
@@ -1337,6 +1433,11 @@ bool ProjectPatchView::openCircuit(doc::TrackId track, doc::DeviceId device, boo
   else focusBand(track, animate);
   canvas_->markDirty();
   if (tree()) tree()->setFocus(canvas_);
+  if (wholeSong()) {
+    followed_ = selectedTracks();
+    ctx_.setStatus("Right-click a module and choose Open Group to see inside it; Esc, with nothing selected, goes one layer out, F to the whole song");
+    return true;
+  }
   ctx_.setStatus("Right-click a module and choose Open Group to see inside it; Ctrl+wheel out (or F) for the whole project");
   return true;
 }
@@ -1648,7 +1749,7 @@ bool ProjectPatchView::showsTrack(doc::TrackId track) const {
 }
 
 bool ProjectPatchView::setShownTracks(std::vector<doc::TrackId> tracks) {
-  if (allTracks_) tracks.clear();
+  if (allTracks_ || wholeSong()) tracks.clear();
   if (tracks == shownTracks_) return false;
   shownTracks_ = std::move(tracks);
   stale_ = true;
@@ -1657,11 +1758,25 @@ bool ProjectPatchView::setShownTracks(std::vector<doc::TrackId> tracks) {
 
 bool ProjectPatchView::selectsTrack(doc::TrackId track) const { return coveredBy(*ctx_.doc(), selectedTracks(), track); }
 
+bool ProjectPatchView::selectingHere() const {
+  // (A gesture in a band's lane has that surface bound.)
+  return ownSelection_ || (laneEdit_ && laneEdit_->set() != nullptr && &laneEdit_->set()->current() == laneEdit_.get());
+}
+
+void ProjectPatchView::followClick() {
+  if (wholeSong() && shown() && !selectingHere()) (void)goToTracks(selectedTracks());
+}
+
 void ProjectPatchView::followSelection() {
   if (embedded() || !shown()) return;
   std::vector<doc::TrackId> want = selectedTracks();
-  // (A gesture in a band's lane has that surface bound.)
-  const bool here = ownSelection_ || (laneEdit_ && laneEdit_->set() != nullptr && &laneEdit_->set()->current() == laneEdit_.get());
+  const bool here = selectingHere();
+  if (wholeSong()) {  // IS.5: the camera goes to them (not again to a track one is in already, looking at something there)
+    const bool same = std::exchange(followed_, want) == want;
+    const bool in = want.size() == 1 && std::find(levels_.begin(), levels_.end(), levelOf(want.front())) != levels_.end();
+    if (!here && !(same && in)) (void)goToTracks(want);
+    return;
+  }
   if (here && std::all_of(want.begin(), want.end(), [&](doc::TrackId t) { return showsTrack(t); })) return;
   if (!floating() && (allTracks_ || want == shownTracks_)) return;  // in place the view moves only when what it shows changes
   showTracks(std::move(want));
@@ -1697,6 +1812,7 @@ void ProjectPatchView::frameTracks(std::span<const doc::TrackId> tracks) {
 
 void ProjectPatchView::showTracks(std::vector<doc::TrackId> tracks) {
   std::erase_if(tracks, [&](doc::TrackId t) { return doc::findTrackPtr(*ctx_.doc(), t) == nullptr; });
+  if (wholeSong()) return (void)goToTracks(tracks);  // IS.5
   bool changed = setShownTracks(tracks);
   if (tracks.empty() && !changed) return;
   if (!tracks.empty() && openBands(tracks)) changed = true;
@@ -1719,6 +1835,10 @@ void ProjectPatchView::setAllTracks(bool on) {
 ui::Menu* ProjectPatchView::openSpaceMenu(Vec2 at) {
   std::vector<ui::MenuItem> items;
   items.push_back(ui::MenuItem::item("Zoom to Project", [this] { fitAll(); }, "F"));
+  if (wholeSong()) {  // IS.5
+    items.push_back(zoomOutItem());
+    return ui::openContextMenu(*canvas_, at, std::move(items));
+  }
   items.push_back(ui::MenuItem::item("Show All Tracks", [this] { setAllTracks(!allTracks_); }));
   items.back().checked = allTracks_;
   return ui::openContextMenu(*canvas_, at, std::move(items));
@@ -2097,6 +2217,7 @@ bool ProjectPatchView::apply(const doc::ops::EditResult& e, const char* what) {
     ctx_.setStatus(std::string(what) + ": " + s.error().message);
     return false;
   }
+  reveal(e->devices);  // IS.5
   return true;
 }
 
@@ -2450,6 +2571,7 @@ bool ProjectPatchView::bypassButton(const Node& n, LaneRect& out) const noexcept
   if (n.device == scope_) return false;  // a group's own circuit in the Device view: its title bar has the activator
   constexpr float kHit = 16.0f, kGap = 2.0f;  // the hit box (world units at the face's scale), as the strips' buttons
   if (n.group && n.groupOpen) {  // the capsule's title strip, left of its panel-window button (where it has one)
+    if (n.labelK > 0.0f) return out = labelButton(n, 1), true;  // IS.8
     const LaneRect p = panelButtonRect(n);
     const float dx = embedded() ? 0.0f : kHit + 4.0f;
     out = {p.x0 - dx, p.y0, p.x1 - dx, p.y1};
@@ -2722,7 +2844,7 @@ bool ProjectPatchView::moveIntoGroup(std::span<const doc::DeviceId> devices, doc
   // … and clear of the blocks there (the nearest free spot: the group grows where there is none inside), so no push
   // pulls the arrangement apart.
   {
-    float minY = !patch_.scoped ? patch_.bands[g.band].y + metrics::kTitle : -1e9f;
+    float minY = leastY(patch_, patch_.bands[g.band]);
     for (uint32_t c = gi; !patch_.scoped && c < patch_.nodes.size(); c = patch_.nodes[c].capsule) minY += patch_.nodes[c].fitT;
     std::vector<doc::DeviceId> skip;
     for (const Moved& m : moved) skip.push_back(m.d);
@@ -3055,10 +3177,21 @@ bool ProjectPatchView::saveGroupPreset(doc::DeviceId group) {
 void ProjectPatchView::setGroupOpen(doc::DeviceId group, bool open) {
   const bool now = groupOpen(group);
   if (now == open) return;
+  landPush();  // IS.8c: (its blocks' places are none any more)
+  layAnewAround(group);
+  turnFrom_.clear(), turnHolds_.clear();
+  if (const uint32_t at = patch_.nodeOf(group); at < patch_.nodes.size()) {
+    for (const Node& n : patch_.nodes)
+      if (n.kind == NodeKind::Device && n.band == patch_.nodes[at].band) turnFrom_.emplace(n.device.value, ui::Rect{n.x, n.y, n.x + n.w, n.y + n.h});
+    for (uint32_t n = at; n < patch_.nodes.size(); n = patch_.nodes[n].capsule) turnHolds_.push_back(patch_.nodes[n].device.value);
+  }
   if (open) std::erase(closedGroups_, group);
   else closedGroups_.push_back(group);
   if (!open && selectedGroup_ == group) selectedGroup_ = {};
+  turning_ = group;  // IS.5: it stays where it is, not what is beside it
   relayout();
+  turning_ = {};
+  reveal({&group, 1});
 }
 
 bool ProjectPatchView::groupOpen(doc::DeviceId group) const noexcept {
@@ -3129,9 +3262,18 @@ void ProjectPatchView::cancelValueGesture() {
 void ProjectPatchView::nudge(uint32_t entity, float dx, float dy) { nudge(std::span<const uint32_t>(&entity, 1), dx, dy); }
 
 void ProjectPatchView::commitPlaces() {
+  std::vector<uint32_t> all{0};
+  for (const ModelCache::Placed& pl : pendingPlaces_)
+    if (std::find(all.begin(), all.end(), pl.group) == all.end()) all.push_back(pl.group);
+  commitPlaces(all);
+}
+
+void ProjectPatchView::commitPlaces(std::span<const uint32_t> only) {
   if (pendingPlaces_.empty()) return;
+  const auto wanted = [&](const ModelCache::Placed& pl) { return std::find(only.begin(), only.end(), pl.group) != only.end(); };
   SavedPlaces nudges = saved();
   for (const ModelCache::Placed& pl : pendingPlaces_) {
+    if (!wanted(pl)) continue;
     doc::PatchNudge& nu = nudges.at(pl.device);
     if (pl.pin) {  // a group's slot: its chain pins' row and its size
       if (nu.pinTop == 0.0f) nu.pinTop = pl.x, nu.slotW = pl.w, nu.slotH = pl.h;
@@ -3144,15 +3286,40 @@ void ProjectPatchView::commitPlaces() {
     if (nu.placeIn == pl.group) continue;  // (another view stored it first)
     nudges.putIn(pl.device, pl.group, pl.x, pl.y);
   }
-  pendingPlaces_.clear();
+  std::erase_if(pendingPlaces_, wanted);
+}
+
+void ProjectPatchView::layAnewAround(doc::DeviceId turned) {
+  const doc::DeviceLoc at = ctx_.findDevice(turned);
+  if (at.track == nullptr || at.device == nullptr) return;
+  SavedPlaces nudges = saved();
+  if (nudges.empty()) return;
+  uint32_t guard = 0;
+  for (doc::DeviceId g = at.device->group; g.valid() && guard < 64; ++guard) {
+    bool hand = false;
+    const auto in = [&](const doc::DevicePtr& d) {
+      const doc::PatchNudge* n = d->group == g ? nudges.find(d->id.value) : nullptr;
+      return n != nullptr && n->placeIn == g.value ? n : nullptr;
+    };
+    for (const doc::DevicePtr& d : at.track->devices)
+      if (const doc::PatchNudge* n = in(d)) hand |= n->byHand;
+    if (!hand) {
+      for (const doc::DevicePtr& d : at.track->devices)
+        if (in(d) != nullptr) (void)nudges.home(d->id.value);
+      nudges.dropSlot(g.value);
+    }
+    const doc::Device* up = ctx_.findDevice(g).device;
+    g = up != nullptr ? up->group : doc::DeviceId{};
+  }
 }
 
 bool ProjectPatchView::holdFrame(doc::DeviceId group, graph::Point2 topLeft) {
   const uint32_t n = patch_.nodeOf(group);
-  if (n == kNone || patch_.nodes[n].device != group) return false;
+  if (n == kNone || patch_.nodes[n].device != group || canvas_->fixedNode(n)) return false;
   const float dx = topLeft.x - patch_.nodes[n].x, dy = topLeft.y - patch_.nodes[n].y;
   if (std::fabs(dx) < 0.5f && std::fabs(dy) < 0.5f) return false;
-  commitPlaces();
+  const uint32_t in[] = {patch_.nodes[n].capsule != kNone ? patch_.nodes[patch_.nodes[n].capsule].device.value : 0u};
+  commitPlaces(in);
   const float unit = placeUnit(group.value);
   saved().move(group.value, dx, dy, unit);
   ctx_.viewStateChanged();
@@ -3166,10 +3333,10 @@ float ProjectPatchView::placeUnit(uint32_t entity) const noexcept {
   return 1.0f;
 }
 
-SavedPlaces ProjectPatchView::saved() const { return SavedPlaces(ctx_.store().view().patchNudges); }
+SavedPlaces ProjectPatchView::saved() const { return SavedPlaces(ctx_.store().view().patchNudges, patch_.nudged); }
 
 float ProjectPatchView::heldAtWall(std::span<const uint32_t> entities, float dx) const noexcept {
-  if (dx >= 0.0f || patch_.scoped) return dx;
+  if (dx >= 0.0f || !walled(patch_)) return dx;
   for (const Node& n : patch_.nodes) {
     if (n.kind != NodeKind::Device || n.capsule != kNone || n.band >= patch_.bands.size()) continue;
     if (std::find(entities.begin(), entities.end(), n.device.value) == entities.end()) continue;
@@ -3179,13 +3346,25 @@ float ProjectPatchView::heldAtWall(std::span<const uint32_t> entities, float dx)
 }
 
 void ProjectPatchView::nudge(std::span<const uint32_t> entities, float dx, float dy) {
+  if (!patch_.nudged) {  // IS.7a: only what is in a group has a place of its own there
+    std::vector<uint32_t> inside;
+    for (const uint32_t e : entities)
+      if (const uint32_t n = patch_.nodeOf(doc::DeviceId{e}); n != kNone && patch_.nodes[n].device.value == e && patch_.nodes[n].capsule != kNone) inside.push_back(e);
+    if (inside.size() != entities.size()) return inside.empty() ? void() : nudge(inside, dx, dy);
+  }
   dx = heldAtWall(entities, dx);  // BR22.B
   if ((dx == 0.0f && dy == 0.0f) || entities.empty()) return;
-  commitPlaces();  // BR.H: a move is from where the blocks are shown
+  std::vector<uint32_t> levels;  // BR.H: a move is from where the blocks are shown (IS.8c: those of its group)
+  for (const uint32_t entity : entities) {
+    const uint32_t n = patch_.nodeOf(doc::DeviceId{entity}), c = n < patch_.nodes.size() ? patch_.nodes[n].capsule : kNone;
+    levels.push_back(c != kNone ? patch_.nodes[c].device.value : 0u);
+  }
+  commitPlaces(levels);
   SavedPlaces nudges = saved();
   for (const uint32_t entity : entities) {
     const float unit = placeUnit(entity);
     nudges.move(entity, dx, dy, unit);
+    nudges.byHand(entity);
     nudges.tidy(entity);  // TX.resize: a scaled block keeps its entry
     movedByHand(entity);  // BR22.B
     moved_.push_back(entity);  // TX.block-drag: it gives way most if it now overlaps a block
@@ -3440,8 +3619,74 @@ bool ProjectPatchView::setBlockScale(doc::DeviceId device, float scale) {
   return true;
 }
 
+void ProjectPatchView::setCircuitLayout(std::optional<doc::CircuitLayout> layout) {
+  if (layout == layout_) return;
+  if (morph_.active) finishMorph();  // (it moves the keys)
+  // Everything is somewhere else: the cables hang there, none swings over from where it was.
+  struct Still {
+    ProjectCanvas& c;
+    const bool swing = c.cablesAnimated();
+    explicit Still(ProjectCanvas& canvas) : c(canvas) { c.setCablesAnimated(false); }
+    ~Still() { c.setCablesAnimated(swing); }
+  } still{*canvas_};
+  landPush();
+  // IS.5: what the view is on: the track around its middle, when that takes up most of it. None: the whole.
+  const doc::TrackId on = shown() && fitted_ ? trackOn() : doc::TrackId{};
+  leaveRoots();
+  layout_ = layout;
+  pendingPlaces_.clear();
+  viewAnim_.active = false;
+  animTarget_ = {};
+  fitted_ = false;
+  stale_ = true;
+  layoutChanged();
+  if (!shown() || embedded()) return;  // (showing it lays it out and frames it)
+  if (wholeSong()) (void)setShownTracks({});
+  if (tree() != nullptr) tree()->layoutNow();  // (the canvas is another size: the path bar)
+  if (wholeSong()) {
+    if (pathBar_ != nullptr) pathBar_->showSwitch(!floating());
+    followed_ = selectedTracks();
+    if (!on.valid() || !goToTracks({&on, 1}, false)) (void)goToLevel({}, false);
+    return;
+  }
+  // CV.2: the selected tracks again; the one looked at, if it is none of them.
+  std::vector<doc::TrackId> tracks = selectedTracks();
+  if (on.valid() && !tracks.empty() && !coveredBy(*ctx_.doc(), tracks, on)) tracks = {on};
+  (void)setShownTracks(tracks);
+  sync();
+  if (floating() && !tracks.empty()) foldAllBut(tracks);
+  else if (openBands(tracks)) relayout();
+  if (tree() != nullptr) tree()->layoutNow();  // (the lanes' ruler)
+  if (on.valid()) focusBand(on, false);
+  else frameTracks(tracks);
+}
+
+doc::TrackId ProjectPatchView::trackOn() const {
+  if (wholeSong()) {
+    for (size_t i = levels_.size(); i-- > 0;)
+      if (levels_[i].kind == Level::Kind::Track) return doc::TrackId{levels_[i].id};
+    return {};
+  }
+  if (patch_.rooted && !rootPath_.empty()) {
+    const doc::DeviceLoc at = ctx_.findDevice(root());
+    return at.track != nullptr ? at.track->id : doc::TrackId{};
+  }
+  const ui::IRect r = canvas_->rect();
+  const uint32_t b = canvas_->bandAt({static_cast<float>(r.x) + 0.5f * static_cast<float>(r.w), static_cast<float>(r.y) + 0.5f * static_cast<float>(r.h)});
+  if (b == kNone) return {};
+  const Band& band = patch_.bands[b];
+  const Rect on = canvas_->deviceRect(band.x0, band.y, band.x1 - band.x0, band.h);
+  return on.y1 - on.y0 >= 0.4f * static_cast<float>(r.h) || patch_.bands.size() == 1 ? band.track : doc::TrackId{};
+}
+
+ui::MenuItem ProjectPatchView::zoomOutItem() {
+  ui::MenuItem out = ui::MenuItem::item("Zoom Out", [this] { (void)zoomOut(); }, "Esc");
+  out.enabled = canZoomOut();
+  return out;
+}
+
 float ProjectPatchView::mixerBaseScale() const noexcept {
-  return patch_.mixerColumn ? metrics::kColumnMixerScale : metrics::kMixerScale;
+  return patch_.mixerScale;
 }
 
 float ProjectPatchView::mixerScale(doc::TrackId track) const noexcept {
@@ -3553,9 +3798,11 @@ ui::Menu* ProjectPatchView::openBandMenu(uint32_t band, Vec2 at) {
   items.push_back(std::move(freeSub));
   items.push_back(ui::MenuItem::sep());
   const doc::TrackId track = b.track;
-  items.push_back(ui::MenuItem::item("Zoom to Band", [this, track] { focusBand(track); }));
+  items.push_back(ui::MenuItem::item(wholeSong() ? "Zoom to Track" : "Zoom to Band", [this, track] { focusBand(track); }));
   items.push_back(ui::MenuItem::item("Zoom to Project", [this] { fitAll(); }, "F"));
-  if (!embedded()) {  // CV.2
+  if (wholeSong()) {
+    items.push_back(zoomOutItem());  // IS.5
+  } else if (!embedded()) {  // CV.2
     if (!b.linked.empty())
       items.push_back(ui::MenuItem::item("Show " + b.linkedNames + " Too", [this, more = b.linked] {
         std::vector<doc::TrackId> all = shownTracks_;
@@ -3568,12 +3815,14 @@ ui::Menu* ProjectPatchView::openBandMenu(uint32_t band, Vec2 at) {
     items.push_back(std::move(every));
   }
   // TL.1: a band's circuit folded to its title strip and its lane (all of them: the view reads as the arrangement).
+  if (patch_.islands.empty()) {  // (an island has no strip to fold to, and no lane)
   items.push_back(ui::MenuItem::sep());
   items.push_back(ui::MenuItem::item(b.folded ? "Unfold Circuit" : "Fold Circuit", [this, track, f = b.folded] { setBandFolded(track, !f); }));
   items.push_back(ui::MenuItem::item("Fold All Circuits", [this] { setAllFolded(true); }));
   items.push_back(ui::MenuItem::item("Unfold All Circuits", [this] { setAllFolded(false); }));
   if (b.laneH != metrics::kLaneH)
     items.push_back(ui::MenuItem::item("Reset Lane Height", [this, track] { setLaneHeight(track, metrics::kLaneH); }));
+  }
   // TL.2: the automation sub-lanes under the lane (the arrangement's lanes of the track: one state).
   if (!embedded() && b.laneH > 0.0f && arrangement() != nullptr) {
     const bool shown = subLanesShown(track);
@@ -3676,7 +3925,9 @@ ui::Menu* ProjectPatchView::openNodeMenu(uint32_t node, Vec2 at) {
       if (grp.valid()) {
         items.push_back(ui::MenuItem::item("Ungroup", [this, grp] { (void)ungroup(grp); }, "Ctrl+Shift+G"));
         const bool open = groupOpen(grp);
-        items.push_back(ui::MenuItem::item(open ? "Close Group" : "Open Group", [this, grp, open] { setGroupOpen(grp, !open); }));
+        items.push_back(ui::MenuItem::item(open ? "Close Group" : "Open Group", [this, grp, open] {
+          setGroupOpen(grp, !open);
+        }));
       }
       // FD.9: a module with an N on a plain stereo cable (its cable is refused): Lanes before, Merge after, one step.
       if (const doc::Device* dev = ctx_.findDevice(d).device; dev != nullptr && dev->setting(doc::kLaneCountSetting) != nullptr)
@@ -3790,6 +4041,7 @@ ui::Menu* ProjectPatchView::openNodeMenu(uint32_t node, Vec2 at) {
     ui::MenuItem circuit = ui::MenuItem::item("Open in Circuit View", [this, d, bandTrackId] { (void)openCircuit(bandTrackId, d); });
     items.push_back(std::move(circuit));
     const doc::PatchNudge* own = saved().find(d.value);
+    const bool kept = patch_.nudged || n.capsule != kNone;  // IS.5: the layout has the place of a track's own blocks
     ui::MenuItem reset = ui::MenuItem::item("Reset Position", [this, d] {
       if (!saved().home(d.value)) return;  // TX.resize: its size stays
       ctx_.viewStateChanged();
@@ -3797,7 +4049,7 @@ ui::Menu* ProjectPatchView::openNodeMenu(uint32_t node, Vec2 at) {
       sync();
     });
     reset.enabled = own != nullptr && (own->dx != 0.0f || own->dy != 0.0f || own->placeIn != 0);
-    items.push_back(std::move(reset));
+    if (kept) items.push_back(std::move(reset));
     // TX.resize: S-drag scales a block; this (or S + double-click) gives it its own size again.
     ui::MenuItem size = ui::MenuItem::item("Reset Size", [this, d] { (void)setBlockScale(d, 1.0f); });
     size.enabled = !n.expanded && blockScale(d) != 1.0f;
@@ -3807,9 +4059,11 @@ ui::Menu* ProjectPatchView::openNodeMenu(uint32_t node, Vec2 at) {
     items.push_back(ui::MenuItem::sub("Pan Law", panLawItems(t)));  // TX.pan-laws
     items.push_back(ui::MenuItem::item(mixerExpanded(t) ? "Collapse Mixer" : "Expand Mixer", [this, t] { setMixerExpanded(t, !mixerExpanded(t)); }));
     // TX.mixer-look: a placed mixer back where the layout puts it (the band's top right).
-    ui::MenuItem home = ui::MenuItem::item("Mixer to Top Right", [this, t] { (void)unplaceMixer(t); });
-    home.enabled = mixerPlaced(t);
-    items.push_back(std::move(home));
+    if (patch_.nudged) {  // (IS.5: else the layout has its place)
+      ui::MenuItem home = ui::MenuItem::item("Mixer to Top Right", [this, t] { (void)unplaceMixer(t); });
+      home.enabled = mixerPlaced(t);
+      items.push_back(std::move(home));
+    }
     // Output ▸: the master, the groups (not the track itself or its members), Sends Only.
     std::vector<ui::MenuItem> outs;
     outs.push_back(ui::MenuItem::item("Master", [this, t] {
@@ -4189,6 +4443,7 @@ project_patch::ProjectPatchView& installProjectPatch(Shell& shell) {
   ViewContext& ctx = shell.context();
   auto& view = shell.slot(ShellSlot::Patch).add<project_patch::ProjectPatchView>(ctx);
   MixerView* mixer = findMixer(shell);
+  if (const std::optional<doc::CircuitLayout> l = ctx.viewPrefs().circuitLayout) view.followLayout(l);  // IS.5
   view.hideOthers = [mixer] {
     if (mixer != nullptr && mixer->shown()) mixer->setShown(false);
   };

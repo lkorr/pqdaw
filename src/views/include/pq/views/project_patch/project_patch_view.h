@@ -239,6 +239,7 @@ ProjectScene buildProjectScene(const ProjectPatch& patch, std::span<const InnerS
 
 class ProjectPatchView;
 class Ground;  // IS.2 (ground.h)
+class PathBar;  // IS.5 (path_bar.h)
 class SavedPlaces;  // IS.3: saved_places.h
 
 // CD.1: a place in the signal path under a drop: a block's half or a mixer (`node`), or a cable (`edge`); model indices.
@@ -264,7 +265,7 @@ public:
   bool onPointer(const ui::PointerEvent& e) override;
   bool holdsMoves() const noexcept override;  // a face's value drag; a gain or fade handle's in a band's lane
   bool onKey(const ui::KeyEvent& e) override;
-  bool onKeyAtPointer(const ui::KeyEvent& e) override;  // BR22.A: Tab
+  bool onKeyAtPointer(const ui::KeyEvent& e) override;  // BR22.A: Tab; IS.5: Esc
   void onCaptureLost() override;
   void onInteractionCancelled() override;
   // TX.lane-drop: files and browser items dropped onto a band's lane go the arrangement's one drop path
@@ -341,7 +342,7 @@ public:
   // bug-wire-cut: Cut (a cable cut with X: its halves hang on the pointer, no button held).
   enum class Drag : uint8_t {
     None, Wire, MaybeMoveDevice, MoveDevice, Nudge, MaybeMoveMixer, MoveMixer, Resize, Lane, BackWire, MaybeMoveAlone, Port,
-    LaneSize, Tap, LaneRuler, Stretch, Cut, MaybeRoute, Route
+    LaneSize, Tap, LaneRuler, Stretch, Cut, MaybeRoute, Route, MoveTrack
   };
   // FD.5 / FD.10 / FD.11: the LANE TABS of a module on a lane cable (Node::maskLanes), drawn from the mid level on a
   // closed and on an opened block alike: the module sits on the FRONT PAGE of a stack (a plate a few px around its
@@ -534,7 +535,30 @@ public:
   WorldRect containerNow(uint32_t band) const noexcept;  // a group band's container as drawn now
   WorldRect frameNow(uint32_t node) const noexcept;      // a node's rect as drawn now (an opened capsule: its frame)
   // The layer the canvas draws model node `node` in (CircuitCanvas::nodeLayer: 0 in place, 1 lifted, ≥ 2 shifted).
-  uint8_t liftLayerOf(uint32_t node) const noexcept { return node < liftModel_.size() ? liftModel_[node] : 0; }
+  uint8_t liftLayerOf(uint32_t node) const noexcept {
+    const uint8_t k = node < liftModel_.size() ? liftModel_[node] : uint8_t{0};
+    return k == 1 && dragCopies() && paintLayer() != 1 ? uint8_t{0} : k;  // (IS.7a: a copy is dragged: it stands there)
+  }
+  // ---- IS.7a: drags where the layout has the places (ProjectPatch::nudged off; island_drag.cpp) ----
+  // A block, a selection, an opened group (by its title strip) is dragged as anywhere: into the path where the drop is lit
+  // (seriesDrop), else onto the island under the pointer: another track's, an opened group's, out of its group. With Ctrl held a
+  // copy of it goes there. A track is dragged by its island's name: into the group whose island it is over, onto the master's
+  // ground out of it, beside the track it is over or nearest to. Where a release would change something the island that takes it
+  // is lit; where not, what was dragged goes back to its place, without an edit. One undo step, by the same edits as in Classic.
+  struct IslandDrop {
+    uint32_t region = kNone;  // the island that takes it (ProjectPatch::regions); kNone: a release here changes nothing
+    doc::TrackId track;       // … a block's: the track, and the opened group in it (none: the track itself)
+    doc::DeviceId group;      // … a track's: the group track (none: the song), there before `before` (none: at the end)
+    doc::TrackId before;
+    uint32_t beside = kNone;  // a dragged track: the band it goes next to (its mark), under or over it
+    bool under = false;
+    bool refused = false;     // the edit does not take it (its message at the release)
+    friend bool operator==(const IslandDrop&, const IslandDrop&) = default;
+  };
+  const IslandDrop& islandDrop() const noexcept { return target_; }
+  bool copying() const noexcept { return copying_; }  // the drag puts down a copy
+  bool bandCarried(uint32_t band) const noexcept;     // its island moves with the track being dragged (or goes back)
+  bool settling() const noexcept { return settle_.on; }
   // CI.2 (ProjectPatch::mixerColumn): how far left of its place the header column is drawn and hit now (world units, ≤ 0),
   // so that it stays at the canvas's right edge when its own place is past it (CI.3: only with
   // ViewPrefs::circuitPinMixers; else it is always in its place, 0); 0 while it is in view, and zoomed in so
@@ -555,8 +579,12 @@ public:
   // SV.1b: a type-in over the title of `device` (an opened group's title strip, else the block's top); it stays on it
   // while the canvas moves. `commit` gets the new name (RenameField). False: the device has no block here.
   bool beginRename(doc::DeviceId device, std::function<void(const std::string&)> commit);
+  bool beginRename(doc::TrackId track, std::function<void(const std::string&)> commit);  // IS.8: over its island's name
   bool renaming() const noexcept { return rename_.editing(); }
+  bool renamingAt(uint32_t node, uint32_t band) const noexcept;  // IS.8: that group's or track's name is being typed (kNone: not asked)
+  bool labelButtons(uint32_t node) const;                        // IS.8: the buttons right of that opened group's name are drawn (labelAt)
   ui::IRect renameRect(uint32_t node) const;  // device px, inside the canvas
+  ui::IRect renameRect(const LaneRect& name) const;  // IS.8: … over a name on its island's line (world units)
 
 protected:
   void paintUnderlay(ui::PaintContext& ctx) override;
@@ -588,12 +616,41 @@ private:
   void buildLift();
   void endLift();
   void pickDragDevices(uint32_t pressed);  // the pressed block, or the selection it is in
+  bool fixedNode(uint32_t node) const noexcept;  // IS.5: the layout has its place
+  bool dragsNode(uint32_t node) const noexcept;  // IS.7a: … but a block can be dragged to where it changes something
+  bool dragsBand(uint32_t band) const noexcept;  // … and a track by its island's name
+  bool heldPress(Drag d) const noexcept;         // … a press on what cannot: no drag comes of it
+  // IS.7a (island_drag.cpp).
+  void updateIslandDrop(ui::Vec2 pos);
+  void updateTrackDrop(ui::Vec2 pos);
+  std::vector<doc::DeviceId> finishIslandMove(ui::Vec2 pos);  // … what goes to its place now: the blocks, their copies, or nothing
+  void finishTrackMove();
+  // What was let go goes from where it was held to where it stands now (nothing is laid out for it: the lifted picture moves).
+  // Between heldNow() and settleFrom() the edit is made.
+  struct Settle {
+    bool on = false;
+    doc::DeviceId device;  // it, or (none) the track
+    doc::TrackId track;
+    std::vector<doc::DeviceId> devices;
+    graph::Point2 from;       // the middle of it, or of the track's node, as it was held: device px …
+    graph::Point2 off, v;     // … and from its place now, on its way: world units
+    double last = -1.0;
+  };
+  Settle settle_;
+  Settle heldNow() const;
+  void settleFrom(Settle s);
+  bool settleLift();             // lifts it at settle_.off; false: it is not there (its group is closed)
+  void stepSettle(double now);
+  void endSettle();
+  IslandDrop target_;
+  bool copying_ = false;
+  uint32_t stillNode() const;                    // … laid out anew, the block that stays on its place on the screen (kNone: any)
   std::vector<doc::DeviceId> dragDevices_;
   std::vector<uint8_t> liftModel_;  // per model node: its canvas layer (1 lifted, ≥ 2 shifted by the growth)
   std::vector<uint32_t> liftScene_;
   bool liftBuilt_ = false;
   bool liftDragging() const noexcept {
-    return drag_ == Drag::MoveDevice || drag_ == Drag::Nudge || drag_ == Drag::MoveMixer;
+    return drag_ == Drag::MoveDevice || drag_ == Drag::Nudge || drag_ == Drag::MoveMixer || drag_ == Drag::MoveTrack;
   }
   void finishMixerMove(ui::Vec2 pos);  // TX.mixer-look: a mixer dropped (placed there)
 
@@ -632,6 +689,15 @@ private:
   doc::DeviceId presetSlotAt(ui::Vec2 pos) const;
   std::unordered_map<uint32_t, ui::Rect> presetSlots_;
   bool bypassShown(uint32_t node, LaneRect& out) const;
+  // IS.8 (island_label.cpp): an opened group's label where it is an island (Node::labelK): its name on the line and, while the
+  // pointer is in the group, its buttons right of it. What is under a world point: the group whose label it is (kNone: none), the
+  // track whose island's name it is; a press on a label (true: taken); its info.
+  uint32_t labelAt(graph::Point2 w) const;
+  uint32_t trackNameAt(graph::Point2 w) const;  // band
+  bool closeAt(uint32_t node, graph::Point2 w) const;
+  bool labelPointer(const ui::PointerEvent& e);
+  ui::InfoText labelInfo(uint64_t* key = nullptr) const;
+  void paintLabel(ui::PaintContext& ctx) const;  // the hovered group's buttons, over the cables and blocks
   uint32_t bypassHover_ = kNone;
   // BR21.D: the warning mark's tooltip (its text while shown) and the hover that keeps it.
   std::string warnTip_;
@@ -814,6 +880,7 @@ private:
   void renameMoved();                                     // the view or the scene changed under the field
   RenameField rename_;
   doc::DeviceId renameDevice_;
+  doc::TrackId renameTrack_;  // IS.8: … or the track
 };
 
 class ProjectPatchView : public ui::Widget {
@@ -833,6 +900,43 @@ public:
   doc::DeviceId scope() const noexcept { return scope_; }
   bool freeRack() const noexcept { return freeRack_; }
   bool embedded() const noexcept { return scope_.valid() || freeRack_; }
+  // IS.4: how the tracks are laid out (kStrips: the default; doc::CircuitLayout::Islands: nested outlines). Not in an embedded
+  // one. The app's follows ViewPrefs::circuitLayout. IS.5: what the view was on stays in it (the track it had in the middle, or
+  // the whole song).
+  void setCircuitLayout(std::optional<doc::CircuitLayout> layout);
+  std::optional<doc::CircuitLayout> circuitLayout() const noexcept { return layout_; }
+  void followLayout(std::optional<doc::CircuitLayout> pref) {  // ViewPrefs::circuitLayout as it is now
+    if (embedded() || pref == prefLayout_) return;
+    prefLayout_ = pref;
+    setCircuitLayout(pref);
+  }
+  // ---- IS.5 (levels.cpp): a layout that shows the WHOLE SONG whatever is selected: selecting or opening a track from outside
+  // moves the camera to it, and one goes about in it by LEVELS: the song, a track (a group's, then its member's), an opened device
+  // group in it, the inside of a circuit area (a Math module's). A level is named by its id, so it outlives a rebuild and holds in
+  // whatever frame the view is rooted (root.cpp).
+  bool wholeSong() const noexcept;  // (layouts.cpp)
+  struct Level {
+    enum class Kind : uint8_t { Song, Track, Group, Area } kind = Kind::Song;
+    uint32_t id = 0;  // the track's; the device's
+    friend bool operator==(const Level&, const Level&) = default;
+  };
+  static Level levelOf(doc::TrackId t) noexcept { return {Level::Kind::Track, t.value}; }
+  // From the song to where the view is (the last one): the deepest level that has its middle and is about as large as the view.
+  // Whoever went to a level is on it until the view is moved by hand.
+  std::span<const Level> levels() const noexcept { return levels_; }
+  std::vector<Level> levelsIn(const Level& l) const;  // what is directly in it, as the document has it
+  std::vector<Level> pathTo(const Level& l) const;    // from the song to it; empty: there is no such level
+  // The camera to a level, or to several tracks together: all of it in view. False: not there (or the layout has no levels).
+  bool goToLevel(Level l, bool animate = true);
+  bool goToTracks(std::span<const doc::TrackId> tracks, bool animate = true);
+  // One layer out: all of the level the view is in, or, when that is in view already, of the one around it. False: the whole
+  // song is in view.
+  bool zoomOut(bool animate = true);
+  bool canZoomOut() const;
+  // Moves the view no more than it takes to have these blocks in it (one just made may stand anywhere on its track).
+  void reveal(std::span<const doc::DeviceId> devices);
+  void reveal(doc::TrackId track);  // … its island (IS.7a: dropped above another track it stood out of view)
+  void reveal(double x0, double y0, double x1, double y1);
   void setRackTrack(doc::TrackId track);
   doc::TrackId rackTrack() const noexcept { return rackTrack_; }
   // TX.free-rack hooks (set by the host): a block of the canvas dragged out of it (`drop` false while moving: show
@@ -979,11 +1083,13 @@ public:
   std::span<const doc::TrackId> shownTracks() const noexcept { return shownTracks_; }
   bool showsTrack(doc::TrackId track) const;
   void followSelection();
+  void followClick();  // IS.5: … or were clicked there and are what was selected: in the whole song the camera goes to them again
   template <class F>
   void selectHere(F&& select) {
     ownSelection_ = true;
     select();
     ownSelection_ = false;
+    followed_ = selectedTracks();
   }
   // The arrangement's selected tracks (the selected track where it selects none of them, or another).
   std::vector<doc::TrackId> selectedTracks() const;
@@ -1323,7 +1429,12 @@ public:
   float placeUnit(uint32_t entity) const noexcept;
   // BR.H: the last build's places of group members that have none stored (pendingPlaces_) into the store — on a
   // document change, before a move or a push: from then on they stay where they are shown.
+  // IS.8c: `only`: of the members of these groups (0: the blocks that are in none).
   void commitPlaces();
+  void commitPlaces(std::span<const uint32_t> only);
+  // IS.8c: group `turned` opens or closes: a group around it whose blocks are all where the app has put them is laid out
+  // afresh, by what is open in it then (doc::PatchNudge::byHand), not by what was opened before.
+  void layAnewAround(doc::DeviceId turned);
   // BR.H: opened group `group`'s frame moved (its own place) so its top-left is at world `topLeft` again (an S-resize
   // holds it there); re-laid out. False: it is there (within half a unit) or not shown.
   bool holdFrame(doc::DeviceId group, graph::Point2 topLeft);
@@ -1411,7 +1522,8 @@ public:
   // holds its place; only overlapping pairs move — two blocks nearer than the gap but apart stay (bug-spawn-resize);
   // the band's source, mixer, Out and a capsule's terminals stand, its title strip is a wall) and each glides there as a
   // critically damped spring (≈ 0.3 s; nudges, view state), one re-layout per frame while it runs. A capsule or band
-  // that grows into others is settled by the next round (at most kPushCascade rounds after one change). Then no frames.
+  // that grows into others is settled by the next round (IS.8c: at most kPushCascade rounds for each level after one change;
+  // one that still overlaps then is left alone until something in it changes, and only that one). Then no frames.
   // A push no gesture caused (a project opened with overlapping blocks) moves them without marking the project changed.
   // Off (tests, scenes): at once. Every device block moves, including chain blocks, opened capsules and opened devices
   // (TX.all-free: every block is free; Q205's "only free blocks" is gone).
@@ -1450,6 +1562,15 @@ public:
   // below kFitMinScale (the group grows to hold them then) nor above their own size. Their cables to blocks outside
   // become crossings of its frame, as any cable into a group. False + the reason in the status line when refused.
   bool moveIntoGroup(std::span<const doc::DeviceId> devices, doc::DeviceId group, float dx, float dy);
+  // IS.7a: `devices` (blocks, opened groups) onto `track` and there into the opened `group` (none: the track itself), each with its
+  // middle at at[i] where the user has the places; out of the groups they are in. One undo step.
+  bool moveToIsland(std::span<const doc::DeviceId> devices, doc::TrackId track, doc::DeviceId group, std::span<const graph::Point2> at);
+  // … copies of them: into the path at `at` when that is valid, else onto `track`, into `group`, `dx`, `dy` from the originals. What
+  // was made (the top-level blocks), selected; empty: nothing (the status line says why).
+  std::vector<doc::DeviceId> copyToIsland(std::span<const doc::DeviceId> devices, const doc::ops::SeriesPlace& at, doc::TrackId track,
+                                          doc::DeviceId group, float dx, float dy);
+  // Whether they are taken there (tried on a copy of the document, kept per place while the document and the blocks are the same).
+  bool fitsOnIsland(std::span<const doc::DeviceId> devices, doc::TrackId track, doc::DeviceId group, bool copies) const;
   // BR.H / BR.J: of a dropped block's size before — the user's "the smallest shrink should be 0.1x" (Q?-BR.H-a).
   static constexpr float kFitMinScale = 0.1f;
   // ---- GU.2: copy / paste of blocks (doc::ops::copyBlocks / pasteBlocks; ViewContext::blockClipboard) and group
@@ -1470,6 +1591,7 @@ public:
   // SV.1b: Ctrl+R, the block menu's Rename — a type-in over the block's title; Enter or a click elsewhere is one undo
   // step (doc::ops::renameDevice), Esc leaves the name. The selection: exactly one block or opened group.
   bool renameBlock(doc::DeviceId device);
+  bool renameTrack(doc::TrackId track);  // IS.8: over its island's name
   bool renameSelection();
   // An opened group's capsule (its contents placed inside) or a closed block (a miniature): view state of the session.
   void setGroupOpen(doc::DeviceId group, bool open);
@@ -1528,6 +1650,11 @@ public:
   std::optional<std::pair<ui::Vec2, float>> controlDevice(const doc::Binding& b) const;
   // The panel-window button in an opened capsule's title strip (world units).
   static LaneRect panelButtonRect(const Node& capsule) noexcept;
+  // IS.8: an island's stand right of its name, `labelScale` times their size: as large as the name, but never too small to hit
+  // while the group is wide enough on the screen. The i-th of them (0: its panel window's, 1: Bypass), and the last, which closes it.
+  float labelScale(const Node& capsule) const noexcept;
+  LaneRect labelButton(const Node& capsule, int i) const noexcept;
+  LaneRect closeButtonRect(const Node& capsule) const noexcept;
   // BP.1 (docs/plans/TD.md "BP.1"): the BYPASS BUTTON of a module's face (Node::bypassable; world units): the hit box in
   // `out`, false when node `n` has none. It sits at the face's top right — in the title strip's right end where the face
   // has one (an opened capsule: left of its panel-window button; a plugin's editor or plugin face: left of the strip's
@@ -1785,6 +1912,24 @@ private:
     bool ends = false;
   };
   mutable SeriesFits seriesFits_;
+  struct IslandFits {  // IS.7a: fitsOnIsland, and fitsInSeries of a copy: tried on `with`, the document with the copies beside them
+    std::weak_ptr<const doc::Project> doc;
+    std::vector<doc::DeviceId> devices;
+    struct Known {
+      doc::TrackId track;
+      doc::DeviceId group;
+      bool copies = false, fits = false;
+    };
+    std::vector<Known> known;
+    doc::Snapshot with;
+    doc::IdSource ids;
+    std::vector<doc::DeviceId> copies;
+    bool copied = false;
+  };
+  mutable IslandFits islandFits_;
+  IslandFits& islandFits(std::span<const doc::DeviceId> devices) const;
+  const IslandFits& withCopies(std::span<const doc::DeviceId> devices) const;
+  bool copyFitsInSeries(std::span<const doc::DeviceId> devices, const doc::ops::SeriesPlace& at) const;
   std::vector<uint32_t> restored_;  // the blocks the next rebuild does not hold where they are shown (restorePlaces)
   void restorePlaces(const doc::StoreEvent& e);
   void movedByHand(uint32_t entity);
@@ -1794,6 +1939,8 @@ private:
   bool stale_ = true;
   PluginEditors* editorsListening_ = nullptr;  // VP.6: the editor host this view's layout listener is registered with
   bool fitted_ = false;
+  std::optional<doc::CircuitLayout> layout_ = kStrips;  // IS.4
+  float aspect_ = 1.6f;                                  // … LayoutOptions::aspect: the view's when the layout was chosen
   ui::Widget* home_ = nullptr;  // CW.1: the slot over the track area
   Ticks songEnd_ = 0;
   std::vector<doc::TrackId> expandedMixers_;
@@ -1958,16 +2105,29 @@ private:
   } push_;
   bool pushAnimated_ = true;
   // TX.block-drag: blocks just moved (a drop, a spawn, a nudge) and resized (by device id), what the next check weighs;
-  // the rounds of pushes since the last user change (kPushCascade).
+  // each level's rounds of pushes since the last change (kPushCascade), by its group's device id (else its track's | kTopLevel).
   std::vector<uint32_t> moved_, resized_;
-  uint32_t cascade_ = 0;
+  struct Rounds {
+    uint32_t pushed = 0;
+    uint64_t shape = 0;  // given up on: what its blocks were like (levelShape)
+  };
+  static constexpr uint32_t kTopLevel = 0x80000000u;
+  std::unordered_map<uint32_t, Rounds> rounds_;
+  uint32_t levelKey(uint32_t level) const noexcept;  // Push::Body::level's
+  // IS.8c: a group has opened or closed: the blocks' rects before it, by device id, while what it grew into is pushed apart. It, and
+  // the groups around it (`turnHolds_`), stay; makeRoom moves what stood right of it to the right as far as it has to, in
+  // order, what stood under it down, and so on: so the signal keeps its order. The rule sees to what is left.
+  std::unordered_map<uint32_t, ui::Rect> turnFrom_;
+  std::vector<uint32_t> turnHolds_;
+  void makeRoom(std::span<Push::Body> level) const;
+  static uint64_t levelShape(std::span<const Push::Body> bodies) noexcept;
   bool settleHeld_ = false;  // no check in this re-layout (a push's own; several blocks placed one by one)
   // The bodies of every level of the model, by level (TX.block-drag); with `onlyOverlapping` the levels that overlap.
   void collectBodies(std::vector<Push::Body>& out, bool onlyOverlapping) const;
   bool blockGestureRunning() const noexcept;
   std::shared_ptr<int> alive_ = std::make_shared<int>(0);  // the node menu's callbacks check it (the view may go first)
   std::optional<graph::Point2> spawnMark_;  // TX.node-menu-fix1
-  bool startPush();  // the rule's check and solve (true: a push started)
+  bool startPush(bool goesOn = false);  // the rule's check and solve (true: a push started); `goesOn`: the next round of one
   void glide(std::vector<Push::Body> bodies, bool user);  // blocks to their places (tx, ty), animated when shown
   bool stepPush(double seconds);  // false: settled
   void applyPush();
@@ -2013,6 +2173,9 @@ private:
     bool on = false;
     doc::DeviceId group;  // the interior of this group fitted
     doc::DeviceId frame;  // or: this module framed in the project
+    std::optional<Level> level;         // IS.5: or: this level (not an area: `group`)
+    std::vector<doc::TrackId> tracks;   // IS.5: or: these tracks together
+    bool inProject() const noexcept { return level.has_value() || !tracks.empty(); }
   } animTarget_;
   std::vector<RootLevel> rootPath_;
   bool rootCheck_ = false;  // the view moved: rootCheck at the next frame
@@ -2022,9 +2185,55 @@ private:
   void dropLostRoots(const doc::Project& p);
   void rootBuilt();  // after a rebuild: the canvas's look for a rooted / unrooted model
   uint32_t containerNode() const;
+  // IS.5 (levels.cpp)
+  void leaveRootsHere();  // out of all roots at once, with what is on screen staying where it is
+  bool levelRect(const Level& l, ui::Rect& world) const;  // in the model as it is (false: not in it)
+  double levelZoom(const Level& l) const;                 // the zoom goToLevel ends at (0: not in the model)
+  bool levelFramed(const Level& l) const;                 // about all of it is in view, and little else
+  bool projectTargetView(circuit::CircuitCanvas::View& to) const;  // animTargetView's for AnimTarget::level, tracks
+  bool go(AnimTarget t, std::vector<Level> levels, bool animate);
+  void readLevels();   // the view moved, or the model is another
+  void showLevels();   // … on the path bar
+  void levelsChanged(bool wasFramed);  // after a rebuild
+  std::vector<ui::MenuItem> levelItems(size_t step);
+  ui::MenuItem zoomOutItem();
+  bool selectingHere() const;  // a click in the circuit itself selects
+  uint32_t takerOf(uint32_t band, graph::Point2 at) const;  // what is put down on `band`'s ground at `at` goes to this one (levels.cpp)
+  uint32_t keeperOf(uint32_t band, doc::DeviceId device) const;  // … when it is this block, dragged there from its place
+  bool within(uint32_t band, uint32_t outer) const noexcept;    // its island is somewhere in `outer`'s
+  doc::TrackId trackOn() const;  // the track the view is on, in any layout (none: more than one)
+  std::string levelName(const Level& l) const;
+  void layoutChanged();  // the bar is there or not
+  // What is on screen stays there over a rebuild: the blocks next to the middle of the view, by identity.
+  struct Anchor {
+    NodeKind kind;
+    uint32_t device, track;
+    bool frame;           // an opened group: its frame
+    ui::Rect at;          // where it is (world)
+    double off;           // how far its middle is from the view's; -1: turning_, the canvas's stillNode; -2: turning_'s track's own node
+  };
+  doc::DeviceId turning_;  // the group being opened or closed
+  // IS.7a: while a drop is made: what it takes elsewhere holds nothing; what is next to the pointer (device px) does.
+  struct Dropping {
+    ui::Vec2 at{0.0f, 0.0f};
+    std::vector<doc::DeviceId> devices;
+    doc::TrackId track;
+  };
+  std::optional<Dropping> dropping_;
+  std::vector<Anchor> anchors() const;
+  circuit::CircuitCanvas::View heldBy(std::span<const Anchor> anchors, const circuit::CircuitCanvas::View& v) const;
+  std::vector<Level> levels_;
+  AnimTarget framed_;                          // what the camera was last sent to …
+  circuit::CircuitCanvas::View framedView_;    // … and where that put it: levels_ and framed_ hold while the view is there
+  bool framedNow() const noexcept;
+  bool reframe_ = false;                       // the canvas has another size: framed_ again at the next frame
+  std::vector<doc::TrackId> followed_;         // the selected tracks when the camera last heard of them
+  std::optional<doc::CircuitLayout> prefLayout_ = kStrips;  // ViewPrefs::circuitLayout as last followed
+  PathBar* pathBar_ = nullptr;                 // over the canvas (made with the first layout that has levels)
   bool animTargetView(circuit::CircuitCanvas::View& to) const;
   bool goTo(AnimTarget t, bool animate);
   static constexpr double kViewAnimSeconds = 0.22;
+  static constexpr double kFlightSeconds = 0.32;  // IS.5: to a level or to tracks
 };
 
 // Projects for scenes, tests and benchmarks, built through the edit operations (the store's history grows):

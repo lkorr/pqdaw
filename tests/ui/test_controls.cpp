@@ -1484,6 +1484,44 @@ TEST_CASE("floating windows (PR.1): closing one keeps the others open; its later
   CHECK(closedB == 1);
 }
 
+// Its title bar has another colour while it has the keys: a menu opened over it took them, and when that closed only the part of the
+// title that had been under the menu was painted again.
+TEST_CASE("floating windows: the title bar is painted again when the focus comes in or goes, also by a menu; the rest of the window is not") {
+  Fixture f(600, 400);
+  auto w = std::make_unique<FloatingWindow>("a", "a", 120.0f, 80.0f);
+  Button& in = w->add<Button>("in", "In");
+  Button& in2 = w->add<Button>("in2", "In 2");
+  w->setGeometry({20.0f, 20.0f, 300.0f, 200.0f});
+  FloatingWindow& a = static_cast<FloatingWindow&>(f.overlay->open(std::move(w), FloatingWindow::floatingOptions({20.0f, 20.0f, 300.0f, 200.0f}, 1.0f)));
+  UiTree& tree = f.d.tree();
+  tree.setFocus(nullptr);
+  f.d.step();
+  const ClipRect r{a.rect().x, a.rect().y, a.rect().right(), a.rect().bottom()};
+  const auto painted = [&](Widget* to) {  // what a move of the focus alone leaves to paint: the title bar's width?, its height
+    tree.damage().clear();
+    tree.setFocus(to);
+    int32_t width = 0, bottom = r.y0;
+    for (const ClipRect& q : tree.damage().rects())
+      if (q.y0 <= r.y0 + 1) width = std::max(width, q.x1 - q.x0), bottom = std::max(bottom, q.y1);
+    return std::pair{width >= r.x1 - r.x0, bottom - r.y0};
+  };
+  const auto [came, high] = painted(&in);
+  CHECK(came);
+  CHECK(high < (r.y1 - r.y0) / 2);
+  CHECK_FALSE(painted(&in2).first);  // within it: nothing of the title changes
+  CHECK(painted(nullptr).first);
+  tree.setFocus(&in);
+  f.d.step();
+  tree.damage().clear();
+  Menu* menu = openContextMenu(in, {200.0f, 300.0f}, {MenuItem::item("One")});
+  REQUIRE(menu != nullptr);
+  REQUIRE((tree.focus() == menu || menu->isAncestorOf(*tree.focus())));
+  int32_t width = 0;
+  for (const ClipRect& q : tree.damage().rects())
+    if (q.y0 <= r.y0 + 1) width = std::max(width, q.x1 - q.x0);
+  CHECK(width >= r.x1 - r.x0);
+}
+
 TEST_CASE("popover: anchored below, presses inside keep it, a press outside or Esc dismisses it") {
   Fixture f;
   auto& anchor = f.add<Button>(80, 18, "anchor", "Tuning");

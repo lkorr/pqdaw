@@ -5474,3 +5474,13 @@ stripes), and the Display tab golden with the new rows. Not checked live.
 - **Shelves** no longer whistle at a high Q or with many stages. Sharp ones (sharpest section over Q 8) above about 12 kHz sound a little different near the top: up to 6 dB louder beside the peak, at Q 40 and single corners a lower peak.
 - **More than 256 automation lanes** in a song play now (up to 4096); beyond that the status line says which are left out. Before, no change of any lane was heard from there on.
 - Not tried in the live app, nothing heard.
+
+## IS.4, IS.5 👁 The circuit as islands: first version to try (2026-12-25)
+- Open the Circuit window, top right: **Classic | Islands** (also View > Circuit Layout). Classic is the default; the choice is remembered.
+- Select tracks in the arrangement: the camera goes to their islands. The bar under the title says where one is; click a step to go there, the arrow behind a step lists what is in it. Zoom out: the button, or Esc with nothing selected. F: the whole song.
+- Look at: the shapes and double lines, the size of the names, the cables between the islands, dashed sends, switched-off tracks, modulation cables to other tracks (dim until an end is pointed at).
+- IS.7a: drag a module onto a cable or beside another module, onto another track's island, into or out of an opened group (the island that takes it lights up; nowhere to go: it glides back). Drag a track by its name into a group, out of it, or above / below another track.
+- IS.8: open a group (right click, Open Group): its Mix / oversampling strip and preset stand at its lower right. With the pointer in it, buttons beside its name: panel window, bypass, close (a chain: M and S). Double click a group's or a track's name to rename it.
+- IS.8c: open and close several groups in an instrument in any order (Islands and Classic): nothing should lie on anything, the signal runs left to right, and the picture stays where it is. Places by hand in groups of older songs are given up when a group there opens or closes (new ones stay).
+- Missing until the next steps: places by hand on open ground (IS.7b), clip lanes in the circuit.
+- Questions: are the groups' names in the right place (right, over their own modules) or should they stand at the top left as the tracks' do? Is one layer per Esc right? Ctrl+drag makes a copy in Islands, while in Classic it moves a module without rewiring it: should Classic copy too?

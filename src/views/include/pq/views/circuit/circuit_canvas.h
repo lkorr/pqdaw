@@ -121,8 +121,12 @@ public:
   void setZoomLimits(double min, double max);
   double zoomFloor() const noexcept;
   void setFarLevel(bool on);
+  // IS.4: how thin the cables get, zoomed out (logical px; default 1.25): a scene with no far level has them thinner, and
+  // paler the further out.
+  void setLeastCable(float px);
   std::function<double(ui::Vec2 device)> onZoomCap;
   std::function<void()> onViewMoved;
+  std::function<void()> onMovedByHand;  // IS.5: … about to be, by a pan or a zoom of the user's (a host's own flight ends there)
   float deviceScale() const noexcept;           // device px per world unit (zoom × UI scale)
   ui::Vec2 toDevice(graph::Point2 world) const noexcept;
   graph::Point2 toWorld(ui::Vec2 device) const noexcept;
@@ -285,6 +289,10 @@ public:
   // host lifts the new scene's nodes again if the drag goes on); clearNodeDrag: back in place (a cancelled drag).
   void setNodeDrag(std::span<const uint32_t> nodes, graph::Point2 offset);
   void clearNodeDrag();
+  // IS.7a: `on`: what is dragged is a copy. The lifted nodes stand where they are with all their cables (hit, plugged and drawn
+  // there), and the lifted pass draws them once more at the offset, with the cables between them. Off again with the lift.
+  void setDragCopies(bool on);
+  bool dragCopies() const noexcept;
   std::span<const uint32_t> draggedNodes() const noexcept;
   graph::Point2 nodeDragOffset() const noexcept;
   // The lifted pass is being painted (paintUnderlay / paintNodeOverlay and what they call draw only the lifted parts).
@@ -396,6 +404,7 @@ public:
     uint32_t facesPainted = 0, faceLayersFromTiles = 0, faceLayersStretched = 0, faceLayersDirect = 0, facePrimitives = 0;
     uint32_t panelsPainted = 0;  // TX.panel-faces: device panels painted (not counted in facesPainted)
     uint32_t wiresPainted = 0, segmentsPainted = 0, junctionsPainted = 0, labelsPainted = 0;
+    uint32_t boxNamesPainted = 0;  // IS.8b (not in labelsPainted)
     uint32_t cablesPainted = 0, cablesGlowing = 0;  // TX.cables (near / mid)
     uint64_t cableGlowPolls = 0;
     // Far level: chunks drawn from their tiles, from the previous zoom level's tiles (stretched), or directly.

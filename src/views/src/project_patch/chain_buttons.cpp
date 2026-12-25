@@ -34,6 +34,11 @@ bool among(const std::vector<doc::DeviceId>& v, doc::DeviceId d) { return std::f
 bool ProjectPatchView::chainButton(const Node& n, bool solo, LaneRect& out) const noexcept {
   LaneRect b;
   if (!n.chainGate.valid() || !bypassButton(n, b)) return false;
+  if (n.labelK > 0.0f) {  // IS.8: an island's stand right of its name
+    const float ls = labelScale(n), at = b.x1 + (solo ? kW + 2.0f * kGap : kGap) * ls;
+    out = {at, n.labelY - 0.5f * kH * ls, at + kW * ls, n.labelY + 0.5f * kH * ls};
+    return true;
+  }
   const float k = n.groupOpen || !(n.scale > 0.0f) ? 1.0f : n.scale;
   const bool plain = !n.groupOpen && !n.groupPanel;
   const float x1 = (plain ? n.x + n.w - kInset * k : b.x0 - kGap * k) - (solo ? 0.0f : (kW + kGap) * k);
@@ -88,6 +93,7 @@ void ProjectPatchView::appendChainItems(std::vector<ui::MenuItem>& items, uint32
 bool ProjectCanvas::chainButtonShown(uint32_t node, bool solo, LaneRect& out) const {
   const Node& n = view_.patch().nodes[node];
   if (n.folded || n.rootHost || !view_.chainButton(n, solo, out)) return false;
+  if (n.labelK > 0.0f) return labelButtons(node);                                   // IS.8
   if (n.groupOpen && deviceScale() * metrics::kCapsuleTitle < 12.0f) return false;  // its strip too thin (bypassShown)
   return (out.x1 - out.x0) * deviceScale() >= kMinPx;
 }

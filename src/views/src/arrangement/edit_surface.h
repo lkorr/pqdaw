@@ -76,6 +76,8 @@ public:
   virtual void damageAll() = 0;
   // CV.2: the selected tracks changed (every registered surface is told, shown or not; the one bound: Surfaces::current).
   virtual void tracksSelected() {}
+  // IS.5: a track was clicked that is what was selected already (told as tracksSelected).
+  virtual void trackClicked() {}
   // BR25.B: which tracks' headers are drawn as selected changed (also told to every registered surface).
   virtual void headersChanged() {}
   // Entries appended to the editor's right-click menu on this surface.

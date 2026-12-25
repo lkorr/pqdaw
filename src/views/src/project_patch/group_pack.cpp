@@ -135,8 +135,8 @@ bool ProjectPatchView::groupDevices(std::span<const doc::DeviceId> devices) {
     if (now != kNone) {
       const Node& nd = patch_.nodes[now];
       graph::Point2 to{corner.x - nd.fitL, corner.y - nd.fitT};
-      if (!patch_.scoped && nd.band < patch_.bands.size() && nd.capsule == kNone)
-        to = {std::max(to.x, bandWall(patch_.bands[nd.band])), std::max(to.y, patch_.bands[nd.band].y + metrics::kTitle)};
+      if (nd.band < patch_.bands.size() && nd.capsule == kNone)
+        to = {std::max(to.x, leastX(patch_, patch_.bands[nd.band])), std::max(to.y, leastY(patch_, patch_.bands[nd.band]))};
       (void)holdFrame(g, {to.x + held, to.y});
       moved_.push_back(g.value);  // (it gives way most to what it meets)
     }

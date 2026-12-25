@@ -3,6 +3,8 @@ set(PQ_VIEWS_PROJECT_PATCH_SOURCES
   src/project_patch/model.cpp
   src/project_patch/layouts.cpp  # IS.1: which class does which layout (LayoutOptions::layout)
   src/project_patch/arrange_strips.cpp  # IS.1: Strips: the bands under each other, their lanes, the buses round them
+  src/project_patch/arrange_islands.cpp  # IS.4: Islands: tracks as rows of blocks that wrap into columns, rounded cables to the sums
+  src/project_patch/island_arrange.cpp  # IS.4: … where the rows and the sums stand
   src/project_patch/scene.cpp
   src/project_patch/view.cpp
   src/project_patch/group_pack.cpp  # BR22.B: Ctrl+G packs what it groups; its undo / redo of places
@@ -11,6 +13,10 @@ set(PQ_VIEWS_PROJECT_PATCH_SOURCES
   src/project_patch/canvas.cpp
   src/project_patch/ground.cpp  # IS.2: what lies under the blocks, by layout (ground.h)
   src/project_patch/ground_strips.cpp  # IS.2: … Strips: band strips, capsules, the pinned column, live growth
+  src/project_patch/ground_islands.cpp  # IS.4: … Islands: soft outlines round the tracks, the groups and the opened devices
+  src/project_patch/island_outline.cpp  # IS.4: … the outlines themselves
+  src/project_patch/levels.cpp  # IS.5: the whole song: the camera to a level (track, group, module's inside), one out, the picture held over an edit
+  src/project_patch/path_bar.cpp  # IS.5: … the bar over the canvas: Zoom out, where the view is, what is beside it; the layout switch
   src/project_patch/root.cpp  # MX.18: unbounded zoom into nested circuit areas (the view roots itself in the interior it is inside)
   src/project_patch/panels.cpp  # TX.panel-faces: closed stock devices as their Device-view panels
   src/project_patch/panel_windows.cpp  # GU.5: the groups' panel windows, send-to-panel, link lines
@@ -18,10 +24,14 @@ set(PQ_VIEWS_PROJECT_PATCH_SOURCES
   src/project_patch/tree_face.cpp  # GL.2: a band block hosting a widget tree when opened (the tuning and groove blocks)
   src/project_patch/tuning_face.cpp  # BR.tuning-block: a MIDI band's tuning block (closed panel / opened MOS wheel)
   src/project_patch/groove_face.cpp  # GL.2: a MIDI / audio band's groove block (closed plate / opened groove circle)
+  src/project_patch/track_face.cpp  # IS.4: the track as a node: what plays there, M / S / arm
+  src/project_patch/clip_miniature.cpp  # IS.4: a clip drawn small, for that node and for a lane without an arrangement
   src/project_patch/lane_window.cpp  # T5.x-one-circuit: the MIDI / audio sources as windows onto their lanes
   src/project_patch/lane_edit.cpp  # TX.lane-edit: the windows as an edit surface of the arrangement
   src/project_patch/node_menu_edits.cpp  # TX.node-menu: spawn, insert on a cable, dissolve, push-apart
   src/project_patch/chain_buttons.cpp  # SV.2: a rack's chain: M and S on its block and in its menu, a silent one veiled
+  src/project_patch/island_label.cpp  # IS.8: an opened group's name and buttons on its island's line; names typed over it
+  src/project_patch/island_drag.cpp  # IS.7a: drags where the layout has the places: onto another island, a copy, a track; back if nothing changes
   src/project_patch/series_drop.cpp  # CD.1: blocks dropped on a block or a cable go into the signal path there
   src/project_patch/sample_place.cpp  # SM.8: audio files dropped on the circuit place Samplers
   src/project_patch/editor_face.cpp  # VP.6: a plugin device in Node mode drawn as its captured editor

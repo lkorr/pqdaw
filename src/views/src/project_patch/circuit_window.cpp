@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <utility>
 
+#include "path_bar.h"
 #include "pq/views/arrangement/arrangement.h"
 #include "pq/views/project_patch/project_patch_view.h"
 #include "pq/views/shell/shell.h"
@@ -47,6 +48,7 @@ int32_t rowOf(const ArrangementView& arr, doc::TrackId t) noexcept {
 
 CircuitWindow::CircuitWindow(ProjectPatchView& view) : FloatingWindow("circuit-window", "Circuit", kMinW, kMinH), view_(view) {
   closeButton().setTooltip("Close the circuit window (the circuit view's toggle closes it too)");
+  layouts_ = &add<project_patch::LayoutSwitch>(view.context());  // IS.5
 }
 
 // Esc in the canvas is the canvas's; with the focus on the window itself it closes it.
@@ -57,15 +59,25 @@ bool CircuitWindow::onKey(const KeyEvent& e) {
 }
 
 InfoText CircuitWindow::info() const {
+  if (view_.wholeSong())  // IS.5
+    return {"Circuit Window", "The circuit of the whole song in a window beside the arrangement (Preferences \xE2\x86\x92 Display \xE2\x86\x92 "
+                              "Circuit: Floating). Select a track in the arrangement to go to it; Zoom out, or Esc with nothing selected, "
+                              "goes one layer out, F to the whole song. Classic and Islands in the title are two ways to lay it out. "
+                              "Drag the title to move it, an edge or corner to resize it; \xC3\x97 closes it."};
   return {"Circuit Window", "The circuit of the selected tracks in a window beside the arrangement (Preferences \xE2\x86\x92 Display \xE2\x86\x92 "
                             "Circuit: Floating); it works as the circuit view in place. Select a track in the "
                             "arrangement to see it here, Ctrl+click for several; with none selected the whole project is here. "
-                            "Drag the "
+                            "Classic and Islands in the title are two ways to lay it out. Drag the "
                             "title to move it, an edge or corner to resize it; \xC3\x97 closes it."};
 }
 
 void CircuitWindow::arrangeBody(LayoutPass& pass, const IRect& body) {
   const int32_t e = pass.px(kEdge);
+  // IS.5: in the title bar, beside the ×.
+  using project_patch::LayoutSwitch;
+  const IRect x = closeButton().rect();
+  const int32_t w = pass.px(LayoutSwitch::kWidth), h = std::min(pass.px(LayoutSwitch::kHeight), std::max(0, body.y - rect().y - 2));
+  pass.place(*layouts_, {x.x - pass.px(10.0f) - w, x.y + (x.h - h) / 2, w, h});
   if (view_.parent() == this) pass.place(view_, {body.x + e, body.y, std::max(0, body.w - 2 * e), std::max(0, body.h - e)});
 }
 

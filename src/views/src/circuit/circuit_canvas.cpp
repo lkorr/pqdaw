@@ -37,6 +37,7 @@ constexpr uint32_t kTileBuildTexelsPerFrame = 1u << 20;
 uint32_t wireEnd(const CircuitScene& sc, const SceneWire& sw, bool to) noexcept { return wireEndNode(sc, sw, to); }
 
 constexpr float kInactiveAlpha = 0.3f;  // T4.15: inactive parts shown with Show Inactive
+constexpr float kQuietGrey = 0.45f, kQuietWidth = 0.55f, kQuietAlpha = 0.45f;  // IS.5: SceneWire::quiet
 // FD.2: a lane cable's tube against an ordinary cable's (WireStyle::lanes).
 constexpr float kLaneCableWidth = 1.7f;
 // SW.P6: a thin cable's halo (no flowing light) repaints when its glow moved this much (0.65 × 0.03 of its colour's
@@ -54,6 +55,7 @@ struct BodyTile {
 
 int32_t snapTop(float centre, float t) noexcept { return static_cast<int32_t>(std::floor(centre - t * 0.5f + 0.5f)); }
 float snapCentre(float centre, float t) noexcept { return static_cast<float>(snapTop(centre, t)) + t * 0.5f; }
+constexpr float kLeastName = 1.0f;  // IS.8b: logical px of a box's name: under that nothing of it is to be seen
 
 }  // namespace
 
@@ -65,6 +67,7 @@ struct CircuitCanvas::Impl final : FaceHost {
   bool fitReadable = false;  // M15: the pending / next fit is an open (readable), not F (the whole patch)
   bool stubsNearOnly = false;  // T5.x-circuit-chain
   double pillMinZoom = 0.0;    // T5.x-circuit-chain
+  std::vector<uint32_t> boxNames;  // IS.8b: of `scene`'s labels, the names in plain boxes (drawn at every zoom)
   bool fitLeft = false;        // TMM.13-fix2: setFitAlignLeft
   double zoomMin = kMinZoom, zoomMax = kMaxZoom;  // MX.18: setZoomLimits
   bool farOff = false;                             // MX.18: setFarLevel(false)
@@ -400,6 +403,19 @@ struct CircuitCanvas::Impl final : FaceHost {
 
   int32_t faceFocus = -1;    // TMM.7: the face the last press went to (it gets keys first: a keyframe's Delete)
 
+  // IS.8b: a box (gain, tanh, frac …) has nothing but its name to say what it is: it is part of the block, as a panel's text is of
+  // the panel, and drawn as that is, by a FacePainter: as large as the block is, a thin bar where it is too small to read.
+  bool boxName(const SceneLabel& lb) const noexcept {
+    if (lb.role != SceneLabel::Role::Title || lb.node >= scene->nodes.size()) return false;
+    const Symbol sym = scene->specs[scene->nodes[lb.node].spec].symbol;
+    return sym == Symbol::Box || sym == Symbol::Unknown;
+  }
+  void findBoxNames() {
+    boxNames.clear();
+    if (scene)
+      for (uint32_t i = 0; i < scene->labels.size(); ++i)
+        if (boxName(scene->labels[i])) boxNames.push_back(i);
+  }
   bool faced(uint32_t v) const noexcept { return facesShown && v < faceOf.size() && faceOf[v] >= 0; }
   // A static layer's tile key: the type and layer, and the face's per-instance key (TMM.7: 0 = shared by the type).
   // TX.resize: a scaled face's tiles are rasterised at its own px per unit, so they are its own (Hosted::tileSalt: by
@@ -1135,7 +1151,13 @@ struct CircuitCanvas::Impl final : FaceHost {
   // The paint pass: −1 everything (nothing moved), 0 the scene without the moved parts, k ≥ 1 the nodes of layer k only.
   int8_t paintPass = -1;
   bool anyLift() const noexcept { return !dragNodes.empty() || !shiftNodes.empty(); }
-  uint8_t layerOf(uint32_t v) const noexcept { return v < liftNode.size() ? liftNode[v] : 0; }
+  // IS.7a: what is dragged is a copy: the nodes stand where they are, and the lifted pass alone draws them moved (with the
+  // cables inside them).
+  bool dragCopies = false;
+  uint8_t layerOf(uint32_t v) const noexcept {
+    const uint8_t k = v < liftNode.size() ? liftNode[v] : uint8_t{0};
+    return k == 1 && dragCopies && paintPass != 1 ? uint8_t{0} : k;
+  }
   bool lifted(uint32_t v) const noexcept { return layerOf(v) != 0; }  // moved by the drag (lifted or shifted)
   bool showNode(uint32_t v) const noexcept { return paintPass < 0 || layerOf(v) == static_cast<uint8_t>(paintPass); }
   // MX.11 (SceneNode::minZoom / boxZoom): a node too small on screen now to take the pointer, to be drawn in full.
@@ -1214,7 +1236,7 @@ struct CircuitCanvas::Impl final : FaceHost {
   }
   bool showWire(uint32_t w) const noexcept {
     if (paintPass < 0 || liftWire.empty()) return paintPass <= 0;
-    return liftWire[w] == static_cast<uint8_t>(paintPass);
+    return liftWire[w] == static_cast<uint8_t>(paintPass) || (dragCopies && paintPass == 0 && liftWire[w] == 1);
   }
   Point2 layerOffset(uint8_t k) const noexcept {
     if (k == 0) return {0.0f, 0.0f};
@@ -1232,6 +1254,7 @@ struct CircuitCanvas::Impl final : FaceHost {
     return passNodes;
   }
   void clearLift() {
+    dragCopies = false;
     dragNodes.clear();
     dragOffset = {0.0f, 0.0f};
     shiftNodes.clear();
@@ -1275,9 +1298,10 @@ struct CircuitCanvas::Impl final : FaceHost {
     }
     for (uint32_t w = 0; w < sc.wires.size(); ++w) {
       const SceneWire& sw = sc.wires[w];
-      const uint8_t a = layerOf(wireEnd(sc, sw, false));
-      const uint8_t b = layerOf(wireEnd(sc, sw, true));
-      const uint8_t k = a == b ? a : kMixedLift;
+      const auto layerAt = [&](uint32_t v) { return v < liftNode.size() ? liftNode[v] : uint8_t{0}; };
+      const uint8_t a = layerAt(wireEnd(sc, sw, false));
+      const uint8_t b = layerAt(wireEnd(sc, sw, true));
+      const uint8_t k = a == b ? a : dragCopies ? uint8_t{0} : kMixedLift;
       liftWire[w] = k;
       if (k == 0 || sw.hidden) continue;
       liftArea.push_back({sw.x0 - 8.0f, sw.y0 - 8.0f, sw.x1 + 8.0f, sw.y1 + 8.0f});
@@ -1870,7 +1894,11 @@ struct CircuitCanvas::Impl final : FaceHost {
   }
 
   // Tube width in device px at the current zoom.
-  float cableWidth() const noexcept { return std::clamp(4.5f * s(), 1.25f * uiScale(), 12.0f * uiScale()); }
+  float leastCable = 1.25f;  // setLeastCable
+  float cableWidth() const noexcept { return std::clamp(4.5f * s(), thinnest(), 12.0f * uiScale()); }
+  float thinnest() const noexcept { return std::max(leastCable * uiScale(), 1.0f); }
+  // IS.4: under the least width they fade instead.
+  float cableFade() const noexcept { return leastCable < 1.25f ? std::clamp(std::sqrt(4.5f * s() / thinnest()), 0.3f, 1.0f) : 1.0f; }
 
   // A cable's damage rect for world box b (device px), padded by its shadow, plugs and glow.
   void damageCableBox(const CableSim::Box& b) {
@@ -2115,7 +2143,7 @@ struct CircuitCanvas::Impl final : FaceHost {
   // nor one moving with lifted blocks: what the user holds stays on top).
   bool cableUnder(uint32_t i) const noexcept {
     const CableRef& c = cables[i];
-    return c.ortho && !(routeDrag.on && routeDrag.cable == i) && !(c.wire < liftWire.size() && liftWire[c.wire] != 0);
+    return c.ortho && !(routeDrag.on && routeDrag.cable == i) && !(c.wire < liftWire.size() && liftWire[c.wire] != 0 && !dragCopies);
   }
   // Whether a block drawn over cable i covers world point w: a visible block of the cable's level or deeper (not one
   // being dragged: it is over everything, and what it is dragged onto still finds the cable). `ownA` / `ownB`: its
@@ -2185,6 +2213,7 @@ struct CircuitCanvas::Impl final : FaceHost {
   // stretches that run over their own end blocks.
   enum class CableStage : uint8_t { All, Under, Over };
   void paintCables(ui::PaintContext& ctx, Point2 w0, Point2 w1, int8_t which = -1, CableStage stage = CableStage::All, uint8_t level = 0);
+  void paintCurve(ui::PaintContext& ctx, const SceneWire& sw, Rgba col, const ui::IRect& clip);  // IS.4: SceneWire::curve
   // TX.orbit-ports: the orbiting ports of the pass's nodes (showNode) — an input a hollow ring, an output a filled disc
   // with a bright core and a soft glow, the same size (the block's scale), in their cables' colour.
   void paintPorts(ui::PaintContext& ctx, Point2 w0, Point2 w1);
@@ -2411,6 +2440,7 @@ CircuitCanvas::~CircuitCanvas() = default;
 
 void CircuitCanvas::setScene(std::shared_ptr<const CircuitScene> scene, bool fit, bool keepTiles) {
   impl_->scene = std::move(scene);
+  impl_->findBoxNames();  // IS.8b
   impl_->clearLift();  // TX.block-drag: the lifted nodes were the old scene's (the host lifts them again in the new one)
   impl_->selection = {};
   impl_->hover = {};
@@ -2460,6 +2490,11 @@ void CircuitCanvas::setFarLevel(bool on) {
   impl_->farOff = !on;
   markDirty();
 }
+void CircuitCanvas::setLeastCable(float px) {
+  if (impl_->leastCable == px) return;
+  impl_->leastCable = px;
+  markDirty();
+}
 
 
 void CircuitCanvas::fitToRead() {
@@ -2479,6 +2514,7 @@ void CircuitCanvas::fitAll() {
 }
 
 void CircuitCanvas::zoomAt(Vec2 device, double factor) {
+  if (onMovedByHand) onMovedByHand();
   View v = impl_->view;
   // MX.18: a step stops at the floor (the whole scene with a margin) and the cap (the host's, about this point); a
   // zoom already past one is not pulled back by a step the other way.
@@ -2496,6 +2532,7 @@ void CircuitCanvas::zoomAt(Vec2 device, double factor) {
 }
 
 void CircuitCanvas::panBy(float dx, float dy) {
+  if (onMovedByHand) onMovedByHand();
   View v = impl_->view;
   const double k = 1.0 / (v.zoom * impl_->uiScale());
   v.x -= dx * k;
@@ -2684,7 +2721,7 @@ CanvasHit CircuitCanvas::hitTest(Vec2 d) const noexcept {
       for (uint32_t k = sc.grid.segBegin[cl]; k < sc.grid.segBegin[cl + 1]; ++k) {
         const SceneSegment& sg = sc.segments[sc.grid.segItems[k]];
         if (sc.wires[sg.wire].cable) continue;  // TX.cables: hit above, by the rope as it hangs now
-        if (!m.liftWire.empty() && m.liftWire[sg.wire] != 0) continue;  // TX.block-drag: re-routed by the drop
+        if (!m.liftWire.empty() && m.liftWire[sg.wire] != 0 && !m.dragCopies) continue;  // TX.block-drag: re-routed by the drop
         const Point2 a = sc.points[sg.point], b = sc.points[sg.point + 1];
         const float dx = std::max({std::min(a.x, b.x) - w.x, 0.0f, w.x - std::max(a.x, b.x)});
         const float dy = std::max({std::min(a.y, b.y) - w.y, 0.0f, w.y - std::max(a.y, b.y)});
@@ -2769,7 +2806,7 @@ void CircuitCanvas::Impl::paintCables(ui::PaintContext& ctx, Point2 w0, Point2 w
   const bool farLod = lod() == Lod::Far;
   const bool withLoose = anyLoose() && which != 0 && !underStage;
   auto picked = [&](const CableRef& c) {
-    return which < 0 || liftWire.empty() ? which <= 0 : (liftWire[c.wire] != 0) == (which == 1);
+    return which < 0 || liftWire.empty() ? which <= 0 : (liftWire[c.wire] != 0) == (which == 1) || (dragCopies && which == 0);
   };
   if (farLod && which == 1 && !cables.empty() && !underStage) {
     for (uint32_t i = 0; i < cables.size(); ++i) {
@@ -2814,7 +2851,7 @@ void CircuitCanvas::Impl::paintCables(ui::PaintContext& ctx, Point2 w0, Point2 w
     fade = {n.x, n.y, n.x + n.w, n.y + n.h};
     fadeOn = true;
   }
-  const float pad = (4.5f * w + 6.0f) / s();
+  const float pad = (4.5f * w + 6.0f) / s(), fadeOut = cableFade();  // IS.4
   cdraw.clear();
   cpts.clear();
   carc.clear();
@@ -2848,9 +2885,13 @@ void CircuitCanvas::Impl::paintCables(ui::PaintContext& ctx, Point2 w0, Point2 w
   // plugs are tiny, a large one's up to twice the zoom's).
   auto tubeOf = [&](float k) { return std::max(std::min(1.0f, us), w * std::clamp(k, 0.1f, 1.0f)); };
   auto plugOf = [&](float k) { return std::max(std::min(1.0f, us), w * std::clamp(k, 0.1f, 2.0f)); };
+  const uint32_t pointed = hover.kind == CanvasHit::Kind::Node ? hover.index
+                           : hover.kind == CanvasHit::Kind::Pin && hover.index < sc.pins.size() ? sc.pins[hover.index].node : UINT32_MAX;
+  const auto asked = [&](uint32_t v) { return v == pointed || (v < nodeSel.size() && nodeSel[v] != 0); };
   for (uint32_t i = 0; !farLod && i < cables.size(); ++i) {
     const CableSim::Box& bx = sim.bounds(i);
     if (bx.x1 < w0.x - pad || bx.x0 > w1.x + pad || bx.y1 < w0.y - pad || bx.y0 > w1.y + pad) continue;
+    if (fadeOut < 1.0f && std::max(bx.x1 - bx.x0, bx.y1 - bx.y0) * s() < 2.0f) continue;  // IS.4: nothing to see
     const CableRef& c = cables[i];
     if (!picked(c) || bare(c.fromNode) || bare(c.toNode)) continue;  // MX.11: inside an area drawn as bare boxes: none (BR.Y: sketches keep theirs)
     // CB.2: a signal cable lies under its level's blocks (Under), its plugs over them (Over).
@@ -2888,7 +2929,12 @@ void CircuitCanvas::Impl::paintCables(ui::PaintContext& ctx, Point2 w0, Point2 w
     d.poly = ws.poly;
     d.lanes = ws.lanes;
     d.lanesStereo = ws.lanesStereo;
-    d.alpha = sw.inactive && !d.sel && !d.hov ? kInactiveAlpha : 1.0f;
+    d.alpha = (sw.inactive && !d.sel && !d.hov ? kInactiveAlpha : 1.0f) * fadeOut;
+    if (sw.quiet && !d.sel && !d.hov && !asked(c.fromNode) && !asked(c.toNode)) {  // IS.5
+      d.col = ui::lerp(d.col, th.text.secondary, kQuietGrey);
+      d.w *= kQuietWidth, d.ref *= kQuietWidth;
+      d.alpha *= kQuietAlpha;
+    }
     if (fadeOn && bx.x1 >= fade.x0 && bx.x0 <= fade.x1 && bx.y1 >= fade.y0 && bx.y0 <= fade.y1)
       for (const Point2 q : P)
         if (q.x >= fade.x0 && q.x <= fade.x1 && q.y >= fade.y0 && q.y <= fade.y1) {
@@ -2959,10 +3005,10 @@ void CircuitCanvas::Impl::paintCables(ui::PaintContext& ctx, Point2 w0, Point2 w
   if (anyGlow) {
     dl.setBlend(ui::BlendMode::Additive);
     for (const CableDraw& d : cdraw) {
-      const float g = std::max(d.glow, standingGlow) * d.alpha;
+      const float g = std::max(d.glow, standingGlow * fadeOut) * d.alpha, halo = 2.0f * us * fadeOut;
       if (g <= 0.0f || d.plugsOnly) continue;
       const float hw = 0.5f * d.w;
-      const float o[5] = {4.5f * hw + 2.0f * us, 1.6f * hw, 0.0f, -1.6f * hw, -4.5f * hw - 2.0f * us};
+      const float o[5] = {4.5f * hw + halo, 1.6f * hw, 0.0f, -1.6f * hw, -4.5f * hw - halo};
       const Rgba c5[5] = {ui::withAlpha(d.col, 0), ui::setAlpha(d.col, 0.3f * g), ui::setAlpha(d.col, 0.65f * g),
                           ui::setAlpha(d.col, 0.3f * g), ui::withAlpha(d.col, 0)};
       cableRibbon(dl, cpts.data() + d.first, cnrm.data() + d.first, d.count, o, c5, 5);
@@ -3113,7 +3159,9 @@ void CircuitCanvas::Impl::paintCables(ui::PaintContext& ctx, Point2 w0, Point2 w
           }
         }
       }
-      if (cornerCount >= 2) {
+      const float arrowFade = std::clamp(2.0f * fadeOut - 1.0f, 0.0f, 1.0f);  // IS.4: none on a hair
+      if (arrowFade <= 0.0f) {
+      } else if (cornerCount >= 2) {
         // CB.2: an orthogonal cable's flow arrows — at 1/3, 1/2 and 2/3 of its path, never on a corner, one on a
         // short cable (orthoArrows); none under the badge.
         const float ahw = 0.5f * d.w + 2.5f * us, alen = 1.7f * ahw;
@@ -3122,7 +3170,7 @@ void CircuitCanvas::Impl::paintCables(ui::PaintContext& ctx, Point2 w0, Point2 w
           const Point2 dir = orthoVector(ar.a[k].dir);
           const Vec2 at{ar.a[k].at.x, ar.a[k].at.y};
           if (badge && std::fabs(at.x - badgeAt.x) < 0.5f * bw + alen && std::fabs(at.y - badgeAt.y) < 0.5f * bh + alen) continue;
-          flowArrow(dl, at, {dir.x, dir.y}, ahw, ui::mulAlpha(d.col, d.alpha));
+          flowArrow(dl, at, {dir.x, dir.y}, ahw, ui::mulAlpha(d.col, d.alpha * arrowFade));
         }
       } else if (const float* arc = carc.data() + d.first; d.count >= 2 && arc[d.count - 1] >= 12.0f * (0.5f * d.w + 2.5f * us)) {
         // BR.wires: a flow arrow halfway along the rope (source → target), on its tangent there.
@@ -3132,7 +3180,7 @@ void CircuitCanvas::Impl::paintCables(ui::PaintContext& ctx, Point2 w0, Point2 w
         const float seg = arc[k] - arc[k - 1], f = seg > 1e-6f ? (half - arc[k - 1]) / seg : 0.0f;
         const float dx = p[k].x - p[k - 1].x, dy = p[k].y - p[k - 1].y, l = std::sqrt(dx * dx + dy * dy);
         if (l > 1e-4f)
-          flowArrow(dl, {p[k - 1].x + dx * f, p[k - 1].y + dy * f}, {dx / l, dy / l}, 0.5f * d.w + 2.5f * us, ui::mulAlpha(d.col, d.alpha));
+          flowArrow(dl, {p[k - 1].x + dx * f, p[k - 1].y + dy * f}, {dx / l, dy / l}, 0.5f * d.w + 2.5f * us, ui::mulAlpha(d.col, d.alpha * arrowFade));
       }
       if (badge) {
         {
@@ -3201,6 +3249,77 @@ Rgba cableColour(const ui::Theme& th, const WireStyle& ws) noexcept {
   return ws.rate == WireRate::Param ? C.wireParam : C.wireAudio;
 }
 }  // namespace
+
+// As an orthogonal cable looks, along the wire's points (dashed: a thin line); the stretches of it in the clip.
+void CircuitCanvas::Impl::paintCurve(ui::PaintContext& ctx, const SceneWire& sw, Rgba col, const ui::IRect& clip) {
+  ui::DrawList& dl = ctx.dl;
+  const ui::Theme& th = *ctx.res.theme;
+  const float fade = cableFade();
+  const float us = uiScale(), hw = 0.5f * std::max(1.0f, kOrthoTube * cableWidth()), feather = std::min(1.0f, 0.35f * hw), room = 4.5f * hw + 2.0f * us + 2.0f;
+  const ui::Rect c = clip.toRect();
+  float off[kTubeLanes];
+  Rgba cols[kTubeLanes];
+  leadProfile(col, hw, feather, fade, off, cols);
+  pts.clear();
+  for (uint32_t i = 0; i < sw.pointCount; ++i) {
+    const Point2 q = self.scene()->points[sw.firstPoint + i];
+    pts.push_back({devX(q.x), devY(q.y)});
+  }
+  auto seen = [&](Vec2 a, Vec2 b) {
+    return std::max(a.x, b.x) >= c.x0 - room && std::min(a.x, b.x) <= c.x1 + room && std::max(a.y, b.y) >= c.y0 - room && std::min(a.y, b.y) <= c.y1 + room;
+  };
+  if (sw.dashed) {
+    // A send: beside the signal's way and quieter; that of the selected mixer stands out. The dashes are counted from where it
+    // goes: of several into one place they fall together.
+    const uint32_t mixer = sw.fromPin < self.scene()->pins.size() ? self.scene()->pins[sw.fromPin].node : UINT32_MAX;
+    const bool lit = mixer < nodeSel.size() && nodeSel[mixer] != 0;
+    const float on = 6.0f * us, off0 = 5.0f * us, w = lit ? std::max(us, 1.4f * hw) : std::max({1.0f, 0.6f * us, 0.8f * hw});
+    const Rgba quiet = lit ? col : ui::mulAlpha(ui::lerp(col, th.text.secondary, 0.65f), 0.38f * fade);
+    std::reverse(pts.begin(), pts.end());
+    float phase = 0.0f;
+    for (size_t i = 0; i + 1 < pts.size(); ++i) {
+      const Vec2 a = pts[i], b = pts[i + 1];
+      const float dx = b.x - a.x, dy = b.y - a.y, len = std::hypot(dx, dy);
+      if (!(len > 0.0f)) continue;
+      for (float at = seen(a, b) ? 0.0f : len; at < len;) {
+        const float in = std::fmod(phase + at, on + off0), run = std::min(len - at, in < on ? on - in : on + off0 - in);
+        if (in < on) {
+          const Vec2 d[2] = {{a.x + dx * at / len, a.y + dy * at / len}, {a.x + dx * (at + run) / len, a.y + dy * (at + run) / len}};
+          ui::smoothPolyline(dl, d, 2, quiet, w);
+        }
+        at += std::max(run, 0.01f);
+      }
+      phase = std::fmod(phase + len, on + off0);
+    }
+    return;
+  }
+  thread_local std::vector<Vec2> nrm;
+  nrm.assign(pts.size(), {0.0f, -1.0f});
+  for (size_t i = 0; i < pts.size(); ++i) {
+    const Vec2 a = pts[i > 0 ? i - 1 : 0], b = pts[std::min(i + 1, pts.size() - 1)];
+    if (const float l = std::hypot(b.x - a.x, b.y - a.y); l > 1e-4f) nrm[i] = {(b.y - a.y) / l, (a.x - b.x) / l};
+  }
+  auto stretches = [&](const float* o, const Rgba* c4, uint32_t lanes) {
+    for (size_t i = 0; i + 1 < pts.size();) {
+      if (!seen(pts[i], pts[i + 1])) {
+        ++i;
+        continue;
+      }
+      size_t to = i + 1;
+      while (to + 1 < pts.size() && seen(pts[to], pts[to + 1])) ++to;
+      cableRibbon(dl, pts.data() + i, nrm.data() + i, static_cast<uint32_t>(to - i + 1), o, c4, lanes);
+      i = to;
+    }
+  };
+  if (th.style.cable == ui::Theme::CableStyle::Glow && !sw.inactive && fade > 0.5f) {  // (as the cables' standing halo; many share a way: none far out)
+    const float g = fade - 0.5f, halo = 2.0f * us * fade, o[5] = {4.5f * hw + halo, 1.6f * hw, 0.0f, -1.6f * hw, -4.5f * hw - halo};
+    const Rgba c5[5] = {ui::withAlpha(col, 0), ui::setAlpha(col, 0.3f * g), ui::setAlpha(col, 0.65f * g), ui::setAlpha(col, 0.3f * g), ui::withAlpha(col, 0)};
+    dl.setBlend(ui::BlendMode::Additive);
+    stretches(o, c5, 5);
+    dl.setBlend(ui::BlendMode::Alpha);
+  }
+  stretches(off, cols, kTubeLanes);
+}
 
 void CircuitCanvas::Impl::paintPorts(ui::PaintContext& ctx, Point2 w0, Point2 w1) {
   if ((orbits.empty() && sockets.empty()) || !scene) return;
@@ -3310,7 +3429,7 @@ void CircuitCanvas::paint(ui::PaintContext& ctx) {
   ++m.stats.paints;
   Stats& st = m.stats;
   st.nodesPainted = st.nodesFromTiles = st.nodesStretched = st.nodesDirect = 0;
-  st.wiresPainted = st.segmentsPainted = st.junctionsPainted = st.labelsPainted = 0;
+  st.wiresPainted = st.segmentsPainted = st.junctionsPainted = st.labelsPainted = st.boxNamesPainted = 0;
   st.chunksFromTiles = st.chunksStretched = st.chunksDirect = 0;
   st.facesPainted = st.faceLayersFromTiles = st.faceLayersStretched = st.faceLayersDirect = st.facePrimitives = 0;
   st.panelsPainted = 0;
@@ -3542,6 +3661,11 @@ void CircuitCanvas::paint(ui::PaintContext& ctx) {
         m.pts.push_back({snapCentre(m.devX(q.x), ws.poly ? thin : t), snapCentre(m.devY(q.y), ws.poly ? thin : t)});
       }
       // Snapping keeps each segment axis-aligned (the same coordinate snaps the same way).
+      if (sw.curve) {  // IS.4
+        m.paintCurve(ctx, sw, col, clip);
+        ++st.wiresPainted;
+        continue;
+      }
       auto strokePath = [&](const std::vector<Vec2>& path, float width) {
         float phase = 0.0f;
         for (size_t i = 0; i + 1 < path.size(); ++i) {
@@ -3775,6 +3899,26 @@ void CircuitCanvas::paint(ui::PaintContext& ctx) {
     }
   }
 
+  // ---- IS.8b: the names in plain boxes, at every zoom ----
+  if (ctx.res.text && ctx.res.uiFonts && !m.boxNames.empty()) {
+    ui::TextSystem& ts = *ctx.res.text;
+    const uint32_t face = ts.faceOf(ctx.res.uiFonts->small);
+    const float size = static_cast<float>(ts.metrics(ctx.res.uiFonts->small).pixelSize) / us;  // (at zoom 1 the other labels')
+    for (const uint32_t i : m.boxNames) {
+      if (size * s < kLeastName * us) break;
+      const SceneLabel& lb = sc.labels[i];
+      const SceneNode& n = sc.nodes[lb.node];
+      if (n.x > w1.x || n.x + n.w < w0.x || n.y > w1.y || n.y + n.h < w0.y) continue;
+      if (!m.showNode(lb.node) || m.boxed(lb.node) || m.faced(lb.node)) continue;
+      const std::string& name = sc.strings[lb.text];
+      const float x0 = m.devX(lb.x0), room = std::floor(m.devX(lb.x1) - x0);
+      ui::FacePainter p(dl, {{x0 + 0.5f * room, m.devY(lb.y)}, s});
+      p.setText(&ts, face);
+      const float w = p.textWidth(name, size) * s;
+      p.text({0.0f, 0.0f}, name, w > room ? size * room / w : size, dimIf(lb.node, C.symbolText));
+      ++st.boxNamesPainted;
+    }
+  }
   // ---- labels ----
   if (lod == Lod::Near && ctx.res.text && ctx.res.uiFonts) {
     ui::TextSystem& ts = *ctx.res.text;
@@ -3784,6 +3928,7 @@ void CircuitCanvas::paint(ui::PaintContext& ctx) {
     const bool pins = m.view.zoom >= kPinLabelZoom;
     for (const SceneLabel& lb : sc.labels) {
       if (lb.role == SceneLabel::Role::Pin && !pins) continue;
+      if (m.boxName(lb)) continue;  // IS.8b: above
       if (lb.node != UINT32_MAX ? !m.showNode(lb.node) || m.boxed(lb.node) : m.paintPass >= 1) continue;  // TX.block-drag; MX.11
       if (lb.node != UINT32_MAX && lb.role != SceneLabel::Role::Caption && m.faced(lb.node)) continue;  // TMM.4: label-free
       if (lb.node != UINT32_MAX && lb.node < m.nodeStamp.size()) {
@@ -3915,7 +4060,10 @@ void CircuitCanvas::paint(ui::PaintContext& ctx) {
       crispSegment(dl, {mx, db.y}, db, col, t);
     }
     if (!m.dragNodes.empty()) layerPass(1);
-    m.paintCables(ctx, vis0, vis1, 1);  // their cables over everything (they plug into the moved blocks)
+    if (m.dragCopies) shift(m.dragOffset);  // IS.7a: the cables inside them, where the copies are
+    m.paintCables(ctx, m.dragCopies ? toWorld({static_cast<float>(clip.x), static_cast<float>(clip.y)}) : vis0,
+                  m.dragCopies ? toWorld({static_cast<float>(clip.right()), static_cast<float>(clip.bottom())}) : vis1, 1);  // their cables over everything (they plug into the moved blocks)
+    m.view = unshifted;
     for (uint8_t k = 0; k < m.shiftOffsets.size(); ++k) {
       m.paintPass = static_cast<int8_t>(kShiftLayer0 + k);
       m.paintPorts(ctx, vis0, vis1);  // TX.orbit-ports: the moved blocks' ports (at their offset)
@@ -4868,6 +5016,21 @@ void CircuitCanvas::clearNodeDrag() {
   m.refreshCableEnds(true);
   markDirty();
 }
+
+void CircuitCanvas::setDragCopies(bool on) {
+  Impl& m = *impl_;
+  if (m.dragCopies == on || m.dragNodes.empty()) return;
+  m.dragCopies = on;
+  m.buildLift();
+  // The ports on them and on their cables' other ends turn back to where the blocks stand, or after them again.
+  thread_local std::vector<uint32_t> live;
+  live = m.orbitLive;
+  m.buildOrbitLive();
+  m.retarget(on ? live : m.orbitLive);
+  m.refreshCableEnds(true);
+  markDirty();
+}
+bool CircuitCanvas::dragCopies() const noexcept { return impl_->dragCopies; }
 
 std::span<const uint32_t> CircuitCanvas::draggedNodes() const noexcept { return impl_->dragNodes; }
 graph::Point2 CircuitCanvas::nodeDragOffset() const noexcept { return impl_->dragOffset; }

@@ -420,6 +420,7 @@ void ProjectPatchView::paintLaneDrop(ui::PaintContext& ctx) {
 // ---- the view's routing -------------------------------------------------------------------------------------------
 
 void LaneEditSurface::tracksSelected() { view_.followSelection(); }  // CV.2
+void LaneEditSurface::trackClicked() { view_.followClick(); }
 void LaneEditSurface::headersChanged() { view_.damageHeaders(); }    // BR25.B
 
 LaneEditSurface* ProjectPatchView::laneEditReady() const {
@@ -570,6 +571,10 @@ void ProjectPatchView::damageHeaders() {
   ui::UiTree* tr = tree();
   if (tr == nullptr || !shown() || patch_.scoped) return;
   const ui::IRect cr = canvas_->rect();
+  if (!patch_.islands.empty()) {  // IS.4: a picked track's island is drawn stronger, all of it
+    tr->damage().add(cr.toRect());
+    return;
+  }
   for (const Band& b : patch_.bands) {
     const Rect r = b.headX1 > b.headX0 ? canvas_->deviceRect(b.headX0 + canvas_->columnShift(), b.y, b.headX1 - b.headX0, b.h)
                                        : canvas_->deviceRect(b.x0, b.y, b.x1 - b.x0, metrics::kTitle);
@@ -591,7 +596,7 @@ void ProjectPatchView::laneAbort() {
 
 void ProjectPatchView::collectSubLanes(std::vector<SubLaneSpec>& out) const {
   out.clear();
-  if (embedded()) return;
+  if (embedded() || wholeSong()) return;  // (IS.5: no lanes among islands: a control pressed there lays nothing out again)
   ArrangementView* arr = arrangement();
   const doc::Snapshot& snap = ctx_.doc();
   if (arr == nullptr || !snap) return;

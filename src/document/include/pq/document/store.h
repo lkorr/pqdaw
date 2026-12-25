@@ -76,6 +76,8 @@ inline constexpr float kMaxPatchScale = 3.0f;
 // top-left in the group's own units (from the capsule's top-left, before the group's scale), kept whatever the group's
 // layouter does later (wires, blocks added or removed, sizes); 0 = none (a block outside any group: dx / dy its nudge).
 // A place in another group than the block's (it was moved, an undo) counts as none. Saved as the entry's optional "in".
+// IS.8c: `byHand` (saved as "byHand", only with "in"): the user put it there. The places of a group in which none is are the
+// app's, held over an edit or a push, and given up when a group in it opens or closes: it is laid out afresh.
 // A group's entry keeps its SLOT as its blocks got their places (its own units; 0 = the layouter's): `pinTop` its chain
 // pins' row from its top-left (where its band's spine holds it) and slotW × slotH its size (what the blocks after it on
 // a path make room for). Saved as the optional "slot": [pinTop, w, h].
@@ -86,6 +88,7 @@ struct PatchNudge {
   float dy = 0.0f;
   float scale = 1.0f;
   bool inPinned = false, outPinned = false;
+  bool byHand = false;  // IS.8c
   float inAngle = 0.0f, outAngle = 0.0f;
   bool mixerPlaced = false;
   float mixerX = 0.0f, mixerY = 0.0f;

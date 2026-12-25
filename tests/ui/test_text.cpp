@@ -621,6 +621,73 @@ TEST_CASE("atlas: pages open on demand, up to the limit, and change tracking is 
   CHECK(b.dirty(0).empty());
 }
 
+TEST_CASE("text: letters as shapes cover what the rasterised ones do, holes left out, at any size (IS.4)") {
+  Fixture fx;
+  constexpr float kSize = 160.0f;
+  auto large = fx.ts->font(fx.semi, static_cast<uint32_t>(kSize));
+  REQUIRE(large.ok());
+  auto title = fx.ts->font(fx.semi, text_size::kTitle);  // the shapes: of the face, whatever the font's size
+  REQUIRE(title.ok());
+  for (const char* what : {"B", "o", "i", "8", "%", "AV", "Basic Synth", "\xC3\xA4\xE2\x80\xA6"}) {
+    CAPTURE(what);
+    const TextOutline o = fx.ts->outline(*title, what);
+    CHECK(std::fabs(kSize * o.advance - static_cast<float>(fx.ts->measure(*large, what))) <= 0.02f * kSize);
+    // The ink of the triangles against the coverage of the glyphs' bitmaps.
+    double shapes = 0.0, bitmaps = 0.0;
+    uint32_t from = 0, first = 0;
+    for (const TextOutline::Letter& l : o.letters) {
+      for (uint32_t i = first; i < l.indices; i += 3) {
+        const Vec2 a = o.points[from + o.indices[i]], b = o.points[from + o.indices[i + 1]], c = o.points[from + o.indices[i + 2]];
+        shapes += 0.5 * std::fabs(static_cast<double>((b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)));
+      }
+      from = l.points, first = l.indices;
+    }
+    const TextRun run = fx.ts->shape(*large, what);
+    REQUIRE(run.glyphs.size() == o.letters.size());
+    for (size_t k = 0; k < run.glyphs.size(); ++k) {
+      const GlyphQuad& g = run.glyphs[k];
+      const auto x0 = static_cast<uint32_t>(std::lround(g.uv0.x * kAtlasWidth)), y0 = static_cast<uint32_t>(std::lround(g.uv0.y * kAtlasHeight));
+      for (uint32_t y = 0; y < g.h; ++y)
+        for (uint32_t x = 0; x < g.w; ++x) bitmaps += *fx.atlas->texel(g.page, x0 + x, y0 + y) / 255.0;
+      // … and each where the bitmap is.
+      const TextOutline::Letter& l = o.letters[k];
+      CHECK(std::fabs(kSize * l.x0 - static_cast<float>(g.x0)) < 2.5f);
+      CHECK(std::fabs(kSize * l.y0 - static_cast<float>(g.y0)) < 2.5f);
+      CHECK(std::fabs(kSize * l.x1 - static_cast<float>(g.x0 + g.w)) < 2.5f);
+      CHECK(std::fabs(kSize * l.y1 - static_cast<float>(g.y0 + g.h)) < 2.5f);
+    }
+    CHECK(shapes * kSize * kSize == doctest::Approx(bitmaps).epsilon(0.03));
+  }
+  CHECK(fx.ts->outline(*title, " ").empty());
+  CHECK(fx.ts->outline(*title, " ").advance > 0.0f);
+  CHECK(fx.ts->outline(kNoFont, "A").empty());
+}
+
+TEST_CASE("text: shapes are drawn without the atlas, inside their letters' boxes, and none outside the clip (IS.4)") {
+  Fixture fx;
+  const TextOutline o = fx.ts->outline(fx.body, "Kick 2");
+  REQUIRE(o.letters.size() == 5);
+  const uint64_t rasterised = fx.ts->stats().glyphsRasterised;
+  DrawList dl;
+  dl.reset(1600, 400);
+  drawOutline(dl, o, {40.0f, 300.0f}, 240.0f, 0xFF3060C0u);
+  const size_t all = dl.vertices().size();
+  CHECK(all > 0);
+  CHECK(dl.commands().size() == 1);
+  CHECK(fx.ts->stats().glyphsRasterised == rasterised);
+  for (const Vertex& v : dl.vertices()) {
+    CHECK(v.pos.x >= 40.0f + 240.0f * o.letters.front().x0 - 2.0f);
+    CHECK(v.pos.x <= 40.0f + 240.0f * o.letters.back().x1 + 2.0f);
+  }
+  dl.reset(1600, 400);
+  CHECK(pq::alloc_trap::countRtViolations([&] {
+    drawOutline(dl, o, {40.0f, 300.0f}, 240.0f, 0xFF3060C0u);
+    drawOutline(dl, o, {3000.0f, 300.0f}, 240.0f, 0xFF3060C0u);  // (off to the right)
+    drawOutline(dl, o, {40.0f, 300.0f}, 240.0f, 0x003060C0u);
+  }) == 0);
+  CHECK(dl.vertices().size() == all);
+}
+
 TEST_CASE("text: assetsDir finds the bundled fonts") {
   const std::string dir = assetsDir();
   auto t = TextSystem::create(std::make_shared<Atlas>());

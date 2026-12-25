@@ -9,11 +9,14 @@ Pictures: `build/drafts/circuit-mockups/20-I1-Song.png` (whole song), `23-I4-Zoo
 | places | what the user drags is in the project (`SetCircuitPlaces`, `circuit_places.h`), the arranger's homes are view state | done |
 | LOD.1 | pictures of UI parts with mips in the renderer (`picture_atlas`, `renderer_pictures`) | done |
 | IS.1 – IS.3 | the seam: arranger, ground, regions; no picture moved | done |
-| IS.4 | islands on screen: track nodes, arranger, outlines | in work |
-| IS.5 | camera: levels, path bar, layout switch, all tracks in the model. **First version for the user** | |
+| IS.4 | islands on screen: track nodes, arranger, outlines | done |
+| IS.5 | camera: levels, path bar, layout switch, all tracks in the model. **First version for the user** | done |
 | LOD.2 – LOD.5 | one look at every zoom | with IS.4 / IS.5 |
-| IS.7 | drags of blocks and islands, saved places, undo, Reset Layout | |
-| IS.8 – IS.10 | device groups as islands, stacked modules, lanes switched on | |
+| IS.7a | drags that change the circuit, blocks and tracks | done |
+| IS.7b | saved places, undo, Reset Layout | in work |
+| IS.8 | an opened group's strip, buttons and name on its island | done |
+| IS.8c | groups opened in any order: nothing on another, the signal left to right (Classic too) | done |
+| IS.9, IS.10 | stacked modules, lanes switched on | |
 | IS.11 – IS.13 | Free, Columns, Cards | |
 | IS.14, IS.15 | Islands as the default and the strips deleted: only after the user's yes | |
 

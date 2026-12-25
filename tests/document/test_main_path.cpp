@@ -481,6 +481,25 @@ TEST_CASE("CD.1: several blocks go as one by the one input and the one output th
   CHECK(between(d.doc(), u, g).valid());
 }
 
+TEST_CASE("CD.1: the cables of the rest of the song cost a move no search of it (a drag in a large one took seconds a step)") {
+  Doc d;
+  (void)d.add("saturator");
+  const DeviceId a = d.add("utility"), g = d.edit(ops::pasteBlocks(d.doc(), d.store.ids(), d.keys, moduleBlocks(ModuleKind::Vca))).devices.at(0);
+  const DeviceId first = mainPath(d.doc(), d.track(d.keys)).blocks.at(0)->id;
+  const auto searches = [&](std::vector<DeviceId> blocks) {
+    const uint64_t from = deviceSearches();
+    REQUIRE(put(d, std::move(blocks), after(first)).ok());
+    return deviceSearches() - from;
+  };
+  const uint64_t alone[2] = {searches({a}), searches({g})};  // (a block; a group with what is in it)
+  const size_t cables = wiresOf(d.doc()).size();
+  const TrackId other = d.edit(ops::createTrack(d.doc(), d.store.ids(), TrackKind::Midi, {}, "Other")).tracks.at(0);
+  for (int i = 0; i < 60; ++i) (void)d.edit(ops::addDevice(d.doc(), d.store.ids(), other, "atom:tanh", DeviceKind::AudioEffect));
+  REQUIRE(wiresOf(d.doc()).size() >= cables + 60);
+  CHECK(searches({a}) <= alone[0] + 10);
+  CHECK(searches({g}) <= alone[1] + 10);
+}
+
 TEST_CASE("CD.1: a block goes to another track with the place it is put; the one it left closes") {
   Doc d;
   const TrackId bass = d.edit(ops::createTrack(d.doc(), d.store.ids(), TrackKind::Midi, {}, "Bass")).tracks.at(0);

@@ -323,6 +323,7 @@ public:
   void paintOver(PaintContext& ctx) override;  // the bottom-right grip
   bool hitsOver(Vec2 p) const noexcept override;  // BR22.H: the grip's dots, drawn over the content's corner
   bool onPointer(const PointerEvent& e) override;
+  void onFocusWithin(bool within) override;  // its title bar shows it
   void onCaptureLost() override;
   Cursor cursorAt(Vec2 p) const override;
 

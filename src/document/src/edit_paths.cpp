@@ -1103,9 +1103,15 @@ EditResult intoSeries(const Project& p, IdSource& ids, const DeviceLibrary* lib,
                       const SeriesPlace& at, Care care, const SeriesEnds& ends, const char* label) {
   Edit e = makeEdit(label);
   e.devices = topsOf(p, devices);
-  auto inSet = [&](DeviceId x) {
-    return std::any_of(e.devices.begin(), e.devices.end(), [&](DeviceId d) { return x == d || within(p, x, d); });
-  };
+  // They and all that is in them, once: it is asked of both ends of every cable of the project.
+  std::vector<uint32_t> moving;
+  for (const DeviceId d : e.devices) {
+    moving.push_back(d.value);
+    if (const DeviceLoc l = findDevice(p, d); isGroupDevice(*l.device))
+      for (const Device* m : groupMembersDeep(l.track->devices, d)) moving.push_back(m->id.value);
+  }
+  std::sort(moving.begin(), moving.end());
+  auto inSet = [&](DeviceId x) { return std::binary_search(moving.begin(), moving.end(), x.value); };
   const Device& first = *findDevice(p, ends.in).device;
   // Where: the cables it takes over, and the group and track that hold them.
   WireContainer home;
