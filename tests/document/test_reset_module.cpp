@@ -239,7 +239,7 @@ TEST_CASE("RD.1 reset: a stock module (Utility) — knobs back with param writes
 TEST_CASE("RD.1 reset: a group-made module with inner values (Phase Accumulator) — a deleted block and a cable inside "
           "come back, a renamed block keeps its id, an added one goes; one structural step") {
   Doc d;
-  const DeviceId pa = d.add("phase_acc");
+  const DeviceId pa = test_blocks::appendAfter(d.store, d.track, "module:phase_acc");  // (on the path, whatever it gives)
   const Canon want = d.fresh("phase_acc");
   const DeviceId freq = test_blocks::member(d.doc(), pa, std::string(kPaFrequency));
   const DeviceId pitch = test_blocks::member(d.doc(), pa, std::string(kPaPitch));
@@ -263,6 +263,7 @@ TEST_CASE("RD.1 reset: a group-made module with inner values (Phase Accumulator)
   }();
   d.edit(ops::setDeviceGroup(d.doc(), d.store.ids(), nullptr, vca, pa));
   const std::vector<Wire> out0 = outside(d.doc(), pa);
+  REQUIRE(out0.size() >= 3);  // the path in and out, the LFO's cable
   bool structural = false;
   d.reset(pa, structural);
   CHECK(structural);

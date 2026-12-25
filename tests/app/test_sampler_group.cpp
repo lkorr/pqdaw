@@ -369,12 +369,10 @@ TEST_CASE("SM.8 Sampler on an audio track: an LFO into Position scrubs the sampl
     if (d.patch == "meta:sampler" && d.group == group) engineId = d.id;
   });
   REQUIRE(engineId.valid());
-  // Its Out into the track's path (the user's wiring), then render: no gate, no Position → silence.
-  {
-    const MainPath path = mainPath(*store.current(), *findTrackPtr(*store.current(), track));
-    REQUIRE(!path.links.empty());
-    run(store, ops::spliceIntoWire(*store.current(), store.ids(), nullptr, group, path.links.front()));
-  }
+  // Its Out into the track's path (the user's wiring: BR25.E, dropped on the cable it would stand beside it, as it does not read the
+  // track's own signal), then render: no gate, no Position → silence.
+  run(store, ops::insertOnPath(*store.current(), store.ids(), group, 0));
+  REQUIRE(mainPath(*store.current(), *findTrackPtr(*store.current(), track)).contains(group));
   auto render = [&](double seconds) {
     app::LinkConfig c;
     c.compileThread = false;
@@ -398,6 +396,10 @@ TEST_CASE("SM.8 Sampler on an audio track: an LFO into Position scrubs the sampl
   run(store, ops::connectWire(*store.current(), store.ids(), lfo->devices.at(0), std::string(kMainPort), engineId, "position"));
   const auto o = render(2.0);
   CHECK(rms(o[0], 0.0, 2.0) > 0.02);
+  // The sample is what sounds, not the LFO: hundreds of zero crossings a second (1758), an LFO has a few.
+  size_t crossings = 0;
+  for (size_t i = 1; i < o[0].size(); ++i) crossings += (o[0][i - 1] < 0.0f) != (o[0][i] < 0.0f) ? 1 : 0;
+  CHECK(crossings > 1000);
   fs::remove_all(dir, ec);
 }
 
