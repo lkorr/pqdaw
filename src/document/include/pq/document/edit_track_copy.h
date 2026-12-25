@@ -19,6 +19,7 @@
 #include <utility>
 #include <vector>
 
+#include "pq/document/circuit_places.h"
 #include "pq/document/edit_core.h"
 
 namespace pq::doc::ops {
@@ -38,6 +39,7 @@ struct TrackSet {
   // (the original's id, the copy's) of every paste of this set so far (whoever keeps the set adds TrackCopies::tracks): a
   // cut track that is back is not put back a second time, a further paste is a copy of it.
   std::vector<std::pair<TrackId, TrackId>> pasted;
+  CircuitPlaces places;  // IS.7: what the user moved in the circuit, of them and in them (by the ids they had)
   bool empty() const noexcept { return tracks.empty(); }
 };
 Result<TrackSet> copyTracks(const Project& p, std::span<const TrackId> tracks);  // the master is refused
@@ -50,7 +52,8 @@ struct TrackCopies {
 };
 
 // The set once more, one undo step: its main tracks right after the last main track of `after` (in the group it is in; none:
-// at the end), its returns likewise after its last return. Edit::tracks: the copies of the set's tracks.
+// at the end), its returns likewise after its last return. Edit::tracks: the copies of the set's tracks. IS.7: what the user
+// moved inside them in the circuit is moved in the copies too; the copies themselves go where the app puts them.
 EditResult pasteTracks(const Project& p, IdSource& ids, const TrackSet& set, std::span<const TrackId> after = {}, TrackCopies* made = nullptr);
 // Ctrl+D: the tracks once more, right after the last of them.
 EditResult duplicateTracks(const Project& p, IdSource& ids, std::span<const TrackId> tracks, TrackCopies* made = nullptr);

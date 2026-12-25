@@ -9,6 +9,7 @@ pq_add_module(pq_doc
     src/checks.cpp
     src/commands.cpp  # BS.1: Command's members, out of line (compile time)
     src/apply.cpp
+    src/circuit_places.cpp  # IS.7: where things stand in the circuit view's layouts
     src/store.cpp
     src/json_io.cpp
     src/serialize.cpp
@@ -18,6 +19,7 @@ pq_add_module(pq_doc
     src/edit_common.cpp
     src/edit_tracks.cpp
     src/track_colour.cpp  # BR25.B: the colour a new track gets
+    src/edit_circuit.cpp  # IS.7: Reset Layout
     src/edit_track_copy.cpp  # BR25.B: tracks duplicated, copied and pasted
     src/edit_clips.cpp
     src/edit_notes.cpp

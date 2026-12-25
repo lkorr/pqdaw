@@ -70,7 +70,7 @@ enum class LineCap : uint8_t { Butt, Round };
 //   - kAtlasTexture (0): "the shared sprites", i.e. the white texel and the glow sprite. Every glyph atlas page
 //     carries them at the same uv (pq/ui/atlas.h), so geometry drawn with kAtlasTexture is valid on any page.
 //   - atlasPageTexture(p) (1 .. kMaxAtlasPages): glyph atlas page p (R8 coverage, sampled as white × coverage).
-//   - kFirstUserTexture and up: Renderer::createTexture.
+//   - kFirstUserTexture and up: Renderer::createTexture (below the picture and tile pages, the table's last ids).
 // The draw list merges kAtlasTexture with any atlas page (see DrawList::beginCmd), so a widget's fills and its
 // label stay in one draw command as long as the label's glyphs sit on one page.
 using TextureId = uint32_t;
@@ -84,6 +84,11 @@ inline constexpr TextureId kFirstUserTexture = 1 + kMaxAtlasPages;
 inline constexpr uint32_t kMaxTilePages = 4;
 inline constexpr TextureId kFirstTileTexture = 256 - kMaxTilePages;
 constexpr TextureId tilePageTexture(uint32_t page) noexcept { return kFirstTileTexture + page; }
+// Pages of the renderer's PictureAtlas (pq/ui/picture_atlas.h, LOD.1): the kMaxPicturePages ids below the tile pages.
+inline constexpr uint32_t kMaxPicturePages = 4;
+inline constexpr TextureId kFirstPictureTexture = kFirstTileTexture - kMaxPicturePages;
+constexpr TextureId picturePageTexture(uint32_t page) noexcept { return kFirstPictureTexture + page; }
+constexpr bool isPicturePageTexture(TextureId t) noexcept { return t - kFirstPictureTexture < kMaxPicturePages; }
 
 // Where the built-in sprites live in the atlas texture, in normalised uv.
 struct AtlasUv {

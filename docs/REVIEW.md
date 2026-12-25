@@ -5457,3 +5457,11 @@ stripes), and the Display tab golden with the new rows. Not checked live.
 - **The set**: import the .als again, then see what the report says is lost. Plug-ins load one after the other with their name at the bottom; one that is switched off loads when you switch it on.
 - Far zoomed out, blocks of a few pixels are plain boxes.
 - Not tried in the live app.
+
+## SV.3a 👁 A soloed chain gone: the others play again (2026-12-24)
+- Solo a chain of a rack in the circuit, then delete it, cut its cable, or ungroup it: the other chains play again, and are no longer dimmed.
+  Ctrl+Z brings back the chain and its solo, in one step. Before, they stayed silent with no S lit anywhere.
+- Wire a soloed chain into another rack: it solos there, and no longer in the rack it left.
+- A chain copied while another one's solo silences it: the copy plays as long as it is on its own.
+- Ungroup a chain that was switched off: its devices play (its M is gone with the group).
+- Not tried in the live app.

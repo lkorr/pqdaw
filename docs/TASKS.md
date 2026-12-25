@@ -1619,10 +1619,18 @@ Lanes: w2 = Math (pqdaw-w2), w3 = everything else (pqdaw-w3). Ticket 2026-11-28_
 - [x] SV.1 👁 The Device view and the mixer view switched off, their code kept (`pq/views/shelved.h`): no key, menu entry or button opens them; the mixer's controller belongs to the shell (`ViewContext::mixer`), so the track headers, the Visualizer's volumes and the meters work without the view; circuit mode In device reads as Floating; tests of the two views in the suite `shelved`, which no tier runs
 - [x] SV.1b 👁 What only the Device view had, in the circuit: a block's menu has Rename (Ctrl+R, in place), Save Preset, Save as Default Preset, Hot-Swap Presets and, on a plugin, Parameters… (any parameter by name into its strip); Delete removes the control picked in MIDI Map mode from its mapping. One code for both views (`browser/library_load.h`, `rename_field.h`, `plugin_param_picker.h`)
 - [x] SV.2 👁 A rack's chain in the circuit switched on / off and soloed: M and S on its block, at any depth, the same two in its menu and its Mixer group's; a silent chain dimmed (`project_patch/chain_buttons.cpp`)
+- [x] SV.3a 👁 A rack's Gates follow its chains whatever command changes them: with the soloed chain deleted, cut off, ungrouped or wired in elsewhere the others play again, in the same undo step (`apply.cpp` finishRackGates, `racks.h` chainGates)
 - [ ] SV.3 Open, not planned: what else the Device view's rack frame has and the circuit has not. A rack from an imported Live set is there whole (`racks.h`: ordinary blocks and cables), so what is missing is the comfortable way to it:
-  - The chain list. Volume and pan are value blocks in each chain's Mixer group. No Add Chain
-  - Delete, or a cable cut, in the circuit does not set the Gates again (`ops::dissolveDevices`, `deleteWires`: only the rack's own operations call `regate`): with the soloed chain gone the others stay silent (they are dimmed; S on one of them, twice, sets them right)
+  - The chain list. Volume and pan are value blocks in each chain's Mixer group. No Add Chain. A chain whose Volume was at −∞ (its Gate is closed then) stays silent when the Volume is raised by its value block
   - Zones. A chain's Key / Velocity / Chain Zone is a group with its four values as knobs; missing: the picture of them, a zone on a chain that has none, key zones in degrees instead of Hz
   - Macro Map mode. A mapping is a Depth cable from the macro's value block: seen, changed, removed and drawn in the circuit; missing: click-to-map, and Store / Recall Variation and Rand (a project can hold variations; the import makes none)
   - Arrow keys from device to device: nothing in a project depends on them
   - A closed module drawn as its panel shows no name, so a new name is seen only once it is opened, and in lists
+
+## IS · Circuit view: islands and switchable layouts (user, 2026-12-24; plan docs/plans/IS.md)
+- [x] IS places: what the user drags in the circuit's new layouts is saved in the project, one undo step a drag (`SetCircuitPlaces`); the arranger's homes are view state. Nothing uses it before IS.4
+- [x] LOD.1 Pictures of UI parts with mips in the renderer (`picture_atlas`), for one look at every zoom. Nothing uses it before IS.4
+- [ ] IS.1 – IS.3 The seam: several arrangers and grounds behind the circuit view, regions instead of bands; no picture may move
+- [ ] IS.4, IS.5 👁 Islands on screen, camera by levels, path bar, layout switch: the first version for the user; today's layout stays the default
+- [ ] IS.7 – IS.13 Drags and undo, device groups as islands, stacked modules, lanes, Free, Columns, Cards
+- [ ] IS.14, IS.15 Islands as the default, the strips deleted: only after the user's yes

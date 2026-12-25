@@ -37,7 +37,7 @@ Result<TextureId> Renderer::importSharedTexture(void* ntHandle, uint32_t width, 
   uint32_t id = 0;
   if (!freeIds_.empty()) {
     id = freeIds_.back();
-  } else if (nextTextureId_ < kFirstTileTexture) {
+  } else if (nextTextureId_ < kFirstPictureTexture) {
     id = nextTextureId_;
   } else {
     return Error{ErrorCode::Overflow, "importSharedTexture: texture table full", {}};

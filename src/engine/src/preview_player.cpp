@@ -166,6 +166,14 @@ void PreviewPlayer::callback(void* self, const AudioBlock& b) noexcept {  // RT-
   static_cast<PreviewPlayer*>(self)->process(b.out, b.numOut, b.frames);
 }
 
+// The image fading out first, then the new one: collect() reads them the other way round (new, then fading), so whoever sees
+// the new image sees the one it replaced as well. In the other order a collect() between the two stores found the fading
+// image nowhere and freed it while its voice was read (a crash, when previews follow each other quickly on a busy machine).
+void PreviewPlayer::publishImages() noexcept {  // RT-safe
+  using_[1].store(player_.previousImage(), std::memory_order_release);
+  using_[0].store(player_.image(), std::memory_order_release);
+}
+
 bool PreviewPlayer::apply(const Command& c) noexcept {  // RT-safe
   switch (c.cmd) {
     case Cmd::Play:
@@ -193,8 +201,7 @@ bool PreviewPlayer::apply(const Command& c) noexcept {  // RT-safe
   // M5 review C1: publish the images the clip player now reads *before* acknowledging the command. collect() loads
   // acked_ (acquire) and then using_[], so once it sees this command acknowledged it also sees the new image (and the
   // one fading out) as in use, and never frees an image this block is about to render.
-  using_[0].store(player_.image(), std::memory_order_release);
-  using_[1].store(player_.previousImage(), std::memory_order_release);
+  publishImages();
   pos_.store(playing_ ? s_ : -1, std::memory_order_release);
   busy_.store(playing_ || player_.liveVoices() != 0, std::memory_order_release);
   acked_.store(c.seq, std::memory_order_release);
@@ -223,8 +230,7 @@ void PreviewPlayer::process(float* const* out, uint32_t channels, uint32_t frame
     render(part, channels, n);
     done += n;
   }
-  using_[0].store(player_.image(), std::memory_order_release);
-  using_[1].store(player_.previousImage(), std::memory_order_release);
+  publishImages();
   pos_.store(playing_ ? s_ : -1, std::memory_order_release);
   busy_.store(playing_ || player_.liveVoices() != 0, std::memory_order_release);
 }

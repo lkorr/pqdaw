@@ -183,25 +183,19 @@ std::vector<DeviceId> idsOf(const std::vector<const Device*>& v) {
   return out;
 }
 
-// The chain's Gate: on, not silenced by solo elsewhere, its volume above −∞.
-double gateOf(const RackInfo& r, const RackChain& c) {
-  const bool anySolo = std::any_of(r.chains.begin(), r.chains.end(), [](const RackChain& x) { return x.solo; });
-  return c.active && (!anySolo || c.solo) && c.volumeDb > kMinVolumeDb ? 1.0 : 0.0;
-}
-// Writes every chain's Gate that changed (r: the rack as it is now).
-Status regate(Steps& k, const RackInfo& r) {
-  for (const RackChain& c : r.chains) {
-    if (!c.gateBlock.valid()) continue;
-    const Device* g = findDevice(k.doc(), c.gateBlock).device;
-    if (g == nullptr) continue;
-    const double want = gateOf(r, c);
-    if (positionOf(*g, kValueParam, 1.0) != want) PQ_DOC_TRY(k.add(SetDeviceParam{c.gateBlock, std::string(kValueParam), want}));
-  }
-  return ok();
-}
+// Writes every Gate of `anyChain`'s rack that is not what it should be (racks.h chainGates). The store does so after any
+// command (apply.cpp finishRackGates); said here too for a rack made and switched in ONE command (an import), which it takes as
+// it was made — so of the blocks as the steps left them, before what follows a command.
 Status regate(Steps& k, DeviceId anyChain) {
-  std::optional<RackInfo> r = rackOf(k.doc(), anyChain);
-  return r ? regate(k, *r) : ok();
+  const Track* t = findDevice(k.blocks(), anyChain).track;
+  if (t == nullptr) return ok();
+  const std::vector<ChainGate> gates = chainGates(k.blocks(), *t);
+  const auto at = std::find_if(gates.begin(), gates.end(), [&](const ChainGate& g) { return g.chain == anyChain; });
+  if (at == gates.end() || !at->rack.valid()) return ok();
+  for (const ChainGate& g : gates)
+    if (g.rack == at->rack && g.block.valid() && g.value != g.plays)
+      PQ_DOC_TRY(k.add(SetDeviceParam{g.block, std::string(kValueParam), g.plays}));
+  return ok();
 }
 
 std::string freshChainName(const RackInfo& r) {

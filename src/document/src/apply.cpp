@@ -17,6 +17,7 @@
 #include "pq/document/samples.h"
 #include "pq/document/audio_clip.h"
 #include "pq/document/audio_in.h"
+#include "pq/document/circuit_places.h"
 #include "pq/document/commands.h"
 #include "pq/document/edit_devices.h"
 #include "pq/document/modules_eq.h"
@@ -2950,6 +2951,36 @@ Res apply_(const Snapshot& s, const SetMetaLanes& c, ChangeSet& cs) {  // SL.5
   return r;
 }
 
+// ---- The circuit view's layouts (IS.7) ----------------------------------------------------------------------------
+
+Res apply_(const Snapshot& s, const SetCircuitPlaces& c, ChangeSet& cs) {
+  if (static_cast<size_t>(c.layout) >= kCircuitLayouts) return invalid("no such circuit layout");
+  CircuitPlaces next = s->circuitPlaces ? *s->circuitPlaces : CircuitPlaces{};
+  LayoutPlaces& l = next.of(c.layout);
+  std::optional<PlaceIndex> index;  // (a reset asks for none)
+  for (const SetCircuitPlaces::One& o : c.places) {
+    if (!o.at) {
+      l.erase(o.key);
+      continue;
+    }
+    if (!index) index.emplace(*s);
+    const uint32_t parent = index->parentOf(o.key);
+    if (parent == 0) return notFound("nothing with this id has such a place in the circuit");
+    if (!finiteIn(o.at->x, -kMaxCircuitCoord, kMaxCircuitCoord) || !finiteIn(o.at->y, -kMaxCircuitCoord, kMaxCircuitCoord))
+      return invalid("a place in the circuit must be within ±1e7");
+    l.put({o.key, parent, std::round(o.at->x), std::round(o.at->y), o.at->band, 0});
+  }
+  for (const TrackId t : c.afresh) {
+    if (findTrackPtr(*s, t) == nullptr) return notFound("track not found");
+    l.reset(t.value);
+  }
+  if (s->circuitPlaces ? next == *s->circuitPlaces : next.empty()) return s;
+  auto np = copyOf(s);
+  np->circuitPlaces = next.empty() ? nullptr : std::make_shared<const CircuitPlaces>(std::move(next));
+  cs.mark(kChangeMeta);
+  return Snapshot(std::move(np));
+}
+
 // ---- Batch ---------------------------------------------------------------------------------------------------------
 
 Res applyAny(const Snapshot& s, const Command& c, ChangeSet& cs);
@@ -3195,6 +3226,7 @@ constexpr std::array<std::string_view, std::variant_size_v<CommandVariant>> kLab
     "Move Cable", "Route Cable",
     "Add Meta Module", "Delete Meta Module", "Rename Meta Module", "Meta Module Parameter", "Meta Module Setting",
     "Edit Meta Module Data", "Lane Data",
+    "Move in Circuit",
     "Batch"};
 
 }  // namespace
@@ -3306,6 +3338,24 @@ Snapshot finishControlMappings(const Snapshot& s, ChangeSet& cs) {
   return Snapshot(std::move(np));
 }
 
+// IS.7: after a structural command, the place of what is gone or in something else now goes with it (one undo step brings
+// both back): what is stored always holds. Free while nothing was moved in the circuit; else one walk over the blocks.
+Snapshot finishCircuitPlaces(const Snapshot& s, ChangeSet& cs) {
+  if (!s->circuitPlaces) return s;
+  const PlaceIndex index(*s);
+  CircuitPlaces next = *s->circuitPlaces;
+  size_t gone = 0;
+  for (LayoutPlaces& l : next.layouts) {
+    gone += std::erase_if(l.places, [&](const CircuitPlace& p) { return index.parentOf(p.key) != p.parent; });
+    gone += std::erase_if(l.resets, [&](const auto& r) { return index.parentOf({r.first, PlacePart::Island}) == 0; });
+  }
+  if (gone == 0) return s;
+  auto np = copyOf(s);
+  np->circuitPlaces = next.empty() ? nullptr : std::make_shared<const CircuitPlaces>(std::move(next));
+  cs.mark(kChangeMeta);
+  return Snapshot(std::move(np));
+}
+
 // BR21.G2: a CABLE-SOURCE picker's "on" control (panel element "cablesource": slot 0 the input, slot 1 a Control — the
 // dynamics' Sidechain switch) follows its cables: whenever a command changes which cable-source wires reach that input
 // (edit_ops.h crossTrackWiresInto: another track's, or an earlier point of its own chain) — a cable drawn onto its jack,
@@ -3342,6 +3392,69 @@ Res finishSidechains(const Snapshot& before, Snapshot cur, ChangeSet& cs) {
     const DeviceValue* v = d->param(k.on.name);
     if (v != nullptr ? v->value == want : want == 0.0) continue;
     Res r = applyAny(cur, SetDeviceParam{k.on.device, k.on.name, want}, cs);
+    if (!r) return r;
+    cur = std::move(r).value();
+  }
+  return cur;
+}
+
+// SV.3a (racks.h chainGates): after a structural command, the Gates of the chains it silenced or let play again: the soloed
+// chain of a rack deleted, cut off, ungrouped or wired into another rack, a chain wired in beside a soloed one. Written where
+// the answer changed (a Gate set by hand is left alone). A Gate new to the project counts as one that played, so it is closed
+// where it should be, and opened only in a chain beside ones that were there or on its own (copied out of a rack that silenced
+// it): a closed Gate in a rack or a track that is new as a whole was closed by whoever made it.
+// Costs a pass over the blocks while no chain is off, soloed or silent; else the racks of the tracks the command touched.
+Res finishRackGates(const Snapshot& before, Snapshot cur, ChangeSet& cs) {
+  auto atStake = [](const Track& t) {
+    return std::any_of(t.devices.begin(), t.devices.end(), [](const DevicePtr& d) {
+      if (d->settings.empty()) return false;
+      if (d->setting(kChainOnSetting) != nullptr || d->setting(kChainSoloSetting) != nullptr) return true;
+      if (rackRole(*d) != RackRole::Gate) return false;
+      const DeviceValue* v = d->param(kValueParam);
+      return v != nullptr && v->value != 1.0;
+    });
+  };
+  std::vector<DeviceId> ends;  // of the cables that changed
+  auto touched = [&](const Track& t) {
+    if (ends.empty()) {
+      for (const WireId id : cs.wires)
+        for (const Project* p : {before.get(), cur.get()})
+          if (const Wire* w = findWire(*p, id)) ends.push_back(w->from), ends.push_back(w->to);
+      std::sort(ends.begin(), ends.end());
+    }
+    return std::any_of(t.devices.begin(), t.devices.end(),
+                       [&](const DevicePtr& d) { return isGroupDevice(*d) && std::binary_search(ends.begin(), ends.end(), d->id); });
+  };
+  std::unordered_map<uint32_t, double> was;  // what each Gate should have been, for the tracks looked at
+  auto playedBefore = [&](DeviceId gate) -> std::optional<double> {
+    if (was.count(gate.value) == 0) {
+      const Track* t = findDevice(*before, gate).track;
+      if (t == nullptr) return std::nullopt;
+      for (const ChainGate& g : chainGates(*before, *t))
+        if (g.block.valid()) was.emplace(g.block.value, g.plays);
+    }
+    const auto it = was.find(gate.value);
+    return it != was.end() ? std::optional<double>(it->second) : std::nullopt;
+  };
+  std::vector<ChainGate> write;
+  forEachTrack(*cur, [&](const Track& t, const Track*) {
+    if (!atStake(t)) return;
+    const Track* old = findTrackPtr(*before, t.id);
+    if (old == &t && !touched(t)) return;
+    const std::vector<ChainGate> gates = chainGates(*cur, t);
+    for (const ChainGate& g : gates) {
+      if (!g.block.valid() || g.value == g.plays) continue;
+      const std::optional<double> played = playedBefore(g.block);
+      auto joins = [&] {
+        return old != nullptr && (!g.rack.valid() || std::any_of(gates.begin(), gates.end(), [&](const ChainGate& x) {
+                 return x.rack == g.rack && findDevice(*before, x.chain).device != nullptr;
+               }));
+      };
+      if (played ? *played != g.plays : g.plays == 0.0 || joins()) write.push_back(g);
+    }
+  });
+  for (const ChainGate& g : write) {
+    Res r = applyAny(cur, SetDeviceParam{g.block, std::string(kValueParam), g.plays}, cs);
     if (!r) return r;
     cur = std::move(r).value();
   }
@@ -3666,7 +3779,10 @@ Result<Snapshot> followUps(const Snapshot& s, Snapshot cur, ChangeSet& changes) 
     cur = finishChainLinks(cur, changes);  // AQ.4
     Res sc = finishSidechains(s, cur, changes);  // BR21.G2: a sidechain switch follows its cables
     if (!sc) return sc;
-    cur = std::move(sc).value();
+    Res gates = finishRackGates(s, std::move(sc).value(), changes);  // SV.3a: a rack's Gates follow its chains
+    if (!gates) return gates;
+    cur = std::move(gates).value();
+    cur = finishCircuitPlaces(cur, changes);  // IS.7
     changes.normalize();
   }
   if (cur != s && (changes.structural() || cur->grooves != s->grooves)) {  // VP.9; AQ.4: a groove goes without a structural change

@@ -88,6 +88,8 @@ pq_add_test(pq_tests_ui PERF
     ui/test_control_affordances.cpp  # T4.16a: cursors, wheel, double-click default, typed numbers
     ui/test_partial_redraw.cpp
     ui/test_tile_atlas.cpp
+    ui/test_picture_atlas.cpp  # LOD.1: the picture cache's slots, eviction and jobs, no GPU
+    ui/test_pictures.cpp  # LOD.1: the same through the real renderer, against a CPU reference
     ui/test_pipeline_cache.cpp
     ui/test_waveform.cpp  # T5.5: drawWaveform, the waveform-lod golden
     ui/test_drag.cpp  # T5.7: drag sessions (internal, external, ghost, auto-scroll)
@@ -453,7 +455,7 @@ pq_add_test(pq_tests_views PERF  # T4.13: the project patch view's wall-clock ch
     views/test_convolution_face.cpp  # CV.2: the Convolution Reverb face by real dispatch (IR menu presets, Start / Reverse on the IR display, Sample… through the picker); golden convolution-face
     views/test_stereo_imager_face.cpp  # SI.2: the Stereo Imager face by real dispatch (freehand stroke = nodes + one undo step, a backtracking stroke, node drag / delete / add, the menu's presets and Reset, Scale live + mirrored); golden stereo-imager-face
     views/test_reverb_face.cpp  # FD.6: the Reverb placed by Tab / Enter, its preset chip, N chip and six knobs by real dispatch, opened it shows its modules; golden reverb-face
-    views/test_chain_buttons.cpp  # SV.2: a rack's chain in the circuit: M and S on its block and in its menu (real dispatch: undo, selection, nested, copied, imported from a Live set), a silent one veiled
+    views/test_chain_buttons.cpp  # SV.2: a rack's chain in the circuit: M and S on its block and in its menu (real dispatch: undo, selection, nested, copied, imported from a Live set), a silent one veiled; SV.3a: Delete on the soloed one, the other plays
     views/test_bypass_button.cpp  # BP.1: the Bypass button on every module face (real dispatch: click, selection, undo, capsule strip), goldens
     views/test_module_faces.cpp  # GU.5b: the modules' old faces from rich elements (dial markers as curve points), an opened group as a circuit, goldens
     views/test_cable_source.cpp  # DY.2: the cablesource picker by real dispatch (pick / clear = one step; a hand-drawn cable shows)
@@ -882,6 +884,7 @@ pq_add_test(pq_tests_document PERF  # FD.8: a chip's op + dispatch at 16 lanes (
     document/test_main_path.cpp  # TX.all-free: the main path, its rewiring builders, the 16 -> 17 migration, the lowering of the wiring
     document/test_knob_curves.cpp  # TX.knob-curves: knob curves, the wire laws they decide, schema 16 + migration
     document/test_carry.cpp  # TB.9: copies that go into another project (samples, sends, plugin states)
+    document/test_circuit_places.cpp  # IS.7: where things stand in the circuit view's layouts
     document/test_track_copy.cpp  # BR25.B: whole tracks duplicated, cut, copied, pasted (content, cables, sends, lanes, names, views)
     document/test_blocks.cpp  # GU.2: nested groups (rules, remove / move, nest / unnest), atom + value blocks, block sets, group presets
     document/test_one_hierarchy.cpp  # GU.11: every fixture and module preset holds only blocks, groups and native engines
@@ -899,6 +902,7 @@ pq_add_test(pq_tests_document PERF  # FD.8: a chip's op + dispatch at 16 lanes (
     document/test_lane_merge.cpp  # BR25.A: which lane cables are merged to stereo (LaneWidths::merged / narrowed), laneMergePatch, the lowering, what stays refused; BR25.A2: lanes on a control (replicated / refused / fanned), a Merge or Matrix takes its cable's lanes; BR25.A3: analysers of every type inside a module on lanes
     document/test_stereo_lanes.cpp  # SL.1: stereo lanes (LaneShape, the lane modules / Spread / Matrix built for them, the kind along the cable, conflicts left out of the lowering, setLaneStereo one undo step for the whole cable, mask / offsets / spread packs per lane, the refusal words)
     document/test_lane_mask.cpp  # FD.5: the lane mask (LaneWidths::on, setLaneMask, the lowering, no op / state for a masked-out lane, the loop rule, stereo-only modules, the outer blame)
+    document/test_rack_gates.cpp  # SV.3a: a rack's Gates follow its chains whatever command changes them (deleted, cut, ungrouped, moved, pasted, nested; undo; random edits); no rack walk without a chain off, soloed or silent
     document/test_apply_runs.cpp  # FD.8: a Batch's runs (blocks appended, cables, blocks removed in one pass) == the steps one by one: the chips' batches, refusals at the same step with the same words, one undo step; perf: Reverb preset / N at 16 lanes
     document/test_paint_mixer.cpp  # VS.34: what volume and mute make of a print, what of it can be told, whose groups' faders dim a track
     document/test_paint_eq.cpp  # VS.4b: the EQ that is drawn on (chosen, at the end, before the master's limiter, or made), bands and strokes in one undo step, moved / deleted / full / frozen, what is known of it part by part, the document without it

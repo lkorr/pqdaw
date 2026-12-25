@@ -1646,6 +1646,8 @@ inline constexpr uint8_t kDefaultLoopOversample = 8;
 inline constexpr uint8_t kLoopOversampleChoices[] = {1, 2, 4, 8, 16};
 bool validLoopOversample(uint32_t factor) noexcept;  // one of kLoopOversampleChoices
 
+struct CircuitPlaces;  // circuit_places.h
+
 struct Project {
   std::shared_ptr<const Timeline> timeline;
   std::shared_ptr<const TuningList> tunings;    // never empty
@@ -1675,6 +1677,9 @@ struct Project {
   // Oversampling a user chose (an oversampled group, a Math module's, a Wavetable's os ×n) is never changed. Saved
   // with the song (it changes the sound; renders reproduce it); a change recompiles.
   uint8_t loopOversample = kDefaultLoopOversample;
+  // IS.7 (circuit_places.h): what the user moved in the circuit view's layouts (null: nothing). View only: never lowered,
+  // never heard.
+  std::shared_ptr<const CircuitPlaces> circuitPlaces;
 };
 // Deep equality (pointer-equal subtrees are not descended into).
 bool operator==(const Project& a, const Project& b) noexcept;

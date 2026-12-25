@@ -35,7 +35,7 @@
 //              run per voice (setVoiceChains). An Audio Effect Rack's chain: In → [Chain Zone] → its devices → Mixer → Out
 //              (the select zone gates the chain's input, as T4.8 did).
 //   mixer      the group of role Mixer: value blocks Volume (dB, −70 … +6, through dB → gain), Pan (−1 … 1), Gate (0 / 1:
-//              the chain plays — its activator and solo, below, and Volume above −70 dB; written by the edits) and a
+//              the chain plays — its activator and solo, below, and Volume above −70 dB; chainGates, below) and a
 //              constant 1; atoms g = Volume · Gate, gl = g · min(1, 1 − Pan), gr = g · min(1, 1 + Pan),
 //              Out = mux(Gate, pack(0, 0), gain(In, pack(gl, gr))) (the gain smoothed 2 ms: the old chain mixer's law
 //              and stage). Undriven, Volume / Pan are runtime params (a drag is a param write); the atoms run at block
@@ -219,6 +219,17 @@ std::optional<RackInfo> rackOf(const Project& p, DeviceId id);
 std::optional<RackInfo> rackOfChain(const Project& p, const Track& t, DeviceId d);
 // How often this thread has indexed a track to find its racks (findRacks, rackOf, rackOfChain, groupSeries): tests count it.
 uint64_t rackWalks() noexcept;
+// What each chain mixer's Gate is and should be (1: the chain is on, no other chain of its rack is soloed instead of it, its
+// Volume above −∞). A chain on its own (a cable of it cut) is its own rack here, a Mixer left behind by its chain (ungrouped)
+// is always on. SV.3a: whatever command changes the answer — a soloed chain deleted, cut off, ungrouped, wired in elsewhere —
+// writes the Gate with it (apply.cpp finishRackGates); a Gate set by hand stays until then.
+struct ChainGate {
+  DeviceId chain;                  // invalid: a Mixer without its chain
+  DeviceId rack;                   // its rack's first chain; invalid: in none
+  DeviceId block;                  // invalid: a chain without a mixer
+  double value = 1.0, plays = 1.0;
+};
+std::vector<ChainGate> chainGates(const Project& p, const Track& t);
 // A group's series: the blocks from its In terminal along main links to its Out terminal (a fan-out into a nested
 // rack's chains: the first of them, then on from where they sum).
 std::vector<const Device*> groupSeries(const Project& p, const Track& t, DeviceId group);
