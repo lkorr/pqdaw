@@ -168,6 +168,7 @@ ProjectPatch buildProjectPatch(const doc::Project& project, const doc::LoweredPr
                                const doc::DeviceLibrary* devices, const LayoutOptions& options) {
   const std::unique_ptr<Builder> builder = makeBuilder(project, lowered, devices, options);  // IS.1
   Builder& b = *builder;
+  b.out.layout = options.layout;
   b.run();
   markDeadEnds(b.out, project, *b.derived);
   markLatencies(b.out, project, *b.derived);

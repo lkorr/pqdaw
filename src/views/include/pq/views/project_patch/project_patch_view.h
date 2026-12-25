@@ -238,6 +238,7 @@ struct ProjectScene {
 ProjectScene buildProjectScene(const ProjectPatch& patch, std::span<const InnerScene> inner = {});
 
 class ProjectPatchView;
+class Ground;  // IS.2 (ground.h)
 
 // CD.1: a place in the signal path under a drop: a block's half or a mixer (`node`), or a cable (`edge`); model indices.
 struct SeriesDrop {
@@ -252,6 +253,7 @@ struct SeriesDrop {
 class ProjectCanvas : public circuit::CircuitCanvas {
 public:
   explicit ProjectCanvas(ProjectPatchView& view);
+  ~ProjectCanvas() override;
   void damageReadout();  // BR.U: the hovered wire's readout repaints (its box as last painted)
   using circuit::CircuitCanvas::faceDepthAt;  // MD.4: (tests) a face's range ring under a device point
   using circuit::CircuitCanvas::faceParamAt;
@@ -524,7 +526,7 @@ public:
   struct WorldRect {
     float x0 = 0, y0 = 0, x1 = 0, y1 = 0;
   };
-  bool growing() const noexcept { return growing_; }
+  bool growing() const noexcept;
   WorldRect bandNow(uint32_t band) const noexcept;       // a band's strip as drawn now (x0, y, x1, y + h)
   WorldRect containerNow(uint32_t band) const noexcept;  // a group band's container as drawn now
   WorldRect frameNow(uint32_t node) const noexcept;      // a node's rect as drawn now (an opened capsule: its frame)
@@ -535,7 +537,7 @@ public:
   // ViewPrefs::circuitPinMixers; else it is always in its place, 0); 0 while it is in view, and zoomed in so
   // far that it would cover more than kColumnMaxPart of the canvas. The mixers in it are a shift layer of the canvas.
   static constexpr float kColumnMaxPart = 0.6f;
-  float columnShift() const noexcept { return columnDx_; }
+  float columnShift() const noexcept;
   void updateColumn(bool force = false);  // the view, the canvas's size or the scene changed
   // TX.block-drag: below this many device px across, a block is hit as if it were this size (a tiny block can be grabbed)
   // and its pins reach no further than kSmallPinReach of its size (its body is not all pins).
@@ -561,14 +563,13 @@ protected:
 private:
   bool panLane_ = false;  // BR.AJ: the pan began over a lane (x moves the time window)
   friend class ProjectPatchView;
+  // IS.2: what lies under the blocks, and all that depends on how the tracks are laid out (ground.h): bandAt, the growth
+  // of a drag, the pinned column; made anew when the model comes in another layout (afterRebuild).
+  friend class Ground;
+  std::optional<doc::CircuitLayout> groundLayout_ = kStrips;
   ui::Cursor pressCursor(ui::Vec2 pos) const;  // T4.16c: the cursor for what a left press at `pos` would start
-  // CI.1; CI.2: `dx` further right than its place, `placed`: in a shift layer's pass (the view has the band's shift).
-  void paintFoldedHeader(ui::PaintContext& ctx, uint32_t band, bool dim, float dx = 0.0f, bool placed = false);
-  void paintMixerColumn(ui::PaintContext& ctx);  // CI.2: this pass's headers
   uint32_t columnBandAt(ui::Vec2 pos) const;     // CI.2: the band whose header column is under a device point (kNone: none)
   bool columnNode(uint32_t node) const noexcept;  // CI.2: a mixer (or the master's Out) in the column
-  void shiftColumnNodes();                       // CI.2: the column's mixers into the shift layers (columnShift)
-  float columnDx_ = 0.0f;
   bool headerClick_ = false;  // CI.2: a header was pressed: released in place it folds / unfolds its band
   std::optional<ui::Mods> headerMods_;  // BR25.B: at the press on a header or title strip (clickTrack); none: a double click's second
   void finishWire(ui::Vec2 pos);
@@ -579,21 +580,8 @@ private:
   void buildLift();
   void endLift();
   void pickDragDevices(uint32_t pressed);  // the pressed block, or the selection it is in
-  // TX.drag-grow: the live growth for the lift's offset now (liftDrag), and none (endLift).
-  void updateGrow();
-  void clearGrow();
   std::vector<doc::DeviceId> dragDevices_;
   std::vector<uint8_t> liftModel_;  // per model node: its canvas layer (1 lifted, ≥ 2 shifted by the growth)
-  bool growing_ = false;
-  std::vector<WorldRect> growBand_, growCont_;  // per band (growing_)
-  std::vector<WorldRect> growFrame_;            // per model node: an opened capsule's frame (growing_)
-  std::vector<float> growShift_, growDelta_;    // per band: its shift down, its growth (growing_)
-  std::vector<float> growWall_;                 // BR22.B: per band: its blocks' shift right off its left edge (growing_)
-  std::vector<float> growMixer_;                // per band: how far its mixer (and Out) follow its blocks right
-  std::vector<uint8_t> growTop_;                // per model node: 1 a dragged block the drop places (scratch)
-  std::vector<uint32_t> shiftScene_;
-  std::vector<uint8_t> shiftLayers_;
-  std::vector<graph::Point2> shiftOffsets_;
   std::vector<uint32_t> liftScene_;
   bool liftBuilt_ = false;
   bool liftDragging() const noexcept {
@@ -602,6 +590,7 @@ private:
   void finishMixerMove(ui::Vec2 pos);  // TX.mixer-look: a mixer dropped (placed there)
 
   ProjectPatchView& view_;
+  std::unique_ptr<Ground> ground_;  // IS.2 (after view_: it reads that)
   Drag drag_ = Drag::None;
   // CB.1: the free segment of an orthogonal cable pressed (Drag::MaybeRoute) or dragged (Drag::Route: the canvas's
   // beginCableRoute … endCableRoute; on release ProjectPatchView::routeCables stores what it returns, one undo step).

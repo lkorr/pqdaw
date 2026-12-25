@@ -490,6 +490,7 @@ struct Band {
 };
 
 struct ProjectPatch {
+  std::optional<doc::CircuitLayout> layout = kStrips;  // IS.2: LayoutOptions::layout: how it was arranged
   std::vector<Band> bands;
   std::vector<Node> nodes;
   std::vector<Edge> edges;
@@ -731,6 +732,16 @@ inline EntrySide entrySide(const Node& n, const Port& p) noexcept {
   const float dl = p.ax, dt = p.ay, db = n.h - p.ay;
   if (p.ax - p.aclear <= 2.0f || (p.aclear == 0.0f && dl <= dt && dl <= db)) return EntrySide::Left;
   return dt <= db ? EntrySide::Top : EntrySide::Bottom;
+}
+
+// GU.2: whether model node `n` sits inside the opened capsule `cap` at any depth.
+inline bool insideNode(const ProjectPatch& pp, uint32_t n, uint32_t cap) noexcept {
+  if (cap == kNone) return false;
+  uint32_t guard = 0;
+  for (uint32_t c = n < pp.nodes.size() ? pp.nodes[n].capsule : kNone; c != kNone && c < pp.nodes.size() && guard < 32;
+       c = pp.nodes[c].capsule, ++guard)
+    if (c == cap) return true;
+  return false;
 }
 
 // A world rect (x0, y0) … (x1, y1).

@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cmath>
 
+#include "ground.h"
 #include "internal.h"
 #include "pq/document/devices.h"
 #include "pq/document/edit_devices.h"
@@ -155,13 +156,13 @@ void ProjectCanvas::updateDrop(ui::Vec2 pos, uint32_t mods) {
 
 void ProjectCanvas::dragToPlace(ui::Vec2 pos, uint32_t mods) {
   updateDrop(pos, mods);
-  const bool grew = growing_;
+  const bool grew = growing();
   liftDrag();
-  if (!grew && !growing_) return;
+  if (!grew && !growing()) return;
   // The tracks make room as drawn (updateGrow), so what is under the pointer may have changed: lit is what is there now.
   const bool beside = drop_.node != kNone;
   updateDrop(pos, mods);
-  if (beside != (drop_.node != kNone)) updateGrow();
+  if (beside != (drop_.node != kNone)) ground_->updateGrow();
 }
 
 void ProjectCanvas::setDrop(const SeriesDrop& d) {
@@ -181,7 +182,7 @@ void ProjectCanvas::paintDrop(ui::PaintContext& ctx) {
   // The half it goes to: tinted, a bar along that edge.
   const Node& n = pp.nodes[drop_.node];
   const float us = ctx.scale.factor;
-  const float shift = columnNode(drop_.node) ? columnDx_ : 0.0f;
+  const float shift = columnNode(drop_.node) ? columnShift() : 0.0f;
   const bool before = drop_.at.kind == SeriesPlace::Kind::Before;
   const float half = n.kind == NodeKind::Mixer ? n.w : 0.5f * n.w;
   const ui::Rect r = snapRect(deviceRect(n.x + shift + (before ? 0.0f : n.w - half), n.y, half, n.h));
