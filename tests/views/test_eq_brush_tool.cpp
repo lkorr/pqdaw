@@ -858,9 +858,9 @@ TEST_CASE("VS.5 brush tool: strokes that wait for a new EQ make one between them
   CHECK(std::count_if(last->bands.begin(), last->bands.end(), [](const doc::PaintBand& b) { return !b.strokes; }) == 1);
 }
 
-TEST_CASE("VS.49 brush tool: with all bands taken by strokes the next one is painted all the same, and the box at the pointer says what made room") {
-  Stage s;
-  s.settings(9.0, 30.0, 1.0);
+namespace {
+// Every band the EQ may have has a stroke at beat 4: one more there makes room for itself, one anywhere else has room.
+void allBands(Stage& s) {
   for (size_t i = 0; i < doc::kMaxBandsPerChain; ++i) {
     doc::BrushMask m(doc::EqBrush{kBeat, 0.02, 0.6, 2.0});
     m.moveTo(4.0 * kBeat, 40.0 * std::exp2(8.0 * static_cast<double>(i) / (doc::kMaxBandsPerChain - 1)));
@@ -869,6 +869,13 @@ TEST_CASE("VS.49 brush tool: with all bands taken by strokes the next one is pai
     REQUIRE(s.ctx.store().dispatch(made->command).ok());
   }
   s.d.advance(0.1);
+}
+}  // namespace
+
+TEST_CASE("VS.49 brush tool: with all bands taken by strokes the next one is painted all the same, and the box at the pointer says what made room") {
+  Stage s;
+  s.settings(9.0, 30.0, 1.0);
+  allBands(s);
   const auto bands = [&] { return doc::paintEq(*s.ctx.doc(), s.a)->bands.size(); };
   REQUIRE(bands() == doc::kMaxBandsPerChain);
   const size_t steps = s.steps();
@@ -884,75 +891,68 @@ TEST_CASE("VS.49 brush tool: with all bands taken by strokes the next one is pai
 TEST_CASE("VS.49 brush tool: what is said of a stroke that waited never stands at the pointer of the next one, nor on another track") {
   Stage s;
   s.settings(9.0, 30.0, 1.0);
-  std::vector<doc::ops::PaintBandEdit> lines(doc::kMaxBandsPerChain - 1);
-  for (size_t i = 0; i < lines.size(); ++i) lines[i].hz = 100.0 * static_cast<double>(i + 1), lines[i].gainDb = -1.0;
-  const auto made = doc::ops::paintBands(*s.ctx.doc(), s.ctx.store().ids(), s.a, lines, "EQ Lines");
-  REQUIRE(made.ok());
-  REQUIRE(s.ctx.store().dispatch(made->command).ok());
-  REQUIRE(s.ctx.store().dispatch(doc::SetTrackFrozen{s.b, true}).ok());
-  s.d.advance(0.1);
-  const std::string taken = "All " + std::to_string(doc::kMaxBandsPerChain) + " bands";
-  s.brush().turnMs = 0.0;
-  // The first one takes the last band, the second is of the other kind: refused when its turn comes. It had room when it was painted.
-  const auto two = [&] {
-    if (s.w->tools().settings().dynamic) s.d.click(Stage::centre(s.w->tools().find("static")->rect()));
-    s.d.drag(s.at(2, 1000), s.at(6, 1000), 8);
-    s.d.click(Stage::centre(s.w->tools().find("dynamic")->rect()));
-    s.d.drag(s.at(2, 3000), s.at(6, 3000), 8);
-    REQUIRE(s.brush().waiting() == 2);
+  allBands(s);
+  const size_t steps = s.steps();
+  constexpr const char* kWord = "two became one";
+  // A dab that makes room for itself when its turn comes.
+  const auto waits = [&] {
+    s.brush().turnMs = 0.0;
+    s.d.click(s.at(4, 15000));
+    REQUIRE(s.brush().waiting() == 1);
     s.ctx.setStatus("");
   };
-  // While a third one is painted …
-  two();
+  const auto said = [&] { return s.ctx.status().find("to make room") != std::string::npos; };
+  const auto back = [&](size_t more) {
+    CHECK(s.steps() == steps + more);
+    while (s.steps() > steps) REQUIRE(s.ctx.store().undo());
+  };
+  // It comes in while the next one is painted …
+  waits();
   s.d.down(s.at(12, 1000));
   s.d.move(s.at(13, 1000));
+  CHECK_FALSE(said());
   s.frames(0);
   REQUIRE(s.brush().painting());
-  CHECK(s.ctx.status().find(taken) != std::string::npos);
-  CHECK_FALSE(s.told(taken));
+  CHECK(said());
+  CHECK_FALSE(s.told(kWord));
   s.d.up(s.at(13, 1000));
-  CHECK_FALSE(s.told(taken));
+  CHECK_FALSE(s.told(kWord));
   s.frames(0);
-  CHECK_FALSE(s.told(taken));
-  CHECK(s.strokes().size() == 2);  // (the first and the third)
-  while (!s.strokes().empty()) REQUIRE(s.ctx.store().undo());
-  // … when that one is painted already and waits behind it …
-  two();
-  s.d.click(Stage::centre(s.w->tools().find("static")->rect()));
+  CHECK_FALSE(s.told(kWord));
+  back(2);
+  // … while the next one is painted already and waits behind it …
+  waits();
   s.d.drag(s.at(12, 1000), s.at(13, 1000), 8);
-  REQUIRE(s.brush().waiting() == 3);
-  s.frames(0);
-  CHECK(s.ctx.status().find(taken) != std::string::npos);
-  CHECK_FALSE(s.told(taken));
-  CHECK(s.strokes().size() == 2);
-  while (!s.strokes().empty()) REQUIRE(s.ctx.store().undo());
-  // … while one is pressed in vain, on another track: that one's own word stays …
-  two();
-  s.w->drawOn(s.b, {});  // (the legend would find them done)
-  s.w->tools().setMode(PlotMode::EqBrush);
-  REQUIRE(s.brush().target().track == s.b);
   REQUIRE(s.brush().waiting() == 2);
-  s.d.down(s.at(12, 1000));
-  CHECK(s.told("This track is frozen"));
+  CHECK_FALSE(said());
+  s.frames(1);
+  CHECK(said());
+  CHECK_FALSE(s.told(kWord));
   s.frames(0);
-  CHECK(s.ctx.status().find(taken) != std::string::npos);
-  CHECK(s.told("This track is frozen"));
-  CHECK_FALSE(s.told(taken));
-  s.d.up(s.at(12, 1000));
-  s.d.click(Stage::centre(s.w->legend().itemRect(0)));
+  CHECK_FALSE(s.told(kWord));
+  back(2);
+  // … while another track is drawn on …
+  waits();
+  s.w->drawOn(s.b, {});
+  s.w->tools().setMode(PlotMode::EqBrush);  // (it takes the line in hand)
+  REQUIRE(s.brush().target().track == s.b);
+  REQUIRE(s.brush().waiting() == 1);
+  s.d.move(s.at(12, 1000));  // (the pointer is over the picture again: there would be a box for it)
+  s.frames(0);
+  CHECK(said());
+  CHECK_FALSE(s.told(kWord));
+  s.w->drawOn(s.a, {});
+  s.w->tools().setMode(PlotMode::EqBrush);
   REQUIRE(s.brush().target().track == s.a);
-  while (!s.strokes().empty()) REQUIRE(s.ctx.store().undo());
-  // … and nobody at anything else: there it is said.
-  two();
+  back(1);
+  // … and while nobody is at anything else: there it is said.
+  waits();
   s.frames(0);
-  CHECK(s.told(taken));
-  while (!s.strokes().empty()) REQUIRE(s.ctx.store().undo());
+  CHECK(said());
+  CHECK(s.told(kWord));
+  back(1);
 
   // An eraser over nothing comes in with the press of the next one: that one took something.
-  s.brush().turnMs = std::numeric_limits<double>::infinity();
-  s.d.click(Stage::centre(s.w->tools().find("static")->rect()));
-  s.d.drag(s.at(2, 1000), s.at(6, 1000), 8);
-  REQUIRE(s.strokes().size() == 1);
   s.brush().turnMs = 0.0;
   s.d.click(Stage::centre(s.w->tools().find("erase")->rect()));
   s.d.drag(s.at(11, 200), s.at(14, 200), 8);
@@ -963,6 +963,52 @@ TEST_CASE("VS.49 brush tool: what is said of a stroke that waited never stands a
   s.d.move(s.at(5, 1000));
   s.d.up(s.at(5, 1000));
   CHECK_FALSE(s.told("Nothing is painted here"));
+}
+
+TEST_CASE("VS.49 brush tool: a stroke that had room when it was painted and has none when its turn comes: its word is not the next one's either") {
+  Stage s;
+  s.settings(9.0, 30.0, 1.0);
+  std::vector<doc::ops::PaintBandEdit> lines(doc::kMaxBandsPerChain - 1);
+  for (size_t i = 0; i < lines.size(); ++i) lines[i].hz = 100.0 * static_cast<double>(i + 1), lines[i].gainDb = -1.0;
+  const auto made = doc::ops::paintBands(*s.ctx.doc(), s.ctx.store().ids(), s.a, lines, "EQ Lines");
+  REQUIRE(made.ok());
+  REQUIRE(s.ctx.store().dispatch(made->command).ok());
+  s.d.advance(0.1);
+  const size_t steps = s.steps();
+  const std::string taken = "All " + std::to_string(doc::kMaxBandsPerChain) + " bands";
+  s.brush().turnMs = 0.0;
+  const auto kind = [&](bool dynamic) {  // (not with a click in the strip: that finishes what waits)
+    PaintSettings p = s.w->tools().settings();
+    p.dynamic = dynamic;
+    s.w->tools().setSettings(p);
+  };
+  // The first one takes the last band, the second is of the other kind.
+  const auto two = [&] {
+    kind(false);
+    s.d.drag(s.at(2, 1000), s.at(6, 1000), 8);
+    kind(true);
+    s.d.drag(s.at(2, 3000), s.at(6, 3000), 8);
+    REQUIRE(s.brush().waiting() == 2);
+    kind(false);
+    s.ctx.setStatus("");
+  };
+  two();
+  s.d.down(s.at(12, 1000));
+  s.d.move(s.at(13, 1000));
+  s.frames(0);
+  REQUIRE(s.brush().painting());
+  CHECK(s.ctx.status().find(taken) != std::string::npos);
+  CHECK_FALSE(s.told(taken));
+  s.d.up(s.at(13, 1000));
+  s.frames(0);
+  CHECK_FALSE(s.told(taken));
+  CHECK(s.strokes().size() == 2);  // (the first and the third)
+  while (s.steps() > steps) REQUIRE(s.ctx.store().undo());
+  two();
+  s.frames(0);
+  CHECK(s.ctx.status().find(taken) != std::string::npos);
+  CHECK(s.told(taken));
+  CHECK(s.strokes().size() == 1);
 }
 
 TEST_CASE("VS.5 brush tool: with all bands taken a press says so; with one free a stroke makes do with it") {
@@ -1463,15 +1509,22 @@ TEST_CASE("VS.49 brush tool: over a band that somebody made steeper on the EQ's 
   CHECK(most == doctest::Approx(16.0).epsilon(0.04));  // (a stroke of its own: his is as he set it)
 }
 
-TEST_CASE("VS.49 brush tool: whatever comes to nothing says why at the pointer: a frozen track, nothing to erase; the weakest stroke does not") {
+TEST_CASE("VS.49 brush tool: whatever comes to nothing says why at the pointer; the weakest stroke does not; on a frozen track the brush is out of the hand and says so itself") {
   Stage s;
   s.settings(6.0, 28.0, 1.0);
   REQUIRE(s.ctx.store().dispatch(doc::SetTrackFrozen{s.a, true}).ok());
-  s.d.down(s.at(3, 1000));
-  CHECK(s.told("This track is frozen"));
-  CHECK(s.ctx.status().find("unfreeze it first") != std::string::npos);
-  s.d.up(s.at(3, 1000));
-  REQUIRE(s.ctx.store().undo());
+  const Widget* const tool = s.w->tools().find("eq-brush");
+  REQUIRE(tool != nullptr);
+  CHECK(s.w->tools().mode() == PlotMode::Find);
+  CHECK_FALSE(tool->enabled());
+  CHECK(std::string(tool->info().body).find("frozen") != std::string::npos);
+  const doc::Snapshot frozen = s.ctx.doc();
+  s.d.drag(s.at(3, 1000), s.at(5, 1000), 4);
+  CHECK(s.ctx.doc() == frozen);
+  REQUIRE(s.ctx.store().dispatch(doc::SetTrackFrozen{s.a, false}).ok());
+  CHECK(tool->enabled());
+  s.w->tools().setMode(PlotMode::EqBrush);
+  REQUIRE(s.w->print().tool() == &s.brush());
   s.settings(0.1, 28.0, 1.0);
   size_t steps = s.steps();
   s.d.click(s.at(6, 1000));

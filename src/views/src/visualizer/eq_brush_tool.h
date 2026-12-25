@@ -28,7 +28,7 @@
 //   while it plays   (VS.23) the picture runs on under the hand: a stroke is painted over what passes there, also while the pointer is
 //                    still. Where the song jumps under it the brush is lifted: nothing is painted between the two places
 //   Esc              the stroke or the move in progress: as if it had not begun; else nothing is selected any more
-//   in vain          (VS.49) where nothing comes of a press or a stroke (a frozen track, no band is free, nothing to erase, too weak) the box at
+//   in vain          (VS.49) where nothing comes of a press or a stroke (no band is free, nothing to erase, too weak) the box at
 //                    the pointer says why in a few words, the status line at length
 //
 // Drawn: a ring as large as the brush (blue, amber, the eraser's white) and, inside, where it is half as strong; the paint as a tint (also where no sound was
