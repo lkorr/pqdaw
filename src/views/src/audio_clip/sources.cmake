@@ -6,4 +6,5 @@ set(PQ_VIEWS_AUDIO_CLIP_SOURCES
   src/audio_clip/clip_menu.cpp
   src/audio_clip/group_lane.cpp
   src/audio_clip/clip_quantize.cpp
-  src/audio_clip/sample_window.cpp)
+  src/audio_clip/sample_window.cpp
+  src/audio_clip/warped_wave.cpp)

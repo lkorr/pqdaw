@@ -122,6 +122,9 @@ struct RenderedWave {
   // ticksToSamples(start) + j there), so an older render drawn while the tempo moves (a drag: every move a new key, the
   // newest render never arrives) is mapped through it: a warped clip keeps its picture in ticks. Null: the current one.
   std::shared_ptr<const doc::Timeline> timeline;
+  // ZW.8: the clip as it was rendered: its bounds and its warp law, by which the sample view stretches an older render to
+  // the clip's markers as they are now.
+  doc::AudioClipPtr clip;
   const TempoMap& tempo(const TempoMap& now) const noexcept { return timeline ? timeline->tempoMap : now; }
 };
 // BR.V: a render that is still arriving: the overview holds the frame ranges `done` (sorted, disjoint, merged); the rest
@@ -136,6 +139,7 @@ struct RenderedLookup {
   bool stale = false;                  // `wave` is an older render of the clip (same bounds, same start marker)
   bool rendering = false;              // this key's render is queued or running
   const PartialWave* partial = nullptr;  // BR.V: the parts of this key's render that arrived (drawn over `wave` / the source)
+  const RenderedWave* last = nullptr;    // ZW.8: while this key has no whole render: the clip's older one, whatever its bounds
 };
 
 // SX.4: the content key of clip `c` on track `track` (every field that changes what it renders, the tempo over it, its
@@ -187,9 +191,13 @@ public:
   void setClipRenderer(ClipWaveFn fn, std::function<ClipWaveConfig()> config = {});
   bool hasClipRenderer() const noexcept { return static_cast<bool>(renderFn_); }
   // The waveform to draw clip `ref` (`c`, content key `key` = clipRenderKey, non-zero) of snapshot `doc` from.
-  // BR.V: `focus` (optional): what the asking view shows; a render queued by this call starts there.
+  // BR.V: `focus` (optional): what the asking view shows; a render queued by this call starts there. ZW.8: of two views
+  // asking for one render, the one that shows less of it (the sample window, zoomed in) says where, until it runs.
   RenderedLookup rendered(const doc::Snapshot& doc, doc::ClipRef ref, const doc::AudioClip& c, uint64_t key,
                           const RenderFocus* focus = nullptr);
+  // ZW.8: the clip's render drawn last (null: none held), without asking for one: for a clip that is not the document's (as
+  // a drag would leave it).
+  const RenderedWave* lastRender(doc::ClipId clip) noexcept;
   // Deep zoom: the frames of `w`, or null when they were dropped (a render with frames is queued, unless one of the clip already is).
   // `doc`, `ref`, `c`: the clip as rendered() was asked (what a re-render renders). Without a poster `w` may be replaced.
   const media::SampleWindow* renderedFrames(const doc::Snapshot& doc, doc::ClipRef ref, const doc::AudioClip& c,

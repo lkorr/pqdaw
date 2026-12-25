@@ -16,6 +16,7 @@
 #include "pq/views/audio_clip/clip_quantize.h"
 #include "../common/paint.h"
 #include "../common/playhead_pace.h"
+#include "../common/rendering_mark.h"
 #include "../common/waveform_data.h"
 #include "pq/core/automation_curve.h"
 #include "pq/document/audio_clip.h"
@@ -33,6 +34,7 @@
 #include "pq/document/edit_clips.h"
 #include "../common/drag.h"
 #include "group_lane.h"
+#include "warped_wave.h"
 
 namespace pq::views {
 
@@ -227,6 +229,7 @@ public:
     }
     ref_ = ref;
     clip_ = std::move(clip);
+    renderKey_.reset();
     if (!clip_) playhead_.reset(), insert_.reset();  // (the clip is gone, its lines with it: there is no place left to erase them at)
   }
   // ZW.5: a tile of the group (GroupDisplay): it shows one unbroken stretch of the clip where the song plays it, song0 … song1
@@ -237,6 +240,7 @@ public:
     double pos0 = 0.0, pos1 = 1.0;
     Ticks clip0 = 0, clip1 = 1;   // the whole clip, where the song plays it, and the x of its ends (they may lie outside)
     float x0 = 0.0f, x1 = 1.0f;
+    double at = 0.0;              // ZW.8: the song tick pos0 lies on as written, without the track's groove
   };
   void setTile(const Tile& t) noexcept { tile_ = t; }
   bool panBegin(Vec2) override { return clip_ && sample() && drag_ == Drag::None; }  // ZW.4: a middle drag (BR.AJ)
@@ -558,6 +562,12 @@ public:
   }
   // What the last paint drew of the waveform (tests).
   const WaveformStats& signalStats() const noexcept { return signalStats_; }
+  void addSources(AudioClipView::SampleView& v) const noexcept {
+    v.fromFile += columnsOf_[static_cast<size_t>(WaveFrom::File)];
+    v.fromRender += columnsOf_[static_cast<size_t>(WaveFrom::Now)];
+    v.fromLast += columnsOf_[static_cast<size_t>(WaveFrom::Last)];
+    v.rendering = v.rendering || rendering_;
+  }
   uint32_t onsetsSeen() const noexcept { return onsetsSeen_; }
   float xOfContent(double t) const noexcept {
     const IRect w = wave();
@@ -671,6 +681,7 @@ private:
   void pick(TickRange r);
   void pinAround(double content);
   bool forwardKey(const KeyEvent& e);
+  WaveSources renders(double lo, double hi);
   void paintWaveform(PaintContext& ctx, float xa, float xb, Rgba colour);
   void paintTimeline(PaintContext& ctx);
   void paintStretch(PaintContext& ctx);
@@ -687,7 +698,13 @@ private:
   double pressZ0_ = 0.0, pressZ1_ = 1.0;
   WaveformStats signalStats_;
   uint32_t onsetsSeen_ = 0;  // the transients the last paint went through
-  std::vector<double> cuts_;  // (scratch: the ends of the painted view's linear pieces)
+  std::vector<WavePiece> pieces_;  // (scratch: the painted view's linear pieces)
+  // ZW.8: the clip's key in the waveform cache (0: it is not the document's; unset: not asked since the clip was set), what it
+  // plays, whether its render is on its way, and the columns the last paint drew of the sample, the old render, the render.
+  std::optional<uint64_t> renderKey_;
+  PlayedPasses played_;
+  bool rendering_ = false;
+  std::array<uint32_t, kWaveFroms> columnsOf_{};
   Drag drag_ = Drag::None;
   float pressX_ = 0.0f;
   // WF.2: what was under the pointer at the press (content ticks / source frame): the drag is measured from there, so
@@ -715,9 +732,55 @@ private:
   bool gestureOpen_ = false;
 };
 
+// ZW.8: the renders a warped clip is drawn from now, with [lo, hi] of its content in view: its track's (one render for both:
+// the first to ask starts it), and until that is there the one before. A clip that is not the document's (as a drag in the group
+// would leave it) asks for none: it would be rendered under a document it is not in, once per step. Its last one is moved.
+WaveSources SampleDisplay::renders(double lo, double hi) {
+  WaveSources src;
+  Waveforms& waves = v_.ctx_.waveforms();
+  const doc::AudioClip& c = *clip_;
+  if (!waves.hasClipRenderer() || !rendersWaveform(c.warp)) return src;
+  if (tile_) {
+    const double a = std::min(tile_->pos0, tile_->pos1), b = std::max(tile_->pos0, tile_->pos1), dir = tile_->pos1 < tile_->pos0 ? -1.0 : 1.0;
+    played_.pass[0] = {a, b, tile_->at + (a - tile_->pos0) * dir, dir};
+    played_.count = 1;
+  } else {
+    played_ = playedPasses(c);
+  }
+  if (!renderKey_) renderKey_ = clip_edits::findAudioClip(*v_.snap_, ref_) == clip_.get() ? clipRenderKey(*v_.snap_, ref_.track, c) : 0;
+  const RenderedWave* last = nullptr;
+  if (*renderKey_ == 0) {
+    last = waves.lastRender(c.id);
+  } else {
+    double t0 = std::numeric_limits<double>::max(), t1 = std::numeric_limits<double>::lowest();
+    for (const PlayedPass& p : played_.view())
+      if (const double a = std::max(lo, p.c0), b = std::min(hi, p.c1); b > a) {
+        t0 = std::min({t0, p.songAt(a), p.songAt(b)});
+        t1 = std::max({t1, p.songAt(a), p.songAt(b)});
+      }
+    RenderFocus focus;
+    if (t1 > t0) focus.from = static_cast<Ticks>(std::floor(t0)), focus.to = static_cast<Ticks>(std::ceil(t1));
+    if (playhead_) focus.point = *playhead_, focus.hasPoint = true;
+    const RenderedLookup r = waves.rendered(v_.snap_, ref_, c, *renderKey_, &focus);
+    rendering_ = r.rendering;
+    if (r.wave != nullptr && !r.stale) src.now = r.wave;
+    else src.parts = r.partial, last = r.last;
+  }
+  if (last != nullptr && last->overview && last->clip && last->clip->sample == c.sample) src.last = last;
+  // An arriving part has no frames, only its overview: closer in, the render before (or the sample) is the clearer picture until
+  // the whole of it is there.
+  if (src.parts != nullptr) {
+    WaveformLevel lv[kMaxOverviewLevels];
+    const double perTick = src.parts->wave.rate * 60.0 / (v_.snap_->timeline->tempoMap.bpmAt(c.start) * static_cast<double>(kPpq));
+    if (waveformLevelFor(waveformData(*src.parts->wave.overview, nullptr, lv), perTick * (hi - lo) / std::max(1, wave().w)) < 0) src.parts = nullptr;
+  }
+  return src;
+}
+
 // BR25.D: the waveform is the sample's own values at every zoom, in one ink: each column's min and max, closer in the curve
 // through the samples and a dot on each (ui::drawWaveform, as the arrangement's clips and the Sampler draw theirs). It makes
-// the columns of the painted rect only, so nothing is kept between paints.
+// the columns of the painted rect only, so nothing is kept between paints. ZW.8: what a time-stretched clip plays, from its
+// render (warped_wave.h). The clip's gain scales all of it, as on the track; the fades do not (they are curves over the ends).
 void SampleDisplay::paintWaveform(PaintContext& ctx, float xa, float xb, Rgba colour) {
   const Theme& th = *ctx.res.theme;
   DrawList& dl = ctx.dl;
@@ -728,38 +791,65 @@ void SampleDisplay::paintWaveform(PaintContext& ctx, float xa, float xb, Rgba co
     paint::text(ctx, font, w, "Loading waveform\xE2\x80\xA6", th.face.ink, TextAlign::Center, 8, 8);
     return;
   }
-  WaveformLevel lv[kMaxOverviewLevels];
-  WaveformData data = waveformData(*ov, nullptr, lv);
-  // The view's linear pieces: from warp marker to warp marker (content ticks from a0; an Off clip: the view, in frames).
+  // The view's linear pieces: from warp marker to warp marker (content ticks from a0; an Off clip: the view, in frames),
+  // ZW.8: or of the clip's renders.
   double a0 = 0.0, a1 = 1.0;
   if (warped()) axis(a0, a1);
   else frameAxis(a0, a1);
-  cuts_.clear();
-  cuts_.push_back(std::min(a0, a1));
-  const double last = std::max(a0, a1), pxPerUnit = static_cast<double>(w.w) / (a1 - a0);
-  if (warped())
-    for (const doc::WarpMarker& m : clip_->markers) {
-      const auto t = static_cast<double>(m.content);
-      if (t > cuts_.back() && t < last) cuts_.push_back(t);
+  const double pxPerUnit = static_cast<double>(w.w) / (a1 - a0), lo = std::min(a0, a1), hi = std::max(a0, a1);
+  WaveSources src;
+  rendering_ = false;
+  if (warped()) {
+    src = renders(lo, hi);
+    wavePieces(*clip_, rate(), v_.snap_->timeline->tempoMap, played_.view(), src, lo, hi, 32.0 / std::abs(pxPerUnit), pieces_);
+  } else {
+    pieces_.assign(1, {lo, hi, lo, hi, WaveFrom::File});
+  }
+  // WF.1: of each source the frames in view, and below the overview's resolution their samples (the file's are read in the
+  // background; the overview meanwhile). The piece with the fewest frames a px decides, as in the arrangement: the view's
+  // average would leave a stretched one in steps.
+  struct Source {
+    WaveformLevel lv[kMaxOverviewLevels];
+    WaveformData data;
+    double lo = 1e300, hi = -1e300, fpp = 1e300;
+    void set(const media::WaveformOverview& o, const media::SampleWindow* s) { data = waveformData(o, s, lv); }
+    bool closer() const { return waveformLevelFor(data, fpp) < 0; }
+  } from[kWaveFroms];
+  for (const WavePiece& p : pieces_) {
+    Source& s = from[static_cast<size_t>(p.from)];
+    s.lo = std::min({s.lo, p.f0, p.f1});
+    s.hi = std::max({s.hi, p.f0, p.f1});
+    if (const double px = (p.c1 - p.c0) * std::abs(pxPerUnit); px >= 1.0) s.fpp = std::min(s.fpp, std::abs(p.f1 - p.f0) / px);
+  }
+  Source &file = from[static_cast<size_t>(WaveFrom::File)], &now = from[static_cast<size_t>(WaveFrom::Now)], &old = from[static_cast<size_t>(WaveFrom::Last)];
+  Waveforms& waves = v_.ctx_.waveforms();
+  file.set(*ov, nullptr);
+  uint32_t channels = std::max<uint32_t>(1, file.data.channels);
+  file.lo = std::clamp(file.lo, 0.0, frames());
+  file.hi = std::clamp(file.hi, 0.0, frames());
+  if (file.hi > file.lo && file.closer())
+    if (const media::SampleWindow* s = waves.window(clip_->sample, static_cast<int64_t>(std::floor(file.lo)) - kWaveformSampleMargin,
+                                                    static_cast<int64_t>(std::ceil(file.hi)) + kWaveformSampleMargin))
+      file.set(*ov, s);
+  if (src.parts != nullptr) now.set(*src.parts->wave.overview, nullptr);
+  if (src.now != nullptr) {
+    now.set(*src.now->overview, nullptr);
+    if (now.hi > now.lo && now.closer()) {
+      const media::SampleWindow* s = waves.renderedFrames(v_.snap_, ref_, *clip_, *src.now);  // (without them it may render anew)
+      now.data = {};
+      if (src.now->overview) now.set(*src.now->overview, s);
     }
-  cuts_.push_back(last);
-  const auto frameOfCut = [&](size_t i) { return warped() ? frameOf(cuts_[i]) : cuts_[i]; };
-  // WF.1: the frames in view, and below the overview's resolution their samples (read in the background; the overview
-  // meanwhile). The piece with the fewest frames a px decides, as in the arrangement: the view's average would leave a
-  // stretched one in steps.
-  double vf0 = frameOfCut(0), vf1 = frameOfCut(cuts_.size() - 1), fpp = 1e300;
-  for (size_t i = 0; i + 1 < cuts_.size(); ++i)
-    if (const double px = (cuts_[i + 1] - cuts_[i]) * std::abs(pxPerUnit); px >= 1.0)
-      fpp = std::min(fpp, std::abs(frameOfCut(i + 1) - frameOfCut(i)) / px);
-  if (vf1 < vf0) std::swap(vf0, vf1);
-  vf0 = std::clamp(vf0, 0.0, frames());
-  vf1 = std::clamp(vf1, 0.0, frames());
-  if (vf1 > vf0 && waveformLevelFor(data, fpp) < 0)
-    if (const media::SampleWindow* sw = v_.ctx_.waveforms().window(clip_->sample, static_cast<int64_t>(std::floor(vf0)) - kWaveformSampleMargin,
-                                                                   static_cast<int64_t>(std::ceil(vf1)) + kWaveformSampleMargin))
-      data = waveformData(*ov, sw, lv);
+  }
+  if (src.last != nullptr) old.set(*src.last->overview, src.last->frames.get());
+  if (waves.hasClipRenderer() && rendersWaveform(clip_->warp)) channels = std::min(channels, 2u);  // (a clip plays two at most)
+  for (Source& s : from) {  // each in the file's lanes
+    for (WaveformLevel& l : s.lv)
+      for (uint32_t c = std::max(1u, s.data.channels); c < channels; ++c) l.minMax[c] = l.minMax[c - 1];
+    for (uint32_t c = std::max(1u, s.data.channels); c < channels; ++c) s.data.samples.channel[c] = s.data.samples.channel[c - 1];
+    if (s.data.channels > 0) s.data.channels = channels;
+  }
   signalStats_ = {};
-  const uint32_t channels = std::max<uint32_t>(1, data.channels);
+  columnsOf_ = {};
   const float wy0 = static_cast<float>(w.y), wy1 = static_cast<float>(w.bottom());
   const float wx0 = static_cast<float>(w.x), wx1 = static_cast<float>(w.right());
   const float laneH = (wy1 - wy0) / static_cast<float>(channels);
@@ -775,7 +865,9 @@ void SampleDisplay::paintWaveform(PaintContext& ctx, float xa, float xb, Rgba co
     dl.addRectFilled({wx0, mid, wx1, mid + 1.0f}, withAlpha(th.face.tick, 90));
   }
   // Each piece (px pa … pb show frames fa … fb) over its whole columns. A reversed clip in the group's view runs backwards.
-  const auto piece = [&](double fa, double fb, double pa, double pb) {
+  const auto piece = [&](WaveFrom of, double fa, double fb, double pa, double pb) {
+    const WaveformData& data = from[static_cast<size_t>(of)].data;
+    if (data.channels == 0 || std::max(pa, pb) < static_cast<double>(ctx.clip.x) - 1.0 || std::min(pa, pb) > static_cast<double>(ctx.clip.right()) + 1.0) return;
     if (pb < pa) {
       std::swap(pa, pb);
       std::swap(fa, fb);
@@ -789,7 +881,7 @@ void SampleDisplay::paintWaveform(PaintContext& ctx, float xa, float xb, Rgba co
     d.frame0 = std::min(ga, gb);
     d.frame1 = std::max(ga, gb);
     d.rect = {static_cast<float>(ia), wy0, static_cast<float>(ib), wy1};
-    d.gain = amp / (0.5f * laneH);
+    d.gain = amp / (0.5f * laneH) * doc::audioClipGain(clip_->gainDb);
     d.lineWidth = lw;
     const auto part = [&](float c0, float c1, Rgba col) {
       if (!(c1 > c0)) return;
@@ -797,6 +889,7 @@ void SampleDisplay::paintWaveform(PaintContext& ctx, float xa, float xb, Rgba co
       d.clipX1 = c1;
       d.colour = col;
       const WaveformStats st = drawWaveform(dl, data, d);
+      columnsOf_[static_cast<size_t>(of)] += st.columns;
       if (st.columns > signalStats_.columns || signalStats_.level == -2) {
         const uint32_t dots = signalStats_.dots;
         signalStats_ = st;
@@ -809,9 +902,9 @@ void SampleDisplay::paintWaveform(PaintContext& ctx, float xa, float xb, Rgba co
     part(xb, wx1, out);
     part(xa, xb, in);
   };
-  for (size_t i = 0; i + 1 < cuts_.size(); ++i)
-    piece(frameOfCut(i), frameOfCut(i + 1), static_cast<double>(w.x) + (cuts_[i] - a0) * pxPerUnit,
-          static_cast<double>(w.x) + (cuts_[i + 1] - a0) * pxPerUnit);
+  for (const WavePiece& p : pieces_)
+    piece(p.from, p.f0, p.f1, static_cast<double>(w.x) + (p.c0 - a0) * pxPerUnit, static_cast<double>(w.x) + (p.c1 - a0) * pxPerUnit);
+  if (rendering_) paintRenderingMark(dl, ctx.scale, std::round(tile_ ? tile_->x0 : xa), xa, xb, wy1);
 }
 
 // The time ruler: warped, bar.beat of the content (1 = content tick 0, 4/4 as the beat grid); Off, seconds of the file.
@@ -1125,11 +1218,9 @@ void SampleDisplay::paint(PaintContext& ctx) {
       dl.addRectFilled({lb - gw, static_cast<float>(u.y + 1), lb, static_cast<float>(u.bottom() - 1)}, braceCol);
     }
   }
-  // The clip gain as a readout (the waveform is drawn at unity).
+  // The clip gain as a readout.
   if (c.gainDb != 0.0f && font != kNoFont && !tile_) {
-    char g[32];
-    if (c.gainDb <= doc::kMinClipGainDb) std::snprintf(g, sizeof g, "Gain -inf dB");
-    else std::snprintf(g, sizeof g, "Gain %+.1f dB", static_cast<double>(c.gainDb));
+    const std::string g = (c.gainDb > 0.0f ? "Gain +" : "Gain ") + clip_edits::formatGain(c.gainDb);  // (the knob's number)
     paint::text(ctx, font, {w.x, w.y + ctx.scale.px(4.0f), w.w, ctx.scale.px(16.0f)}, g, th->text.secondary, TextAlign::Right,
                 ctx.scale.px(8.0f), ctx.scale.px(8.0f));
   }
@@ -1835,6 +1926,10 @@ public:
       if (t->dragging()) return t;
     return nullptr;
   }
+  void addSources(AudioClipView::SampleView& v) const noexcept {
+    for (const SampleDisplay* t : tiles_)
+      if (t->visible() && t->rect().w > 0) t->addSources(v);
+  }
   bool selected(const doc::ClipRef& r) const { return lane_.selected(r.clip); }
   bool allSelected() const {
     return std::all_of(v_.groupClips_.begin(), v_.groupClips_.end(), [this](const doc::ClipRef& r) { return selected(r); });
@@ -1882,7 +1977,8 @@ public:
       const double k = (p.p1 - p.p0) / static_cast<double>(p.s1 - p.s0);
       const auto s0 = static_cast<Ticks>(std::llround(a)), s1 = std::max(s0 + 1, static_cast<Ticks>(std::llround(b)));
       tiles_[i]->setTile({s0, s1, p.p0 + k * static_cast<double>(s0 - p.s0), p.p0 + k * static_cast<double>(s1 - p.s0), c.p0, c.p1,
-                          static_cast<float>(std::round(x(static_cast<double>(c.p0)))), static_cast<float>(std::round(x(static_cast<double>(c.p1))))});
+                          static_cast<float>(std::round(x(static_cast<double>(c.p0)))), static_cast<float>(std::round(x(static_cast<double>(c.p1)))),
+                          static_cast<double>(p.at) + std::abs(k) * static_cast<double>(s0 - p.s0)});
       pass.place(*tiles_[i], {x0, top, x1 - x0, std::max(0, r.bottom() - top)});
     }
   }
@@ -2070,6 +2166,7 @@ private:
     size_t clip = 0;  // in shown_
     Ticks s0 = 0, s1 = 0;
     double p0 = 0.0, p1 = 0.0;
+    Ticks at = 0;     // s0 as written (ZW.8)
   };
   // Under the ruler: the names and the clips.
   IRect laneRect() const noexcept {
@@ -2178,7 +2275,7 @@ private:
     if (s1 <= s0 || pieces_.size() >= kMaxTiles) return;
     const auto add = [&](Ticks a, Ticks b, double pa, double pb) {
       const Ticks p0 = groove.fwd(a);
-      pieces_.push_back({i, p0, std::max(p0 + 1, groove.fwd(b)), pa, pb});
+      pieces_.push_back({i, p0, std::max(p0 + 1, groove.fwd(b)), pa, pb, a});
     };
     if (!doc::isWarped(c.warp)) {
       const std::optional<doc::TrackPath> path = doc::findTrack(project, v_.groupTrack_);
@@ -3082,6 +3179,8 @@ AudioClipView::SampleView AudioClipView::sampleView() const noexcept {
   display_->viewRange(v.z0, v.z1);
   v.signal = display_->signalStats();
   v.onsets = display_->onsetsSeen();
+  if (group_) groupView_->addSources(v);
+  else display_->addSources(v);
   return v;
 }
 float AudioClipView::xOfContent(double content) const noexcept { return display_->xOfContent(content); }

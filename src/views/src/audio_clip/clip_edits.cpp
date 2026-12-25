@@ -493,7 +493,7 @@ std::string formatDetune(double v) {
 std::string formatGain(double v) {
   if (v <= doc::kMinClipGainDb) return "-inf dB";
   char b[32];
-  std::snprintf(b, sizeof b, "%.1f dB", v);
+  std::snprintf(b, sizeof b, "%.1f dB", static_cast<double>(static_cast<float>(v)));  // (as the clip holds it: a knob in the hand too)
   return b;
 }
 

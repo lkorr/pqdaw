@@ -10,7 +10,7 @@
 //     <mode> the warp mode's settings (Beats / Tones / Texture / Complex Pro; hidden for the others)
 //   sample (right): the loop strip (start marker, loop brace), the time ruler (bar.beat of the content for warped clips,
 //     seconds of the file for Off), the warp strip (warped: the markers, each segment's speed), the waveform (the
-//     sample's values in one ink, per channel) on a dark field, the clip's region lit and the rest
+//     sample's values in one ink, per channel, times the clip's gain) on a dark field, the clip's region lit and the rest
 //     dimmed; a warped clip on its CONTENT axis (beats of the clip, each segment between markers stretched as it plays)
 //     with the beat grid, each segment tinted by its speed against the source (faster / slower: two hues, stronger the
 //     further from 1x); faint lines at the sample's transients (SampleAnalysis); the fades as curves over the ends.
@@ -202,12 +202,16 @@ public:
   // WF.1: the time ruler under the strip (a drag on it scrolls and zooms the view, a double-click shows everything), and
   // the view: the fractions z0 … z1 of the whole sample (a warped clip: of its content axis) the display shows, and
   // the stats of the last paint: its waveform's (the level or the samples, the curve, the dots), the transients it went
-  // through (those in view).
+  // through (those in view). ZW.8: and how many of its columns (one per px, in the played part's ink or the rest's) came
+  // from the sample itself, from the clip's render and from its render before (stretched, while a new one is `rendering`);
+  // several clips: of all of them.
   ui::IRect timeRulerRect() const noexcept;
   struct SampleView {
     double z0 = 0.0, z1 = 1.0;
     ui::WaveformStats signal;
     uint32_t onsets = 0;
+    uint32_t fromFile = 0, fromRender = 0, fromLast = 0;
+    bool rendering = false;
   };
   SampleView sampleView() const noexcept;
   double startMarkerFrame() const noexcept;  // where the start marker is drawn

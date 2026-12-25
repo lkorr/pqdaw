@@ -17,6 +17,7 @@
 #include <string>
 #include <vector>
 
+#include "../common/rendering_mark.h"
 #include "../common/waveform_data.h"
 #include "lane_paint.h"
 #include "pq/core/clip_envelope.h"
@@ -565,19 +566,6 @@ void crossfadeMarks(DrawList& o, float xa, float xb, float by0, float by1, Rgba 
   smoothPolyline(o, b, 2, line, lw);
 }
 
-// SX.4: a clip whose rendered waveform is on its way: a dashed line in the warp tag's amber along the bottom of its body
-// (subtle; gone with the swap).
-void paintRenderingMark(DrawList& o, LanePaint& lp, const ClipCols& cc, float by1) {
-  const float h = std::max(1.0f, std::round(1.5f * lp.ctx.scale.factor));
-  const float dash = static_cast<float>(lp.ctx.scale.px(6.0f)), gap = static_cast<float>(lp.ctx.scale.px(4.0f));
-  const float x0 = std::max(cc.vx0, cc.cx0), x1 = std::min(cc.vx1, cc.cx1);
-  const Rgba col = rgba(255, 184, 72, 170);
-  for (float x = cc.cx0 + std::floor((x0 - cc.cx0) / (dash + gap)) * (dash + gap); x < x1; x += dash + gap) {
-    const float a = std::max(x, x0), b = std::min(x + dash, x1);
-    if (b > a) o.addRectFilled({a, by1 - h, b, by1}, col);
-  }
-}
-
 void paintOverlays(DrawList& o, LanePaint& lp, const doc::AudioClip& c, const AudioEnvelope& env, const ClipCols& cc, float by0,
                    float by1, bool handles, int hover, Rgba colour) {
   const float scale = lp.ctx.scale.factor;
@@ -736,7 +724,7 @@ void paintAudioClip(LanePaint& lp, const ArrangementRow& row, const doc::AudioCl
   paintClipBorder(lp, cc, top, bottom, titleB, selected, hover >= -1 && hover <= 1 ? hover : kNoHover, deferred);
   const bool handles = selected || hover != kNoHover;
   paintOverlays(lp.m.overlay, lp, c, env, cc, by0, by1, handles, hover, colour);
-  if (rendering && detailed) paintRenderingMark(lp.m.overlay, lp, cc, by1);
+  if (rendering && detailed) paintRenderingMark(lp.m.overlay, lp.ctx.scale, cc.cx0, std::max(cc.vx0, cc.cx0), std::min(cc.vx1, cc.cx1), by1);
 }
 
 void paintAudioCrossfade(LanePaint& lp, const ArrangementRow& row, const doc::AudioClipPtr& clip, float top, float bottom,

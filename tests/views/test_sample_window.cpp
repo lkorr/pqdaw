@@ -10,10 +10,17 @@
 #include <doctest/doctest.h>
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <cmath>
+#include <functional>
 #include <limits>
 #include <memory>
+#include <mutex>
+#include <span>
 #include <string>
+#include <thread>
+#include <utility>
 #include <vector>
 
 #include "../ui/golden_check.h"
@@ -32,6 +39,7 @@
 #include "pq/views/piano_roll/clip_window.h"
 #include "pq/views/shell/shell.h"
 #include "pq/views/view_scenes.h"
+#include "pq/views/waveforms.h"
 #include "views_test_util.h"
 
 using namespace pq;
@@ -1702,6 +1710,256 @@ TEST_CASE("sample window (ZW.7, real dispatch): a click between the clips places
   CHECK(f.ctx.startMarker() == gap + 2 * kBeat);
   CHECK(f.window().view().grouped());
   CHECK(f.history() == h);
+}
+
+// ZW.8 (ticket 2026-12-24_10-05-51): the window shows the warped sound, as its track does, while it changes too.
+namespace {
+// Stands in for the app's clip render: the second beat of the clip alone sounds (the sample has a hit on every one). Held while the
+// gate is shut.
+struct FakeWaves {
+  std::atomic<int> calls{0};
+  std::atomic<bool> gate{true};
+  ClipWaveFn fn() {
+    return [this](const doc::Project& p, const ClipWaveRequest& q) -> Result<std::vector<std::vector<float>>> {
+      ++calls;
+      while (!gate.load()) {
+        if (q.cancel != nullptr && q.cancel->load()) return Error{ErrorCode::Unknown, "cancelled", {}};
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      }
+      const doc::AudioClip* c = clip_edits::findAudioClip(p, q.clip);
+      if (c == nullptr) return Error{ErrorCode::NotFound, "no clip", {}};
+      const TempoMap& tm = p.timeline->tempoMap;
+      const SampleTime s0 = tm.ticksToSamples(c->start, q.config.sampleRate);
+      const auto at = [&](Ticks t) { return tm.ticksToSamples(c->start + t, q.config.sampleRate) - s0; };
+      std::vector<std::vector<float>> out(2, std::vector<float>(static_cast<size_t>(at(c->length)), 0.0f));
+      for (int64_t i = at(kBeat); i < at(2 * kBeat); ++i)
+        out[0][static_cast<size_t>(i)] = out[1][static_cast<size_t>(i)] = (i & 16) != 0 ? 0.9f : -0.9f;
+      return out;
+    };
+  }
+};
+// The app's UI poster: what other threads hand to this one waits for pump().
+struct Posted {
+  std::mutex m;
+  std::vector<std::function<void()>> q;
+  ViewContext::UiPoster poster() {
+    return [this](std::function<void()> f) {
+      std::lock_guard<std::mutex> l(m);
+      q.push_back(std::move(f));
+    };
+  }
+  void pump() {
+    std::vector<std::function<void()>> run;
+    {
+      std::lock_guard<std::mutex> l(m);
+      run.swap(q);
+    }
+    for (auto& f : run) f();
+  }
+};
+AudioClipView::SampleView painted(Fixture& f) {
+  f.d.tree().invalidateAll();
+  f.d.step();
+  return f.window().view().sampleView();
+}
+// How much of the columns between content ticks a and b has the waveform's ink a third above the middle of the upper lane.
+double inked(Fixture& f, const doc::ClipRef& r, double a, double b) {
+  (void)painted(f);
+  auto img = f.d.render();
+  REQUIRE(img.ok());
+  const AudioClipView& v = f.window().view();
+  const Rgba ink = lerp(hex(f.get(r).colour.rgb), rgba(255, 255, 255), 0.16f);
+  const IRect s = v.sampleRect();
+  const int32_t y = s.y + s.h / 6, x0 = static_cast<int32_t>(std::ceil(v.xOfContent(a))), x1 = static_cast<int32_t>(std::floor(v.xOfContent(b)));
+  REQUIRE(x1 - x0 > 20);
+  int n = 0;
+  for (int32_t x = x0; x < x1; ++x) n += far(img->pixel(static_cast<uint32_t>(x), static_cast<uint32_t>(y)), ink) < 90 ? 1 : 0;
+  return static_cast<double>(n) / static_cast<double>(x1 - x0);
+}
+}  // namespace
+
+TEST_CASE("sample window (ZW.8, real dispatch): a stretched clip shows what its track shows, from one render; while a warp marker is dragged the "
+          "last render goes with it, until the new one is there: the sample never flashes up in between") {
+  Fixture f;
+  f.park();
+  const doc::ClipRef beat = f.clip("Drums", 0);
+  f.click(beat);
+  REQUIRE(f.d.enableGpu().ok());
+  FakeWaves fw;
+  Waveforms& waves = f.ctx.waveforms();
+  waves.setClipRenderer(fw.fn());
+  AudioClipView::SampleView s = painted(f);
+  CHECK(s.fromFile > 0);  // not warped: the sample, as ever
+  CHECK(s.fromRender == 0);
+  CHECK(fw.calls == 0);
+  GridSpec g;
+  g.mode = GridMode::Fixed;
+  g.fixedExp = 2;
+  f.ctx.setGrid(g);
+  REQUIRE(clip_edits::setWarp(f.ctx, beat, doc::AudioWarp::Beats));
+  const doc::ops::EditResult marker = doc::ops::addWarpMarker(*f.ctx.doc(), beat, 2 * kBeat);
+  REQUIRE(marker.ok());
+  REQUIRE(f.ctx.store().dispatch(marker->command).ok());
+  f.settle();
+  s = painted(f);
+  CHECK(s.fromRender > 0);
+  CHECK(s.fromLast == 0);
+  CHECK_FALSE(s.rendering);
+  const uint32_t raw = s.fromFile;  // the margins of the view
+  const int before = fw.calls;
+  (void)painted(f);
+  CHECK(fw.calls == before);
+  const auto k = static_cast<double>(kBeat);
+  CHECK(inked(f, beat, 0.02 * k, 0.95 * k) < 0.02);
+  CHECK(inked(f, beat, 1.05 * k, 1.95 * k) > 0.8);
+  CHECK(inked(f, beat, 2.05 * k, 3.95 * k) < 0.02);
+  // The marker at the third beat dragged a beat on, with the renders held: the beat that sounds is stretched with it, at every step.
+  Posted ui;
+  f.ctx.setUiPoster(ui.poster());
+  fw.gate = false;
+  const uint64_t done = waves.rendersDone();
+  const AudioClipView& v = f.window().view();
+  const IRect strip = v.warpStripRect();
+  const Vec2 p{v.warpMarkerX(0), static_cast<float>(strip.y) + 0.5f * static_cast<float>(strip.h)};
+  const float dx = v.xOfContent(3.0 * k) - v.xOfContent(2.0 * k);
+  f.d.move(p);
+  REQUIRE(f.d.down(p));
+  for (const float u : {0.4f, 0.7f, 1.0f}) {
+    CAPTURE(u);
+    f.d.move({p.x + u * dx, p.y});
+    s = painted(f);
+    if (f.get(beat).markers.size() < 3) continue;  // (not a grid step yet)
+    CHECK(s.fromLast > 0);
+    CHECK(s.fromRender == 0);
+    CHECK(s.fromFile <= raw + 2);
+    CHECK(s.rendering);
+  }
+  REQUIRE(f.get(beat).markers.size() == 3);  // (its ends held: ZW.4)
+  CHECK(f.get(beat).markers[1].content == 3 * kBeat);
+  CHECK(inked(f, beat, 0.02 * k, 1.4 * k) < 0.02);
+  CHECK(inked(f, beat, 1.6 * k, 2.9 * k) > 0.8);
+  CHECK(inked(f, beat, 3.1 * k, 3.95 * k) < 0.02);
+  f.d.up({p.x + dx, p.y});
+  s = painted(f);
+  CHECK(s.fromLast > 0);
+  // It is there: the clip's second beat again, one render for the window and the track.
+  fw.gate = true;
+  REQUIRE(waves.waitRendersIdle());
+  ui.pump();
+  s = painted(f);
+  CHECK(s.fromRender > 0);
+  CHECK(s.fromLast == 0);
+  CHECK(s.fromFile <= raw + 2);
+  CHECK_FALSE(s.rendering);
+  CHECK(waves.rendersDone() == done + 1);
+  CHECK(inked(f, beat, 1.05 * k, 1.95 * k) > 0.8);
+  CHECK(inked(f, beat, 2.1 * k, 2.9 * k) < 0.02);
+  // Zoomed in to single samples: the render's own.
+  const IRect w = v.sampleRect();
+  for (int i = 0; i < 40; ++i) (void)f.d.wheel({v.xOfContent(1.5 * k), static_cast<float>(w.y + w.h / 2)}, 1.0f);
+  s = painted(f);
+  CHECK(s.fromRender > 0);
+  CHECK(s.fromFile == 0);
+  CHECK(s.signal.level == -1);
+  CHECK(waves.rendersDone() == done + 1);
+  f.ctx.setUiPoster({});
+}
+
+TEST_CASE("sample window (ZW.8, real dispatch): the wave grows and shrinks with the clip's gain while the knob is turned, as on the track, and is a "
+          "flat line at -inf; nothing is rendered for it") {
+  Fixture f;
+  REQUIRE(f.d.enableGpu().ok());
+  FakeWaves fw;
+  f.ctx.waveforms().setClipRenderer(fw.fn());
+  const doc::ClipRef beat = f.clip("Drums", 0);
+  f.park();
+  f.click(beat);
+  REQUIRE(f.get(beat).gainDb == 0.0f);
+  for (const doc::AudioWarp mode : {doc::AudioWarp::Tones, doc::AudioWarp::Off}) {
+    CAPTURE(static_cast<int>(mode));
+    REQUIRE(clip_edits::setWarp(f.ctx, beat, mode));
+    f.settle();
+    const AudioClipView& v = f.window().view();
+    const Rgba ink = lerp(hex(f.get(beat).colour.rgb), rgba(255, 255, 255), 0.16f);
+    // The highest column of the upper lane, in rows, as the last step left the picture.
+    const auto height = [&] {
+      f.d.step();
+      auto img = f.d.render();
+      REQUIRE(img.ok());
+      const IRect s = v.sampleRect();
+      int most = 0;
+      for (int32_t x = s.x + 4; x < s.right() - 4; ++x) {
+        int n = 0;
+        for (int32_t y = s.y; y < s.y + s.h / 2; ++y) n += far(img->pixel(static_cast<uint32_t>(x), static_cast<uint32_t>(y)), ink) < 40 ? 1 : 0;
+        most = std::max(most, n);
+      }
+      return most;
+    };
+    const int full = height();
+    REQUIRE(full > 30);
+    const int calls = fw.calls;
+    const Vec2 c = f.centre(f.control<audio_clip::ClipKnob>("gain"));
+    f.d.move(c);
+    REQUIRE(f.d.down(c));
+    int last = full;
+    for (const float px : {10.0f, 20.0f, 30.0f}) {  // in the hand
+      f.d.move({c.x, c.y + px});
+      const float db = f.get(beat).gainDb;
+      REQUIRE(db < -0.5f);
+      REQUIRE(db > doc::kMinClipGainDb);
+      const int h = height();
+      CAPTURE(db);
+      CHECK(h < last);
+      CHECK(std::abs(static_cast<float>(h) - static_cast<float>(full) * doc::audioClipGain(db)) < 3.0f);
+      last = h;
+      // One number, the knob's and the one over the wave. (400 px are 94 dB: at 30 px the knob's double is -7.0499..., the clip's float -7.05.)
+      const std::string said = f.control<audio_clip::ClipKnob>("gain").readout();
+      CHECK(said == clip_edits::formatGain(db));
+    }
+    f.d.move({c.x, c.y + 2000.0f});
+    CHECK(f.get(beat).gainDb == doc::kMinClipGainDb);
+    CHECK(height() <= 4);
+    f.d.up({c.x, c.y + 2000.0f});
+    REQUIRE(f.ctx.undo());
+    CHECK(height() == full);
+    CHECK(fw.calls == calls);
+  }
+}
+
+TEST_CASE("sample window (ZW.8, real dispatch): clips side by side are their renders too; one dragged by its name takes its picture along") {
+  Timeline f;
+  REQUIRE(f.d.enableGpu().ok());
+  FakeWaves fw;
+  f.ctx.waveforms().setClipRenderer(fw.fn());
+  const std::vector<doc::ClipRef> both{f.a, f.b};
+  REQUIRE(clip_edits::setWarp(f.ctx, std::span<const doc::ClipRef>(both), doc::AudioWarp::Tones));
+  f.settle();
+  AudioClipView::SampleView s = painted(f);
+  CHECK(s.fromRender > 0);
+  CHECK(s.fromFile == 0);
+  CHECK(s.fromLast == 0);
+  const Vec2 p = f.name(f.b);
+  f.d.click(p);  // it alone (All: both would go)
+  f.settle();
+  Posted ui;  // from here on a render has to come first
+  f.ctx.setUiPoster(ui.poster());
+  fw.gate = false;
+  f.hold(p, f.px(-kBeat));
+  s = painted(f);
+  CHECK(s.fromLast > 0);  // the one in the hand: not the document's clip, nothing is rendered for it
+  CHECK(s.fromRender > 0);  // the other
+  CHECK(s.fromFile == 0);
+  f.d.up({p.x + f.px(-kBeat), p.y});
+  s = painted(f);
+  CHECK(s.fromLast > 0);
+  CHECK(s.fromFile == 0);
+  fw.gate = true;
+  REQUIRE(f.ctx.waveforms().waitRendersIdle());
+  ui.pump();
+  s = painted(f);
+  CHECK(s.fromLast == 0);
+  CHECK(s.fromFile == 0);
+  f.ctx.setUiPoster({});
 }
 
 TEST_CASE("render: sample-window (one clip, joined by the lens) matches the golden image") { checkGolden("sample-window"); }

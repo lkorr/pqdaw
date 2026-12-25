@@ -346,6 +346,46 @@ TEST_CASE("rendered waves (BR25.D): the older render does not stand in for a cli
   CHECK(r.look(0).wave != nullptr);
 }
 
+// ZW.8: the sample view draws the older render too, stretched by the clip it was made of; two views of one clip ask for one render.
+TEST_CASE("rendered waves (ZW.8): the older render is given with the clip it was made of, whatever its bounds, and is there without asking for a new one") {
+  Rig r;
+  QueuePoster qp;
+  r.ctx->setUiPoster(qp.poster());
+  FakeRender fr;
+  Waveforms& wf = r.ctx->waveforms();
+  wf.setClipRenderer(fr.fn());
+  CHECK(wf.lastRender(r.drums[0].clip) == nullptr);
+  CHECK(wf.rendersStarted() == 0);
+  CHECK(r.look(0).last == nullptr);
+  REQUIRE(wf.waitRendersIdle());
+  qp.pump();
+  const RenderedWave* first = r.look(0).wave;
+  REQUIRE(first != nullptr);
+  CHECK(r.look(0).last == nullptr);  // (it is this clip's own)
+  CHECK(wf.lastRender(r.drums[0].clip) == first);
+  REQUIRE(first->clip != nullptr);
+  CHECK(*first->clip == r.clip(0));
+  const doc::AudioClip was = r.clip(0);
+  doc::AudioClip c = was;
+  c.length -= kPpq;
+  REQUIRE(r.ctx->store().dispatch(doc::SetAudioClip{r.drums[0], std::make_shared<const doc::AudioClip>(std::move(c))}).ok());
+  const int calls = fr.calls;
+  CHECK(wf.lastRender(r.drums[0].clip) == first);
+  std::this_thread::sleep_for(3 * Waveforms::kRenderDebounce);
+  CHECK(fr.calls == calls);  // looked at, not asked for
+  const RenderedLookup l = r.look(0);
+  CHECK(l.rendering);
+  CHECK(l.wave == nullptr);
+  CHECK(l.last == first);
+  CHECK(*l.last->clip == was);
+  REQUIRE(wf.waitRendersIdle());
+  qp.pump();
+  REQUIRE(r.look(0).wave != nullptr);
+  CHECK(*r.look(0).wave->clip == r.clip(0));
+  CHECK(fr.calls == calls + 1);
+  r.ctx->setUiPoster({});
+}
+
 TEST_CASE("rendered waves (SX.4): the memory budget drops the least recently drawn frames first; a deep zoom renders again") {
   Rig r;
   FakeRender fr;
@@ -676,6 +716,36 @@ TEST_CASE("rendered waves (BR.V): parts of a running render arrive in the order 
   CHECK(l.partial == nullptr);
   CHECK(l.wave != first);
   CHECK(wf.rendersDone() == 2);  // the first and this one; the two cancelled runs stored nothing
+  r.ctx->setUiPoster({});
+}
+
+// ZW.8: the track and the sample window ask for one render of a clip.
+TEST_CASE("rendered waves (ZW.8): a queued render starts with what the view that shows the least of the clip has in view") {
+  Rig r;
+  QueuePoster qp;
+  r.ctx->setUiPoster(qp.poster());
+  PartRender pr;
+  pr.allow = 5;
+  Waveforms& wf = r.ctx->waveforms();
+  wf.setClipRenderer(pr.fn());
+  const doc::AudioClip c0 = r.clip(0);
+  const auto focus = [&](Ticks from, Ticks to) {
+    RenderFocus f;
+    f.from = c0.start + from;
+    f.to = c0.start + to;
+    return f;
+  };
+  const RenderFocus track = focus(0, 4 * kPpq), window = focus(kPpq, 2 * kPpq);
+  const auto t0 = std::chrono::steady_clock::now();
+  for (const RenderFocus* f : {&track, &window, &track}) (void)wf.rendered(r.ctx->doc(), r.drums[0], r.clip(0), r.key(0), f);
+  const bool queued = std::chrono::steady_clock::now() - t0 < Waveforms::kRenderDebounce / 2;
+  REQUIRE(wf.waitRendersIdle());
+  qp.pump();
+  CHECK(pr.calls == 1);
+  if (queued) {  // (unless this thread was held up until it had started)
+    CHECK(pr.focusFrom == static_cast<int64_t>(24000));
+    CHECK(pr.focusTo == static_cast<int64_t>(48000));
+  }
   r.ctx->setUiPoster({});
 }
 

@@ -105,6 +105,7 @@ struct Waveforms::RenderJob {
   ClipWaveConfig config;
   uint64_t key = 0;
   Ticks start = 0, length = 0, content = 0;  // the clip's bounds and start marker
+  doc::AudioClipPtr clip;   // ZW.8: the clip rendered (RenderedWave::clip)
   uint64_t frameLimit = 0;  // a render with more bytes of frames keeps only its overview (half the budget)
   Clock::time_point due{};
   uint64_t generation = 0;
@@ -307,6 +308,7 @@ void Waveforms::requestRender(RenderJob j) {
     Result<std::vector<std::vector<float>>> res = r.fn(*j.doc, q);
     d.failed = !res || !makeWave(*res, j.config.sampleRate, j.key, j.frameLimit, d.wave);
     d.wave.timeline = j.doc->timeline;
+    d.wave.clip = std::move(j.clip);
     storeRender(std::move(d));
     return;
   }
@@ -435,6 +437,7 @@ void Waveforms::requestRender(RenderJob j) {
             pd.wave.rate = job.config.sampleRate;
             pd.wave.key = job.key;
             pd.wave.timeline = timeline;
+            pd.wave.clip = job.clip;
             pd.done = have;
             std::unique_lock pl(rr.m);
             if (rr.quit) return;
@@ -449,6 +452,7 @@ void Waveforms::requestRender(RenderJob j) {
         if (cancel->load(std::memory_order_relaxed)) d.cancelled = true;
         else d.failed = !res || !makeWave(*res, job.config.sampleRate, job.key, job.frameLimit, d.wave);
         d.wave.timeline = timeline;
+        d.wave.clip = std::move(job.clip);
       }
       l.lock();
       rr.running = false;
@@ -561,6 +565,23 @@ RenderedLookup Waveforms::rendered(const doc::Snapshot& doc, doc::ClipRef ref, c
   h(cfg.sampleRate);
   h(cfg.blockFrames);
   const uint64_t full = h.done();
+  const auto aim = [&](RenderJob& j) {  // BR.V: the frames of the render the asking view shows
+    if (focus == nullptr || !doc->timeline) return;
+    const TempoMap& tm = doc->timeline->tempoMap;
+    const Ticks end = c.start + c.length;
+    const SampleTime s0 = tm.ticksToSamples(c.start, cfg.sampleRate);
+    auto frameAt = [&](Ticks t) { return static_cast<int64_t>(tm.ticksToSamples(std::clamp(t, c.start, end), cfg.sampleRate) - s0); };
+    int64_t from = 0, to = 0, point = -1;
+    if (focus->to > focus->from && focus->from < end && focus->to > c.start) {
+      from = frameAt(focus->from);
+      to = frameAt(focus->to);
+    }
+    if (focus->hasPoint && (to <= from || (focus->point >= focus->from && focus->point < focus->to))) point = frameAt(focus->point);
+    if (j.focusTo > j.focusFrom && !(to > from && to - from < j.focusTo - j.focusFrom)) return;  // ZW.8: the one that shows less
+    j.focusFrom = from;
+    j.focusTo = to;
+    j.focusPoint = point;
+  };
   if (renders_) {
     Renders& r = *renders_;
     if (auto it = r.cache.find(full); it != r.cache.end()) {
@@ -577,6 +598,11 @@ RenderedLookup Waveforms::rendered(const doc::Snapshot& doc, doc::ClipRef ref, c
     }
     if (r.asked.count(full) != 0) {
       out.rendering = true;
+      if (focus != nullptr) {
+        std::lock_guard l(r.m);
+        for (RenderJob& j : r.queue)
+          if (j.key == full) aim(j);
+      }
     }
   }
   if (!out.rendering) {
@@ -589,20 +615,10 @@ RenderedLookup Waveforms::rendered(const doc::Snapshot& doc, doc::ClipRef ref, c
     j.start = c.start;
     j.length = c.length;
     j.content = c.contentStart;
+    j.clip = std::make_shared<const doc::AudioClip>(c);
     j.due = Clock::now() + kRenderDebounce;
     j.progressive = true;
-    if (focus != nullptr && doc->timeline) {  // BR.V: the frames of the render the asking view shows
-      const TempoMap& tm = doc->timeline->tempoMap;
-      const Ticks end = c.start + c.length;
-      const SampleTime s0 = tm.ticksToSamples(c.start, cfg.sampleRate);
-      auto frameAt = [&](Ticks t) { return static_cast<int64_t>(tm.ticksToSamples(std::clamp(t, c.start, end), cfg.sampleRate) - s0); };
-      if (focus->to > focus->from && focus->from < end && focus->to > c.start) {
-        j.focusFrom = frameAt(focus->from);
-        j.focusTo = frameAt(focus->to);
-      }
-      if (focus->hasPoint && (j.focusTo <= j.focusFrom || (focus->point >= focus->from && focus->point < focus->to)))
-        j.focusPoint = frameAt(focus->point);
-    }
+    aim(j);
     requestRender(std::move(j));
     if (const auto it = renders_->cache.find(full); it != renders_->cache.end()) {  // rendered at once (no poster)
       if (it->second.failed) return out;
@@ -617,13 +633,26 @@ RenderedLookup Waveforms::rendered(const doc::Snapshot& doc, doc::ClipRef ref, c
   Renders& r = *renders_;
   if (const auto p = r.partial.find(full); p != r.partial.end()) out.partial = &p->second.w;
   if (const auto l = r.latest.find(c.id.value); l != r.latest.end())
-    if (const auto it = r.cache.find(l->second); it != r.cache.end() && !it->second.failed && it->second.start == c.start &&
-                                                 it->second.length == c.length && it->second.content == c.contentStart) {
+    if (const auto it = r.cache.find(l->second); it != r.cache.end() && !it->second.failed) {
       it->second.use = ++renderClock_;
-      out.wave = &it->second.w;
-      out.stale = true;
+      out.last = &it->second.w;
+      if (it->second.start == c.start && it->second.length == c.length && it->second.content == c.contentStart) {
+        out.wave = &it->second.w;
+        out.stale = true;
+      }
     }
   return out;
+}
+
+const RenderedWave* Waveforms::lastRender(doc::ClipId clip) noexcept {
+  if (!renders_) return nullptr;
+  Renders& r = *renders_;
+  const auto l = r.latest.find(clip.value);
+  if (l == r.latest.end()) return nullptr;
+  const auto it = r.cache.find(l->second);
+  if (it == r.cache.end() || it->second.failed) return nullptr;
+  it->second.use = ++renderClock_;
+  return &it->second.w;
 }
 
 const media::SampleWindow* Waveforms::renderedFrames(const doc::Snapshot& doc, doc::ClipRef ref, const doc::AudioClip& c,
@@ -649,6 +678,7 @@ const media::SampleWindow* Waveforms::renderedFrames(const doc::Snapshot& doc, d
   j.start = c.start;
   j.length = c.length;
   j.content = c.contentStart;
+  j.clip = std::make_shared<const doc::AudioClip>(c);
   j.due = Clock::now();
   if (ctx_.uiPoster()) {
     requestRender(std::move(j));
