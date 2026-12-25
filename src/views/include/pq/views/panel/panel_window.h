@@ -205,6 +205,7 @@ private:
   doc::PanelWindowView pressState_;
   mutable doc::Snapshot titleOf_;
   mutable std::string title_;
+  ui::Rect presetSlot_{0.0f, 0.0f, 0.0f, 0.0f};  // PS.1: the preset's name on the title bar, where the last paint put it (device px)
   std::shared_ptr<int> alive_ = std::make_shared<int>(0);
   friend class PanelEditor;
   friend class PanelInspector;

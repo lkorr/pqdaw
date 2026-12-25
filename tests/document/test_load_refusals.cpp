@@ -260,6 +260,7 @@ TEST_CASE("AQ.4: whatever a command stores on any kind of block loads again") {
       attempt(SetParamCurve{b, name, pq::dsp::curvePreset(pq::dsp::CurvePreset::Linear, 0.0, 1.0), true});
     }
     attempt(RenameDevice{b, "\"n\\ame\n"});
+    attempt(SetDevicePreset{b, "\"n\\ame\n"});
     attempt(SetEditorSize{b, 400.0f, 300.0f});
     attempt(SetPluginParamConfigured{b, 1, true});
     attempt(SetDeviceActive{b, false});

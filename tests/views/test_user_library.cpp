@@ -274,10 +274,10 @@ TEST_CASE("user library (AQ.7): a module's preset is the whole module: loaded on
   BrowserPanel& b = l.browser();
   REQUIRE(b.hotSwap().kind == HotSwapTarget::Kind::Device);
   CHECK(b.hotSwap().label == "Saturator");
-  REQUIRE(l.names() == std::vector<std::string>{"Saturator.pqpreset"});
+  REQUIRE(l.names() == std::vector<std::string>{"Soft Warmth", "Bass Edge", "Crunch", "Saturator.pqpreset"});  // PS.1: the built-in ones first
   const doc::DeviceId knob = drive(sat);
   h = l.history();
-  b.select(0);
+  b.select(3);
   CHECK(l.history() == h + 1);
   CHECK(drive(sat) == knob);
   CHECK(driveOf(sat) == 0.9);

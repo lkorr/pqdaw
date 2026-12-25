@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <map>
 #include <memory>
 #include <string>
 #include <vector>
@@ -19,7 +20,9 @@
 #include "pq/ui/gpu.h"
 #include "pq/ui/image.h"
 #include "pq/ui/test_driver.h"
+#include "pq/core/tap_ring.h"
 #include "pq/views/device_chain/device_chain.h"
+#include "pq/views/devices/analysis.h"
 #include "pq/views/fake_transport.h"
 #include "pq/views/project_patch/project_patch_view.h"
 #include "pq/views/shell/shell.h"
@@ -1028,4 +1031,128 @@ TEST_CASE("groups view (BR.K): a group's In / Out where the audio stops is marke
   for (const Node& n : u.pp().nodes)
     if (!n.group && n.kind == NodeKind::Device)
       for (const Port& p : n.outputs) CHECK_FALSE(p.deadEnd);
+}
+
+// ---- sparse faces (circuit_canvas.h): a big circuit makes the faces that are seen, and lets go of those that are not ----
+
+TEST_CASE("sparse faces: made when their blocks are on screen or asked for, dropped once out of sight, a small circuit has them all") {
+  Ui u;
+  circuit::CircuitCanvas& c = u.view().canvas();
+  c.setEagerFaces(0, 0);
+  u.show();
+  const size_t all = c.panelCount() + c.faceCount();
+  REQUIRE(all >= 2);
+  CHECK(c.sparse());
+  CHECK(c.facesMade() == 0);
+  REQUIRE(u.d.enableGpu().ok());
+  const auto look = [&](double x, double y, double zoom) {
+    circuit::CircuitCanvas::View v;
+    v.x = x, v.y = y, v.zoom = zoom;
+    c.setView(v);
+    u.d.tree().layoutNow();
+    for (int k = 0; k < 4; ++k) {
+      u.d.advance(0.1);
+      u.d.step();
+    }
+  };
+  // Nothing in sight: none is made.
+  look(-50000.0, -50000.0, 1.0);
+  CHECK(c.facesMade() == 0);
+  // One block in the view's corner: its face, not all of them.
+  const uint32_t wt = u.view().scene().sceneNode[u.node(u.ids.wt)];
+  const Node at = u.pp().nodes[u.node(u.ids.wt)];
+  look(at.x + 1.0, at.y + 1.0, 8.0);
+  CHECK(c.madeFaceOn(wt) != nullptr);
+  const size_t seen = c.facesMade();
+  CHECK(seen >= 1);
+  CHECK(seen < all);
+  // Asked for (a gesture, a menu): made wherever it is; the same one after that.
+  const uint32_t sat = u.view().scene().sceneNode[u.node(u.ids.sat)];
+  Face* f = c.hostedFace(sat);
+  REQUIRE(f != nullptr);
+  CHECK(c.madeFaceOn(sat) == f);
+  CHECK(c.hostedFace(sat) == f);
+  // Out of sight for long: dropped. (The sweep comes each kFaceKeepSeconds; a face goes at the first one it is old at.)
+  look(-50000.0, -50000.0, 1.0);
+  CHECK(c.facesMade() > 0);
+  for (int k = 0; k < 3; ++k) {
+    u.d.advance(circuit::CircuitCanvas::kFaceKeepSeconds + 0.5);
+    u.d.step();
+  }
+  CHECK(c.facesMade() == 0);
+  CHECK(c.madeFaceOn(wt) == nullptr);
+  // Seen again: there again. Hidden with the circuit: gone again.
+  look(at.x + 1.0, at.y + 1.0, 8.0);
+  CHECK(c.madeFaceOn(wt) != nullptr);
+  u.view().setShown(false, false);
+  u.d.tree().layoutNow();
+  for (int k = 0; k < 3; ++k) {
+    u.d.advance(circuit::CircuitCanvas::kFaceKeepSeconds + 0.5);
+    u.d.step();
+  }
+  CHECK(c.facesMade() == 0);
+  // The model is the graph's, faces or not.
+  CHECK(checkAgainstGraph(u.pp(), *u.ctx.doc(), *u.view().lowered()) == "");
+  // A circuit of few faces makes them all with its scene.
+  Ui small;
+  small.show();
+  CHECK_FALSE(small.view().canvas().sparse());
+  CHECK(small.view().canvas().facesMade() == all);
+}
+
+TEST_CASE("sparse faces: a wire into a control ends where it does when every face is made") {
+  std::vector<std::pair<float, float>> ends[2];
+  for (const bool sparse : {false, true}) {
+    Ui u;
+    if (sparse) u.view().canvas().setEagerFaces(0, 0);
+    const doc::DeviceId util = test_blocks::addModule(u.ctx.store(), u.ids.bass, "utility");
+    const doc::DeviceId width = test_blocks::member(*u.ctx.doc(), util, "Width");
+    REQUIRE(width.valid());
+    auto w = doc::ops::connectDepthWire(*u.ctx.doc(), u.ctx.store().ids(), u.ids.lfo, std::string(doc::kMainPort), width,
+                                        std::string(doc::kValueParam));
+    REQUIRE(w.ok());
+    REQUIRE(u.ctx.store().dispatch(w->command).ok());
+    u.show();
+    CHECK(u.view().canvas().sparse() == sparse);
+    for (const Node& n : u.pp().nodes)
+      for (const Port& p : n.inputs)
+        if (p.anchored) ends[sparse ? 1 : 0].emplace_back(n.x + p.ax, n.y + p.ay);
+  }
+  REQUIRE_FALSE(ends[0].empty());
+  CHECK(ends[0] == ends[1]);
+}
+
+// A block a few px high is one colour, averaged from its panel's marks: a display among them must not start its analysis.
+TEST_CASE("a panel drawn as a tile takes no analysis feed; at a size that shows its displays it does") {
+  std::map<std::pair<uint32_t, std::string>, std::shared_ptr<TapRing>> rings;  // (outlives the views)
+  Ui u;
+  const auto ring = [&](doc::DeviceId d, std::string_view path) {
+    std::shared_ptr<TapRing>& r = rings[{d.value, std::string(path)}];
+    if (!r) r = std::make_shared<TapRing>(4, 1u << 15, 4096);
+    return r;
+  };
+  u.ctx.setAnalysisSource([&](doc::DeviceId d) { return ring(d, ""); }, 48000.0);
+  REQUIRE(u.ctx.analysisHub() != nullptr);
+  u.ctx.analysisHub()->setPathSource([&](doc::DeviceId d, std::string_view path) { return ring(d, path); });
+  const doc::DeviceId comp = test_blocks::addModule(u.ctx.store(), u.ids.bass, "compressor");
+  u.show();
+  REQUIRE(u.pp().nodes[u.node(comp)].groupPanel);
+  const auto look = [&](double zoom) {
+    const Node& n = u.pp().nodes[u.node(comp)];
+    circuit::CircuitCanvas::View v;
+    v.zoom = zoom;
+    v.x = n.x - 40.0 / zoom, v.y = n.y - 40.0 / zoom;
+    u.view().canvas().setView(v);
+    u.d.tree().layoutNow();
+    for (int k = 0; k < 4; ++k) {
+      u.d.advance(0.1);
+      u.d.step();
+    }
+  };
+  look(0.03);
+  REQUIRE(u.d.enableGpu().ok());
+  look(0.031);
+  CHECK(u.ctx.analysisHub()->feeds() + u.ctx.analysisHub()->pathFeeds() == 0);
+  look(1.0);
+  CHECK(u.ctx.analysisHub()->feeds() + u.ctx.analysisHub()->pathFeeds() > 0);
 }

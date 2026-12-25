@@ -450,6 +450,8 @@ EditorHost::EditorHost(doc::DocumentStore& store, PluginPool& pool, Config c) : 
         if (now == nullptr || !doc::isPluginDevice(*now) || now->plugin == nullptr) continue;
         if (ev.before != nullptr && doc::findDevice(*ev.before, id).device != nullptr) continue;
         if (store_.view().editorMode(id.value) != doc::PluginEditorMode::Off) continue;
+        // BIGSET-1: switched off (an imported set's): it is not created for its editor unless that is asked for.
+        if (const doc::DeviceLoc at = doc::findDevice(*ev.after, id); pluginSwitchedOff(*at.track, *at.device)) continue;
         const std::string key = now->plugin->format + ":" + now->plugin->uid;
         if (cfg_.editorHint)
           if (const std::optional<bool> has = cfg_.editorHint(key); has && !*has) continue;
@@ -505,6 +507,8 @@ plugins::PluginInstance* EditorHost::instanceOf(doc::DeviceId d) const {
 // the whole editor in some plugins, seconds in Pigments — it used to run at the first paint of every plugin block).
 bool EditorHost::hasEditor(doc::DeviceId d) {
   plugins::PluginInstance* inst = instanceOf(d);
+  if (inst == nullptr && pool_.asleep(d))  // BIGSET-1: opening it creates the plugin (setMode); unknown: it may have one
+    return !cfg_.editorHint || cfg_.editorHint(keyOf(d)).value_or(true);
   if (inst == nullptr || inst->editorFault() != plugins::PluginInstance::EditorFault::None) return false;
   if (const auto it = hasEditorOf_.find(d.value); it != hasEditorOf_.end() && it->second.first == inst) return it->second.second;
   bool has = false;
@@ -515,6 +519,8 @@ bool EditorHost::hasEditor(doc::DeviceId d) {
   hasEditorOf_[d.value] = {inst, has};
   return has;
 }
+
+bool EditorHost::asleep(doc::DeviceId d) { return pool_.asleep(d); }
 
 bool EditorHost::loading(doc::DeviceId d) {
   if (!pool_.pending(d)) return false;
@@ -573,6 +579,7 @@ void EditorHost::setWindowOnly(doc::DeviceId d, bool on) {
 void EditorHost::setMode(doc::DeviceId d, doc::PluginEditorMode m) {
   if (m == doc::PluginEditorMode::Node && windowOnly(d)) m = doc::PluginEditorMode::Window;  // the plugin's flag
   std::erase(added_, d.value);  // (a mode of its own: not opened as a new device)
+  if (m != doc::PluginEditorMode::Off && store_.current() != nullptr) pool_.need(d, *store_.current());  // BIGSET-1
   // BR.S: asked for now: it opens without waiting for its node to come on screen.
   if (m != doc::PluginEditorMode::Off && std::find(eager_.begin(), eager_.end(), d.value) == eager_.end()) eager_.push_back(d.value);
   // PB.4: its Window already open: to the front.
@@ -695,18 +702,20 @@ void EditorHost::openDue() {
 
 void EditorHost::open(uint32_t device, Entry& e, doc::PluginEditorMode m) {
   e.mode = m;
+  const auto noEditor = [&] {
+    e.failed = true;
+    hasEditorOf_[device] = {e.inst, false};
+    // PB.4 / BR.S: a new device whose mode was set before its plugin could be asked: Off again (its plugin face).
+    if (std::find(added_.begin(), added_.end(), device) != added_.end()) {
+      store_.view().pluginEditors[device].mode = doc::PluginEditorMode::Off;
+      modesDirty_ = true;
+    }
+  };
   {
     const Lap lap("  hasEditor");
-    if (!e.inst->hasEditor()) {
-      e.failed = true;
-      hasEditorOf_[device] = {e.inst, false};
-      // PB.4 / BR.S: a new device whose mode was set before its plugin could be asked: Off again (its plugin face).
-      if (std::find(added_.begin(), added_.end(), device) != added_.end()) {
-        store_.view().pluginEditors[device].mode = doc::PluginEditorMode::Off;
-        modesDirty_ = true;
-      }
-      return;
-    }
+    // (Not asked again where hasEditor() above knows it, from the plugin or the scan: for a VST3 the question makes the
+    // whole editor and throws it away, right before it is made again.)
+    if (!hasEditor(doc::DeviceId{device})) return noEditor();
   }
   hasEditorOf_[device] = {e.inst, true};
   const float ds = std::max(0.5f, cfg_.displayScale);
@@ -773,6 +782,7 @@ void EditorHost::open(uint32_t device, Entry& e, doc::PluginEditorMode m) {
       DestroyWindow(e.hwnd);
       e.hwnd = nullptr;
       e.failed = true;
+      if (!e.inst->hasEditor()) noEditor();  // (the scan was wrong of it)
       return;
     }
   }
@@ -1046,6 +1056,16 @@ void EditorHost::update(bool keysToo) {
   openDue();
   if (modesDirty_) applyModes();  // (an opened editor that had none after all: Off)
   const double now = nowSeconds();
+  // A probe's time is time in which its editor could draw. The editors draw on this thread: while it was busy elsewhere (the
+  // circuit being laid out, another editor opening for a second) none could, and those opened just before failed their
+  // probes in a row, each a Window with the plugin's lasting flag. A longer gap than kProbeGap since the last look is given back.
+  constexpr double kProbeGap = 0.25;
+  if (const double lost = now - probedAt_ - kProbeGap; probedAt_ > 0.0 && lost > 0.0)
+    for (auto& [id, ep] : entries_) {
+      if (ep->probeSince > 0.0) ep->probeSince = std::min(now, ep->probeSince + lost);
+      if (ep->glCheckUntil > 0.0) ep->glCheckUntil = std::min(now + cfg_.probeSeconds, ep->glCheckUntil + lost);
+    }
+  probedAt_ = now;
   for (auto& [id, ep] : entries_) {
     // VP.6b: a node editor whose capture showed nothing drawn for probeSeconds: a Window.
     if (ep->mode == doc::PluginEditorMode::Node && ep->hwnd != nullptr && !ep->drawn && ep->probeSince > 0.0 &&

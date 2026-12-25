@@ -27,6 +27,7 @@
 #include "pq/document/edit_tracks.h"
 #include "pq/document/modules.h"
 #include "pq/document/modules_reverb.h"
+#include "pq/document/note_devices.h"
 #include "pq/document/panel.h"
 
 using namespace pq;
@@ -168,7 +169,7 @@ TEST_CASE("BR21.B strip: every stock audio effect has a Mix block and no dry / w
     const Track& tr = *findTrackPtr(*s.current(), t);
     static const std::set<std::string> effects = {"utility", "saturator", "eq_band", "eq", "delay_tap", "compressor", "limiter",
                                                   "reverb", "convolution", "stereo_imager", "auto_pan", "auto_filter", "chorus",
-                                                  "phaser", "eq_three", "math"};
+                                                  "phaser", "eq_three", "math", "multiband_compressor"};
     const Device* mix = groupMixBlockOf(tr, g);
     CHECK((mix != nullptr) == (effects.count(std::string(m.key)) != 0));
     if (mix != nullptr) {
@@ -276,4 +277,45 @@ TEST_CASE("BR22.B user group: offered a Mix, its block made off 100 % only; at 1
       CHECK_FALSE(offersGroupMix(*r.store.current(), mt, *d));
     }
   CHECK(groups >= 1);
+}
+
+// One pass over the project answers for every group what offersGroupMix and groupMixBlockOf answer for one.
+TEST_CASE("group Mix index: the same answers as asking each group, nested, fed notes, off and on") {
+  Rig r("saturator");
+  const DeviceId inner[] = {r.mod};
+  const DeviceId a = run(r.store, ops::groupInCircuit(r.store.current(), r.store.ids(), playback_fixture::unitsLibrary(), inner)).devices.at(0);
+  const DeviceId outer[] = {a};
+  const DeviceId b = run(r.store, ops::groupInCircuit(r.store.current(), r.store.ids(), playback_fixture::unitsLibrary(), outer)).devices.at(0);
+  const TrackId midi = run(r.store, ops::createTrack(*r.store.current(), r.store.ids(), TrackKind::Midi, {}, "M")).tracks.at(0);
+  run(r.store, ops::addDevice(*r.store.current(), r.store.ids(), midi, noteDevicePatch("arpeggiator"), DeviceKind::AudioEffect));
+  const DeviceId fx = test_blocks::addModule(r.store, midi, "utility");
+  const DeviceId last[] = {fx};
+  (void)run(r.store, ops::groupInCircuit(r.store.current(), r.store.ids(), playback_fixture::unitsLibrary(), last));
+  size_t offered = 0;
+  const auto same = [&] {
+    const Project& p = *r.store.current();
+    const GroupMixIndex index(p);
+    size_t groups = 0;
+    offered = 0;
+    forEachTrack(p, [&](const Track& t, const Track*) {
+      for (const DevicePtr& d : t.devices) {
+        CAPTURE(d->id.value);
+        CHECK(index.find(d->id).device == d.get());
+        CHECK(index.find(d->id).track == &t);
+        CHECK(index.offers(*d) == offersGroupMix(p, t, *d));
+        CHECK(index.mixBlock(d->id) == groupMixBlockOf(t, d->id));
+        if (!isGroupDevice(*d)) continue;
+        ++groups;
+        offered += index.offers(*d) ? 1 : 0;
+        CHECK(facePanel(index, t, *d) == facePanel(p, t, *d));
+      }
+    });
+    CHECK(index.find(DeviceId{}).device == nullptr);
+    CHECK(groups >= 5);
+  };
+  same();
+  CHECK(offered >= 2);  // a and b
+  run(r.store, ops::setGroupMix(*r.store.current(), r.store.ids(), b, 0.5));
+  same();
+  CHECK(GroupMixIndex(*r.store.current()).mixBlock(b) != nullptr);
 }

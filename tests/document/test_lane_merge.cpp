@@ -206,7 +206,7 @@ TEST_CASE("BR25.A laneMergePatch: the Merge module's operations for every number
 
 TEST_CASE("BR25.A laneWidths: 3 mono lanes into every module that takes a left / right pair are merged before it") {
   for (const char* key : {"stereo_imager", "convolution", "chorus", "phaser", "utility", "compressor", "limiter", "envelope_follower", "auto_pan",
-                          "auto_filter", "eq_three", "transient_detector", "multiband_split", "reverb", "lanes"}) {
+                          "auto_filter", "eq_three", "transient_detector", "multiband_split", "multiband_compressor", "reverb", "lanes"}) {
     CAPTURE(key);
     Doc d;
     const DeviceId pack = d.lanes(LaneModule::Pack, 3);
@@ -419,7 +419,7 @@ TEST_CASE("BR25.A lowering: one merge and ONE Stereo Imager for three lanes, as 
 
 TEST_CASE("BR25.A compiled: every stereo device after three lanes compiles and costs what it does behind a Merge") {
   for (const char* key : {"", "stereo_imager", "convolution", "chorus", "phaser", "utility", "compressor", "limiter", "envelope_follower", "auto_pan",
-                          "auto_filter", "eq_three", "transient_detector", "multiband_split", "reverb", "noise"}) {
+                          "auto_filter", "eq_three", "transient_detector", "multiband_split", "multiband_compressor", "reverb", "noise"}) {
     CAPTURE(key);
     Doc own, hand;
     onPath(own, false, key);

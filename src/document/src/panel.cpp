@@ -249,7 +249,61 @@ bool offersGroupMix(const Project& p, const Track& t, const Device& g) {
   return read && fed && !notesArrive(g.id);
 }
 
-Panel withStrip(const Panel& p, DeviceId group, DeviceId mixBlock, bool offerMix) {
+GroupMixIndex::GroupMixIndex(const Project& p) {
+  forEachTrack(p, [&](const Track& t, const Track*) {
+    uint32_t place = 0;
+    for (const DevicePtr& d : t.devices) {
+      devices_.emplace(d->id.value, At{d.get(), &t, place++});
+      if (!d->group.valid() || !isGroupMixBlock(*d)) continue;
+      if (Group& g = groups_[d->group.value]; g.mix == nullptr) g.mix = d.get();
+    }
+  });
+  for (const Wire& w : wiresOf(p)) {
+    if (!w.fromNoteSource() && w.port == kGroupInPort) groups_[w.from.value].read = true;
+    if (w.toMixer()) continue;
+    if (w.param == kGroupOutPort) groups_[w.to.value].fed = true;
+    if (!(w.param.empty() || w.param == "x")) continue;
+    const At to = find(w.to);
+    if (to.device == nullptr || !isGroupDevice(*to.device)) continue;
+    if (w.fromNoteSource()) {
+      const Track* s = w.port.empty() ? findTrackPtr(p, w.noteSource) : nullptr;
+      if (s != nullptr && s->kind == TrackKind::Midi) groups_[w.to.value].notes = true;
+      continue;
+    }
+    const At from = find(w.from);
+    if (from.device == nullptr || from.track != to.track) continue;
+    if (isNoteDevice(*from.device)) groups_[w.to.value].notes = true;
+    if (w.port == kGroupInPort && isGroupDevice(*from.device)) groups_[w.to.value].outer = w.from;
+  }
+}
+
+GroupMixIndex::At GroupMixIndex::find(DeviceId d) const noexcept {
+  const auto it = devices_.find(d.value);
+  return it != devices_.end() ? it->second : At{};
+}
+
+const Device* GroupMixIndex::mixBlock(DeviceId group) const noexcept {
+  const auto it = groups_.find(group.value);
+  return it != groups_.end() ? it->second.mix : nullptr;
+}
+
+bool GroupMixIndex::offers(const Device& g) const noexcept {
+  if (!isGroupDevice(g) || !g.module.empty()) return false;
+  auto it = groups_.find(g.id.value);
+  if (it == groups_.end() || !it->second.read || !it->second.fed) return false;
+  for (uint32_t depth = 0; it != groups_.end() && depth <= kMaxGroupDepth; ++depth) {
+    if (it->second.notes) return false;
+    if (!it->second.outer.valid()) break;
+    it = groups_.find(it->second.outer.value);
+  }
+  return true;
+}
+
+StripPreset stripPresetOf(const Device& g) {
+  return g.module.empty() ? StripPreset::None : g.preset.empty() ? StripPreset::Unnamed : StripPreset::Named;
+}
+
+Panel withStrip(const Panel& p, DeviceId group, DeviceId mixBlock, bool offerMix, StripPreset preset) {
   if (roundFace(p, nullptr)) return p;
   Panel q = p;
   const float top = p.height, width = std::max(p.width, kStripOsW + 16.0f);
@@ -273,13 +327,34 @@ Panel withStrip(const Panel& p, DeviceId group, DeviceId mixBlock, bool offerMix
   os.bindings.push_back(settingBinding(group, std::string(kGroupOversample)));
   os.setField(styleText("items", std::string(kStripOsItems)));
   os.setField(styleNumber(std::string(kStripField), 1.0));
+  float x = 8.0f;
+  if (preset != StripPreset::None) {  // PS.1
+    constexpr float kWord = 44.0f, kChip = 14.0f, kMinMix = 40.0f;
+    const bool named = preset == StripPreset::Named, bar = mixBlock.valid() || offerMix;
+    const float room = osX - 6.0f - x - (bar ? 6.0f + kMinMix : 0.0f);
+    const float want = !named ? kWord : bar ? std::clamp(0.42f * (osX - 6.0f - x), kWord, 96.0f) : 110.0f;
+    const float w = room >= kWord ? std::min(want, room) : room >= kChip ? kChip : 0.0f;
+    if (w > 0.0f) {
+      PanelElement e;
+      e.id = kStripPresetId;
+      e.kind = "presetmenu";
+      e.x = x;
+      e.y = top + kStripPad;
+      e.w = std::floor(w);
+      e.h = kStripH - 2.0f * kStripPad;
+      e.bindings.push_back(dataBinding(group));
+      e.setField(styleNumber(std::string(kStripField), 1.0));
+      x += e.w + 6.0f;
+      q.elements.push_back(std::move(e));
+    }
+  }
   if (mixBlock.valid() || offerMix) {
     PanelElement mix;
     mix.id = kStripMixId;
     mix.kind = "slider";
-    mix.x = 8.0f;
+    mix.x = x;
     mix.y = top + kStripPad;
-    mix.w = std::max(8.0f, osX - 6.0f - 8.0f);
+    mix.w = std::max(8.0f, osX - 6.0f - x);
     mix.h = kStripH - 2.0f * kStripPad;
     mix.bindings.push_back(mixBlock.valid() ? controlBinding(mixBlock, std::string(kValueParam))
                                             : settingBinding(group, std::string(kGroupMixSetting)));
@@ -308,6 +383,12 @@ Panel facePanel(const Project& p, const Track& t, const Device& g) {
   if (g.panel && roundFace(*g.panel, &t.devices)) return *g.panel;
   const Device* mix = groupMixBlockOf(t, g.id);
   return withStrip(g.panel ? *g.panel : Panel{}, g.id, mix != nullptr ? mix->id : DeviceId{}, mix == nullptr && offersGroupMix(p, t, g));
+}
+
+Panel facePanel(const GroupMixIndex& index, const Track& t, const Device& g) {
+  if (g.panel && roundFace(*g.panel, &t.devices)) return *g.panel;
+  const Device* mix = index.mixBlock(g.id);
+  return withStrip(g.panel ? *g.panel : Panel{}, g.id, mix != nullptr ? mix->id : DeviceId{}, mix == nullptr && index.offers(g));
 }
 
 Status checkPanel(const Panel& p) {
@@ -494,6 +575,7 @@ ElementTap elementTap(std::string_view kind) noexcept {
       kind == "waterfall" || kind == "stereospectrogram" ||                        // VZ.7
       kind == "crossover" ||                                                        // MB.2: the input spectrum
       kind == "bandgain" ||                                                         // VS.11: the share an EQ band applies
+      kind == "levelstrip" ||                                                       // MC.1: a band's level and gain change
       kind == "plot")                                                               // LF.1: its x and y signals
     return ElementTap::Signal;
   return ElementTap::None;

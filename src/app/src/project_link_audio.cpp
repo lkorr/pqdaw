@@ -1200,11 +1200,24 @@ void ProjectLink::requestCompile() {
     pendingSince_ = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
     if (!pending_) pendingFirst_ = pendingSince_;
     pending_ = true;
+    forPlugins_ = false;
     pendingSnap_ = current_;
     pendingSerial_ = ctx_ != nullptr ? ctx_->docSerial() : 0;
     pendingAsk_ = ++asks_;  // VS.54
   }
   cv_.notify_all();
+}
+
+void ProjectLink::requestPluginCompile() {
+  bool mayWait = plugins_->pendingCount() != 0;
+  {
+    std::lock_guard lock(mutex_);
+    mayWait = mayWait && (!pending_ || forPlugins_);  // (an edit's compile that waits already does not wait longer)
+  }
+  requestCompile();
+  if (!mayWait) return;
+  std::lock_guard lock(mutex_);
+  forPlugins_ = pending_;  // (taken by the worker already: nothing waits)
 }
 
 void ProjectLink::releaseFrozenSlot(uint32_t track) {  // mutex_ held

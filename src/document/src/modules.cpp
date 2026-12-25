@@ -48,7 +48,7 @@ namespace pq::doc {
 
 namespace {
 
-constexpr std::array<ModuleInfo, 50> kModules = {{
+constexpr std::array<ModuleInfo, 51> kModules = {{
     {ModuleKind::PhaseAccumulator, "phase_acc", "Phase Accumulator",
      "A phase ramp 0 … 1 at its frequency (plus the note's Hz in an instrument group), transposed by its pitch, offset by "
      "its phase, scaled by its amplitude: hz + freq → × 2^(pitch/1200) → phasor → + phase → frac → × amp. Feed it into a "
@@ -206,6 +206,12 @@ constexpr std::array<ModuleInfo, 50> kModules = {{
      "into any chain to process it alone. The crossovers are Linkwitz-Riley (24 or 12 dB/oct) or one-pole (6 dB/oct) "
      "and phase compensated, so the bands add back up to the input with a flat response. Per band: Gain, Mute and "
      "Solo; Out is the sum of the bands."},
+    // MC.1 (modules_eq.h "the Multiband Compressor").
+    {ModuleKind::MultibandCompressor, "multiband_compressor", "Multiband Compressor",
+     "Multiband dynamics: splits its input into 2 to 5 bands and in each one turns down what is over one threshold and lifts "
+     "what is under another, both at once (downward and upward compression, the OTT sound), or expands and gates with the "
+     "ratios the other way. Per band: Input, thresholds, ratios, Attack, Release, Gain, Solo and an output of its own; for all "
+     "of them Amount, Time, Knee, Peak or RMS and Output. Every band's Dynamics is a module of its own you can open."},
     // DR.1 (docs/plans/DR.md; pq/document/drum_kit.h).
     {ModuleKind::DrumSampler, "drum_sampler", "Drum Sampler",
      "Sixteen pads, each a one-shot Sampler on its own key (C1 up) with volume and pan: drop a sample on a pad, click it "
@@ -558,6 +564,7 @@ std::string_view moduleEngineType(ModuleKind k) noexcept {
     case ModuleKind::StereoImager:
     case ModuleKind::TransientDetector:
     case ModuleKind::MultibandSplit:
+    case ModuleKind::MultibandCompressor:
     case ModuleKind::DrumSampler:
     case ModuleKind::DrumMachine:
     case ModuleKind::AutoPan:
@@ -790,6 +797,7 @@ Panel enginePanel(ModuleKind k, DeviceId engine) {
     case ModuleKind::StereoImager:
     case ModuleKind::TransientDetector:
     case ModuleKind::MultibandSplit:
+    case ModuleKind::MultibandCompressor:
     case ModuleKind::DrumSampler:
     case ModuleKind::DrumMachine:
     case ModuleKind::AutoPan:
@@ -1003,6 +1011,7 @@ BlockSet moduleBlocks(ModuleKind k) {
   if (k == ModuleKind::StereoImager) return stereoImagerBlocks(ids);
   if (k == ModuleKind::TransientDetector) return transientDetectorBlocks(ids);
   if (k == ModuleKind::MultibandSplit) return multibandSplitBlocks(ids);
+  if (k == ModuleKind::MultibandCompressor) return multibandCompressorBlocks(ids);  // MC.1
   if (k == ModuleKind::DrumSampler) return drumSamplerBlocks(ids);
   if (k == ModuleKind::AutoPan) return autoPanBlocks(ids);        // FX.1
   if (k == ModuleKind::AutoFilter) return autoFilterBlocks(ids);  // FX.1
@@ -2802,7 +2811,7 @@ BlockSet compressorBlocks(IdSource& ids, const StockModuleOptions& o) {
   auto meterLabel = [&](uint32_t id, float x0, const char* text) {
     PanelElement cap = caption(id, x0, 133, 18, 10, text);
     cap.setField(styleNumber("size", 7.5));
-    cap.setField(styleText("align", "center"));
+    cap.setField(styleText("align", "centre"));
     p.elements.push_back(std::move(cap));
   };
   meterLabel(32, 134, "GR");
@@ -2905,7 +2914,7 @@ BlockSet limiterBlocks(IdSource& ids, const StockModuleOptions& o) {
   auto meterLabel = [&](uint32_t id, float x0, const char* text) {
     PanelElement cap = caption(id, x0, 138, 14, 10, text);
     cap.setField(styleNumber("size", 7.5));
-    cap.setField(styleText("align", "center"));
+    cap.setField(styleText("align", "centre"));
     p.elements.push_back(std::move(cap));
   };
   meterLabel(14, 13, "GR");  // centred under the bars (the scale is the meter's left 9 px)
@@ -3706,7 +3715,15 @@ std::optional<MultibandInfo> multibandInfo(const Project& p, DeviceId group) {
   for (const DevicePtr& d : list) {
     if (d->group != group) continue;
     const auto role = static_cast<int32_t>(roleOf(*d));
-    if (role == static_cast<int32_t>(MultibandRole::Slope)) r.slope = d->id;
+    if (isValueDevice(*d)) switch (static_cast<MultibandRole>(role)) {
+        case MultibandRole::Slope: r.slope = d->id; break;
+        case MultibandRole::Amount: r.amount = d->id; break;
+        case MultibandRole::Time: r.time = d->id; break;
+        case MultibandRole::Knee: r.knee = d->id; break;
+        case MultibandRole::Detector: r.detector = d->id; break;
+        case MultibandRole::Output: r.output = d->id; break;
+        default: break;
+      }
     const int32_t c = role - static_cast<int32_t>(MultibandRole::Crossover);
     if (c >= 0 && c < static_cast<int32_t>(kMultibandMaxBands - 1) && isValueDevice(*d)) r.crossover[static_cast<size_t>(c)] = d->id;
     const int32_t b = role - static_cast<int32_t>(MultibandRole::Band);
@@ -3715,7 +3732,10 @@ std::optional<MultibandInfo> multibandInfo(const Project& p, DeviceId group) {
   for (MultibandBand& b : r.band) {
     if (!b.valid()) continue;
     for (const DevicePtr& d : list) {
-      if (d->group != b.group || !isValueDevice(*d)) continue;
+      if (d->group != b.group) continue;
+      if (isGroupDevice(*d) && roleOf(*d) == static_cast<double>(MultibandRole::Dynamics)) b.dynamics = d->id;
+      if (atomDeviceName(*d) == "gain") b.vca = d->id;
+      if (!isValueDevice(*d)) continue;
       switch (static_cast<MultibandRole>(static_cast<int32_t>(roleOf(*d)))) {
         case MultibandRole::Gain: b.gain = d->id; break;
         case MultibandRole::Mute: b.mute = d->id; break;
@@ -3723,12 +3743,111 @@ std::optional<MultibandInfo> multibandInfo(const Project& p, DeviceId group) {
         default: break;
       }
     }
+    if (!b.dynamics.valid()) continue;
+    r.dynamics = true;
+    for (const DevicePtr& d : list) {
+      if (d->group != b.dynamics || !isValueDevice(*d)) continue;
+      switch (static_cast<MultibandRole>(static_cast<int32_t>(roleOf(*d)))) {
+        case MultibandRole::Active: b.active = d->id; break;
+        case MultibandRole::Input: b.input = d->id; break;
+        case MultibandRole::Above: b.above = d->id; break;
+        case MultibandRole::AboveRatio: b.aboveRatio = d->id; break;
+        case MultibandRole::Below: b.below = d->id; break;
+        case MultibandRole::BelowRatio: b.belowRatio = d->id; break;
+        case MultibandRole::Attack: b.attack = d->id; break;
+        case MultibandRole::Release: b.release = d->id; break;
+        default: break;
+      }
+    }
   }
   return r;
 }
 
+// The meter of a band: `level_gain`'s level → pack → Active? (the block its strip reads).
+void multibandMeters(const Project& p, MultibandInfo& info) {
+  const DeviceLoc loc = findDevice(p, info.group);
+  if (loc.device == nullptr) return;
+  for (MultibandBand& b : info.band) {
+    b.meter = {};
+    if (!b.dynamics.valid()) continue;
+    DeviceId law;
+    for (const DevicePtr& d : loc.list())
+      if (d->group == b.dynamics && atomDeviceName(*d) == "level_gain") law = d->id;
+    if (!law.valid()) continue;
+    DeviceId pack;
+    for (const Wire& w : wiresOf(p))
+      if (w.from == law && w.port == "level") pack = w.to;
+    for (const Wire& w : wiresOf(p))
+      if (pack.valid() && w.from == pack) b.meter = w.to;
+  }
+}
+
+namespace {
+
+// MC.1: what a Multiband Compressor has once for every band (kept ones as they are).
+void multibandGlobals(Kit& k, const MultibandInfo* keep, MultibandInfo& roles) {
+  auto make = [&](DeviceId MultibandInfo::*at, MultibandRole role, const char* name, const dsp::Curve& c, double value) {
+    if (keep != nullptr && (keep->*at).valid()) {
+      roles.*at = keep->*at;
+      return;
+    }
+    roles.*at = k.val(name, c, value).dev;
+    k.setting(roles.*at, std::string(kMultibandRoleSetting), static_cast<double>(role));
+  };
+  make(&MultibandInfo::amount, MultibandRole::Amount, "Amount", linear(0.0, 1.0, dsp::CurveUnit::Percent), 1.0);
+  make(&MultibandInfo::time, MultibandRole::Time, "Time", detent(octave(0.1, 10.0, dsp::CurveUnit::Percent), 1.0), 1.0);
+  make(&MultibandInfo::knee, MultibandRole::Knee, "Knee", linear(0.0, 24.0, dsp::CurveUnit::Db), 6.0);
+  make(&MultibandInfo::detector, MultibandRole::Detector, "Detector", stepped(2), 1.0);  // Peak | RMS
+  make(&MultibandInfo::output, MultibandRole::Output, "Output", detent(gainDb(-24.0, 24.0), 0.0), 0.0);
+  if (keep == nullptr) (void)k.mix(1.0);  // BR21.B: the strip's Mix
+}
+
+// MC.1: a band's Dynamics group in the Kit's current group (modules_eq.h "the Multiband Compressor").
+void multibandDynamics(Kit& k, IdSource& ids, const MultibandInfo& all, MultibandBand& band, uint32_t nameIndex) {
+  auto valueOf = [](DeviceId d) { return Sig{d, std::string(kValueOutput)}; };
+  band.dynamics = childGroup(k, ids, "Dynamics", [&](DeviceId) {
+    auto make = [&](DeviceId& at, MultibandRole role, const char* name, const dsp::Curve& c, double value) {
+      at = k.val(name, c, value).dev;
+      k.setting(at, std::string(kMultibandRoleSetting), static_cast<double>(role));
+    };
+    make(band.active, MultibandRole::Active, "Active", stepped(2), 1.0);
+    make(band.input, MultibandRole::Input, "Input", detent(gainDb(-24.0, 24.0), 0.0), 0.0);
+    make(band.above, MultibandRole::Above, "Above Threshold", linear(-80.0, 0.0, dsp::CurveUnit::Db), -20.0);
+    make(band.aboveRatio, MultibandRole::AboveRatio, "Above Ratio", detent(linear(-2.0, 2.0), 0.0), 0.0);
+    make(band.below, MultibandRole::Below, "Below Threshold", linear(-80.0, 0.0, dsp::CurveUnit::Db), -40.0);
+    make(band.belowRatio, MultibandRole::BelowRatio, "Below Ratio", detent(linear(-2.0, 2.0), 0.0), 0.0);
+    make(band.attack, MultibandRole::Attack, "Attack", attackCurve(), 0.010);
+    make(band.release, MultibandRole::Release, "Release", releaseCurve(), 0.100);
+    const Sig active = valueOf(band.active);
+    const DeviceId l = k.block("channel", "L", {{"x", k.in()}}), r = k.block("channel", "R", {{"x", k.in()}});
+    k.setting(l, "index", 0.0);
+    k.setting(r, "index", 1.0);
+    const DeviceId law = k.block("level_gain", "Above and Below",
+        {{"x", Sig{l, "out"}}, {"xr", Sig{r, "out"}}, {"input", valueOf(band.input)},
+         {"above", valueOf(band.above)}, {"aboveSlope", valueOf(band.aboveRatio)},
+         {"below", valueOf(band.below)}, {"belowSlope", valueOf(band.belowRatio)},
+         {"attack", k.op("mul", "Attack x Time", {{"a", valueOf(band.attack)}, {"b", valueOf(all.time)}})},
+         {"release", k.op("mul", "Release x Time", {{"a", valueOf(band.release)}, {"b", valueOf(all.time)}})},
+         {"amount", valueOf(all.amount)}, {"knee", valueOf(all.knee)}, {"detector", valueOf(all.detector)}});
+    const Sig wet = k.op("pack", "(L, R)", {{"in0", Sig{law, "out"}}, {"in1", Sig{law, "right"}}});
+    k.out(k.op("mux", "active?", {{"index", active}, {"in0", k.in()}, {"in1", wet}}));
+    // What the strip shows; off, nothing (so nothing keeps the atom alive).
+    const Sig heard = k.op("pack", "(level, change)", {{"in0", Sig{law, "level"}}, {"in1", Sig{law, "change"}}});
+    band.meter = k.op("mux", "shown?", {{"index", active}, {"in0", k.k(0.0)}, {"in1", heard}}).dev;
+  });
+  k.setting(band.dynamics, std::string(kMultibandRoleSetting), static_cast<double>(MultibandRole::Dynamics));
+  for (DevicePtr& d : k.b.set.devices)
+    if (d->id == band.dynamics) {
+      auto c = std::make_shared<Device>(*d);
+      c->panel = std::make_shared<const Panel>(multibandDynamicsPanel(band, nameIndex));
+      d = std::move(c);
+    }
+}
+
+}  // namespace
+
 BlockSet multibandInside(IdSource& ids, DeviceId group, uint32_t bands, const MultibandInfo* keep, MultibandInfo& roles,
-                         std::span<const double> hz) {
+                         std::span<const double> hz, bool dynamics) {
   bands = std::clamp(bands, dsp::kCrossoverMinBands, dsp::kCrossoverMaxBands);
   Kit k(ids, group);
   roles = MultibandInfo{};
@@ -3746,6 +3865,8 @@ BlockSet multibandInside(IdSource& ids, DeviceId group, uint32_t bands, const Mu
     role(roles.slope, MultibandRole::Slope);
   }
   const Sig slope{roles.slope, std::string(kValueOutput)};
+  roles.dynamics = dynamics;
+  if (dynamics) multibandGlobals(k, keep, roles);
   // The crossovers (kept ones as they are; new ones at `hz` or the count's defaults; the atom keeps them 1/6 octave
   // apart in 20 Hz … 20 kHz).
   for (uint32_t c = 0; c + 1 < bands; ++c) {
@@ -3779,7 +3900,16 @@ BlockSet multibandInside(IdSource& ids, DeviceId group, uint32_t bands, const Mu
       role(band.gain, MultibandRole::Gain);
       role(band.mute, MultibandRole::Mute);
       role(band.solo, MultibandRole::Solo);
-      k.b.wire(g, kGroupInPort, g, kGroupOutPort);
+      if (!dynamics) {
+        k.b.wire(g, kGroupInPort, g, kGroupOutPort);
+        return;
+      }
+      // MC.1: In → Dynamics → x g → Out (the gain after the dynamics, inside: the band's jack carries what Out sums).
+      multibandDynamics(k, ids, roles, band, multibandNameIndex(bands, b));
+      k.b.wire(g, kGroupInPort, band.dynamics, kMainPort);
+      band.vca = k.block("gain", "x g", {{"x", Sig{band.dynamics, std::string(kMainPort)}}});
+      k.setting(band.vca, "start", 1.0);
+      k.out(Sig{band.vca, "out"});
     });
     role(band.group, MultibandRole::Band, b);
   }
@@ -3799,6 +3929,13 @@ BlockSet multibandInside(IdSource& ids, DeviceId group, uint32_t bands, const Mu
     const Sig notSoloed = k.op("sub", n + " 1 - Solo", {{"a", one}, {"b", valueOf(band.solo)}});
     const Sig heard = k.op("sub", n + " heard", {{"a", one}, {"b", k.op("mul", n + " soloed out", {{"a", anySolo}, {"b", notSoloed}})}});
     const Sig g = k.op("mul", n + " g", {{"a", valueOf(band.gain)}, {"b", k.op("mul", n + " on", {{"a", unmuted}, {"b", heard}})}});
+    if (dynamics) {  // MC.1: the band's own gain atom, and Output with it (so it costs no audio of its own)
+      const Sig out = k.op("mul", n + " g x Output", {{"a", g}, {"b", valueOf(roles.output)}});
+      k.b.wire(pair.dev, pair.port, band.group, kMainPort);
+      k.b.wire(out.dev, out.port, band.vca, "g");
+      k.out(Sig{band.group, std::string(kMainPort)});
+      continue;
+    }
     const DeviceId gd = k.block("gain", n + " x g", {{"x", pair}, {"g", g}});
     k.setting(gd, "start", 1.0);
     k.b.wire(gd, "out", band.group, kMainPort);
@@ -3816,6 +3953,7 @@ BlockSet multibandInside(IdSource& ids, DeviceId group, uint32_t bands, const Mu
 // input spectrum, a handle per crossover, a dot per band's gain), then a row per band: its name and gain on its colour
 // ("crossoverband"), its Gain knob, S and M, its range, its jack (the band group's output) at the right edge.
 Panel multibandPanel(const MultibandInfo& r) {
+  if (r.dynamics) return multibandCompressorPanel(r);
   constexpr float kW = 380.0f, kDisplayY = 28.0f, kDisplayH = 150.0f, kRowsY = 184.0f, kRow = 24.0f;
   const uint32_t bands = std::clamp(r.bands, dsp::kCrossoverMinBands, dsp::kCrossoverMaxBands);
   const Binding in = signalBinding(r.group, std::string(kGroupInPort));
@@ -3865,6 +4003,178 @@ BlockSet multibandSplitBlocks(IdSource& ids, const StockModuleOptions& o) {
   out.wires = std::move(inside.wires);
   return stamped(std::move(out), ModuleKind::MultibandSplit);
 }
+
+// ---- MC.1: the Multiband Compressor (modules_eq.h "the Multiband Compressor") ------------------------------------------
+
+namespace {
+
+// The level strip of `band` (views level_strip_element.cpp): what it hears and what it does over its two thresholds.
+PanelElement levelStrip(uint32_t id, float x, float y, float w, float h, const MultibandBand& band, const std::string& colour) {
+  PanelElement e = element(id, "levelstrip", x, y, w, h, signalBinding(band.meter, "out"));
+  for (const DeviceId d : {band.above, band.aboveRatio, band.below, band.belowRatio})
+    e.bindings.push_back(controlBinding(d, std::string(kValueParam)));
+  e.setField(styleText("colour", colour));
+  return e;
+}
+PanelElement smallCaption(uint32_t id, float x, float y, float w, const char* s) {
+  return styled(caption(id, x, y, w, 10, s), {styleNumber("size", 7.0), styleText("align", "centre")});
+}
+std::string bandToken(uint32_t nameIndex) { return "band" + std::to_string(nameIndex + 1); }
+Sig valueSig(DeviceId d) { return {d, std::string(kValueOutput)}; }
+
+}  // namespace
+
+// The header (Bands, Slope, the filter display with the crossovers' handles and the bands' gains; Amount, Time, Knee, Output and
+// Peak | RMS beside it), then a row per band: its name, the level strip, its thresholds and ratios as numbers (the upper stage
+// over the lower one), Input, Attack, Release, Gain, S, M, On, the button that takes the band away, its jack.
+Panel multibandCompressorPanel(const MultibandInfo& r) {
+  constexpr float kW = 668.0f, kDisplayW = 440.0f, kDisplayY = 28.0f, kDisplayH = 130.0f, kRowsY = 176.0f, kRow = 42.0f;
+  const uint32_t bands = std::clamp(r.bands, dsp::kCrossoverMinBands, dsp::kCrossoverMaxBands);
+  const Binding in = signalBinding(r.group, std::string(kGroupInPort));
+  Panel p;
+  p.width = kW;
+  p.height = kRowsY + static_cast<float>(bands) * kRow + 6.0f;
+  p.elements.push_back(plate(p.width, p.height, 6.0));
+  auto label = [](uint32_t id, float x, const char* s) { return styled(caption(id, x, 8, 34, 14, s), {styleNumber("size", 7.5)}); };
+  p.elements.push_back(label(4, 8, "Bands"));
+  p.elements.push_back(element(2, "bandcount", 40, 8, 76, 14, settingBinding(r.group, std::string(kMultibandBandsSetting))));
+  p.elements.push_back(label(5, 132, "Slope"));
+  PanelElement slope = control(3, "tabs", 162, 8, 120, 14, valueSig(r.slope));
+  slope.setField(styleText("items", "6 dB|12 dB|24 dB"));
+  p.elements.push_back(std::move(slope));
+  p.elements.push_back(element(6, "crossover", 8, kDisplayY, kDisplayW, kDisplayH, in));
+  constexpr float kGx = 460.0f, kGw = 50.0f;
+  p.elements.push_back(control(7, "knob", kGx, 28, 48, 60, valueSig(r.amount)));
+  p.elements.push_back(control(8, "knob", kGx + kGw, 28, 48, 60, valueSig(r.time)));
+  p.elements.push_back(control(9, "knob", kGx + 2 * kGw, 28, 48, 60, valueSig(r.knee)));
+  p.elements.push_back(styled(control(10, "knob", kGx + 3 * kGw, 28, 48, 60, valueSig(r.output)), {styleNumber("origin", 0.5)}));
+  p.elements.push_back(styled(caption(12, kGx, 104, 100, 10, "Detector"), {styleNumber("size", 7.5)}));
+  PanelElement detector = control(11, "tabs", kGx, 116, 98, 16, valueSig(r.detector));
+  detector.setField(styleText("items", "Peak|RMS"));
+  p.elements.push_back(std::move(detector));
+  constexpr float kLevelX = 78.0f, kLevelW = 212.0f, kThreshX = 296.0f, kRatioX = 350.0f, kKnobX = 392.0f, kKnobW = 38.0f;
+  const float ty = kRowsY - 13.0f;
+  p.elements.push_back(smallCaption(20, kThreshX, ty, 52, "Threshold"));
+  p.elements.push_back(smallCaption(21, kRatioX, ty, 40, "Ratio"));
+  p.elements.push_back(smallCaption(22, kKnobX, ty, kKnobW, "Input"));
+  p.elements.push_back(smallCaption(23, kKnobX + kKnobW, ty, kKnobW, "Attack"));
+  p.elements.push_back(smallCaption(24, kKnobX + 2 * kKnobW, ty, kKnobW, "Release"));
+  p.elements.push_back(smallCaption(25, kKnobX + 3 * kKnobW, ty, kKnobW, "Gain"));
+  for (uint32_t b = 0; b < bands; ++b) {
+    const MultibandBand& band = r.band[b];
+    const float y = kRowsY + static_cast<float>(b) * kRow;
+    const uint32_t id = 40 + 16 * b;
+    const std::string colour = bandToken(multibandNameIndex(bands, b));
+    p.elements.push_back(styled(element(id, "crossoverband", 8, y + 4, 66, 30, in), {styleNumber("band", b), styleText("part", "name")}));
+    p.elements.push_back(levelStrip(id + 1, kLevelX, y + 4, kLevelW, 30, band, colour));
+    auto number = [&](uint32_t n, float x, float dy, float w, DeviceId d, double decimals, const char* prefix) {
+      p.elements.push_back(styled(control(id + n, "number", x, y + dy, w, 15, valueSig(d)),
+                                  {styleText("label", "-"), styleText("colour", colour), styleNumber("size", 7.5),
+                                   styleNumber("decimals", decimals), styleText("prefix", prefix)}));
+    };
+    number(2, kThreshX, 3, 52, band.above, 1.0, "> ");
+    number(3, kRatioX, 3, 40, band.aboveRatio, 2.0, "");
+    number(4, kThreshX, 20, 52, band.below, 1.0, "< ");
+    number(5, kRatioX, 20, 40, band.belowRatio, 2.0, "");
+    auto knob = [&](uint32_t n, float x, DeviceId d, double origin) {
+      p.elements.push_back(styled(control(id + n, "knob", x, y, 36, 38, valueSig(d)),
+                                  {styleText("label", "-"), styleText("colour", colour), styleNumber("origin", origin),
+                                   styleNumber("track", 2.5)}));
+    };
+    knob(6, kKnobX, band.input, 0.5);
+    knob(7, kKnobX + kKnobW, band.attack, 0.0);
+    knob(8, kKnobX + 2 * kKnobW, band.release, 0.0);
+    knob(9, kKnobX + 3 * kKnobW, band.gain, 0.5);
+    p.elements.push_back(button(control(id + 10, "toggle", 550, y + 11, 20, 16, valueSig(band.solo)), "S"));
+    p.elements.push_back(button(control(id + 11, "toggle", 573, y + 11, 20, 16, valueSig(band.mute)), "M"));
+    p.elements.push_back(button(control(id + 12, "toggle", 596, y + 11, 24, 16, valueSig(band.active)), "On"));
+    p.elements.push_back(styled(element(id + 13, "bandremove", 625, y + 12, 14, 14, in), {styleNumber("band", b)}));
+    p.elements.push_back(element(id + 14, "jack", kW - 20.0f, y + 14, 10, 10, signalBinding(band.group, "y")));
+  }
+  return p;
+}
+
+// The submodule's own panel: the strip over the same controls, each with its name.
+Panel multibandDynamicsPanel(const MultibandBand& band, uint32_t nameIndex) {
+  constexpr float kW = 388.0f, kCol = 54.0f;
+  const std::string colour = bandToken(nameIndex);
+  Panel p;
+  p.width = kW;
+  p.height = 112.0f;
+  p.elements.push_back(plate(p.width, p.height, 6.0));
+  p.elements.push_back(levelStrip(2, 8, 8, kW - 48.0f, 32, band, colour));
+  p.elements.push_back(button(control(3, "toggle", kW - 34.0f, 16, 26, 16, valueSig(band.active)), "On"));
+  const DeviceId row[] = {band.input, band.above, band.aboveRatio, band.below, band.belowRatio, band.attack, band.release};
+  const char* const names[] = {"Input", "Above", "Ratio", "Below", "Ratio", "Attack", "Release"};
+  for (uint32_t i = 0; i < std::size(row); ++i) {
+    const bool bipolar = i == 0 || i == 2 || i == 4;
+    p.elements.push_back(styled(control(4 + i, "knob", 6.0f + kCol * static_cast<float>(i), 46, 52, 60, valueSig(row[i])),
+                                {styleText("label", names[i]), styleText("colour", colour), styleNumber("origin", bipolar ? 0.5 : 0.0)}));
+  }
+  return p;
+}
+
+BlockSet multibandCompressorBlocks(IdSource& ids, const StockModuleOptions& o) {
+  const DeviceId group = o.id.valid() ? o.id : ids.device();
+  MultibandInfo roles;
+  BlockSet inside = multibandInside(ids, group, 3, nullptr, roles, {}, true);
+  DevicePtr g = stereoInput(groupDevice(group, o.inGroup, o.name.empty() ? std::string("Multiband Compressor") : o.name, o.active,
+                                        multibandCompressorPanel(roles)));
+  auto c = std::make_shared<Device>(*g);
+  c->settings.push_back(DeviceValue{std::string(kMultibandBandsSetting), 3.0});
+  std::sort(c->settings.begin(), c->settings.end(), [](const DeviceValue& x, const DeviceValue& y) { return x.name < y.name; });
+  BlockSet out;
+  out.devices.push_back(std::move(c));
+  for (DevicePtr& d : inside.devices) out.devices.push_back(std::move(d));
+  out.wires = std::move(inside.wires);
+  return stamped(std::move(out), ModuleKind::MultibandCompressor);
+}
+
+namespace {
+
+using PV = MultibandPresetValue;
+// Ableton's OTT and Flatline: the devices' own numbers (a ratio control holds Ableton's ratio value: the slope).
+constexpr PV kPresetOtt[] = {
+    {"Crossover 1", 88.2818}, {"Crossover 2", 2500.0}, {"Slope", 24.0}, {"Amount", 1.0}, {"Time", 1.0}, {"Knee", 6.0},
+    {"Detector", 1.0}, {"Output", 0.0},
+    {"Low/Input", 5.2}, {"Low/Above Threshold", -33.75}, {"Low/Above Ratio", -0.985}, {"Low/Below Threshold", -40.75},
+    {"Low/Below Ratio", 0.76}, {"Low/Attack", 0.04785}, {"Low/Release", 0.28236}, {"Low/Gain", 10.3},
+    {"Mid/Input", 5.2}, {"Mid/Above Threshold", -30.25}, {"Mid/Above Ratio", -0.985}, {"Mid/Below Threshold", -41.75},
+    {"Mid/Below Ratio", 0.76}, {"Mid/Attack", 0.02236}, {"Mid/Release", 0.28236}, {"Mid/Gain", 5.7},
+    {"High/Input", 5.2}, {"High/Above Threshold", -35.5}, {"High/Above Ratio", -1.0}, {"High/Below Threshold", -40.75},
+    {"High/Below Ratio", 0.76}, {"High/Attack", 0.013465}, {"High/Release", 0.13195}, {"High/Gain", 10.3}};
+constexpr PV kPresetFlatline[] = {
+    {"Crossover 1", 66.202}, {"Slope", 24.0}, {"Amount", 1.0}, {"Time", 1.0}, {"Knee", 6.0}, {"Detector", 1.0}, {"Output", 0.0},
+    {"Low/Input", 0.0}, {"Low/Above Threshold", -23.75}, {"Low/Above Ratio", -0.825}, {"Low/Below Threshold", -33.0},
+    {"Low/Below Ratio", 1.0}, {"Low/Attack", 0.23844}, {"Low/Release", 1.1882}, {"Low/Gain", 8.0},
+    {"High/Input", 0.0}, {"High/Above Threshold", -24.25}, {"High/Above Ratio", -0.845}, {"High/Below Threshold", -29.25},
+    {"High/Below Ratio", 1.0}, {"High/Attack", 0.013465}, {"High/Release", 0.43088}, {"High/Gain", 10.0}};
+// Ours. Gentle Glue: 1.5 : 1 with a wide knee, slow, a little back. De-Esser: only the top band, only what is loud and fast.
+// Multiband Gate: under the lower threshold every dB down is three.
+constexpr PV kPresetGlue[] = {
+    {"Crossover 1", 150.0}, {"Crossover 2", 3000.0}, {"Knee", 12.0}, {"Detector", 1.0},
+    {"Low/Above Threshold", -24.0}, {"Low/Above Ratio", -0.3333}, {"Low/Attack", 0.06}, {"Low/Release", 0.3}, {"Low/Gain", 1.5},
+    {"Mid/Above Threshold", -26.0}, {"Mid/Above Ratio", -0.3333}, {"Mid/Attack", 0.03}, {"Mid/Release", 0.2}, {"Mid/Gain", 1.5},
+    {"High/Above Threshold", -30.0}, {"High/Above Ratio", -0.3333}, {"High/Attack", 0.015}, {"High/Release", 0.15}, {"High/Gain", 1.5}};
+constexpr PV kPresetDeEsser[] = {
+    {"Crossover 1", 200.0}, {"Crossover 2", 5500.0}, {"Knee", 6.0}, {"Detector", 0.0},
+    {"Low/Active", 0.0}, {"Mid/Active", 0.0},
+    {"High/Above Threshold", -30.0}, {"High/Above Ratio", -0.8}, {"High/Attack", 0.001}, {"High/Release", 0.06}};
+constexpr PV kPresetGate[] = {
+    {"Crossover 1", 150.0}, {"Crossover 2", 3000.0}, {"Knee", 6.0}, {"Detector", 0.0},
+    {"Low/Below Threshold", -45.0}, {"Low/Below Ratio", -2.0}, {"Low/Attack", 0.005}, {"Low/Release", 0.2},
+    {"Mid/Below Threshold", -48.0}, {"Mid/Below Ratio", -2.0}, {"Mid/Attack", 0.002}, {"Mid/Release", 0.12},
+    {"High/Below Threshold", -52.0}, {"High/Below Ratio", -2.0}, {"High/Attack", 0.001}, {"High/Release", 0.08}};
+constexpr MultibandPreset kMultibandPresets[] = {
+    {"OTT", "Everything loud, all the time: heavy downward and upward compression in three bands.", 3, kPresetOtt},
+    {"Flatline", "Two bands held at one level: whatever is quiet comes all the way up.", 2, kPresetFlatline},
+    {"Gentle Glue", "A slow 1.5 : 1 in three bands, for a bus or a mix.", 3, kPresetGlue},
+    {"De-Esser", "Only the band over 5.5 kHz, turned down fast when it gets sharp.", 3, kPresetDeEsser},
+    {"Multiband Gate", "Each band closes when it gets quiet: hiss, hum and room between the notes.", 3, kPresetGate}};
+
+}  // namespace
+
+std::span<const MultibandPreset> multibandCompressorPresets() noexcept { return kMultibandPresets; }
 
 }  // namespace pq::doc
 

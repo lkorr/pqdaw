@@ -209,6 +209,24 @@ public:
   // panel face of the same owner and path. Panels are hosted exactly like meta faces (one path: drawn at every level of
   // detail over the Far chunks, pointer events on their controls routed to them in face-local world units, keys and
   // text for the one the last press went to, their own timers through Face::update / nextWake).
+  // SPARSE FACES. A scene of more than kEagerFaces faces makes a face when its block is first on screen and
+  // at least kLeastFacePx wide or high, at most kFacesPerFrame a frame; until then, and below that size, the block is drawn
+  // as its plain plate. A face off the screen (or too small) for kFaceKeepSeconds is dropped, but for the kFacesKept seen
+  // last, also while the canvas's view is hidden; what it alone kept (Face::saveLocal) goes to the one made in its place.
+  // Whatever has to do with one block (a press, a hover, faceOn, panelOn, faceAt …) makes its face; the made… accessors and
+  // the canvas's own passes over all faces do not. A smaller scene makes all its faces with the scene, and keeps them.
+  static constexpr size_t kEagerFaces = 256, kFacesKept = 64;
+  static constexpr uint32_t kFacesPerFrame = 32;
+  static constexpr float kLeastFacePx = 6.0f;
+  static constexpr double kFaceKeepSeconds = 20.0;
+  void setEagerFaces(size_t n, size_t kept = kFacesKept);  // (tests; from the next scene on)
+  bool sparse() const noexcept;
+  size_t facesMade() const noexcept;               // how many there are now
+  Face* madeFaceOn(uint32_t node) const noexcept;  // the face of any kind on scene node `node`, null: none or not made
+  MetaFace* madeFaceAt(size_t i) const noexcept;   // faceAt, null: not made
+  Face* madePanelAt(size_t i) const noexcept;      // panelAt, null: not made
+  std::function<void()> onFacesMade;               // sparse: faces were made (from onFrame, once all on screen are there)
+  std::function<void()> onFacesDropped;            // sparse: the faces out of sight were looked through (a timer)
   std::function<std::unique_ptr<Face>(const SceneFace&)> panelMaker;
   size_t panelCount() const noexcept;
   Face& panelAt(size_t i) const noexcept;

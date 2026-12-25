@@ -52,7 +52,7 @@ std::unique_ptr<Face> ProjectPatchView::makePanel(const circuit::SceneFace& f) {
   // GU.3: a closed group drawn as its panel, bound to the document (menus open from the canvas).
   if (std::string_view(f.path).starts_with(kGroupPanelFacePrefix)) {
     const doc::DeviceId g{f.owner};
-    auto face = std::make_unique<panel::GroupPanelFace>(panel::docPanelSource(ctx_, g),
+    auto face = std::make_unique<panel::GroupPanelFace>(panel::docPanelSource(ctx_, g, true, 0.0f, true),  // (PS.1: its preset on the strip)
                                                         panel::makeDocPanelTarget(ctx_, g, [c = canvas_]() -> ui::Widget* { return c; }));
     face->setOwner(g);  // GU.5: its elements answer for the controls inside the group ("<name>@<id>": wires end on them)
     return face;
@@ -111,27 +111,27 @@ std::optional<LayoutOptions::Anchor> ProjectPatchView::controlAnchorOf(const doc
   // panel shows now (Operator's LFO amount on the oscillator tab or in the LFO section), else the control's place.
   const uint32_t mn = patch_.nodeOf(d.id);
   if (mn != kNone && mn < scene_.sceneNode.size() && scene_.sceneNode[mn] != kNone) {
-    const uint32_t sn = scene_.sceneNode[mn];
-    if (const Face* f = canvas_->faceOn(sn)) return point(f->controlHome(param));
-    if (const Face* f = canvas_->panelOn(sn)) {
-      if (const std::optional<ControlAnchor> now = f->controlAnchor(param)) return point(now);
+    if (const Face* f = canvas_->madeFaceOn(scene_.sceneNode[mn])) {  // (not made: the prototype)
+      if (f->metaType() == nullptr)
+        if (const std::optional<ControlAnchor> now = f->controlAnchor(param)) return point(now);
       return point(f->controlHome(param));
     }
   }
+  if (anchorPanel_.face && anchorPanel_.of == ctx_.doc() && anchorPanel_.device == d.id) return point(anchorPanel_.face->controlHome(param));
+  auto prototype = [&](doc::PanelPtr p) {
+    auto f = std::make_unique<panel::GroupPanelFace>([p] { return p; }, panel::makeDocPanelTarget(ctx_, d.id, {}));
+    f->setOwner(d.id);
+    anchorPanel_ = {ctx_.doc(), d.id, std::move(f)};
+    return point(anchorPanel_.face->controlHome(param));
+  };
   // Not shown yet: a prototype of its kind. GU.5: a closed group's panel — the element bound to the control inside it.
   if (doc::isGroupDevice(d)) {
     if (!d.hasPanel()) return std::nullopt;
-    const doc::DeviceLoc loc = doc::findDevice(*ctx_.doc(), d.id);  // BR21.B: the face's panel (with the strip)
-    const doc::PanelPtr p = loc.track != nullptr ? std::make_shared<const doc::Panel>(doc::facePanel(*ctx_.doc(), *loc.track, d)) : d.panel;
-    panel::GroupPanelFace f([p] { return p; }, panel::makeDocPanelTarget(ctx_, d.id, {}));
-    f.setOwner(d.id);
-    return point(f.controlHome(param));
+    const doc::GroupMixIndex* index = ctx_.groupMixes();  // BR21.B: the face's panel (with the strip)
+    const doc::Track* t = index != nullptr ? index->find(d.id).track : nullptr;
+    return prototype(t != nullptr ? std::make_shared<const doc::Panel>(doc::facePanel(*index, *t, d)) : d.panel);
   }
-  if (const doc::PanelPtr p = typePanelOf(d)) {  // AP.9: a type's panel — the element bound to the device's param
-    panel::GroupPanelFace f([p] { return p; }, panel::makeDocPanelTarget(ctx_, d.id, {}));
-    f.setOwner(d.id);
-    return point(f.controlHome(param));
-  }
+  if (const doc::PanelPtr p = typePanelOf(d)) return prototype(p);  // AP.9: a type's panel — the element bound to the device's param
   if (doc::isMetaDevice(d)) {
     const meta::Type* t = meta::findType(doc::metaDeviceType(d));
     if (t == nullptr || !hasFace(*t)) return std::nullopt;
@@ -147,7 +147,7 @@ std::optional<LayoutOptions::Anchor> ProjectPatchView::controlAnchorOf(const doc
 // ---- TL.6: automated controls follow the playhead ------------------------------------------------------------------
 
 Face* ProjectPatchView::autoFace(const AutoControl& c) const noexcept {
-  Face* f = c.kind == AutoControl::Kind::Meta ? static_cast<Face*>(canvas_->faceOn(c.node)) : canvas_->panelOn(c.node);
+  Face* f = canvas_->madeFaceOn(c.node);  // (a face dropped meanwhile: none, so the list is made again)
   return f == c.face ? f : nullptr;
 }
 
@@ -183,8 +183,10 @@ void ProjectPatchView::refreshAutomation() {
                            std::nullopt, *canvas_) || changed;
       if (changed) canvas_->damageFace(node);
     };
-    for (size_t i = 0; i < canvas_->panelCount(); ++i) release(canvas_->panelAt(i), canvas_->panelNode(i));
-    for (size_t i = 0; i < canvas_->faceCount(); ++i) release(canvas_->faceAt(i), canvas_->faceNode(i));
+    for (size_t i = 0; i < canvas_->panelCount(); ++i)
+      if (Face* f = canvas_->madePanelAt(i)) release(*f, canvas_->panelNode(i));
+    for (size_t i = 0; i < canvas_->faceCount(); ++i)
+      if (Face* f = canvas_->madeFaceAt(i)) release(*f, canvas_->faceNode(i));
   }
   autoControls_.clear();
   autoFollow_.clear();
@@ -214,7 +216,9 @@ void ProjectPatchView::refreshAutomation() {
   // Panels: a track's mixer face, a closed group's panel (its members' and embedded panels' controls, native engine
   // sections), a value block's knob. A macro-mapped param is left to its macro (the panel target shows it).
   for (size_t i = 0; i < canvas_->panelCount(); ++i) {
-    Face& f = canvas_->panelAt(i);
+    Face* const made = canvas_->madePanelAt(i);
+    if (made == nullptr) continue;  // (onFacesMade comes here again once it is)
+    Face& f = *made;
     const uint32_t node = canvas_->panelNode(i);
     if (const doc::TrackId tr = mixerFaceTrack(f); tr.valid()) {
       for (uint32_t k = 0; k < ts.size(); ++k)
@@ -242,7 +246,9 @@ void ProjectPatchView::refreshAutomation() {
   }
   // Meta faces (a chain meta device's own params).
   for (size_t i = 0; i < canvas_->faceCount(); ++i) {
-    MetaFace& f = canvas_->faceAt(i);
+    MetaFace* const made = canvas_->madeFaceAt(i);
+    if (made == nullptr) continue;
+    MetaFace& f = *made;
     const auto* dt = dynamic_cast<const DocTarget*>(&f.target());
     if (dt == nullptr || !dt->path().empty()) continue;
     for (uint32_t k = 0; k < ts.size(); ++k) {

@@ -58,6 +58,22 @@
 //              An undo and an offline pool create at once, as before. Every create (deferred or not) runs under
 //              PluginInstance::LoadWatch: a load that hangs the UI thread can be quit (the plugin watchdog names it); a
 //              load that fails leaves the missing-plugin slot (missing()).
+//              BIGSET-1, the order: a device whose editor was asked for, then the tracks that are heard, then the others
+//              (muted, silenced by a solo, on a deactivated track or inside such a group: whyUnheard); within each the
+//              painted ones, then by id. The prefetch goes in the same order and reads a binary once, however many
+//              devices play it.
+//              Config::announce (the app): a create is named first (PumpResult::loading, the status line) and waits for a
+//              frame presented after that, so the window says what it waits for while the plugin holds the main thread.
+//              Without frames (setNoFrames: minimised) it does not wait.
+//
+//   asleep     BIGSET-1: a plugin that is SWITCHED OFF (its device or a group around it: pluginSwitchedOff) is not in the
+//              graph and is not created: the placeholder holds its slot, it is neither pending nor missing. It is
+//              created when it is switched on (a deferred device then, in an undo too) or needed (need(): its editor is
+//              opened). One that has its instance keeps it when it is switched off; one still pending goes back to sleep.
+//              Its STATE is the blob it will be made from: every place that wants a state (a save, an autosave, a copy, a
+//              preset, an export, a freeze key, the removal an undo brings back) gets it through heldState, which keeps it
+//              in stateCache_ from then on, so a later save's prune or a recovered autosave's end cannot take the only
+//              copy. The document's param values win over it when it is made, as for any device.
 //
 //   shadows    BR22.Q (doc::resampleShadows): while an audio track on Resampling is armed or monitors In, the tracks on
 //              its way to the master run a second time without it, and every plugin on them gets a second instance for
@@ -81,8 +97,11 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
+#include <set>
 #include <span>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "pq/app/main_thread_calls.h"
@@ -119,6 +138,10 @@ Result<std::vector<std::pair<doc::DeviceId, std::string>>> writePluginStates(con
 // a crash in between would leave the previous file naming deleted states.
 void prunePluginStates(const std::string& dir, const doc::Project& saved);
 
+// BIGSET-1: whether plugin device `d` of track `t` is switched off: itself or a group around it (the lowering leaves it
+// out). A deactivated TRACK is not that: its plugins are created, after those that are heard.
+bool pluginSwitchedOff(const doc::Track& t, const doc::Device& d) noexcept;
+
 class PluginPool {
 public:
   struct Config {
@@ -129,7 +152,12 @@ public:
     double (*clock)() = nullptr;            // SW.1: seconds for the slot-reuse delay (tests; null: steady_clock)
     bool deferCreate = false;               // BR.S / PB.8: added and loaded devices are created at later pumps (header comment)
     double turnSeconds = 0.05;              // PB.8: without a presented frame, the wait between two deferred creates
+    bool announce = false;                  // BIGSET-1: a deferred create is named and shown first (header comment)
   };
+  // BIGSET-1: with `announce`, a frame that does not come is given up after this long AND this many pumps (the loop draws
+  // between two pumps: it had its chance even when something else held the main thread meanwhile).
+  static constexpr double kFrameSeconds = 2.0;
+  static constexpr uint32_t kFramePumps = 8;
   static constexpr double kDeferSeconds = 0.02;  // BR.S: an unpainted pending device waits at least this long
   static constexpr double kFollowSeconds = 0.25;  // BR22.Q: a shadow takes a moved state once it has been still this long
   explicit PluginPool(const Config& c);
@@ -158,6 +186,16 @@ public:
   void placeholderShown(doc::DeviceId d);
   size_t pendingCount() const noexcept { return pendingCount_; }
   std::vector<doc::DeviceId> pendingDevices() const;  // VS.54: which; no shadows (nobody hears them)
+  // BIGSET-1, main thread: whether the device is switched off and has no instance (the header's "asleep").
+  bool asleep(doc::DeviceId d) const;
+  // BIGSET-1, main thread: something needs the instance of a device that is asleep (its editor): it is on its way now,
+  // before the others. Nothing for any other device.
+  void need(doc::DeviceId d, const doc::Project& p);
+  // BIGSET-1, main thread: no frame can be presented now (minimised, no window): announced creates do not wait for one.
+  void setNoFrames(bool none) noexcept { noFrames_ = none; }
+  // BIGSET-1, main thread: whether pump() has anything to do again and again (an instance, a pending or a retired one).
+  bool needsPump() const noexcept;
+  uint64_t binariesRead() const;  // BIGSET-1 (tests): plugin files the prefetch read through
   // PB.8, main thread: the app presented a frame (the next deferred create's turn: the header comment).
   void framePresented();
   // Main thread (VP.11): the MTS-ESP output the MtsEsp pitch out reads and each plugin device's table / MIDI channel
@@ -188,6 +226,8 @@ public:
   };
   struct PumpResult {
     bool relower = false;      // a latency changed: the link compiles again (a new PDC plan)
+    bool arrived = false;      // BIGSET-1: a deferred device got its instance: a compile too, but it may wait for more
+    std::string loading;       // BIGSET-1: not empty: created next, after a frame that says so ("Loading Wider (4 of 37)")
     bool wake = false;         // BR22.M: an editor is open or a plugin asked to be processed: the engine must not sleep
     std::vector<Edit> edits;   // editor edits in order (Begin … Value … End per gesture; Output values)
     std::vector<doc::DeviceId> paramsChanged;  // VP.13a (review M4): their values changed in the plugin
@@ -203,7 +243,8 @@ public:
   void pumpOffline();
 
   // Main thread (VP.4b): every live instance's state as it is now (autosave, an export's start); none for those that
-  // save nothing. PB.8: a pending device's is the blob it will be created from (no load is forced).
+  // save nothing. PB.8: a pending device's is the blob it will be created from (no load is forced); BIGSET-1: so is the
+  // one of a device that is asleep, and of a missing plugin.
   // `only` (AF.0): just these devices'.
   PluginStates captureStates(const std::vector<doc::DeviceId>* only = nullptr);
 
@@ -212,6 +253,21 @@ public:
   bool createShadows(const doc::Project& p);
   // BR22.Q, main thread: the state of `d` was loaded by the host: its shadows take it now.
   void followState(doc::DeviceId d);
+
+  // BIGSET-1: SETTINGS A PLUGIN REFUSES. A plugin whose loadState refuses its saved state plays with its defaults, and those
+  // must not be saved over the user's settings: the refused blob is KEPT. Until the user changes the plugin it is, byte for
+  // byte, what captureStates and retire give (so what a save, an autosave, a copy, a preset and an undo carry). From then on
+  // the instance's state is, with the kept blob behind it in the same blob (plugin_pool.cpp withKept; stripped before a
+  // plugin sees it): what counts as the user's change can be a plugin's own doing, so nothing is ever dropped.
+  // A change by the user: a document edit of one of its params (userEdited); a state the host loads into it (loadState: a
+  // preset); while or after its editor was open, a gesture, a dirty or params-changed notice from the pump after the one
+  // that first saw it open on, or a state that differs from that first one. What a plugin raises before that is its own.
+  bool keepsRefused() const noexcept;  // any device whose refused blob still stands for its state
+  void userEdited(doc::DeviceId d);
+  // A state the host loads into the live instance (a preset; a copy's, just after it was added). Errors: the plugin's.
+  Status loadState(doc::DeviceId d, std::vector<uint8_t> blob);
+  std::vector<std::string> takeRefused();   // the plugins (one name per device) that refused since the last call, once each
+  std::string describeRefused() const;      // report lines ("" none): name, device, why, which state is saved
 
   // BR22.Q, main thread: the tracks a running take records from Resampling (LowerOptions::takes), for the next sync.
   void setTakes(std::vector<doc::TrackId> takes) { takes_ = std::move(takes); }
@@ -233,12 +289,21 @@ private:
     std::unique_ptr<plugins::HostedPlugin> plugin;
     // BR.S: its instance is still to create (plugin: the placeholder); when it was added, the pumps since, painted
     bool pending = false, painted = false;
+    bool asleep = false;  // BIGSET-1: switched off, no instance (plugin: the placeholder); never with `pending`
+    bool asked = false;   // BIGSET-1: need(): created although it is switched off, and first
     double since = 0.0;
     uint32_t pumps = 0;
     // BR22.Q: the device it plays; `by`: the recording track it is a shadow for (invalid: the device's own instance)
     doc::DeviceId device;
     doc::TrackId by;
     double movedAt = -1.0;  // a shadow: when its original's state last moved (< 0: it has it)
+    // BIGSET-1 ("settings a plugin refuses"): the refused blob (empty: none), why, whether it still is the device's state;
+    // the instance's state when its editor was first seen open; no pump since the instance was made
+    std::vector<uint8_t> kept;
+    std::string keptWhy;
+    bool keptCounts = false;
+    std::optional<std::vector<uint8_t>> atOpen;
+    bool fresh = true;
     bool shadow() const noexcept { return by.valid(); }
   };
   // BR22.Q: live_ keys of shadows, from here up (no document id is that large: lower.h nodeIdFor), per (device,
@@ -251,17 +316,25 @@ private:
   void takeState(Entry& shadow);                                  // the original's state, when it differs
   std::vector<uint8_t> stateNow(doc::DeviceId d);                 // captureStates of one device (empty: none)
   void create(const doc::Device& d, Entry& e);  // BR.S: the slot taken, the instance made, the table set
-  bool createPending(const doc::Project& p, doc::DeviceId& made);  // ... of the one due pending device whose turn it is
+  void createPending(const doc::Project& p, PumpResult& r);   // ... of the one due pending device whose turn it is
+  // BIGSET-1: the due pending device that goes next (0: none now).
+  uint32_t nextPending(const doc::Project& p);
+  void setPending(uint32_t id, const doc::Device& d, Entry& e);  // BIGSET-1: it waits for its instance from now on
+  void wakeEntry(uint32_t id, const doc::Device& d, Entry& e);   // BIGSET-1: an asleep one is to be created
   // PB.8: the blob a device is created from (the cache, the prefetch, the project's / fallback folder's file; empty:
-  // none). `take`: for the create (moved out of the cache; a missing file is reported), else a copy (captureStates).
-  std::vector<uint8_t> stateFor(uint32_t device, const std::string& who, const std::string& state, bool take,
-                                const std::string& name);
+  // none), moved out of the cache; a missing file is reported.
+  std::vector<uint8_t> stateFor(uint32_t device, const std::string& who, const std::string& state, const std::string& name);
+  // BIGSET-1: the same for a device without an instance that gives its own: a copy, the blob stays in the cache.
+  std::vector<uint8_t> heldState(uint32_t device, const Entry& e);
   void prefetch(uint32_t id, const doc::Device& d);           // PB.8: queued on the prefetch thread
   void retire(uint32_t device, Entry& e);
   void stopAll(const std::function<bool(uint32_t, const Entry&)>& which);  // VP.13a (review L1): their requestStop
   void buryOld();  // SW.1: frees the graveyard's instances nothing holds any more (main thread)
   double now() const;
-  std::unique_ptr<plugins::HostedPlugin> make(const doc::Device& d, bool shadow);
+  std::unique_ptr<plugins::HostedPlugin> make(const doc::Device& d, Entry& e);
+  // BIGSET-1: the state of a device with an instance as it is to be stored (empty: it gives none).
+  std::vector<uint8_t> ownState(Entry& e);
+  void refused(Entry& e, std::vector<uint8_t> blob, const std::string& why, const std::string& name);
   uint32_t takeSlot();
   template <class F>
   void onMain(F&& f) {  // the lifecycle calls (Config::mainThread)
@@ -271,7 +344,16 @@ private:
   bool syncHere(const doc::Project& p, bool mayDefer);
   void resetHere();
   size_t pendingCount_ = 0;  // BR.S
-  // PB.8: when the last deferred create ended (0: none yet) and whether a frame was presented since.
+  size_t batchDone_ = 0;     // BIGSET-1: created since pendingCount_ was last 0 ("n of m")
+  // BIGSET-1: the device named last and not created yet (0: none), when, and the pumps since.
+  uint32_t announced_ = 0;
+  double announcedAt_ = 0.0;
+  uint32_t announcedPumps_ = 0;
+  bool noFrames_ = false;
+  std::vector<std::string> refused_;  // BIGSET-1: takeRefused
+  std::set<uint32_t> refusedTold_;    // ... the devices it named in this project
+  // PB.8: when the last deferred create ended (0: none yet) and whether a frame was presented since (BIGSET-1: or since
+  // the next one was named).
   double lastCreate_ = 0.0;
   bool framed_ = true;
   struct Prefetch;  // PB.8 (plugin_pool.cpp): the thread, its queue and results

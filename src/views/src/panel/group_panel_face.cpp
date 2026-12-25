@@ -126,6 +126,20 @@ private:
   GroupResponses* used_ = nullptr;
 };
 
+// What a tile's marks are painted with (paintTile): no analysis feed — a display that found one took it for the one
+// colour it averages to: a thread, its analysers and a history of 2 to 4 MB, for every compressor and dynamic band of the
+// project — and, where the host shows very many faces, no analytic responses.
+class TileTarget final : public ForwardingTarget {
+public:
+  TileTarget(PanelTarget& in, bool sparse) : ForwardingTarget(in), sparse_(sparse) {}
+  devices::SpectrumFeed* signalFeed(const doc::Binding&) override { return nullptr; }
+  devices::SpectrumFeed* traceFeed(const doc::PanelElement&) override { return nullptr; }
+  GroupResponses* responses() override { return sparse_ ? nullptr : in_.responses(); }
+
+private:
+  bool sparse_;
+};
+
 }  // namespace
 
 // ---- GroupPanelFace -------------------------------------------------------------------------------------------------
@@ -676,7 +690,20 @@ void GroupPanelFace::setShown(bool shown) {
   for (const std::unique_ptr<Element>& e : elements_) e->setShown(shown);
 }
 
+void GroupPanelFace::saveLocal(std::vector<std::pair<uint32_t, double>>& out) const {
+  for (const std::unique_ptr<Element>& e : elements_)
+    if (e->binding() == nullptr)
+      if (const std::optional<double> s = e->selection(*target_)) out.emplace_back(e->id(), *s);
+}
+
+void GroupPanelFace::restoreLocal(std::span<const std::pair<uint32_t, double>> from) {
+  for (const auto& [id, v] : from)
+    for (const std::unique_ptr<Element>& e : elements_)
+      if (e->id() == id) e->setLocalSelection(v);
+}
+
 VoiceTapReader* GroupPanelFace::voices() const noexcept {
+  if (tiled_) return nullptr;  // BIGSET-2: (asking a display for its reader makes its tap and feed)
   VoiceTapReader* one = nullptr;
   size_t n = 0;
   for (const std::unique_ptr<Element>& e : elements_)
@@ -1001,9 +1028,10 @@ void GroupPanelFace::paintTile(ui::FacePainter& p, const FaceEnv& env) {
     const size_t n = std::min(big.size(), kTileMarks);
     std::partial_sort(big.begin(), big.begin() + static_cast<std::ptrdiff_t>(n), big.end(),
                       [](const auto& x, const auto& y) { return x.first > y.first || (x.first == y.first && x.second < y.second); });
+    TileTarget quiet(*target_, env.sparse);
     ElementEnv ee;
     ee.theme = &th;
-    ee.target = target_.get();
+    ee.target = &quiet;
     ee.uiScale = env.uiScale;
     for (size_t k = 0; k < n; ++k) {
       Element& e = *elements_[big[k].second];
@@ -1085,7 +1113,10 @@ void paintChipPlate(ui::FacePainter& p, const ui::Theme& th, Vec2 ws) {
 void GroupPanelFace::paintLive(ui::FacePainter& p, const FaceEnv& env) {
   (void)sync();
   stats_ = {};
-  tiled_ = tileAt(p.transform().scale) && cable_ < 0 && !popupRect();  // SW.P3 (a gesture on it: drawn in full)
+  // SW.P3 (a gesture on it: drawn in full). BIGSET-2: a tile's displays let go at once; drawn in full, the paint takes them again.
+  const bool tile = tileAt(p.transform().scale) && cable_ < 0 && !popupRect();
+  if (std::exchange(tiled_, tile) != tile && shown_ == 1)
+    for (const std::unique_ptr<Element>& e : elements_) e->setShown(!tile);
   if (tiled_) {
     drawn_.clear();  // (no rings to hit)
     paintTile(p, env);
@@ -2026,7 +2057,7 @@ bool GroupPanelFace::stretchTo(float width) {
 
 // ---- sources --------------------------------------------------------------------------------------------------------
 
-GroupPanelFace::Source docPanelSource(ViewContext& ctx, doc::DeviceId group, bool strip, float bar) {
+GroupPanelFace::Source docPanelSource(ViewContext& ctx, doc::DeviceId group, bool strip, float bar, bool presets) {
   // The group's device, found once per snapshot (a paint reads the source; findDevice walks the project).
   struct Memo {
     doc::Snapshot seen;
@@ -2034,6 +2065,7 @@ GroupPanelFace::Source docPanelSource(ViewContext& ctx, doc::DeviceId group, boo
     doc::PanelPtr source;  // BR21.B: the group's panel the strip panel was made from, and its Mix block: while both
     doc::DeviceId mix;     // stay, the face keeps the same panel (its elements — a drag in progress — live on)
     bool offer = false;    // BR22.B: the Mix bar without a Mix block (doc::offersGroupMix)
+    doc::StripPreset preset = doc::StripPreset::None;  // PS.1
     doc::PanelPtr bar;     // BR22.B: the empty panel the strip stands on alone
   };
   auto memo = std::make_shared<Memo>();
@@ -2043,24 +2075,27 @@ GroupPanelFace::Source docPanelSource(ViewContext& ctx, doc::DeviceId group, boo
     p->height = 0.0f;
     memo->bar = std::move(p);
   }
-  return [&ctx, group, memo, strip]() -> doc::PanelPtr {
+  return [&ctx, group, memo, strip, presets]() -> doc::PanelPtr {
     const doc::Snapshot& s = ctx.doc();
     if (s != memo->seen) {
       memo->seen = s;
-      const doc::DeviceLoc loc = s ? doc::findDevice(*s, group) : doc::DeviceLoc{};
+      const doc::GroupMixIndex* index = ctx.groupMixes();
+      const doc::GroupMixIndex::At loc = index != nullptr ? index->find(group) : doc::GroupMixIndex::At{};
       const doc::Device* d = loc.device;
       const doc::PanelPtr own = d == nullptr ? nullptr : memo->bar ? memo->bar : d->hasPanel() ? d->panel : nullptr;
       if (own && strip && loc.track != nullptr && !doc::roundFace(*own, &loc.track->devices)) {  // BR21.B: the strip under every group's face
-        const doc::Device* m = doc::groupMixBlockOf(*loc.track, group);
+        const doc::Device* m = index->mixBlock(group);
         const doc::DeviceId mix = m != nullptr ? m->id : doc::DeviceId{};
-        const bool offer = m == nullptr && doc::offersGroupMix(*s, *loc.track, *d);
+        const bool offer = m == nullptr && index->offers(*d);
+        const doc::StripPreset preset = presets ? doc::stripPresetOf(*d) : doc::StripPreset::None;
         // BR22.B: the drag that makes the Mix block keeps its bar until it ends (the bar then binds the block).
         if (memo->panel && memo->source == own && memo->offer && mix.valid() && ctx.store().inGesture()) {
           memo->seen = nullptr;
           return memo->panel;
         }
-        if (!memo->panel || memo->source != own || memo->mix != mix || memo->offer != offer) {
-          memo->panel = std::make_shared<const doc::Panel>(doc::withStrip(*own, group, mix, offer));
+        if (!memo->panel || memo->source != own || memo->mix != mix || memo->offer != offer || memo->preset != preset) {
+          memo->panel = std::make_shared<const doc::Panel>(doc::withStrip(*own, group, mix, offer, preset));
+          memo->preset = preset;
           memo->source = own;
           memo->mix = mix;
           memo->offer = offer;

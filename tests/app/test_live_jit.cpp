@@ -23,6 +23,7 @@
 #include "pq/app/project_link.h"
 #include "pq/compile/compile.h"
 #include "pq/document/edit_panels.h"
+#include "pq/document/edit_tracks.h"
 #include "pq/document/lower.h"
 #include "pq/engine/null_device.h"
 #include "pq/jit/compiler.h"
@@ -593,4 +594,52 @@ TEST_CASE("BR22.P: a parked quick-tier image never replaces the final image publ
   MESSAGE(l.stats().parkedJit << " parked, " << js.firstImages << " first images published, " << js.refined << " refined, "
                               << js.superseded << " superseded, " << l.quickTierUnits() << " units in the quick tier");
   f.store.unsubscribe(sub);
+}
+
+// BIGSET-5 (T1b.4's "opening a stock device" failed in 1 of 10 runs under load): the master's JIT image lands after the
+// last block before an edit, so it is still queued when the topology with the new track arrives. The switch used to wait a
+// block for it, and the track's first note, which starts in that block, was lost whole.
+TEST_CASE("BIGSET-5: a topology behind a queued JIT image switches in its first block: a new track's first note plays, sample-exact") {
+  DocumentStore sj, si;  // a new project each (master only)
+  Gate gate;
+  auto lj = link(sj.current(), true, &gate), li = link(si.current(), false, nullptr);
+  [[maybe_unused]] const ListenerId subj = sj.subscribe([&](const StoreEvent& e) { lj->onDocumentChange(e); });
+  [[maybe_unused]] const ListenerId subi = si.subscribe([&](const StoreEvent& e) { li->onDocumentChange(e); });
+  Player pj(*lj), pi(*li);
+  pj.run(20);
+  pi.run(20);
+  gate.release();
+  REQUIRE(lj->waitForJit(120.0));
+  REQUIRE(lj->engine().program()->queued(0) >= 1);  // the order this test is about: no block has taken it
+  auto addTrack = [](DocumentStore& store) {
+    auto e = ops::createTrack(*store.current(), store.ids(), TrackKind::Midi);
+    REQUIRE(e.ok());
+    REQUIRE(store.dispatch(e->command).ok());
+    const TrackId t = e->tracks.at(0);
+    IdSource& ids = store.ids();
+    std::vector<Note> notes;
+    for (int i = 0; i < 2; ++i) notes.push_back(playback_fixture::note(ids, i * kPpq, kPpq / 2, 4 * i, 0, 100.0f));
+    REQUIRE(store.dispatch(AddClip{t, playback_fixture::clip(ids, 0, kTicksPerWhole, notes, "clip")}).ok());
+  };
+  addTrack(sj);
+  addTrack(si);
+  lj->flush();
+  li->flush();
+  REQUIRE(lj->engine().program()->topologyPending());
+  lj->play(0);
+  li->play(0);
+  pj.run(1);
+  pi.run(1);
+  CHECK_FALSE(lj->engine().program()->topologyPending());
+  CHECK(lj->engine().program()->stats().topologyWaitBlocks == 0);
+  pj.run(20);
+  pi.run(20);
+  float peak = 0.0f;
+  for (float x : pi.out) peak = std::max(peak, std::fabs(x));
+  CHECK(peak > 0.01f);  // the first note sounds by now
+  REQUIRE(lj->waitForJit(120.0));
+  pj.run(150);
+  pi.run(150);
+  CHECK(unitsOn(*lj, engine::ImageBackend::Jit) == lj->engine().program()->numUnits());
+  CHECK(firstDifference(pj.out, pi.out) == pi.out.size());
 }

@@ -32,6 +32,7 @@
 #include "pq/document/edit_meta.h"
 #include "pq/document/modules_effects.h"
 #include "pq/document/modules_eq.h"
+#include "pq/document/modules_lanes.h"
 #include "pq/document/plugin_devices.h"
 #include "pq/document/racks.h"
 #include "pq/meta/registry.h"
@@ -138,7 +139,7 @@ TEST_CASE("als: the set read plain and gzip'd alike — tracks, mixer, clips, no
   {
     std::vector<std::string> names;
     for (const AlsDevice& d : keys.devices) names.push_back(d.name);
-    CHECK(names == std::vector<std::string>{"Operator", "Eq8", "Eq8"});
+    CHECK(names == std::vector<std::string>{"Collision", "Eq8", "Eq8"});
     CHECK(keys.devices[1].on);
     CHECK_FALSE(keys.devices[2].on);
     CHECK(keys.devices[1].param("Bands.1/ParameterA/Freq", 0.0) == 500.0);
@@ -317,9 +318,9 @@ TEST_CASE("als: imported as the project (one undo step) — groups nest, mixer a
   CHECK(rep.skippedAutomation == 1);
   REQUIRE(rep.missingSamples.size() == 1);
   CHECK(rep.missingSamples[0].find("gone.wav") != std::string::npos);
-  // AL.2: the two EQ Eights, the return's Reverb and the master's Limiter as ours; the Operator listed.
+  // AL.2: the two EQ Eights, the return's Reverb and the master's Limiter as ours; the Collision listed.
   CHECK(rep.devices == 4);
-  CHECK(rep.skippedDevices == std::vector<std::string>{"Operator"});
+  CHECK(rep.skippedDevices == std::vector<std::string>{"Collision"});
   CHECK(rep.lines().size() >= 4);
   // What the devices became — the modules on the tracks' paths in order, the parameters in our units.
   std::vector<const Device*> eqs;
@@ -328,12 +329,12 @@ TEST_CASE("als: imported as the project (one undo step) — groups nest, mixer a
   REQUIRE(eqs.size() == 2);
   CHECK(eqs[0]->active);
   CHECK_FALSE(eqs[1]->active);
-  // The set's Operator is not ours: no instrument in its place (not a new track's own either), and the report says whose it was.
+  // The set's Collision is not ours: no instrument in its place (not a new track's own either), and the report says whose it was.
   for (const DevicePtr& d : keys.devices)
     if (!d->group.valid()) CHECK(d->name == "EQ");
-  CHECK(rep.missingInstruments == std::vector<std::string>{"Keys (Operator)"});
+  CHECK(rep.missingInstruments == std::vector<std::string>{"Keys (Collision)"});
   bool said = false;
-  for (const std::string& l : rep.lines()) said = said || (l.find("Silent") != std::string::npos && l.find("Keys (Operator)") != std::string::npos);
+  for (const std::string& l : rep.lines()) said = said || (l.find("Silent") != std::string::npos && l.find("Keys (Collision)") != std::string::npos);
   CHECK(said);
   // Three bands on (the third was off in Live): HP 12 dB at 80 Hz, a bell at 500 Hz +3 dB Q 2, LP 48 dB at 12 kHz.
   std::vector<const Device*> bands;
@@ -717,9 +718,9 @@ TEST_CASE("als: a MIDI track has the instrument of the set or none, never a new 
   REQUIRE(effects.tops().size() == 1);
   CHECK(effects.tops()[0]->name == "Utility");
   CHECK(effects.rep.missingInstruments == std::vector<std::string>{"T (Collision)"});
-  const OneTrack rack({alsRack("InstrumentGroupDevice", {{alsDevice("OriginalSimpler")}, {alsDevice("Operator")}})}, AlsTrack::Kind::Midi);
+  const OneTrack rack({alsRack("InstrumentGroupDevice", {{alsDevice("OriginalSimpler")}, {alsDevice("Collision")}})}, AlsTrack::Kind::Midi);
   CHECK(rack.tops().size() == 2);  // its two chains
-  CHECK(rack.rep.missingInstruments == std::vector<std::string>{"T (Operator)"});
+  CHECK(rack.rep.missingInstruments == std::vector<std::string>{"T (Collision)"});
   AlsDevice vst = alsDevice("PluginDevice");
   vst.pluginFormat = "vst2";
   vst.pluginName = "Old Synth";
@@ -727,6 +728,614 @@ TEST_CASE("als: a MIDI track has the instrument of the set or none, never a new 
   const OneTrack two({vst}, AlsTrack::Kind::Midi);
   CHECK(two.tops().empty());
   CHECK(two.rep.missingInstruments == std::vector<std::string>{"T (Old Synth)"});
+}
+
+TEST_CASE("als: Live 12.2's Auto Filter (AutoFilter2) — Hz and seconds as they are, its types and Morph, its LFO's rates (the slowest "
+          "first); a type of its own is named") {
+  const OneTrack t({alsDevice("AutoFilter2", {{"Filter_Type", 1.0}, {"Filter_Slope", 0.0}, {"Filter_Frequency", 432.0},
+                                              {"Filter_Drive", 0.5}, {"Lfo_Amount", 0.3}, {"Lfo_Waveform", 7.0}, {"Lfo_TimeMode", 2.0},
+                                              {"Lfo_SyncedRate", 17.0}, {"Lfo_Phase", 90.0}, {"Lfo_PhaseOffset", 180.0},
+                                              {"Lfo_Smoothing", 0.25}, {"Envelope_Amount", -0.4}, {"Envelope_Attack", 0.02},
+                                              {"Envelope_Release", 0.5}, {"DryWet", 0.75}}),
+                    alsDevice("AutoFilter2", {{"Filter_Type", 4.0}, {"Filter_Morph", 0.25}, {"Lfo_TimeMode", 3.0}, {"Lfo_SyncedRate", 12.0}}),
+                    alsDevice("AutoFilter2", {{"Lfo_TimeMode", 1.0}, {"Lfo_Time", 4.0}, {"Lfo_StereoMode", 1.0}, {"Lfo_Spin", 0.5},
+                                              {"SoftClipOn", 1.0}}),
+                    alsDevice("AutoFilter2", {{"Lfo_TimeMode", 5.0}, {"Lfo_Sixteenth", 2.0}}),
+                    alsDevice("AutoFilter2", {{"Filter_Type", 9.0}})});
+  const std::vector<const Device*> d = t.tops();
+  REQUIRE(d.size() == 4);
+  for (const Device* x : d) CHECK(x->name == "Auto Filter");
+  auto beats = [&](size_t i) { return lfoSyncRateBeats(static_cast<size_t>(std::lround(t.units(d[i]->id, "Sync Rate")))); };
+  CHECK(t.units(d[0]->id, "Type") == 1.0);
+  CHECK(t.units(d[0]->id, "Stages") == 1.0);
+  CHECK(t.units(d[0]->id, "Frequency") == doctest::Approx(432.0).epsilon(1e-3));
+  CHECK(t.units(d[0]->id, "Drive") == doctest::Approx(12.0).epsilon(1e-3));
+  CHECK(t.units(d[0]->id, "LFO Amount") == doctest::Approx(0.3).epsilon(1e-3));
+  CHECK(t.units(d[0]->id, "Env Amount") == doctest::Approx(-0.4).epsilon(1e-3));
+  CHECK(t.units(d[0]->id, "Mix") == doctest::Approx(0.75).epsilon(1e-3));
+  CHECK(t.units(d[0]->id, "Attack") == doctest::Approx(0.02).epsilon(1e-3));
+  CHECK(t.units(d[0]->id, "Release") == doctest::Approx(0.5).epsilon(1e-3));
+  CHECK(t.units(d[0]->id, "Shape") == 5.0);  // S & H: our Random
+  CHECK(t.units(d[0]->id, "Sync") == 1.0);
+  CHECK(beats(0) == doctest::Approx(0.25));  // 1/16
+  CHECK(t.units(d[0]->id, "Stereo Phase") == doctest::Approx(0.25).epsilon(1e-3));
+  CHECK(t.units(d[0]->id, "Phase") == doctest::Approx(0.5).epsilon(1e-3));
+  CHECK(t.units(d[0]->id, "Smooth") == doctest::Approx(0.25).epsilon(1e-3));
+  CHECK(t.units(d[1]->id, "Type") == 2.0);  // Morph's quarter: band pass
+  CHECK(t.units(d[1]->id, "Stages") == 2.0);
+  CHECK(beats(1) == doctest::Approx(2.0 / 3.0));  // a triplet quarter
+  CHECK(t.units(d[2]->id, "Sync") == 0.0);
+  CHECK(t.units(d[2]->id, "Rate") == doctest::Approx(0.25).epsilon(1e-3));
+  CHECK(t.units(d[2]->id, "Spin") == doctest::Approx(0.5).epsilon(1e-3));
+  CHECK(beats(3) == doctest::Approx(0.5));
+  auto noted = [&](std::string_view s) {
+    return std::any_of(t.rep.notes_.begin(), t.rep.notes_.end(), [&](const std::string& n) { return n.find(s) != std::string::npos; });
+  };
+  CHECK(noted("Vowel"));
+  CHECK(noted("Auto Filter: the output's soft clip not imported (T)"));
+  CHECK(t.rep.notes_.size() == 2);
+}
+
+TEST_CASE("als: Live's Multiband Dynamics is a Multiband Compressor with its numbers; a split that is off is one band fewer") {
+  // OTT, Flatline (its high split off), and one with its low split off, Peak, a hard knee, a band off and one soloed.
+  const std::map<std::string, double> ott = {
+      {"SplitLowMidOn", 1.0}, {"SplitMidHighOn", 1.0}, {"SplitLowMid", 88.2818}, {"SplitMidHigh", 2500.0}, {"SoftKnee", 1.0},
+      {"EnvelopeIsPeak", 0.0}, {"OutputGain", 0.0}, {"GlobalAmount", 1.0}, {"GlobalTime", 1.0},
+      {"InputGainLow", 5.2}, {"InputGainMid", 5.2}, {"InputGainHigh", 5.2}, {"GainLow", 10.3}, {"GainMid", 5.7}, {"GainHigh", 10.3},
+      {"AboveThresholdLow", -33.75}, {"AboveThresholdMid", -30.25}, {"AboveThresholdHigh", -35.5},
+      {"BelowThresholdLow", -40.75}, {"BelowThresholdMid", -41.75}, {"BelowThresholdHigh", -40.75},
+      {"AboveRatioLow", -0.985}, {"AboveRatioMid", -0.985}, {"AboveRatioHigh", -1.0},
+      {"BelowRatioLow", 0.76}, {"BelowRatioMid", 0.76}, {"BelowRatioHigh", 0.76},
+      {"AttackLow", 47.85}, {"AttackMid", 22.36}, {"AttackHigh", 13.465}, {"ReleaseLow", 282.36}, {"ReleaseMid", 282.36}, {"ReleaseHigh", 131.95}};
+  std::map<std::string, double> flat = ott;
+  flat["SplitMidHighOn"] = 0.0, flat["SplitLowMid"] = 66.202, flat["GlobalAmount"] = 0.84, flat["GlobalTime"] = 10.0, flat["OutputGain"] = 6.3;
+  std::map<std::string, double> upper = ott;
+  upper["SplitLowMidOn"] = 0.0, upper["SoftKnee"] = 0.0, upper["EnvelopeIsPeak"] = 1.0, upper["ActiveMid"] = 0.0, upper["SoloHigh"] = 1.0;
+  upper["SideChain/OnOff"] = 1.0, upper["BelowRatioHigh"] = -1.355;
+  const OneTrack t({alsDevice("MultibandDynamics", ott), alsDevice("MultibandDynamics", flat), alsDevice("MultibandDynamics", upper, false)});
+  const std::vector<const Device*> d = t.tops();
+  REQUIRE(d.size() == 3);
+  auto near = [](double v) { return doctest::Approx(v).epsilon(1e-3); };
+  auto info = [&](size_t i) {
+    const std::optional<MultibandInfo> x = multibandInfo(t.f.doc(), d[i]->id);
+    REQUIRE(x.has_value());
+    CHECK(x->dynamics);
+    return *x;
+  };
+  auto at = [&](DeviceId v) { return valueBlockUnits(*findDevice(t.f.doc(), v).device); };
+  const MultibandInfo a = info(0), b = info(1), c = info(2);
+  REQUIRE(a.bands == 3);
+  CHECK(at(a.crossover[0]) == near(88.2818));
+  CHECK(at(a.crossover[1]) == near(2500.0));
+  CHECK(at(a.knee) == near(6.0));
+  CHECK(at(a.detector) == 1.0);
+  CHECK(at(a.amount) == near(1.0));
+  const double gain[] = {10.3, 5.7, 10.3}, above[] = {-33.75, -30.25, -35.5}, attack[] = {0.04785, 0.02236, 0.013465};
+  for (size_t k = 0; k < 3; ++k) {
+    CAPTURE(k);
+    CHECK(at(a.band[k].input) == near(5.2));
+    CHECK(at(a.band[k].gain) == near(gain[k]));
+    CHECK(at(a.band[k].above) == near(above[k]));
+    CHECK(at(a.band[k].aboveRatio) == near(k == 2 ? -1.0 : -0.985));
+    CHECK(at(a.band[k].below) == near(k == 1 ? -41.75 : -40.75));
+    CHECK(at(a.band[k].belowRatio) == near(0.76));
+    CHECK(at(a.band[k].attack) == near(attack[k]));
+    CHECK(at(a.band[k].release) == near(k == 2 ? 0.13195 : 0.28236));
+    CHECK(at(a.band[k].active) == 1.0);
+  }
+  REQUIRE(b.bands == 2);  // Low and Mid stay
+  CHECK(at(b.crossover[0]) == near(66.202));
+  CHECK(at(b.band[0].gain) == near(10.3));
+  CHECK(at(b.band[1].gain) == near(5.7));
+  CHECK(at(b.amount) == near(0.84));
+  CHECK(at(b.time) == near(10.0));
+  CHECK(at(b.output) == near(6.3));
+  REQUIRE(c.bands == 2);  // Mid and High stay
+  CHECK_FALSE(d[2]->active);
+  CHECK(at(c.crossover[0]) == near(2500.0));
+  CHECK(at(c.knee) == near(0.0));
+  CHECK(at(c.detector) == 0.0);
+  CHECK(at(c.band[0].active) == 0.0);
+  CHECK(at(c.band[0].gain) == near(0.0));  // (a band that is off: Live passes it as it is)
+  CHECK(at(c.band[1].gain) == near(10.3));
+  CHECK(at(c.band[1].belowRatio) == near(-1.355));
+  CHECK(at(c.band[1].solo) == 1.0);
+  CHECK(t.rep.notes_ == std::vector<std::string>{"Multiband Compressor: its sidechain (the bands hear their own sound) not imported (T)"});
+}
+
+TEST_CASE("als: a Multiband Dynamics' split switches are read from the file; an envelope on a band's threshold is a lane") {
+  const std::string x = R"(<Ableton MajorVersion="5" Creator="Ableton Live 12.2"><LiveSet><Tracks><AudioTrack Id="1"><Name><EffectiveName Value="T" /></Name>
+<DeviceChain><DeviceChain><Devices><MultibandDynamics Id="0"><On><Manual Value="true" /></On><SplitLowMidOn Value="true" /><SplitMidHighOn Value="false" />
+<SplitLowMid><Manual Value="150" /></SplitLowMid><SoloMid Value="true" /></MultibandDynamics></Devices></DeviceChain></DeviceChain></AudioTrack></Tracks></LiveSet></Ableton>)";
+  auto set = parseAls(std::vector<uint8_t>(x.begin(), x.end()));
+  REQUIRE_MESSAGE(set.ok(), (set.ok() ? "" : set.error().message));
+  REQUIRE(set->tracks.size() == 1);
+  REQUIRE(set->tracks[0].devices.size() == 1);
+  AlsDevice m = set->tracks[0].devices[0];
+  CHECK(m.param("SplitLowMidOn", -1.0) == 1.0);
+  CHECK(m.param("SplitMidHighOn", -1.0) == 0.0);
+  CHECK(m.param("SoloMid", -1.0) == 1.0);
+  CHECK(m.param("SoloLow", -1.0) == 0.0);
+  m.automation["AboveThresholdLow"] = {{0.0, -30.0}, {4.0, -10.0}};
+  m.automation["AboveThresholdHigh"] = m.automation["AboveThresholdLow"];  // (of the band that is gone: not heard)
+  const OneTrack t({m});
+  CHECK(t.rep.deviceAutomation == 1);
+  CHECK(t.rep.notes_.empty());
+}
+
+// ---- Operator ------------------------------------------------------------------------------------------------------
+
+namespace {
+
+// Whether a wire goes from block `from` to block `to` (or into a block inside it).
+bool wired(const OneTrack& t, DeviceId from, DeviceId to) {
+  for (const Wire& w : wiresOf(t.f.doc()))
+    if (w.from == from && (w.to == to || groupContains(t.track().devices, to, w.to))) return true;
+  return false;
+}
+DeviceId block(const OneTrack& t, DeviceId root, std::string_view name) {  // directly in `root`
+  for (const DevicePtr& d : t.track().devices)
+    if (d->group == root && d->name == name) return d->id;
+  FAIL_CHECK("no " << std::string(name));
+  return {};
+}
+
+}  // namespace
+
+TEST_CASE("als: Operator — pitch, levels (a modulator's twice Live's), envelopes, the algorithm's cables, filter, voices; what is "
+          "not ours is named") {
+  std::map<std::string, double> p{{"Globals/Algorithm", 7.0}, {"Globals/Transpose", -12.0}, {"Globals/Volume", 0.5},
+                                  {"Globals/NumVoices", 0.0}, {"Globals/PortamentoOn", 1.0}, {"Globals/PortamentoTime", 80.0},
+                                  {"Globals/SpreadAmount", 40.0}};
+  auto osc = [&](int i, double coarse, double fine, double volume) {
+    const std::string o = "Operator." + std::to_string(i) + "/";
+    p[o + "IsOn"] = 1.0, p[o + "Tune/Coarse"] = coarse, p[o + "Tune/Fine"] = fine, p[o + "Volume"] = volume;
+    p[o + "Envelope/AttackLevel"] = 0.000316, p[o + "Envelope/DecayLevel"] = 1.0, p[o + "Envelope/SustainLevel"] = 1.0;
+  };
+  osc(0, 2.0, 500.0, 1.0);
+  osc(1, 0.0, 0.0, 0.25);
+  osc(2, 20.0, 0.0, 0.4);
+  osc(3, 3.0, 0.0, 0.1);
+  p["Operator.1/Envelope/DecayLevel"] = 0.5, p["Operator.1/Envelope/SustainLevel"] = 0.125;
+  p["Operator.1/Envelope/DecayTime"] = 250.0;
+  p["Filter/OnOff"] = 1.0, p["Filter/Type"] = 4.0, p["Filter/Morph"] = 0.5, p["Filter/Frequency"] = 900.0, p["Filter/Slope"] = 1.0;
+  p["Filter/FrequencyKeyScale"] = 100.0;
+  const OneTrack t({alsDevice("Operator", p)}, AlsTrack::Kind::Midi);
+  REQUIRE(t.tops().size() == 1);
+  const DeviceId m = t.tops()[0]->id;
+  CHECK(t.tops()[0]->name == "Operator");
+  CHECK(t.rep.devices == 1);
+  CHECK(t.rep.missingInstruments.empty());
+  CHECK(t.units(m, "Coarse A") == doctest::Approx(2.0));
+  CHECK(t.units(m, "Coarse B") == doctest::Approx(0.5));  // Live's 0
+  CHECK(t.units(m, "Coarse C") == doctest::Approx(20.0));
+  CHECK(t.units(block(t, m, "Phase Accumulator A"), "Pitch") == doctest::Approx(1200.0 * std::log2(1.5) - 1200.0).epsilon(1e-4));
+  CHECK(t.units(block(t, m, "Phase Accumulator B"), "Pitch") == doctest::Approx(-1200.0).epsilon(1e-4));
+  CHECK(t.units(m, "Level B") == doctest::Approx(0.25 * 0.5 * 2.0).epsilon(1e-4));  // its volume, its envelope's peak, 2 cycles
+  CHECK(t.units(m, "Level C") == doctest::Approx(0.4).epsilon(1e-4));               // a carrier
+  CHECK(t.units(m, "Level D") == doctest::Approx(0.2).epsilon(1e-4));
+  CHECK(t.units(m, "Volume") == doctest::Approx(0.5).epsilon(1e-4));
+  const Device* env = nullptr;
+  for (const DevicePtr& d : t.track().devices)
+    if (d->group == block(t, m, "Envelope B") && isMetaDevice(*d)) env = d.get();
+  REQUIRE(env != nullptr);
+  const pq::meta::Type* type = pq::meta::findType("envelope");
+  auto inEnv = [&](const char* name) {
+    const auto i = static_cast<size_t>(type->paramIndex(name));
+    return pq::dsp::evalCurveUnits(metaParamCurve(*env, "", *type, i), metaParamPosition(*env, "", *type, i));
+  };
+  CHECK(inEnv("sustain") == doctest::Approx(0.25).epsilon(1e-3));  // of the peak
+  CHECK(inEnv("decay") == doctest::Approx(0.25).epsilon(1e-3));
+  // Live's algorithm 8: B > A | D > C.
+  const DeviceId filter = block(t, m, "Filter");
+  CHECK(wired(t, block(t, m, "x level B"), block(t, m, "Phase Accumulator A")));
+  CHECK(wired(t, block(t, m, "x level D"), block(t, m, "Phase Accumulator C")));
+  CHECK_FALSE(wired(t, block(t, m, "x level C"), block(t, m, "Phase Accumulator B")));
+  CHECK(wired(t, block(t, m, "x level C"), filter));
+  CHECK(wired(t, block(t, m, "Envelope A"), filter));
+  CHECK_FALSE(wired(t, block(t, m, "x level B"), filter));
+  CHECK(t.units(filter, "Type") == doctest::Approx(1.0));  // Morph's middle: high pass
+  CHECK(t.units(filter, "Stages") == doctest::Approx(2.0));
+  CHECK(t.units(filter, "Frequency") == doctest::Approx(900.0).epsilon(1e-3));
+  CHECK(wired(t, m, filter));  // the cutoff follows the note
+  const GroupPolyphony poly = groupPolyphony(*t.tops()[0]);
+  CHECK(poly.voices == 1);
+  CHECK(poly.mono);
+  CHECK(poly.glide == doctest::Approx(0.08));
+  // Spread: the oscillators read the note's Hz in two channels 2 x 4 cents apart, and a modulated phase takes both.
+  CHECK(t.units(m, "Spread") == doctest::Approx(4.0).epsilon(1e-4));
+  for (const char* x : {"x coarse A", "x coarse B", "x coarse C", "x coarse D"}) {
+    CHECK(wired(t, block(t, m, "x detune"), block(t, m, x)));
+    CHECK_FALSE(wired(t, m, block(t, m, x)));
+  }
+  auto stereo = [&](const char* accumulator) {
+    for (const DevicePtr& d : t.track().devices)
+      if (d->group == block(t, m, accumulator) && d->name == "Phase") return d->setting(kValueStereoSetting) != nullptr;
+    return false;
+  };
+  CHECK(stereo("Phase Accumulator A"));
+  CHECK(stereo("Phase Accumulator C"));
+  CHECK_FALSE(stereo("Phase Accumulator B"));
+  CHECK(t.rep.notes_.empty());
+}
+
+TEST_CASE("als: Operator — an oscillator that is off, noise and a fixed frequency are silent, the last two named; the partials of "
+          "a user wave are read from the set") {
+  const OneTrack t({alsDevice("Operator", {{"Operator.0/WaveForm", 21.0}, {"Operator.1/IsOn", 0.0}, {"Operator.1/Volume", 0.5},
+                                           {"Operator.2/Volume", 0.5}, {"Operator.2/Tune/FixedFrequencyOn", 1.0}})},
+                   AlsTrack::Kind::Midi);
+  REQUIRE(t.tops().size() == 1);
+  CHECK(t.units(t.tops()[0]->id, "Level B") == 0.0);
+  CHECK(t.units(t.tops()[0]->id, "Level C") == 0.0);
+  CHECK(t.rep.notes_.size() == 2);
+  const std::string x =
+      "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Ableton Creator=\"Ableton Live 12.2.7\"><LiveSet><Tracks><MidiTrack Id=\"2\"><DeviceChain>"
+      "<DeviceChain><Devices><Operator Id=\"0\"><Operator.1><WaveForm><Manual Value=\"22\" /></WaveForm><UserHarmonics>"
+      "<Harmonics.0 Value=\"1\" /><Harmonics.1 Value=\"0\" /><Harmonics.4 Value=\"0.25\" /><NumHarmonics Value=\"16\" />"
+      "<ExpansionMode Value=\"0\" /><Normalize Value=\"false\" /></UserHarmonics></Operator.1></Operator></Devices></DeviceChain>"
+      "</DeviceChain></MidiTrack></Tracks></LiveSet></Ableton>";
+  auto set = parseAls(std::vector<uint8_t>(x.begin(), x.end()));
+  REQUIRE(set.ok());
+  REQUIRE(set->tracks.size() == 1);
+  REQUIRE(set->tracks[0].devices.size() == 1);
+  const AlsDevice& d = set->tracks[0].devices[0];
+  CHECK(d.param("Operator.1/UserHarmonics/0", 0.0) == 1.0);
+  CHECK(d.param("Operator.1/UserHarmonics/4", 0.0) == 0.25);
+  CHECK(d.params.count("Operator.1/UserHarmonics/1") == 0);
+  CHECK(d.param("Operator.1/UserHarmonics/Normalize", 1.0) == 0.0);
+}
+
+TEST_CASE("als: what a mapped device loses is named — one line a kind with its tracks, a track once; at Live's defaults nothing") {
+  std::map<std::string, double> rest{{"Globals/Tone", 0.699999988}, {"Globals/PitchBendRange", 2.0}, {"Operator.0/Retrigger", 1.0},
+                                     {"Operator.0/Volume", 1.0},   {"Operator.1/Feedback", 40.0},   {"Lfo/LfoAmount", 0.1}};
+  for (const char* e : {"Operator.0/Envelope/", "Operator.1/Envelope/"}) {
+    const std::string at = e;
+    rest[at + "AttackSlope"] = 0.0, rest[at + "DecaySlope"] = 1.0, rest[at + "ReleaseSlope"] = 1.0, rest[at + "SustainLevel"] = 1.0;
+  }
+  CHECK(OneTrack({alsDevice("Operator", rest)}, AlsTrack::Kind::Midi).rep.notes_.empty());  // (B, with its feedback, is silent)
+
+  std::map<std::string, double> off = rest;
+  off["Globals/Tone"] = 0.2, off["Globals/PitchBendRange"] = 5.0, off["Operator.0/Envelope/DecaySlope"] = 0.25;
+  off["Operator.0/Envelope/AttackSlope"] = 0.5, off["Operator.1/Envelope/ReleaseSlope"] = 0.0, off["MidiCtrl/Routed"] = 1.0, off["Filter/OnOff"] = 1.0;
+  AlsDevice op = alsDevice("Operator", off);
+  const std::vector<AlsPoint> points{{0.0, 0.0}, {4.0, 1.0}};
+  op.automation["Filter/Slope"] = points;        // nothing of ours follows it
+  op.automation["Operator.0/Volume"] = points;   // this one does
+  op.automation["Operator.1/Tune/Fine"] = points;  // of an oscillator that is silent
+  op.automation["Globals/Tone"] = points;        // named already
+  op.macroMaps["Filter/Morph"] = AlsMacroMap{0, 0.0, 1.0};
+  const OneTrack t({op}, AlsTrack::Kind::Midi);
+  CHECK(t.rep.notes_ == std::vector<std::string>{
+                            "Operator: Tone away from its default not imported (T)",
+                            "Operator: a macro on Filter/Morph not imported (T)",
+                            "Operator: automation of Filter/Slope not imported (T)",
+                            "Operator: envelope slopes away from their default not imported (T)",
+                            "Operator: the device's own pitch-bend range not imported (T)",
+                            "Operator: the modulation by key, velocity and controllers of its MIDI page not imported (T)"});
+
+  // Two devices of one track: the track once. An LFO and an envelope that move nothing lose nothing.
+  const AlsDevice loud = alsDevice("AutoFilter2", {{"Output", 0.5}, {"Lfo_Morph", 0.5}, {"Envelope_HoldOn", 1.0}});
+  CHECK(OneTrack({loud, loud}).rep.notes_ == std::vector<std::string>{"Auto Filter: the output's gain not imported (T)"});
+  const OneTrack f({alsDevice("AutoFilter2", {{"Lfo_Amount", 0.5}, {"Lfo_Morph", 0.5}, {"Envelope_Amount", 0.5}, {"Envelope_HoldOn", 1.0},
+                                              {"InternalSideChainGain", 2.0}, {"SideChainListen", 1.0}})});
+  CHECK(f.rep.notes_ == std::vector<std::string>{"Auto Filter: listening to the sidechain not imported (T)",
+                                                 "Auto Filter: the LFO's morph not imported (T)",
+                                                 "Auto Filter: the envelope's hold not imported (T)",
+                                                 "Auto Filter: the gain of what the envelope follows not imported (T)"});
+}
+
+// ---- Wavetable ----------------------------------------------------------------------------------------------------
+
+namespace {
+
+const Device* engineIn(const OneTrack& t, DeviceId group, std::string_view type) {  // the engine `type` directly in `group`
+  for (const DevicePtr& d : t.track().devices)
+    if (d->group == group && isMetaDevice(*d) && metaDeviceType(*d) == type) return d.get();
+  FAIL("no " << std::string(type));
+  return nullptr;
+}
+double engineUnits(const Device& engine, const char* param) {
+  const pq::meta::Type& type = *pq::meta::findType(metaDeviceType(engine));
+  const auto i = static_cast<size_t>(type.paramIndex(param));
+  return pq::dsp::evalCurveUnits(metaParamCurve(engine, "", type, i), metaParamPosition(engine, "", type, i));
+}
+bool has(const OneTrack& t, DeviceId root, std::string_view name) {
+  return std::any_of(t.track().devices.begin(), t.track().devices.end(),
+                     [&](const DevicePtr& d) { return d->group == root && d->name == name; });
+}
+
+}  // namespace
+
+TEST_CASE("als: Wavetable — table position, warp and fold, pitch, unison as lanes merged before the filter, amp envelope, voices; "
+          "what is not ours is named") {
+  const OneTrack t({alsDevice("InstrumentVector",
+                              {{"Voice_Oscillator1_On", 1.0}, {"Voice_Oscillator1_Pitch_Transpose", 12.0}, {"Voice_Oscillator1_Pitch_Detune", -0.25},
+                               {"Voice_Oscillator1_Wavetables_WavePosition", 0.4}, {"Voice_Oscillator1_Effects_EffectMode", 3.0},
+                               {"Voice_Oscillator1_Effects_Effect1", -0.5}, {"Voice_Oscillator1_Effects_Effect2", 0.6},
+                               {"Voice_Unison_Mode", 3.0}, {"Voice_Unison_VoiceCount", 3.0}, {"Voice_Unison_Amount", 0.2},
+                               {"Voice_Filter1_On", 1.0}, {"Voice_Filter1_Type", 0.0}, {"Voice_Filter1_Slope", 1.0},
+                               {"Voice_Filter1_Frequency", 1200.0}, {"Voice_Modulators_AmpEnvelope_Times_Attack", 0.02},
+                               {"Voice_Modulators_AmpEnvelope_Times_Decay", 0.3}, {"Voice_Modulators_AmpEnvelope_Times_Release", 0.7},
+                               {"Voice_Modulators_AmpEnvelope_Slopes_Decay", 0.9}, {"Voice_Modulators_AmpEnvelope_Sustain", 0.25},
+                               {"Volume", 0.5}, {"MonoPoly", 1.0}, {"PolyVoices", 3.0}, {"Matrix/Amp/5", 0.5}, {"Matrix/Osc 1 Pos/9", 1.0},
+                               {"Matrix/Filter 1 Freq/1", 0.3}, {"Matrix/Osc 2 Pos/3", 0.4}})},
+                   AlsTrack::Kind::Midi);
+  REQUIRE(t.tops().size() == 1);
+  const DeviceId m = t.tops()[0]->id;
+  CHECK(t.rep.devices == 1);
+  CHECK(t.rep.missingInstruments.empty());
+  CHECK(t.units(block(t, m, "Osc"), "Pitch") == doctest::Approx(1175.0).epsilon(1e-4));
+  const Device& wave = *engineIn(t, block(t, m, "Wavetable"), "wavetable");
+  CHECK(engineUnits(wave, "position") == doctest::Approx(0.4).epsilon(1e-3));
+  CHECK(engineUnits(wave, "warp") == doctest::Approx(-0.5).epsilon(1e-3));
+  CHECK(engineUnits(wave, "fold") == doctest::Approx(0.2).epsilon(1e-3));
+  // The unison: three lanes, only through the oscillator.
+  CHECK(t.units(m, "Unison") == doctest::Approx(10.0).epsilon(1e-3));  // cents to each side
+  const DeviceId merge = block(t, m, "Merge"), filter = block(t, m, "Filter 1");
+  CHECK(wired(t, block(t, m, "x detune"), block(t, m, "Osc")));
+  CHECK_FALSE(wired(t, m, block(t, m, "Osc")));
+  CHECK(wired(t, block(t, m, "Wavetable"), merge));
+  CHECK(wired(t, merge, filter));
+  CHECK(wired(t, filter, block(t, m, "x velocity")));
+  CHECK(wired(t, block(t, m, "x velocity"), block(t, m, "Envelope")));
+  CHECK_FALSE(wired(t, block(t, m, "Wavetable"), block(t, m, "Envelope")));
+  for (const DevicePtr& d : t.track().devices)
+    if (d->id == merge) {
+      REQUIRE(d->setting(kLaneCountSetting) != nullptr);
+      CHECK(d->setting(kLaneCountSetting)->value == 3.0);
+    }
+  CHECK(t.units(filter, "Frequency") == doctest::Approx(1200.0).epsilon(1e-3));
+  CHECK(t.units(filter, "Stages") == doctest::Approx(2.0));
+  const Device& env = *engineIn(t, block(t, m, "Envelope"), "envelope");
+  CHECK(engineUnits(env, "attack") == doctest::Approx(0.02).epsilon(1e-3));
+  CHECK(engineUnits(env, "decay") == doctest::Approx(0.3).epsilon(1e-3));
+  CHECK(engineUnits(env, "sustain") == doctest::Approx(0.25).epsilon(1e-3));
+  CHECK(engineUnits(env, "release") == doctest::Approx(0.7).epsilon(1e-3));
+  CHECK(engineUnits(env, "amount") == doctest::Approx(0.5).epsilon(1e-3));
+  CHECK(groupPolyphony(*t.tops()[0]).voices == 5);
+  // (Oscillator 2 is off: what would move it is no loss.)
+  CHECK(t.rep.notes_ == std::vector<std::string>{
+                            "Wavetable: envelope slopes away from their default not imported (T)",
+                            "Wavetable: the modulation Env 2 to Filter 1 Freq not imported (T)",
+                            "Wavetable: the unison mode Noise (as much detune, held still, instead) not imported (T)",
+                            "Wavetable: what its matrix gives pitch bend, pressure, mod wheel and slide not imported (T)"});
+}
+
+TEST_CASE("als: Wavetable — two oscillators panned, the LFOs on their positions, the sub, filters side by side; an open low pass is not "
+          "made; another table is named") {
+  AlsDevice d = alsDevice("InstrumentVector",
+                          {{"Voice_Oscillator1_Pan", -1.0}, {"Voice_Oscillator2_On", 1.0}, {"Voice_Oscillator2_Pan", 0.5}, {"Voice_Oscillator2_Gain", 0.7},
+                           {"Voice_Oscillator2_Pitch_Transpose", -24.0}, {"Voice_SubOscillator_On", 1.0}, {"Voice_SubOscillator_Transpose", 2.0},
+                           {"Voice_Filter1_Frequency", 20479.9}, {"Matrix/Osc 1 Pos/3", 0.25}, {"Matrix/Osc 2 Pos/3", -0.5},
+                           {"Voice_Modulators_Lfo1_Time_Rate", 0.4}, {"Voice_Modulators_Lfo1_Shape_Type", 2.0}});
+  d.tables = {"Basic Shapes", "Sines 9"};
+  const OneTrack t({d}, AlsTrack::Kind::Midi);
+  REQUIRE(t.tops().size() == 1);
+  const DeviceId m = t.tops()[0]->id;
+  CHECK_FALSE(has(t, m, "Filter 1"));
+  CHECK_FALSE(has(t, m, "Filter 2"));
+  CHECK_FALSE(has(t, m, "Merge"));  // (no unison: a stereo pair at most)
+  CHECK(t.units(m, "Osc 2 Level") == doctest::Approx(0.7).epsilon(1e-3));
+  CHECK(t.units(block(t, m, "Osc 2"), "Pitch") == doctest::Approx(-2400.0).epsilon(1e-4));
+  CHECK(t.units(block(t, m, "Sub"), "Pitch") == doctest::Approx(-2400.0).epsilon(1e-4));
+  for (const char* x : {"x pan 1", "x pan 2", "x sub level"}) CHECK(wired(t, block(t, m, x), block(t, m, "Envelope")));
+  // One LFO, both positions, each by its own amount.
+  const DeviceId lfo = block(t, m, "LFO 1 Shape");
+  CHECK(t.units(block(t, m, "LFO 1"), "Frequency") == doctest::Approx(0.4).epsilon(1e-3));
+  const DeviceId w1 = engineIn(t, block(t, m, "Wavetable"), "wavetable")->id, w2 = engineIn(t, block(t, m, "Wavetable 2"), "wavetable")->id;
+  double by1 = 0.0, by2 = 0.0;
+  for (const Wire& w : wiresOf(t.f.doc())) {
+    if (w.from == lfo && w.to == w1 && w.param == "position") by1 = w.amount;
+    if (w.from == lfo && w.to == w2 && w.param == "position") by2 = w.amount;
+  }
+  CHECK(by1 == doctest::Approx(0.25));
+  CHECK(by2 == doctest::Approx(-0.5));
+  CHECK(t.rep.notes_ == std::vector<std::string>{"Wavetable: the table Sines 9 (our Soft Build instead) not imported (T)"});
+
+  const OneTrack both({alsDevice("InstrumentVector", {{"Voice_Global_FilterRouting", 1.0}, {"Voice_Filter1_Frequency", 500.0}, {"Voice_Filter2_On", 1.0},
+                                                      {"Voice_Filter2_Type", 1.0}, {"Voice_Filter2_Frequency", 4000.0}})},
+                      AlsTrack::Kind::Midi);
+  const DeviceId b = both.tops().at(0)->id;
+  for (const char* x : {"Filter 1", "Filter 2"}) {
+    CHECK(wired(both, block(both, b, "Wavetable"), block(both, b, x)));
+    CHECK(wired(both, block(both, b, x), block(both, b, "Envelope")));
+  }
+  CHECK(both.units(block(both, b, "Filter 2"), "Type") == doctest::Approx(1.0));
+  CHECK(both.rep.notes_.empty());
+}
+
+TEST_CASE("als: Wavetable — its tables' names, its menus and its modulation matrix are read from the set") {
+  const std::string x =
+      "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Ableton Creator=\"Ableton Live 12.2.7\"><LiveSet><Tracks><MidiTrack Id=\"2\"><DeviceChain>"
+      "<DeviceChain><Devices><InstrumentVector Id=\"0\"><ModulationConnections><ModulationConnectionsForInstrumentVector Id=\"0\">"
+      "<TargetName Value=\"Osc 1 Pos\" /><ModulationAmounts.0 Value=\"0\" /><ModulationAmounts.3 Value=\"0.125\" />"
+      "</ModulationConnectionsForInstrumentVector></ModulationConnections><SpriteName1 Value=\"Some Table\" /><SpriteName2 Value=\"Basic Shapes\" />"
+      "<Voice_Unison_Mode Value=\"1\" /><Voice_Unison_VoiceCount Value=\"4\" /></InstrumentVector></Devices></DeviceChain>"
+      "</DeviceChain></MidiTrack></Tracks></LiveSet></Ableton>";
+  auto set = parseAls(std::vector<uint8_t>(x.begin(), x.end()));
+  REQUIRE(set.ok());
+  REQUIRE(set->tracks.at(0).devices.size() == 1);
+  const AlsDevice& d = set->tracks[0].devices[0];
+  CHECK(d.tables[0] == "Some Table");
+  CHECK(d.tables[1] == "Basic Shapes");
+  CHECK(d.param("Voice_Unison_VoiceCount", 0.0) == 4.0);
+  CHECK(d.param("Matrix/Osc 1 Pos/3", 0.0) == 0.125);
+  CHECK(d.params.count("Matrix/Osc 1 Pos/0") == 0);
+}
+
+// ---- sidechains ----------------------------------------------------------------------------------------------------
+
+TEST_CASE("als: a sidechain's source is read from its Target; none, or a sidechain that is off, is no source") {
+  auto read = [](const std::string& on, const std::string& target) {
+    const std::string x = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Ableton Creator=\"Ableton Live 12.2.7\"><LiveSet><Tracks><AudioTrack Id=\"2\">"
+                          "<DeviceChain><DeviceChain><Devices><Compressor2 Id=\"0\"><SideChain><OnOff><Manual Value=\"" + on +
+                          "\" /></OnOff><RoutedInput><Routable><Target Value=\"" + target +
+                          "\" /><UpperDisplayString Value=\"Kick\" /></Routable></RoutedInput></SideChain></Compressor2></Devices></DeviceChain>"
+                          "</DeviceChain></AudioTrack></Tracks></LiveSet></Ableton>";
+    auto set = parseAls(std::vector<uint8_t>(x.begin(), x.end()));
+    REQUIRE(set.ok());
+    REQUIRE(set->tracks.at(0).devices.size() == 1);
+    return set->tracks[0].devices[0];
+  };
+  const AlsDevice post = read("true", "AudioIn/Track.17/PostFxOut");
+  CHECK(post.sidechainTrack == 17);
+  CHECK_FALSE(post.sidechainPreFx);
+  CHECK(post.sidechainName == "Kick");
+  CHECK(read("true", "AudioIn/Track.17/PreFxOut").sidechainPreFx);
+  CHECK(read("false", "AudioIn/Track.17/PostFxOut").sidechainTrack == -1);
+  CHECK(read("true", "AudioIn/None").sidechainTrack == -1);
+}
+
+TEST_CASE("als: sidechains — cables from the source tracks (one that comes later too), after their devices or before them, with "
+          "gain, mix and EQ; what has no source is named") {
+  auto keyed = [](const char* device, int32_t from, bool pre, std::string name) {
+    AlsDevice d = alsDevice(device, {{"SideChain/OnOff", 1.0}, {"SideChain/RoutedInput/Volume", 2.0}, {"SideChain/DryWet", 0.5},
+                                     {"SideChainEq_On", 1.0}, {"SideChainEq_Mode", 5.0}, {"SideChainEq_Freq", 160.0}});
+    d.sidechainTrack = from;
+    d.sidechainPreFx = pre;
+    d.sidechainName = std::move(name);
+    return d;
+  };
+  AlsSet set;
+  auto track = [&](int32_t id, const char* name, AlsTrack::Kind kind, std::vector<AlsDevice> devices) {
+    AlsTrack t;
+    t.kind = kind, t.id = id, t.name = name, t.devices = std::move(devices);
+    set.tracks.push_back(std::move(t));
+  };
+  using K = AlsTrack::Kind;
+  track(1, "Pad", K::Audio, {keyed("Compressor2", 5, false, "Kick"), keyed("Compressor2", 5, true, "Kick"), keyed("AutoFilter2", 5, false, "Old name")});
+  track(5, "Kick", K::Audio, {alsDevice("StereoGain")});
+  track(6, "Keys", K::Midi, {});
+  track(7, "Lost", K::Audio, {keyed("Compressor2", 6, false, "Keys"), keyed("Compressor2", 99, false, "Gone")});
+  Fixture f;
+  ops::AlsImportOptions opt;
+  opt.replaceProject = true;
+  ops::AlsImportReport rep;
+  auto e = ops::importAls(f.doc(), f.store.ids(), set, opt, &rep);
+  REQUIRE_MESSAGE(e.ok(), (e.ok() ? "" : e.error().message));
+  commit(f.store, e);
+  CHECK(rep.sidechains == 3);
+  CHECK(rep.notes_.size() == 3);  // the menu's other name, no sound, no such track
+  const Track& pad = *named(f.doc(), "Pad");
+  const Track& kick = *named(f.doc(), "Kick");
+  const Track& lost = *named(f.doc(), "Lost");
+  std::vector<const Device*> tops;
+  const Device* gain0 = nullptr;  // the Kick's Utility
+  for (const DevicePtr& d : kick.devices)
+    if (!d->group.valid()) gain0 = d.get();
+  REQUIRE(gain0 != nullptr);
+  for (const DevicePtr& d : pad.devices)
+    if (!d->group.valid()) tops.push_back(d.get());
+  REQUIRE(tops.size() == 3);
+  auto inside = [](const Track& t, DeviceId root, const auto& pick) -> const Device* {
+    for (const DevicePtr& d : t.devices)
+      if (groupContains(t.devices, root, d->id) && pick(*d)) return d.get();
+    return nullptr;
+  };
+  for (size_t i = 0; i < 3; ++i) {
+    CAPTURE(i);
+    const Device* section = inside(pad, tops[i]->id, [](const Device& d) { return isGroupDevice(d) && d.name == "Sidechain"; });
+    const Device* on = inside(pad, tops[i]->id, [](const Device& d) { return isValueDevice(d) && d.name == "Sidechain"; });
+    REQUIRE(section != nullptr);
+    REQUIRE(on != nullptr);
+    CHECK(valueBlockUnits(*on) == 1.0);
+    size_t cables = 0;
+    for (const Wire& w : wiresOf(f.doc())) {
+      if (w.to != section->id || w.param == kGroupOutPort) continue;
+      ++cables;
+      CHECK((i == 1 ? w.noteSource == kick.id : w.from == gain0->id));  // (Pre FX: the track's own signal)
+    }
+    CHECK(cables == 1);
+    const Device* gain = inside(pad, section->id, [&](const Device& d) { return d.group == section->id && d.name == "Gain"; });
+    const Device* eqOn = inside(pad, section->id, [](const Device& d) { return d.name == "EQ On"; });
+    const Device* hz = inside(pad, section->id, [](const Device& d) { return isValueDevice(d) && d.name == "Frequency"; });
+    REQUIRE(gain != nullptr);
+    REQUIRE(eqOn != nullptr);
+    REQUIRE(hz != nullptr);
+    CHECK(valueBlockUnits(*gain) == doctest::Approx(20.0 * std::log10(2.0)).epsilon(1e-3));
+    CHECK(valueBlockUnits(*eqOn) == 1.0);
+    CHECK(valueBlockUnits(*hz) == doctest::Approx(160.0).epsilon(1e-3));
+    const Device* mix = inside(pad, tops[i]->id, [&](const Device& d) {
+      return isValueDevice(d) && d.name == "Mix" && d.group == on->group && !isGroupMixBlock(d);
+    });
+    REQUIRE(mix != nullptr);
+    CHECK(valueBlockUnits(*mix) == doctest::Approx(0.5).epsilon(1e-3));
+  }
+  for (const DevicePtr& d : lost.devices)  // no cable: the switches stay off
+    if (isValueDevice(*d) && d->name == "Sidechain") CHECK(valueBlockUnits(*d) == 0.0);
+}
+
+// ---- a missing plug-in on a return -----------------------------------------------------------------------------------
+
+TEST_CASE("als: a missing plug-in that was all wet passes nothing on a return, and is named; mixed, switched off or on a track it is as "
+          "before") {
+  auto plugin = [](const char* format, std::optional<double> wet, bool on = true) {
+    AlsDevice d = alsDevice("PluginDevice", {}, on);
+    d.pluginFormat = format;
+    d.pluginName = "Some Hall";
+    if (d.pluginFormat == "vst3") d.pluginUid = "0123456789ABCDEF0123456789ABCDEF";
+    d.pluginWet = wet;
+    return d;
+  };
+  struct Got {
+    size_t tops = 0, muted = 0, notes = 0;
+  };
+  auto on = [](AlsTrack::Kind kind, const AlsDevice& d) {
+    AlsSet set;
+    AlsTrack t;
+    t.kind = kind, t.id = 3, t.name = "Hall", t.devices = {d};
+    set.tracks.push_back(std::move(t));
+    Fixture f;
+    ops::AlsImportOptions opt;
+    opt.replaceProject = true;
+    ops::AlsImportReport rep;
+    auto e = ops::importAls(f.doc(), f.store.ids(), set, opt, &rep);
+    REQUIRE_MESSAGE(e.ok(), (e.ok() ? "" : e.error().message));
+    commit(f.store, e);
+    Got g;
+    const Track& hall = *named(f.doc(), "Hall");
+    for (const DevicePtr& x : hall.devices) {
+      if (!x->group.valid()) ++g.tops;
+      if (isValueDevice(*x) && x->name == "Mute" && valueBlockUnits(*x) == 1.0) {
+        ++g.muted;
+        CHECK(findDevice(f.doc(), x->group).device->name == "Some Hall (missing)");
+      }
+    }
+    g.notes = rep.notes_.size();
+    return g;
+  };
+  using K = AlsTrack::Kind;
+  const Got vst2 = on(K::Return, plugin("vst2", 1.0));
+  CHECK(vst2.tops == 1);
+  CHECK(vst2.muted == 1);
+  CHECK(vst2.notes == 1);
+  const Got vst3 = on(K::Return, plugin("vst3", 1.0));
+  CHECK(vst3.tops == 2);  // the placeholder, then the muted Utility
+  CHECK(vst3.muted == 1);
+  CHECK(on(K::Return, plugin("vst2", 0.5)).muted == 0);
+  CHECK(on(K::Return, plugin("vst2", std::nullopt)).muted == 0);
+  CHECK(on(K::Return, plugin("vst2", 1.0, false)).muted == 0);
+  CHECK(on(K::Audio, plugin("vst2", 1.0)).muted == 0);
+}
+
+TEST_CASE("als: a plug-in's dry / wet is read from its parameter list, the least of it where it is automated") {
+  auto wet = [](const std::string& name, const std::string& value) {
+    const std::string x = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Ableton Creator=\"Ableton Live 12.2.7\"><LiveSet><Tracks><ReturnTrack Id=\"2\">"
+                          "<DeviceChain><DeviceChain><Devices><PluginDevice Id=\"0\"><PluginDesc><VstPluginInfo Id=\"0\"><PlugName Value=\"Some Hall\" />"
+                          "</VstPluginInfo></PluginDesc><ParameterList><PluginFloatParameter Id=\"0\"><ParameterName Value=\"Size\" /><ParameterId Value=\"0\" />"
+                          "<ParameterValue><Manual Value=\"0.2\" /></ParameterValue></PluginFloatParameter><PluginFloatParameter Id=\"1\"><ParameterName Value=\"" +
+                          name + "\" /><ParameterId Value=\"1\" /><ParameterValue>" + value + "</ParameterValue></PluginFloatParameter></ParameterList></PluginDevice>"
+                          "</Devices></DeviceChain></DeviceChain></ReturnTrack></Tracks></LiveSet></Ableton>";
+    auto set = parseAls(std::vector<uint8_t>(x.begin(), x.end()));
+    REQUIRE(set.ok());
+    REQUIRE(set->tracks.at(0).devices.size() == 1);
+    return set->tracks[0].devices[0].pluginWet;
+  };
+  CHECK(wet("Mix", "<Manual Value=\"1\" />") == std::optional<double>(1.0));
+  CHECK(wet("Dry/Wet", "<Manual Value=\"0.4\" />") == std::optional<double>(0.4));
+  CHECK(wet("Decay", "<Manual Value=\"1\" />") == std::nullopt);
+  CHECK(wet("WET", "<Manual Value=\"1\" /><ArrangerAutomation><Events><FloatEvent Id=\"0\" Time=\"0\" Value=\"1\" />"
+                   "<FloatEvent Id=\"1\" Time=\"4\" Value=\"0.3\" /></Events></ArrangerAutomation>") == std::optional<double>(0.3));
 }
 
 // ---- the set's tuning ----------------------------------------------------------------------------------------------

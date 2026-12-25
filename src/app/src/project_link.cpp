@@ -647,6 +647,7 @@ Status ProjectLink::makeEngine() {
     pc.mainThread = cfg_.pluginMainThread;  // VP.4b
     pc.clock = cfg_.pluginClock;            // SW.1
     pc.deferCreate = cfg_.deferPluginCreate && !cfg_.offlinePlugins;  // BR.S
+    pc.announce = pc.deferCreate && cfg_.announcePlugins;             // BIGSET-1
     plugins_ = std::make_unique<PluginPool>(pc);
     plugins_->setWaker(pluginWaker_, pluginWakerUser_);
     if (cfg_.pluginStates) plugins_->seedStates(*cfg_.pluginStates);  // VP.4b: the live states (Q330)
@@ -849,7 +850,7 @@ void ProjectLink::attach(views::ViewContext& ctx) {
         // VP.13a: the blob names its plugin (review H1: another plugin's is refused before that plugin sees it); it
         // loads with the slot suspended (review L2: not beside a process call).
         if (plugins::HostedPlugin* h = plugins_->find(d); h != nullptr && h->instance() != nullptr) {
-          if (Status s = h->loadState(blob); !s && ctx_ != nullptr) ctx_->setStatus("Plugin state: " + s.error().message);
+          if (Status s = plugins_->loadState(d, std::move(blob)); !s && ctx_ != nullptr) ctx_->setStatus("Plugin state: " + s.error().message);
           plugins_->followState(d);  // BR22.Q
           return;
         }
@@ -975,6 +976,8 @@ void ProjectLink::detach() {
   if (ctx_ != nullptr) ctx_->setPluginProblem({});       // VP.4b
   pluginLate_.clear();  // BR25: who was to take them in is that context
   pluginLateAt_.clear();
+  pluginProgress_.clear();  // BIGSET-1
+  statusBefore_ = {};
   ctx_ = nullptr;
 }
 
@@ -983,13 +986,20 @@ void ProjectLink::detach() {
 bool ProjectLink::pumpPlugins() {  // UI thread
   (void)pluginMain_.drain();  // VP.4b: an offline render's plugin calls
   if (!plugins_) return false;
-  PluginPool::PumpResult r = plugins_->pump(current_ ? current_.get() : nullptr);
+  // BIGSET-1: a parked project's plugins wait: the load would hold the window for something nobody sees named.
+  const bool create = current_ != nullptr && !(cfg_.announcePlugins && parked());
+  PluginPool::PumpResult r = plugins_->pump(create ? current_.get() : nullptr);
+  showPluginProgress(r.loading);
   if (r.wake && engine_ != nullptr) engine_->wake();  // BR22.M
   bool changed = false;
   if (r.relower) {  // a latency changed: a new lowering (the atom's const) and PDC plan
     requestCompile();
     changed = true;
+  } else if (r.arrived) {  // BR.S: a deferred device's instance: a lowering that names its slot
+    requestPluginCompile();
+    changed = true;
   }
+  tellRefusedStates();
   if (freeze_ && !r.stateMoved.empty()) freeze_->pluginsChanged(r.stateMoved);  // AF.0: their frozen tracks' keys
   if (sourceWatch_ != nullptr && !r.stateMoved.empty()) sourceWatch_->onPlugins(r.stateMoved);  // VS.1
   if (sourceWatch_ != nullptr && r.made.valid()) sourceWatch_->onPluginMade(r.made);  // VS.54: (its compile is asked for)
@@ -1045,10 +1055,13 @@ bool ProjectLink::takePluginEdit(doc::DocumentStore& store, const PluginEdit& e)
   // PB.7: a value outside a gesture on it (a plugin that sends none) touches the param too.
   if (ctx_ != nullptr && pluginOpenGesture_ != std::pair<uint32_t, uint32_t>{e.device.value, e.param})
     ctx_->pluginParamTouched(e.device, e.param);
-  return store
+  pluginEditsIn_ = true;  // BIGSET-1: the plugin's own edit, no user's (also one kept until a gesture's end)
+  const bool ok = store
       .dispatchCoalescing(doc::SetDeviceParam{e.device, doc::pluginParamName(e.param), std::clamp(e.value, 0.0, 1.0)},
                           0x5650340000000000ull | (pluginGesture_ & 0xFFFFFFFFFFull))
       .ok();
+  pluginEditsIn_ = false;
+  return ok;
 }
 
 namespace {
@@ -1084,6 +1097,34 @@ void ProjectLink::takeLatePluginEdits() {
     return e.kind == plugins::ParamEdit::Kind::Value && songValue(*ctx_->doc(), e.device, e.param) != e.was;
   });
   for (const PluginEdit& e : late) (void)takePluginEdit(ctx_->store(), e);
+}
+
+void ProjectLink::tellRefusedStates() {
+  if (ctx_ == nullptr || plugins_->pendingCount() != 0) return;  // (all of a load in one message)
+  std::vector<std::string> names = plugins_->takeRefused();
+  if (names.empty()) return;
+  const size_t n = names.size();
+  std::sort(names.begin(), names.end());
+  names.erase(std::unique(names.begin(), names.end()), names.end());
+  std::string text = std::to_string(n) + (n == 1 ? " plugin" : " plugins") + " did not accept the saved settings and " +
+                     (n == 1 ? "plays" : "play") + " with defaults (the saved ones are kept): ";
+  constexpr size_t kNamed = 6;  // (the F12 report lists every device)
+  for (size_t i = 0; i < std::min(names.size(), kNamed); ++i) text += (i == 0 ? "" : ", ") + names[i];
+  if (names.size() > kNamed) text += " and " + std::to_string(names.size() - kNamed) + " more";
+  ctx_->setStatus(std::move(text));
+}
+
+void ProjectLink::showPluginProgress(const std::string& text) {
+  if (ctx_ == nullptr) return;
+  if (!text.empty()) {
+    if (pluginProgress_.empty() || ctx_->status() != pluginProgress_) statusBefore_ = {ctx_->status(), ctx_->statusAction()};
+    pluginProgress_ = text;
+    ctx_->setStatus(text);
+  } else if (!pluginProgress_.empty() && plugins_->pendingCount() == 0) {  // the last one is there: what stood there before
+    if (ctx_->status() == pluginProgress_) ctx_->setStatus(statusBefore_.first, statusBefore_.second);
+    pluginProgress_.clear();
+    statusBefore_ = {};
+  }
 }
 
 Result<std::vector<std::pair<doc::DeviceId, std::string>>> ProjectLink::savePluginStates(const std::string& dir) {
@@ -1829,6 +1870,15 @@ void ProjectLink::onDocumentChange(const doc::StoreEvent& e) {
   const doc::Project& p = *current_;
   if (reset) clearSleepers();  // AF.2
   else sleepOnChange();        // ... a sleeping track wakes before it hears the edit
+  // BIGSET-1: the user's edit of a plugin's param: its state counts from now on, not the one it refused.
+  if (plugins_ && e.kind == doc::StoreEventKind::Dispatch && !pluginEditsIn_ && !c.params.empty() && plugins_->keepsRefused())
+    for (const doc::ParamRef& r : c.params) {
+      if (r.kind != doc::ParamKind::DeviceParam) continue;
+      const doc::Device* d = doc::findDevice(p, doc::DeviceId{r.owner}).device;
+      if (d == nullptr || !doc::isPluginDevice(*d)) continue;
+      for (const doc::DeviceValue& v : d->params)
+        if (doc::pluginParamId(v.name) && doc::deviceParamHash(v.name) == r.target) plugins_->userEdited(d->id);
+    }
   if (structural) syncSourceSlots(p, reset);  // VS.1
   if (sourceWatch_ != nullptr) sourceWatch_->onEdit(e);
   // SW-B-15: a Meta edit of a plugin device (its pitch out, apply.cpp SetDeviceSetting) syncs the pool too.
@@ -1843,6 +1893,7 @@ void ProjectLink::onDocumentChange(const doc::StoreEvent& e) {
     plugins_->setFallbackDir(ctx_ != nullptr ? ctx_->pluginStateFallbackDir() : std::string());  // VP.4b
     // BR.S / PB.8: a command's new plugin device and a loaded project's devices may get their instances at later
     // pumps (LinkConfig::deferPluginCreate); an undo's are created here.
+    // BIGSET-1: one that is switched off gets none until it is switched on.
     (void)plugins_->sync(p, e.kind == doc::StoreEventKind::Dispatch || reset);
     if (plugins_->size() > 0 && pluginWaker_ != nullptr) pluginWaker_(pluginWakerUser_);  // the app starts its poll
   }
@@ -2009,6 +2060,7 @@ void ProjectLink::onDocumentChange(const doc::StoreEvent& e) {
       pendingSince_ = nowSeconds();
       if (!pending_) pendingFirst_ = pendingSince_;
       pending_ = true;
+      forPlugins_ = false;  // BIGSET-1: an edit does not wait for the plugins still to come
       pendingSnap_ = current_;
       pendingSerial_ = ctx_ != nullptr ? ctx_->docSerial() : 0;
       pendingAsk_ = ++asks_;
@@ -2137,6 +2189,18 @@ void ProjectLink::workerMain() {
   // After a compile the worker keeps collecting the program's retired images for a while (the audio thread retires
   // them a fade later: T3.17-fix1, M3 review L13), and retries deferred publishes while there are any.
   uint32_t collects = 0;
+  const auto drain = [&] {  // deferred publishes, retired images; lock held before and after
+    lock.unlock();
+    {
+      std::lock_guard compileLock(compileMutex_);
+      bool drained = true;
+      if (deferredDue()) (void)drainDeferred(drained);
+      replanLatency();  // T6.6: a Track Delay edit
+      if (engine::ProjectProgram* program = engine_->program()) program->collect();
+    }
+    freeGoneSlots();  // (also while no UI polls: the collects last longer than kFreedSlotSeconds)
+    lock.lock();
+  };
   for (;;) {
     workerWakeups_.fetch_add(1, std::memory_order_relaxed);
     if (settleAsked_ && !quit_) {  // TB.4: before a compile (its results need the engine of a stopped output)
@@ -2166,16 +2230,7 @@ void ProjectLink::workerMain() {
       cv_.wait_for(lock, std::chrono::milliseconds(deferred ? 20 : 100));
       if (quit_) return;
       if (!pending_) {
-        lock.unlock();
-        {
-          std::lock_guard compileLock(compileMutex_);
-          bool drained = true;
-          if (deferredDue()) (void)drainDeferred(drained);
-          replanLatency();  // T6.6: a Track Delay edit
-          if (engine::ProjectProgram* program = engine_->program()) program->collect();
-        }
-        freeGoneSlots();  // (also while no UI polls: the collects last longer than kFreedSlotSeconds)
-        lock.lock();
+        drain();
         if (collects > 0) --collects;
         continue;
       }
@@ -2187,15 +2242,29 @@ void ProjectLink::workerMain() {
     // Debounce: compile once nothing structural happened for debounceMs (flush() skips the wait). SW.J5: an edit after
     // a quiet spell (its batch began debounceMs or more after the last compile: a click, not a drag's stream of edits)
     // waits kQuietDebounceMs, enough for the edits one gesture dispatches together; the edits that follow it while it
-    // compiles wait debounceMs again.
+    // compiles wait debounceMs again. BIGSET-1: a compile for a plugin that arrived while others are on their way waits for
+    // them up to kPluginCompileSeconds; what else this thread does goes on meanwhile.
+    bool settleFirst = false;
     while (!quit_ && !flushNow_) {
       const bool quiet = pendingFirst_ - lastCompileEnd_ >= cfg_.debounceMs * 1e-3;
-      const double due = pendingSince_ + (quiet ? std::min(cfg_.debounceMs, kQuietDebounceMs) : cfg_.debounceMs) * 1e-3;
+      double due = pendingSince_ + (quiet ? std::min(cfg_.debounceMs, kQuietDebounceMs) : cfg_.debounceMs) * 1e-3;
+      const bool held = forPlugins_ && lastCompileEnd_ + kPluginCompileSeconds > due;
+      if (held) due = lastCompileEnd_ + kPluginCompileSeconds;
       const double now = nowSeconds();
       if (now >= due) break;
-      cv_.wait_for(lock, std::chrono::duration<double>(due - now));
+      if (held && settleAsked_) {
+        settleFirst = true;
+        break;
+      }
+      double wait = due - now;
+      if (held && deferredDue()) {
+        drain();
+        wait = std::min(wait, 0.02);
+      }
+      cv_.wait_for(lock, std::chrono::duration<double>(wait));
     }
     if (quit_) return;
+    if (settleFirst) continue;
     doc::Snapshot s = std::move(pendingSnap_);
     const uint64_t serial = pendingSerial_, ask = pendingAsk_;
     pending_ = false;

@@ -81,6 +81,18 @@ float coefficient(Atom atom, uint32_t i, const pq::dsp::KernelInfo& info, std::m
         case 8: return std::uniform_real_distribution<float>(0.0f, 200.0f)(rng);
         default: return static_cast<float>(std::uniform_int_distribution<int>(4, 6)(rng));
       }
+    case Atom::LevelGain:  // MC.1: input, above dB, slope, below dB, slope, attack and release in samples, amount, knee, detector
+      switch (i) {
+        case 3:
+        case 5: return std::uniform_real_distribution<float>(-60.0f, 0.0f)(rng);
+        case 4:
+        case 6: return std::uniform_real_distribution<float>(-2.0f, 2.0f)(rng);
+        case 7:
+        case 8: return std::uniform_real_distribution<float>(0.0f, 500.0f)(rng);
+        case 10: return std::uniform_real_distribution<float>(0.0f, 24.0f)(rng);
+        case 11: return coin(rng) ? 1.0f : 0.0f;
+        default: return mag(rng);
+      }
     case Atom::OversampleUp:
     case Atom::OversampleDown:
     case Atom::OversampleHold:

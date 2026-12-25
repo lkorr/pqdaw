@@ -36,6 +36,7 @@
 #include "pq/ui/scenes.h"
 #include "pq/ui/widget.h"
 #include "pq/ui/window.h"
+#include "pq/views/devices/analysis.h"
 #include "pq/views/shell/shell.h"
 #include "pq/views/view_scenes.h"
 #include "pq/app/clip_waves.h"
@@ -415,10 +416,19 @@ struct WindowApp {
     stat(fs.gaps, gm, gp, gx);
     stat(fs.builds, bm, bp, bx);
     stat(fs.updates, um, up, ux);
+    // The shown project's analysis feeds: the devices', the displays' signal taps', and how many of them have a thread.
+    size_t deviceFeeds = 0, pathFeeds = 0, feedThreads = 0;
+    if (shell != nullptr)
+      if (const views::devices::AnalysisHub* hub = shell->context().analysisHub()) {
+        deviceFeeds = hub->feeds();
+        pathFeeds = hub->pathFeeds();
+        feedThreads = hub->workers();
+      }
     std::printf("frame stats: %zu frames in %.2f s (period %.2f ms); gap mean %.2f p95 %.2f max %.2f ms, %zu over 1.5 periods; "
-                "build mean %.3f p95 %.3f max %.3f ms; update mean %.3f p95 %.3f max %.3f ms; damaged %.0f px in %.1f rects per frame\n",
+                "build mean %.3f p95 %.3f max %.3f ms; update mean %.3f p95 %.3f max %.3f ms; damaged %.0f px in %.1f rects per frame; "
+                "analysis feeds %zu + %zu paths, %zu threads\n",
                 n, t - fs.windowStart, period, gm, gp, gx, skips, bm, bp, bx, um, up, ux, fs.damagedPx / std::max(1.0, static_cast<double>(n)),
-                fs.damageRects / std::max(1.0, static_cast<double>(n)));
+                fs.damageRects / std::max(1.0, static_cast<double>(n)), deviceFeeds, pathFeeds, feedThreads);
     fs.damagedPx = fs.damageRects = 0;
     std::fflush(stdout);
     fs.gaps.clear();

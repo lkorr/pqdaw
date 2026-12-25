@@ -29,6 +29,7 @@
 #include "pq/app/export_service.h"
 #include "pq/app/plugin_pool.h"
 #include "pq/app/sim_transport.h"
+#include "pq/app/source_watch.h"
 #include "pq/core/denormal_guard.h"
 #include "pq/core/rt_scope.h"
 #include "pq/document/audio_in.h"
@@ -1858,11 +1859,12 @@ struct Opened {
   DocumentStore store;
   std::unique_ptr<app::ProjectLink> link;
   ListenerId sub = 0;
-  Opened(const SavedProject& s, bool defer) {
+  Opened(const SavedProject& s, bool defer, bool thread = false) : Opened(s, s.project, defer, thread) {}
+  Opened(const SavedProject& s, const Snapshot& project, bool defer, bool thread = false) {
     store.setDeviceLibrary(&playback_fixture::unitsLibrary());
-    store.reset(s.project);
+    store.reset(project);
     app::LinkConfig c;
-    c.compileThread = false;
+    c.compileThread = thread;
     c.sleepAfterMs = 0.0f;
     c.jit = false;
     c.projectDir = s.dir.str();
@@ -2188,6 +2190,602 @@ struct Gated {
 };
 
 }  // namespace
+
+// ---- BIGSET-1: which plugin is created when, and what is kept of one that is not -----------------------------------------
+
+namespace {
+
+template <class... C>
+Snapshot edited(const Snapshot& s, const C&... commands) {
+  DocumentStore st;
+  st.setDeviceLibrary(&playback_fixture::unitsLibrary());
+  st.reset(s);
+  const bool ok = (st.dispatch(commands).ok() && ...);
+  REQUIRE(ok);
+  return st.current();
+}
+
+TrackId trackOf(const Snapshot& s, DeviceId d) {
+  const DeviceLoc at = findDevice(*s, d);
+  REQUIRE(at.track != nullptr);
+  return at.track->id;
+}
+
+std::string savedKey(const Snapshot& s, DeviceId d) { return findDevice(*s, d).device->plugin->state; }
+
+std::vector<uint8_t> bytesOf(const std::filesystem::path& file) {
+  std::ifstream f(file, std::ios::binary);
+  return std::vector<uint8_t>(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
+}
+
+std::vector<uint8_t> stateIn(const app::PluginStates& all, DeviceId d) {
+  for (const auto& [id, blob] : all)
+    if (id == d) return blob;
+  return {};
+}
+
+uint32_t created(PluginFormat f) {  // pq_test_fx instances made since the last call
+  uint32_t n = 0;
+  for (const PqTestFxLife& x : fxLife(f)) n += x.kind == kPqFxCreate ? 1u : 0u;
+  return n;
+}
+
+// A pump and a presented frame in turn until nothing is pending: the devices in the order they were created.
+std::vector<DeviceId> loadOrder(app::PluginPool& pool, const Snapshot& s) {
+  std::vector<DeviceId> waiting, order;
+  forEachDevice(*s, [&](const Device& d, const Track&) {
+    if (pool.pending(d.id)) waiting.push_back(d.id);
+  });
+  for (int i = 0; i < 5000 && pool.pendingCount() != 0; ++i) {
+    const size_t before = pool.pendingCount();
+    (void)pool.pump(s.get());
+    CHECK(before - pool.pendingCount() <= 1);
+    std::erase_if(waiting, [&](DeviceId d) {
+      if (pool.pending(d)) return false;
+      order.push_back(d);
+      return true;
+    });
+    pool.framePresented();
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  REQUIRE(pool.pendingCount() == 0);
+  return order;
+}
+
+app::PluginPool::Config deferring() {
+  app::PluginPool::Config c;
+  c.deferCreate = true;
+  c.turnSeconds = 1e9;  // only a frame gives the next turn
+  return c;
+}
+
+}  // namespace
+
+TEST_CASE("BIGSET-1 plugins: the tracks that are heard load first, muted and deactivated ones after them; a binary is read once") {
+  SavedProject s("bigset_order", 4, false);  // synths 0 and 2 are one binary, 1 and 3 another, the fx (track 0) a third
+  const Snapshot p = edited(s.project, SetTrackMute{trackOf(s.project, s.synths[0]), true},
+                            SetTrackActive{trackOf(s.project, s.synths[1]), false});
+  app::PluginPool pool(deferring());
+  pool.setProjectDir(s.dir.str());
+  CHECK(pool.sync(*p, true));
+  REQUIRE(pool.pendingCount() == 5);  // (a muted or deactivated TRACK is not a plugin that is switched off)
+  pool.placeholderShown(s.synths[0]);  // painted: first among the silent ones, not before what is heard
+  const std::vector<DeviceId> order = loadOrder(pool, p);
+  REQUIRE(order.size() == 5);
+  CHECK(((order[0] == s.synths[2] && order[1] == s.synths[3]) || (order[0] == s.synths[3] && order[1] == s.synths[2])));
+  CHECK(order[2] == s.synths[0]);
+  CHECK(pool.binariesRead() == 3);
+}
+
+// The dangerous part: a plugin that has no instance keeps its settings through everything that writes, copies or removes it.
+TEST_CASE("BIGSET-1 plugins: a switched-off plugin is not created; its state survives capture, save, prune, removal, undo and switch-on") {
+  KeepLoaded keep(pqt::fxPath(PluginFormat::Vst3));
+  SavedProject s("bigset_off", 1, false);
+  const std::string key = savedKey(s.project, s.fx);
+  REQUIRE_FALSE(key.empty());
+  const std::filesystem::path file = s.dir.path / "plugins" / (key + ".bin");
+  const std::vector<uint8_t> blob = bytesOf(file);
+  REQUIRE_FALSE(blob.empty());
+  const Snapshot off = edited(s.project, SetDeviceActive{s.fx, false});
+  (void)created(PluginFormat::Vst3);
+  for (const bool defer : {true, false}) {
+    CAPTURE(defer);
+    Opened o(s, off, defer);
+    (void)o.loadAll();
+    REQUIRE(o.pool().find(s.fx) != nullptr);
+    CHECK(o.pool().find(s.fx)->instance() == nullptr);
+    CHECK(o.pool().asleep(s.fx));
+    CHECK_FALSE(o.pool().pending(s.fx));
+    CHECK_FALSE(o.link->pluginLoading(s.fx));
+    CHECK(o.pool().missing().empty());
+    CHECK(o.pool().find(s.synths[0])->instance() != nullptr);
+    CHECK(created(PluginFormat::Vst3) == 0);
+
+    // Removed, the project saved without it (its file pruned), undone: the state is there although no file is.
+    REQUIRE(o.store.dispatch(RemoveDevice{s.fx}).ok());
+    app::prunePluginStates(s.dir.str(), *o.store.current());
+    CHECK_FALSE(std::filesystem::exists(file));
+    REQUIRE(o.store.undo());
+    CHECK(o.pool().asleep(s.fx));
+    CHECK(stateIn(o.link->capturePluginStates(), s.fx) == blob);
+    CHECK(created(PluginFormat::Vst3) == 0);
+
+    // A save into another folder names and holds the same blob.
+    pqt::TempDir out("bigset_off_out");
+    const auto keys = o.link->savePluginStates(out.str());
+    REQUIRE(keys.ok());
+    CHECK(savedKey(std::make_shared<const Project>(withPluginStates(*off, *keys)), s.fx) == key);
+    CHECK(bytesOf(out.path / "plugins" / (key + ".bin")) == blob);
+
+    // Switched on: created from it. Off and on again: the same instance.
+    REQUIRE(o.store.dispatch(SetDeviceActive{s.fx, true}).ok());
+    CHECK_FALSE(o.pool().asleep(s.fx));
+    CHECK(o.pool().pending(s.fx) == defer);
+    CHECK(stateIn(o.link->capturePluginStates(), s.fx) == blob);  // (still loading: the same)
+    (void)o.loadAll();
+    plugins::HostedPlugin* h = o.pool().find(s.fx);
+    REQUIRE(h->instance() != nullptr);
+    CHECK(h->instance()->getParam(1) == doctest::Approx(0.25));
+    CHECK(created(PluginFormat::Vst3) == 1);
+    REQUIRE(o.store.dispatch(SetDeviceActive{s.fx, false}).ok());
+    CHECK(o.pool().find(s.fx) == h);
+    CHECK_FALSE(o.pool().asleep(s.fx));
+    REQUIRE(o.store.dispatch(SetDeviceActive{s.fx, true}).ok());
+    CHECK(o.pool().find(s.fx) == h);
+    CHECK(created(PluginFormat::Vst3) == 0);
+    {  // (the next round's file)
+      std::ofstream f(file, std::ios::binary);
+      f.write(reinterpret_cast<const char*>(blob.data()), std::streamsize(blob.size()));
+    }
+  }
+}
+
+TEST_CASE("BIGSET-1 plugins: a switched-off plugin's state through the project's own saves, a copy and an autosave") {
+  SavedProject s("bigset_save", 1, false);
+  const std::string key = savedKey(s.project, s.fx);
+  const std::vector<uint8_t> blob = bytesOf(s.dir.path / "plugins" / (key + ".bin"));
+  REQUIRE_FALSE(blob.empty());
+  REQUIRE(saveProject(s.dir.str(), *edited(s.project, SetDeviceActive{s.fx, false})).ok());
+  app::LinkConfig c;
+  c.compileThread = false;
+  c.sleepAfterMs = 0.0f;
+  c.jit = false;
+  c.deferPluginCreate = true;
+  IdSource ids;
+  auto made = app::ProjectLink::create(c, makeDefaultProject(ids));
+  REQUIRE(made.ok());
+  app::ProjectLink& link = **made;
+  views::ViewContext ctx(link);
+  ctx.store().setDeviceLibrary(&playback_fixture::unitsLibrary());
+  link.attach(ctx);
+  REQUIRE(ctx.openProject(s.dir.str()).ok());
+  REQUIRE(link.pluginPool()->asleep(s.fx));
+  DocumentStore& st = ctx.store();
+
+  // A duplicate: asleep too, from the original's state.
+  const ops::EditResult twice = ops::duplicateDevices(*st.current(), st.ids(), std::vector<DeviceId>{s.fx});
+  REQUIRE(twice.ok());
+  ctx.seedPluginCopies(*twice);
+  REQUIRE(st.dispatch(twice->command).ok());
+  const DeviceId copy = twice->devices.at(0);
+  CHECK(link.pluginPool()->asleep(copy));
+  CHECK(ctx.pluginStateOf(copy) == blob);
+
+  // The autosave writes it beside its project.
+  pqt::TempDir session("bigset_autosave");
+  const std::filesystem::path dir = session.path / "autosave";
+  app::Autosaver saver{dir, session.path, false};
+  (void)saver.tick(ctx, 0.0);
+  (void)saver.tick(ctx, 100.0);
+  REQUIRE(saver.pump());
+  CHECK(saver.lastError().empty());
+  auto kept = loadProject(dir.string());
+  REQUIRE(kept.ok());
+  for (const DeviceId d : {s.fx, copy}) CHECK(savedKey(kept->project, d) == key);
+  CHECK(bytesOf(dir / "plugins" / (key + ".bin")) == blob);
+
+  // Save (which prunes), Save As, and what a plain load of that makes of it.
+  REQUIRE(ctx.saveProjectAs(s.dir.str()).ok());
+  CHECK(bytesOf(s.dir.path / "plugins" / (key + ".bin")) == blob);
+  pqt::TempDir next("bigset_save_next");
+  REQUIRE(ctx.saveProjectAs(next.str()).ok());
+  auto back = loadProject(next.str());
+  REQUIRE(back.ok());
+  for (const DeviceId d : {s.fx, copy}) CHECK(savedKey(back->project, d) == key);
+  CHECK(bytesOf(next.path / "plugins" / (key + ".bin")) == blob);
+  app::PluginPool pool(app::PluginPool::Config{});
+  pool.setProjectDir(next.str());
+  (void)pool.sync(*edited(back->project, SetDeviceActive{s.fx, true}));
+  REQUIRE(pool.find(s.fx)->instance() != nullptr);
+  CHECK(pool.find(s.fx)->instance()->getParam(1) == doctest::Approx(0.25));
+  link.detach();
+}
+
+TEST_CASE("BIGSET-1 plugins: a plugin in a switched-off group sleeps; one that is needed is created though it is off, and first") {
+  SavedProject s("bigset_need", 3, false);
+  DocumentStore st;
+  st.setDeviceLibrary(&playback_fixture::unitsLibrary());
+  st.reset(s.project);
+  auto g = ops::groupDevices(*st.current(), st.ids(), std::vector<DeviceId>{s.fx});
+  test_blocks::dispatchEdit(st, g);
+  const DeviceId group = findDevice(*st.current(), s.fx).device->group;
+  REQUIRE(group.valid());
+  REQUIRE(st.dispatch(SetDeviceActive{group, false}).ok());
+  const Snapshot p = st.current();
+  app::PluginPool pool(deferring());
+  pool.setProjectDir(s.dir.str());
+  (void)pool.sync(*p, true);
+  CHECK(pool.asleep(s.fx));
+  CHECK(pool.pendingCount() == 3);
+  pool.need(s.fx, *p);
+  CHECK(pool.pending(s.fx));
+  (void)pool.sync(*p, true);  // (another edit meanwhile: still wanted)
+  CHECK(pool.pending(s.fx));
+  const std::vector<DeviceId> order = loadOrder(pool, p);
+  REQUIRE(order.size() == 4);
+  CHECK(order[0] == s.fx);
+  CHECK(pool.find(s.fx)->instance()->getParam(1) == doctest::Approx(0.25));
+}
+
+TEST_CASE("BIGSET-1 plugins: a create is named first and waits for the frame that shows it") {
+  SavedProject s("bigset_named", 2, false);
+  app::PluginPool::Config cfg = deferring();
+  cfg.announce = true;
+  app::PluginPool pool(cfg);
+  pool.setProjectDir(s.dir.str());
+  (void)pool.sync(*s.project, true);
+  REQUIRE(pool.pendingCount() == 3);
+  const auto named = [&] {
+    for (int i = 0; i < 2000; ++i) {
+      const size_t before = pool.pendingCount();
+      app::PluginPool::PumpResult r = pool.pump(s.project.get());
+      if (!r.loading.empty()) return r.loading;
+      CHECK(pool.pendingCount() == before);  // nothing is created without a name shown before
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    return std::string();
+  };
+  const std::string first = named();
+  CHECK(first.starts_with("Loading "));
+  CHECK(first.ends_with(" (1 of 3)"));
+  for (int i = 0; i < 20; ++i) CHECK_FALSE(pool.pump(s.project.get()).arrived);  // no frame: it waits
+  CHECK(pool.pendingCount() == 3);
+  pool.framePresented();
+  app::PluginPool::PumpResult r = pool.pump(s.project.get());
+  CHECK(r.arrived);
+  CHECK(pool.pendingCount() == 2);
+  if (r.loading.empty()) {  // (its files were still being read: named at a later turn)
+    pool.framePresented();
+    r.loading = named();
+  }
+  CHECK(r.loading.ends_with(" (2 of 3)"));
+  pool.setNoFrames(true);  // minimised: no frame comes, it goes on
+  for (int i = 0; i < 2000 && pool.pendingCount() != 0; ++i) {
+    (void)pool.pump(s.project.get());
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  CHECK(pool.pendingCount() == 0);
+}
+
+TEST_CASE("BIGSET-1 plugins: the status line names the plugin that loads, then says again what it said before") {
+  SavedProject s("bigset_status", 2, false);
+  app::LinkConfig c;
+  c.compileThread = false;
+  c.sleepAfterMs = 0.0f;
+  c.jit = false;
+  c.deferPluginCreate = true;
+  c.announcePlugins = true;
+  IdSource ids;
+  auto made = app::ProjectLink::create(c, makeDefaultProject(ids));
+  REQUIRE(made.ok());
+  app::ProjectLink& link = **made;
+  views::ViewContext ctx(link);
+  ctx.store().setDeviceLibrary(&playback_fixture::unitsLibrary());
+  link.attach(ctx);
+  REQUIRE(ctx.openProject(s.dir.str()).ok());
+  ctx.setStatus("Before");
+  size_t seen = 0;
+  for (int i = 0; i < 5000 && link.pluginsLoading() != 0; ++i) {
+    const size_t before = link.pluginsLoading();
+    const std::string shown = ctx.status();
+    (void)link.pumpPlugins();
+    if (link.pluginsLoading() != before) {
+      CHECK(shown.starts_with("Loading "));  // (what the last frame before the create showed)
+      ++seen;
+    }
+    link.pluginFramePresented();
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  CHECK(seen == 3);
+  CHECK(ctx.status() == "Before");
+  link.detach();
+}
+
+TEST_CASE("BIGSET-1 plugins: the source watch hears once of each plugin that was made; one that is off, or gone before its turn, is not waited for") {
+  struct Watch final : app::SourceWatch {
+    std::vector<DeviceId> made;
+    void onEdit(const StoreEvent&) override {}
+    void onListen() override {}
+    void onEngine() override {}
+    void onPlugins(std::span<const DeviceId>) override {}
+    void onTurn() override {}
+    void onPluginMade(DeviceId d) override { made.push_back(d); }
+  } watch;
+  SavedProject s("bigset_ends", 3, false);
+  Opened o(s, edited(s.project, SetDeviceActive{s.fx, false}), true);
+  o.link->setSourceWatch(&watch);
+  CHECK(o.link->pluginsLoading() == 3);
+  CHECK_FALSE(o.link->pluginLoading(s.fx));
+  REQUIRE(o.store.dispatch(SetDeviceActive{s.synths[0], false}).ok());  // before its turn
+  REQUIRE(o.store.dispatch(RemoveDevice{s.synths[1]}).ok());
+  CHECK(watch.made.empty());
+  CHECK(o.link->pendingPlugins() == std::vector<DeviceId>{s.synths[2]});
+  CHECK_FALSE(o.link->pluginLoading(s.synths[0]));
+  CHECK_FALSE(o.link->pluginLoading(s.synths[1]));
+  CHECK(o.pool().asleep(s.synths[0]));
+  CHECK(o.link->pluginLoading(s.synths[2]));
+  (void)o.loadAll();
+  CHECK(watch.made == std::vector<DeviceId>{s.synths[2]});
+  CHECK(o.link->pendingPlugins().empty());
+  CHECK_FALSE(o.link->pluginLoading(s.synths[2]));
+  o.link->setSourceWatch(nullptr);
+}
+
+TEST_CASE("BIGSET-1 plugins: a plugin switched on during playback leaves no gap on the other tracks") {
+  // One track plays; the plugin is on another, silent one. What is heard is the first track alone, with and without the switch.
+  const auto play = [&](bool switchOn) {
+    Doc d;
+    const TrackId heard = d.midi("Synth");  // (its note: the first half second)
+    (void)d.plugin(heard, refOf(pqt::synthPath(PluginFormat::Clap)), true);
+    auto silent = ops::createTrack(*d.store.current(), d.store.ids(), TrackKind::Audio, {}, "Silent");
+    test_blocks::dispatchEdit(d.store, silent);
+    const DeviceId fx = d.plugin(silent->tracks.at(0), refOf(pqt::fxPath(PluginFormat::Clap)));
+    REQUIRE(d.store.dispatch(SetDeviceActive{fx, false}).ok());
+    Gated g(d);
+    const ListenerId sub = d.store.subscribe([&](const StoreEvent& e) { g.link->onDocumentChange(e); });
+    app::PluginPool& pool = *g.link->pluginPool();
+    CHECK(pool.asleep(fx));
+    g.link->play(0);
+    std::vector<float> out = g.run(0.1);
+    if (switchOn) {
+      REQUIRE(d.store.dispatch(SetDeviceActive{fx, true}).ok());
+      for (int i = 0; i < 2000 && pool.pendingCount() != 0; ++i) {
+        (void)g.link->pumpPlugins();
+        g.link->pluginFramePresented();
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      }
+      REQUIRE(pool.pendingCount() == 0);
+      REQUIRE(pool.find(fx)->instance() != nullptr);
+      g.link->flush();
+    }
+    const std::vector<float> rest = g.run(0.3);
+    out.insert(out.end(), rest.begin(), rest.end());
+    d.store.unsubscribe(sub);
+    return out;
+  };
+  const std::vector<float> with = play(true), without = play(false);
+  REQUIRE(with.size() == without.size());
+  REQUIRE(peakOf(without, 4800, without.size()) > 0.01f);
+  float worst = 0.0f;
+  for (size_t i = 0; i < with.size(); ++i) worst = std::max(worst, std::fabs(with[i] - without[i]));
+  CHECK(worst < 1e-4f);
+}
+
+TEST_CASE("BIGSET-1 plugins: while plugins arrive the project is compiled about once a second, and once at the end") {
+  SavedProject s("bigset_compiles", 8, false);
+  SlowLoad slow;
+  Opened o(s, true, true);
+  o.link->flush();
+  const uint64_t before = o.link->stats().compiles;
+  const double t0 = secondsNow();
+  int steps = 0;
+  (void)o.loadAll(&steps);  // (its flush is the last one's compile)
+  const double seconds = secondsNow() - t0;
+  const uint64_t compiles = o.link->stats().compiles - before;
+  CHECK(steps == 9);
+  CHECK(compiles >= 1);
+  CHECK(double(compiles) <= 2.0 + seconds);  // (before: one for nearly every plugin)
+  // (The device runs from the open on, as in the app: the images of both compiles are current before the note. Without a block
+  // between them the note would start on the first one, whose slots were still empty.)
+  CHECK(o.blocks(8) == 0.0f);
+  o.link->play(0);
+  CHECK(o.blocks(60) > 1e-3f);  // the last compile names every slot
+  o.link->stop();
+}
+
+// ---- BIGSET-1: a saved state the plugin refuses ----------------------------------------------------------------------
+
+namespace {
+
+constexpr const char* kRefusedKey = "00000000000000ba";
+
+void writeBytes(const std::filesystem::path& file, const std::vector<uint8_t>& b) {
+  std::ofstream f(file, std::ios::binary);
+  f.write(reinterpret_cast<const char*>(b.data()), std::streamsize(b.size()));
+}
+
+bool holds(const std::vector<uint8_t>& all, const std::vector<uint8_t>& part) {
+  return std::search(all.begin(), all.end(), part.begin(), part.end()) != all.end();
+}
+
+// `s` with the effect's state damaged where pq_test_fx looks first ("PQFX"): it refuses it and plays with its defaults.
+std::pair<Snapshot, std::vector<uint8_t>> refusedFx(const SavedProject& s) {
+  std::vector<uint8_t> blob = bytesOf(s.dir.path / "plugins" / (savedKey(s.project, s.fx) + ".bin"));
+  const std::vector<uint8_t> magic{'P', 'Q', 'F', 'X'};
+  const auto at = std::search(blob.begin(), blob.end(), magic.begin(), magic.end());
+  REQUIRE(at != blob.end());
+  *at = 'x';
+  writeBytes(s.dir.path / "plugins" / (std::string(kRefusedKey) + ".bin"), blob);
+  const std::vector<std::pair<DeviceId, std::string>> keys{{s.fx, kRefusedKey}};
+  return {std::make_shared<const Project>(withPluginStates(*s.project, keys)), blob};
+}
+
+}  // namespace
+
+TEST_CASE("BIGSET-1 refused state: it stays the plugin's state through capture, save, reload, removal and undo") {
+  SavedProject s("bigset_refused", 1, false);
+  const auto [project, blob] = refusedFx(s);
+  pqt::TempDir out("bigset_refused_out");
+  Snapshot saved;
+  for (const bool defer : {true, false}) {
+    CAPTURE(defer);
+    Opened o(s, project, defer);
+    (void)o.loadAll();
+    plugins::HostedPlugin* h = o.pool().find(s.fx);
+    REQUIRE(h->instance() != nullptr);
+    CHECK(h->instance()->getParam(1) != doctest::Approx(0.25));  // its default plays
+    CHECK(o.pool().keepsRefused());
+    CHECK(stateIn(o.link->capturePluginStates(), s.fx) == blob);
+    // What the plugin raises by itself is no change of the user's: its notices, a param edit without an editor.
+    h->instance()->requests().raise(plugins::request::kStateDirty | plugins::request::kParamsChanged);
+    (void)h->instance()->requests().pushEdit({plugins::ParamEdit::Kind::Value, 1, 0.75});
+    (void)o.link->pumpPlugins();
+    CHECK(stateIn(o.link->capturePluginStates(), s.fx) == blob);
+    REQUIRE(o.store.dispatch(RemoveDevice{s.fx}).ok());
+    REQUIRE(o.store.undo());
+    (void)o.loadAll();
+    CHECK(stateIn(o.link->capturePluginStates(), s.fx) == blob);
+    const auto keys = o.link->savePluginStates(out.str());
+    REQUIRE(keys.ok());
+    saved = std::make_shared<const Project>(withPluginStates(*project, *keys));
+    CHECK(bytesOf(out.path / "plugins" / (savedKey(saved, s.fx) + ".bin")) == blob);
+  }
+  app::PluginPool pool(app::PluginPool::Config{});  // reloaded from there: refused again, kept again
+  pool.setProjectDir(out.str());
+  (void)pool.sync(*saved);
+  CHECK(stateIn(pool.captureStates(), s.fx) == blob);
+  CHECK(pool.takeRefused().size() == 1);
+  CHECK(pool.takeRefused().empty());
+}
+
+TEST_CASE("BIGSET-1 refused state: after the user's edit of a param the new state is saved, the refused one behind it") {
+  SavedProject s("bigset_refused_edit", 1, false);
+  const auto [project, blob] = refusedFx(s);
+  pqt::TempDir out("bigset_refused_edit_out");
+  Snapshot saved;
+  {
+    Opened o(s, project, false);
+    REQUIRE(o.pool().keepsRefused());
+    tweak(*o.link, s.fx, 1, 0.5);
+    CHECK(stateIn(o.link->capturePluginStates(), s.fx) == blob);  // (not told as the user's)
+    REQUIRE(o.store.dispatch(SetDeviceParam{s.fx, pluginParamName(1), 0.5}).ok());
+    CHECK_FALSE(o.pool().keepsRefused());
+    const std::vector<uint8_t> now = stateIn(o.link->capturePluginStates(), s.fx);
+    CHECK(now != blob);
+    CHECK(holds(now, blob));
+    const auto keys = o.link->savePluginStates(out.str());
+    REQUIRE(keys.ok());
+    saved = std::make_shared<const Project>(withPluginStates(*s.project, *keys));  // (without the document's value)
+    CHECK(bytesOf(out.path / "plugins" / (savedKey(saved, s.fx) + ".bin")) == now);
+  }
+  app::PluginPool pool(app::PluginPool::Config{});
+  pool.setProjectDir(out.str());
+  (void)pool.sync(*saved);
+  REQUIRE(pool.find(s.fx)->instance() != nullptr);
+  CHECK(pool.find(s.fx)->instance()->getParam(1) == doctest::Approx(0.5));  // accepted: the plugin never saw what is behind it
+  CHECK(pool.takeRefused().empty());
+  CHECK_FALSE(pool.keepsRefused());
+  CHECK(holds(stateIn(pool.captureStates(), s.fx), blob));  // still there
+}
+
+TEST_CASE("BIGSET-1 refused state: a preset the plugin accepts counts; one it refuses changes nothing") {
+  SavedProject s("bigset_refused_preset", 1, false);
+  const std::vector<uint8_t> good = bytesOf(s.dir.path / "plugins" / (savedKey(s.project, s.fx) + ".bin"));
+  const auto [project, blob] = refusedFx(s);
+  Opened o(s, project, false);
+  (void)o.link->pumpPlugins();  // (no longer just added)
+  CHECK_FALSE(o.pool().loadState(s.fx, blob).ok());
+  CHECK(stateIn(o.link->capturePluginStates(), s.fx) == blob);
+  REQUIRE(o.pool().loadState(s.fx, good).ok());
+  const std::vector<uint8_t> now = stateIn(o.link->capturePluginStates(), s.fx);
+  CHECK(o.pool().find(s.fx)->instance()->getParam(1) == doctest::Approx(0.25));
+  CHECK(now != blob);
+  CHECK(holds(now, blob));
+  CHECK_FALSE(o.pool().loadState(s.fx, blob).ok());  // into a plugin with settings of its own
+  CHECK(stateIn(o.link->capturePluginStates(), s.fx) == now);
+}
+
+TEST_CASE("BIGSET-1 refused state: opening the editor is no change; a gesture in it, or a state that moved without notice, is") {
+  for (const bool gesture : {true, false}) {
+    CAPTURE(gesture);
+    SavedProject s("bigset_refused_editor", 1, false);
+    std::vector<uint8_t> blob = bytesOf(s.dir.path / "plugins" / (savedKey(s.project, s.synths[0]) + ".bin"));
+    REQUIRE(blob.size() > 32);
+    app::PluginPool pool(app::PluginPool::Config{});
+    pool.setProjectDir(s.dir.str());
+    // The synth's own state cut short inside a frame that is whole: VST3's two part sizes, no component bytes.
+    const size_t head = 8 + plugins::stateIdentity(blob).size() + 4;
+    REQUIRE(blob.size() > head);
+    blob.resize(head);
+    blob.insert(blob.end(), 8, uint8_t{0});
+    writeBytes(s.dir.path / "plugins" / (std::string(kRefusedKey) + ".bin"), blob);
+    const std::vector<std::pair<DeviceId, std::string>> keys{{s.synths[0], kRefusedKey}};
+    const Project project = withPluginStates(*s.project, keys);
+    (void)pool.sync(project);
+    REQUIRE(pool.keepsRefused());
+    plugins::PluginInstance* inst = pool.find(s.synths[0])->instance();
+    HWND w = CreateWindowExW(WS_EX_TOOLWINDOW, L"STATIC", L"", WS_POPUP, 0, 0, 400, 300, nullptr, nullptr, nullptr, nullptr);
+    REQUIRE(w != nullptr);
+    REQUIRE(inst->openEditor(w).ok());
+    inst->requests().raise(plugins::request::kStateDirty);  // (many do while they open)
+    (void)pool.pump(&project);
+    (void)pool.pump(&project);
+    CHECK(stateIn(pool.captureStates(), s.synths[0]) == blob);
+    if (gesture) {
+      (void)inst->requests().pushEdit({plugins::ParamEdit::Kind::Begin, 1, 0.0});
+      (void)inst->requests().pushEdit({plugins::ParamEdit::Kind::End, 1, 0.0});
+      (void)pool.pump(&project);
+      CHECK_FALSE(pool.keepsRefused());
+    } else {
+      // The state moves (a browser inside the plugin) and no notice comes.
+      auto other = inst->saveState();
+      REQUIRE(other.ok());
+      other->at(other->size() - 12) ^= 1;  // its counter (the last 4 bytes: the size of the part a single component leaves out)
+      REQUIRE(pool.find(s.synths[0])->loadState(*other).ok());
+      CHECK(pool.keepsRefused());
+    }
+    inst->closeEditor();
+    DestroyWindow(w);
+    const std::vector<uint8_t> now = stateIn(pool.captureStates(), s.synths[0]);
+    CHECK(now != blob);
+    CHECK(holds(now, blob));
+    CHECK_FALSE(pool.keepsRefused());
+  }
+}
+
+TEST_CASE("BIGSET-1 refused state: the status line names the plugin once, the report lists it") {
+  SavedProject s("bigset_refused_told", 1, false);
+  const auto [project, blob] = refusedFx(s);
+  REQUIRE(saveProject(s.dir.str(), *project).ok());
+  app::LinkConfig c;
+  c.compileThread = false;
+  c.sleepAfterMs = 0.0f;
+  c.jit = false;
+  c.deferPluginCreate = true;
+  c.announcePlugins = true;
+  IdSource ids;
+  auto made = app::ProjectLink::create(c, makeDefaultProject(ids));
+  REQUIRE(made.ok());
+  app::ProjectLink& link = **made;
+  views::ViewContext ctx(link);
+  ctx.store().setDeviceLibrary(&playback_fixture::unitsLibrary());
+  link.attach(ctx);
+  REQUIRE(ctx.openProject(s.dir.str()).ok());
+  for (int i = 0; i < 5000 && link.pluginsLoading() != 0; ++i) {
+    (void)link.pumpPlugins();
+    link.pluginFramePresented();
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  const std::string name = link.pluginPool()->find(s.fx)->descriptor().name;
+  REQUIRE_FALSE(name.empty());
+  CHECK(ctx.status().starts_with("1 plugin did not accept the saved settings"));
+  CHECK(ctx.status().find(name) != std::string::npos);
+  CHECK(link.describeRefusedPluginStates().find(name) != std::string::npos);
+  ctx.setStatus("Later");
+  (void)link.pumpPlugins();
+  CHECK(ctx.status() == "Later");
+  link.detach();
+}
 
 TEST_CASE("BR22.M plugins: an echo the plugin reports in no tail plays in a render, after a silent gap") {
   // A 1/8-beat note (62 ms) into the echo: 440 ms of exact silence between the note and its copy.

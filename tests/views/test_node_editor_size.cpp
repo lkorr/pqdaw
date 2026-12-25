@@ -49,7 +49,8 @@ public:
   }
   std::map<const void*, std::function<void()>> listeners;
   std::optional<Picture> picture(doc::DeviceId, TexturePool&) override { return std::nullopt; }
-  void setShown(doc::DeviceId, bool) override {}
+  void setShown(doc::DeviceId, bool on) override { shown = on; }
+  bool shown = false;
   void setPlacement(doc::DeviceId, Rect) override {}
   void setFrameListener(doc::DeviceId, const void*, std::function<void()>) override {}
   bool framePending(doc::DeviceId) override { return false; }
@@ -242,4 +243,15 @@ TEST_CASE("PB.5 document: an editor size is a plugin device's, within bounds; Se
   CHECK(st.dispatch(doc::SetEditorSize{r.fx, 0.0f, 0.0f}).ok());  // the editor's own size
   CHECK(r.device().editorW == 0.0f);
   CHECK(doc::label(doc::Command{doc::SetEditorSize{r.fx, 1.0f, 1.0f}}) == "Resize Editor");
+}
+
+TEST_CASE("node editor: a block too small to read its editor in is not on screen for the editor's host") {
+  Rig r;
+  REQUIRE(r.u.d.enableGpu().ok());  // (the canvas makes a block's face when it paints it)
+  r.zoom(1.0);
+  CHECK(r.eds.shown);
+  r.zoom(0.1);  // (150 units high: 15 px)
+  CHECK_FALSE(r.eds.shown);
+  r.zoom(0.5);
+  CHECK(r.eds.shown);
 }

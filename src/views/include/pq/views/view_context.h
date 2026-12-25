@@ -94,6 +94,9 @@ class AnalysisHub;  // pq/views/devices/analysis.h (TX.spectrum)
 class SpectrumFeed;
 }  // namespace devices
 }  // namespace pq::views
+namespace pq::doc {
+class GroupMixIndex;  // pq/document/panel.h
+}  // namespace pq::doc
 namespace pq::views::circuit {
 class PatchPlayer;  // pq/views/circuit/patch_player.h
 }  // namespace pq::views::circuit
@@ -477,6 +480,9 @@ public:
   bool isInstrumentGroup(doc::DeviceId d) const;
   const std::vector<doc::RackInfo>& racks(doc::TrackId track) const;
   const doc::RackInfo* rackOfChain(doc::DeviceId d) const;
+  // doc::GroupMixIndex of the current document (null: there is none), made at the first ask; valid until it changes. Each
+  // closed group's face asked doc::offersGroupMix, which reads every cable of the project.
+  const doc::GroupMixIndex* groupMixes() const;
   // The control (`device`, `param`) as a rack's macro drives it (null: none does): the mapping's cable, the rack and the macro.
   // One table for all panels, found by device and param. It holds ids only (no pointer into a document) and is made again when
   // a cable is plugged elsewhere (wireEnds) or a rack's blocks change (doc::sameRackBlocks), not at each step of a drag; the

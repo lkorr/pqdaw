@@ -77,7 +77,8 @@ struct BrowserRow {
   bool dir = false;
   bool device = false;  // T5.11: a catalog device (Instruments / Audio Effects list its presets under it)
   bool plugin = false;  // VP.7: a row of the Plugins category (id: pluginRows())
-  bool virtualRow() const noexcept { return device || plugin; }  // no file of the index
+  bool factory = false;  // PS.1: a preset that ships with the program (id: doc::factoryPresets(); path: factoryPresetPath)
+  bool virtualRow() const noexcept { return device || plugin || factory; }  // no file of the index
 };
 
 // VP.7: a row of the Plugins category's tree — Instruments / Effects, a vendor in it, a plugin (its presets under it).
@@ -325,6 +326,7 @@ private:
   void buildTree();
   void sortRows();
   void sortFiles(std::vector<BrowserRow>& v) const;
+  std::vector<BrowserRow> matchingFactoryPresets() const;  // PS.1: those the search text finds, for the shown category
   bool searching() const noexcept;           // the rows are a search's (flat, or SP.4: a place's tree narrowed)
   void showResult();                         // result_ → rows
   library::SearchQuery currentQuery() const;

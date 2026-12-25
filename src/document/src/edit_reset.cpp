@@ -202,6 +202,7 @@ EditResult carryOut(const Project& p, IdSource& ids, DeviceId group, const Plan&
       x->kind = g.kind;
       x->group = g.group;
       x->module = g.module;
+      // (x->preset: the definition's, none, or the mark of the preset it becomes: PS.1)
     } else {
       x->group = mapped(d->group);
     }
@@ -250,6 +251,7 @@ EditResult carryOut(const Project& p, IdSource& ids, DeviceId group, const Plan&
       const Device& c = *now.at(x->id.value);
       Device same = *x;
       same.params = c.params;
+      same.preset = c.preset;  // PS.1 (meta: written below)
       if (!(same == c)) paramsOnly = false;
     }
     for (const Wire& w : inner) {
@@ -259,6 +261,7 @@ EditResult carryOut(const Project& p, IdSource& ids, DeviceId group, const Plan&
     if (paramsOnly) {
       for (const DevicePtr& x : made) {
         const Device& c = *now.at(x->id.value);
+        if (x->preset != c.preset) b.commands.push_back(SetDevicePreset{x->id, x->preset});
         if (x->params == c.params) continue;
         for (const DeviceValue& v : c.params)
           if (x->param(v.name) == nullptr) b.commands.push_back(SetDeviceParam{x->id, v.name, std::nullopt});

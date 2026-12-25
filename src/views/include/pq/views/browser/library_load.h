@@ -31,6 +31,7 @@
 
 namespace pq::doc {
 struct ModuleInfo;  // pq/document/modules.h
+struct FactoryPreset;  // pq/document/module_presets.h
 }
 namespace pq::ui {
 struct MenuItem;  // pq/ui/overlay.h
@@ -42,6 +43,12 @@ inline constexpr std::string_view kCatalogScheme = "pqdaw-device:";
 std::string catalogItemPath(std::string_view patch);
 // The patch of a catalog item path ("" when `path` is not one).
 std::string_view catalogPatchOf(std::string_view path) noexcept;
+
+// PS.1: a preset that ships with the program as a library path ("pqdaw-preset:compressor/Vocal Level"): every load below, a
+// drag and the node menu take it as they take a preset file. It is no file: nothing writes, renames or deletes it.
+inline constexpr std::string_view kFactoryPresetScheme = "pqdaw-preset:";
+std::string factoryPresetPath(const doc::FactoryPreset& f);
+const doc::FactoryPreset* factoryPresetOf(std::string_view path) noexcept;  // null: not one
 
 // What a library path holds.
 enum class LibraryItem : uint8_t { None, CatalogDevice, Preset, Tuning, Clip };
@@ -122,7 +129,15 @@ Result<doc::ClipRef> loadClipItem(ViewContext& ctx, std::string_view path, doc::
 // Saves (the Device view's menus): the device as a preset / as its device's default preset (AQ.7: a module, a rack or a
 // group whole, but for what an EQ brush painted; a user's own group as a group preset). Returns the written path; `also`: a
 // sentence for the user about what was left out ("" as it was: nothing).
-Result<std::string> saveDevicePreset(ViewContext& ctx, doc::DeviceId device, bool asDefault, std::string* also = nullptr);
+// PS.1: `as`: the preset's name — the file of that name is written, also over one that is there (the caller has asked: presetSavePath);
+// and the device then has that preset (Device::preset: one undo step); "": a free name after the device, renamed inline in the
+// browser, no edit of the project.
+Result<std::string> saveDevicePreset(ViewContext& ctx, doc::DeviceId device, bool asDefault, std::string* also = nullptr,
+                                     std::string_view as = {});
+// PS.1: what the device's presets are filed under ("Compressor", a plugin's name; "": a user's own group) and where one called
+// `name` goes ("": nowhere, no User Library or no presets of its own).
+std::string presetDeviceName(const ViewContext& ctx, doc::DeviceId device);
+std::string presetSavePath(ViewContext& ctx, doc::DeviceId device, std::string_view name);
 // SV.1b: what the block menus of the circuit and the Device view run, with a line in the status bar. Save Preset (the
 // browser then takes its name in place) / Save as Default Preset; false: not saved.
 bool savePresetWithStatus(ViewContext& ctx, doc::DeviceId device, bool asDefault);
@@ -130,7 +145,7 @@ bool savePresetWithStatus(ViewContext& ctx, doc::DeviceId device, bool asDefault
 // or a user's own group (canHotSwapPresets).
 bool canHotSwapPresets(const ViewContext& ctx, doc::DeviceId device);
 bool hotSwapPresets(ViewContext& ctx, doc::DeviceId device);
-// The three as menu items, as far as each applies to `device`.
+// The three as menu items, as far as each applies to `device`. (The circuit: only for what has no preset list, views::hasPresets.)
 void appendPresetItems(std::vector<ui::MenuItem>& items, ViewContext& ctx, doc::DeviceId device);
 // A tuning ("Save to Library": the tunings panel, a tuning chip).
 Result<std::string> saveTuningToLibrary(ViewContext& ctx, const TuningTarget& target);

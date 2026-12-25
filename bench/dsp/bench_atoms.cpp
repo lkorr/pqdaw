@@ -283,6 +283,7 @@ int main(int argc, char** argv) {
         a != Atom::Granular && a != Atom::Convolve && a != Atom::Widen &&  // SI.1: widen is 1-lane only (bench_imager.cpp)
         a != Atom::SideBand &&   // SI.7: likewise
         a != Atom::Transient &&  // TD.1: 1-lane only, Spl params (bench_transient.cpp)
+        a != Atom::LevelGain &&  // MC.1: 1-lane only (bench_crossover.cpp)
         a != Atom::Crossover)  // MB.1: 1-lane only, 10 outputs (bench_crossover.cpp)
       add(a, 0, "");
   }

@@ -4,6 +4,7 @@
 
 #include "pq/views/depth_arcs.h"
 
+#include "pq/document/panel.h"
 #include "pq/document/plugin_devices.h"
 #include "pq/views/note_preview.h"
 
@@ -114,6 +115,7 @@ struct ViewContext::Derived {
     std::vector<MacroMapping> list;  // sorted by (device, param), then in cable order
   };
   Macros macros;
+  std::optional<doc::GroupMixIndex> mixes;
 };
 
 ViewContext::Derived& ViewContext::derived() const {
@@ -137,6 +139,13 @@ const std::vector<doc::RackInfo>& ViewContext::racks(doc::TrackId track) const {
   if (made)
     if (const doc::Track* t = doc::findTrackPtr(*c.of, track)) it->second = doc::findRacks(*c.of, *t, c.contexts);
   return it->second;
+}
+
+const doc::GroupMixIndex* ViewContext::groupMixes() const {
+  if (!doc()) return nullptr;
+  Derived& c = derived();
+  if (!c.mixes) c.mixes.emplace(*c.of);
+  return &*c.mixes;
 }
 
 const doc::RackInfo* ViewContext::rackOfChain(doc::DeviceId d) const {

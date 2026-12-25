@@ -367,7 +367,8 @@ void openPluginEditor(ViewContext& ctx, doc::DeviceId d) {
   // In a Window already: raised (setMode Window again). A node that could not show it (the plugin's flag, or Node asked
   // and not shown: it failed to open there): its Window. Else in the node.
   const doc::PluginEditorMode now = ctx.store().view().editorMode(d.value);
-  const bool window = now == doc::PluginEditorMode::Window || now == doc::PluginEditorMode::Node || pe->windowOnly(d);
+  // BIGSET-1: a plugin that is asleep did not fail to open there: its node was never tried.
+  const bool window = now == doc::PluginEditorMode::Window || (now == doc::PluginEditorMode::Node && !pe->asleep(d)) || pe->windowOnly(d);
   pe->setMode(d, window ? doc::PluginEditorMode::Window : doc::PluginEditorMode::Node);
 }
 

@@ -416,11 +416,6 @@ doc::DeviceId ProjectPatchView::spawnNode(const NodeChoice& c, graph::Point2 at,
     ctx_.store().view().patchNudges.erase(id.value);
     return {};
   }
-  if (c.item == circuit::NodeItem::LibraryFile && libraryItemOf(c.id) == LibraryItem::Preset) {
-    std::string stem = c.id.substr(c.id.find_last_of("\\/") + 1);
-    if (const size_t dot = stem.rfind('.'); dot != std::string::npos) stem.resize(dot);
-    ctx_.library().setPresetName(id, stem);
-  }
   if (!note.empty()) ctx_.setStatus(note);
   placeSpawn(before, id, at, inAt, outAt);
   const bool wired = intoPath && wirePlaced(std::span<const doc::DeviceId>(&id, 1), pointed, at, step);

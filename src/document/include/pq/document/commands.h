@@ -270,6 +270,8 @@ struct SetDeviceParam { DeviceId device; std::string param; std::optional<double
 struct SetDeviceSetting { DeviceId device; std::string setting; std::optional<double> value; };
 // T4.17: Meta. The device's own name ("" = the patch's default name, Device::name).
 struct RenameDevice { DeviceId device; std::string name; };
+// PS.1: Meta. The preset the device has (Device::preset, module_presets.h presetMarkText; "": none).
+struct SetDevicePreset { DeviceId device; std::string preset; };
 // PB.5: Meta. A plugin device's node editor size (Device::editorW / editorH, world units; 0 × 0: the editor's own size).
 struct SetEditorSize { DeviceId device; float w = 0.0f, h = 0.0f; };
 // PB.7: Meta. Plugin param `param` of a plugin device joins its configured params (Device::configured, at the end) or
@@ -384,7 +386,7 @@ struct Batch {
     X(SetDefaultTuning) \
     X(SetMtsEspSource) X(SetLockEnvelopes) X(SetLoopOversample) \
     X(AddDevice) X(RemoveDevice) X(MoveDevice) X(SetDeviceActive) X(SetDeviceParam) X(SetDeviceSetting) \
-    X(RenameDevice) X(SetEditorSize) \
+    X(RenameDevice) X(SetDevicePreset) X(SetEditorSize) \
     X(SetPluginParamConfigured) \
     X(SetDeviceGroup) X(SetParamCurve) X(SetGroupPanel) X(AddWire) X(RemoveWire) X(SetWireAmount) X(SetWirePolarity) \
     X(SetWireLaw) X(SetWireReducer) X(SetWireSignal) X(SetWireTap) X(SetWireRoute) \

@@ -3,14 +3,20 @@
 #include "pq/document/als_import.h"
 
 #include <algorithm>
+#include <array>
+#include <charconv>
 #include <cmath>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <functional>
 #include <limits>
 #include <map>
+#include <numbers>
 #include <optional>
 #include <set>
+#include <span>
 #include <unordered_map>
 #include <utility>
 
@@ -20,16 +26,22 @@
 #include "edit_common.h"
 #include "pq/core/file_io.h"
 #include "pq/document/input_map.h"
+#include "pq/document/lanes.h"
 #include "pq/document/drum_kit.h"
 #include "pq/document/meta.h"
 #include "pq/document/modules.h"
 #include "pq/document/modules_effects.h"
 #include "pq/document/modules_eq.h"
 #include "pq/document/modules_imager.h"
+#include "pq/document/modules_lanes.h"
 #include "pq/document/plugin_devices.h"
 #include "pq/document/racks.h"
+#include "pq/document/wire_depth.h"
 #include "pq/meta/registry.h"
+#include "pq/meta/wavetable.h"
+#include "pq/meta/wavetable_factory.h"
 #include "pq/dsp/curve.h"
+#include "pq/dsp/frame_table_build.h"
 #include "pq/document/edit_clips.h"
 #include "pq/document/edit_devices.h"
 #include "pq/document/edit_meta.h"
@@ -207,12 +219,257 @@ std::string vst3Uid(pugi::xml_node uid) {
   return s;
 }
 
+// ---- Live's Operator (importAls operatorFrom) -------------------------------------------------------------------------
+constexpr double kOperatorUserWave = 22.0;  // Operator.N/WaveForm: the partials the user drew
+constexpr int kOperatorPartials = 64;
+constexpr double kOperatorOff = 0.0004;     // Live's lowest level, −70 dB (0.000316), is its −inf
+// A modulator at level 1 moves the phase it modulates by ±2 cycles (±4π). Measured on Live's own preset previews.
+constexpr double kOperatorFmCycles = 2.0;
+constexpr double kOperatorFilterEnvOctaves = 9.0;  // the filter envelope at 100 % (Live's manual)
+
+// Globals/Algorithm: where each oscillator A … D goes, one bit per oscillator it modulates (A 1, B 2, C 4) and
+// kOperatorToOut. `known`: 0, 7 and 10 are checked against the previews of Live's own presets, 8 by the user wave it
+// carries alone; the order of the others is from memory, and the report says so.
+constexpr uint8_t kOperatorToOut = 16;
+struct OperatorAlgorithm {
+  std::array<uint8_t, 4> to;
+  bool known;
+};
+constexpr OperatorAlgorithm kOperatorAlgorithms[] = {
+    {{16, 1, 2, 4}, true},     // D > C > B > A
+    {{16, 1, 2, 2}, false},    // (C + D) > B > A
+    {{16, 1, 1, 4}, false},    // D > C > A, B > A
+    {{16, 1, 2, 1}, false},    // C > B > A, D > A
+    {{16, 1, 1, 1}, false},    // (B + C + D) > A
+    {{16, 16, 2, 4}, false},   // A | D > C > B
+    {{16, 16, 2, 2}, false},   // A | (C + D) > B
+    {{16, 1, 16, 4}, true},    // B > A | D > C
+    {{16, 16, 16, 4}, true},   // A | B | D > C
+    {{16, 16, 16, 7}, false},  // D > each of A, B, C
+    {{16, 16, 16, 16}, true},  // A | B | C | D
+};
+
+// One cycle of Operator's wave `w` (Operator.N/WaveForm: 0 Sine; 1, 2 a sine of 4 and 8 bits; 3 … 9 a saw of 3, 4, 6, 8, 16,
+// 32, 64 partials, 10 Saw D; 11 … 18 the squares alike; 19 Triangle; 22 the user's partials). Empty: a sine (ours
+// already). nullopt: no cycle (20, 21: noise).
+std::optional<std::vector<float>> operatorCycle(const AlsDevice& d, const std::string& osc) {
+  const int w = static_cast<int>(std::lround(d.param(osc + "WaveForm", 0.0)));
+  constexpr double kTau = 2.0 * std::numbers::pi;
+  constexpr int kCounts[] = {3, 4, 6, 8, 16, 32, 64};
+  if (w <= 0) return std::vector<float>{};
+  std::vector<double> y(dsp::kKeyframeCycle, 0.0);
+  const auto n = static_cast<double>(y.size());
+  auto partial = [&](int k, double a) {
+    for (size_t i = 0; i < y.size(); ++i) y[i] += a * std::sin(kTau * k * static_cast<double>(i) / n);
+  };
+  if (w <= 2) {
+    const double steps = w == 1 ? 7.0 : 127.0;
+    for (size_t i = 0; i < y.size(); ++i) y[i] = std::round(steps * std::sin(kTau * static_cast<double>(i) / n)) / steps;
+  } else if (w <= 9) {
+    for (int k = 1; k <= kCounts[w - 3]; ++k) partial(k, 2.0 / (std::numbers::pi * k));
+  } else if (w == 10) {
+    for (size_t i = 0; i < y.size(); ++i) y[i] = 1.0 - 2.0 * static_cast<double>(i) / n;
+  } else if (w <= 17) {
+    for (int k = 1; k <= kCounts[w - 11]; k += 2) partial(k, 4.0 / (std::numbers::pi * k));
+  } else if (w == 18) {
+    for (size_t i = 0; i < y.size(); ++i) y[i] = i < y.size() / 2 ? 1.0 : -1.0;
+  } else if (w == 19) {
+    for (size_t i = 0; i < y.size(); ++i) y[i] = 2.0 / std::numbers::pi * std::asin(std::sin(kTau * static_cast<double>(i) / n));
+  } else if (w == static_cast<int>(kOperatorUserWave)) {
+    for (int k = 0; k < kOperatorPartials; ++k)
+      if (const double a = d.param(osc + "UserHarmonics/" + std::to_string(k), 0.0); a != 0.0) partial(k + 1, a);
+    double top = 0.0;
+    for (const double v : y) top = std::max(top, std::abs(v));
+    if (top > 0.0 && d.param(osc + "UserHarmonics/Normalize", 1.0) >= 0.5)
+      for (double& v : y) v /= top;
+  } else {
+    return std::nullopt;
+  }
+  std::vector<float> cycle(y.size());
+  for (size_t i = 0; i < y.size(); ++i) cycle[i] = static_cast<float>(y[i]);
+  return cycle;
+}
+
+// Live's envelope has four levels (initial, peak, sustain, end); ours goes 0 → 1 → sustain → 0. What of ours is Live's, as
+// base + span · ours. `exact`: nothing of it is lost.
+struct EnvelopeFit {
+  enum class Shape : uint8_t {
+    Adsr,  // attack, decay, sustain, release as they are
+    Fall,  // only the initial level is off the rest: Live's attack is our decay
+    Rise,  // the sustain is beyond the peak: one attack over Live's attack and decay
+  };
+  Shape shape = Shape::Adsr;
+  double base = 0.0, span = 0.0, sustain = 1.0;  // span 0: it stays at base
+  bool atPeak = false;                           // it starts there: no attack
+  bool exact = true;
+};
+EnvelopeFit fitEnvelope(double initial, double peak, double sustain, double end) {
+  EnvelopeFit f;
+  f.base = end;
+  const double di = initial - end, dp = peak - end, ds = sustain - end;
+  const double same = 1e-3 * std::max({std::abs(initial), std::abs(peak), std::abs(sustain), std::abs(end), 1e-6});
+  if (std::abs(dp) <= same && std::abs(ds) <= same) {
+    if (std::abs(di) > same) f.shape = EnvelopeFit::Shape::Fall, f.span = di, f.sustain = 0.0;
+    return f;
+  }
+  if (std::abs(dp) <= same || ds / dp > 1.0 + 1e-3) {
+    f.shape = EnvelopeFit::Shape::Rise;
+    f.span = ds;
+    f.exact = false;
+    return f;
+  }
+  f.span = dp;
+  f.sustain = std::clamp(ds / dp, 0.0, 1.0);
+  f.atPeak = std::abs(di) > same && std::abs(initial - peak) <= same;
+  // (An amplitude that starts 20 dB under its peak instead of at nothing is not heard as another shape.)
+  f.exact = ds / dp >= -1e-3 && (f.atPeak || std::abs(di) <= 0.1 * std::abs(dp));
+  return f;
+}
+
+// ---- Live's Wavetable (importAls wavetableFrom) ------------------------------------------------------------------------
+// The sources of its modulation matrix, by the index of their amounts (the order inferred from presets).
+constexpr int kWavetableSources = 13;
+constexpr const char* kWavetableSource[kWavetableSources] = {"Amp Env", "Env 2", "Env 3", "LFO 1", "LFO 2", "Velocity", "Note", "Pitch Bend",
+                                                             "Pressure", "Mod Wheel", "Random", "Note Pitch Bend", "Slide"};
+constexpr double kWavetableUnisonCents = 50.0;  // the outer voices at an Amount of 1. Measured (Classic, 2 voices): 100 · Amount apart
+constexpr double kWavetableFold = 1.0 / 3.0;    // Live's whole Fold on ours (4 pi of ours). ASSUMED
+
+// Its table "Basic Shapes", made here: a sine, a triangle, a saw and a square at 0, 1/3, 2/3 and 1 (the order of Live's
+// documentation; the even spacing ASSUMED). The saw falls, so that its fundamental is in phase with the others'.
+meta::WavetableData liveBasicShapes() {
+  meta::WavetableData t;
+  constexpr dsp::BasicCycle kShapes[] = {dsp::BasicCycle::Sine, dsp::BasicCycle::Triangle, dsp::BasicCycle::Saw, dsp::BasicCycle::Square};
+  for (size_t i = 0; i < std::size(kShapes); ++i) {
+    const auto cycle = dsp::basicCycle(kShapes[i]);
+    meta::WavetableKeyframe k;
+    k.position = static_cast<float>(i) / 3.0f;
+    k.cycle.assign(cycle.span().begin(), cycle.span().end());
+    if (kShapes[i] == dsp::BasicCycle::Saw)
+      for (float& x : k.cycle) x = -x;
+    t.keyframes.push_back(std::move(k));
+  }
+  t.gaps.assign(t.keyframes.size() - 1, dsp::GapMode::Spectral);
+  t.name = "Sine Triangle Saw Square";
+  return t;
+}
+// The table for Live's `name`: Basic Shapes, or else the factory table of ours nearest to it by its name (`instead`: which).
+meta::WavetableData tableFor(const std::string& name, std::string& instead) {
+  if (name.empty() || name == "Basic Shapes") return liveBasicShapes();
+  constexpr std::pair<std::string_view, std::string_view> kNearest[] = {
+      {"Dirt", "Noise"},       {"Noise", "Noise"},       {"Sine", "Soft Build"},        {"Saw", "Saw Build"}, {"Square", "Pulse Width"},
+      {"Pulse", "Pulse Width"}, {"Formant", "Formant Shift"}, {"Vowel", "Vowels"}, {"Bell", "Bell"},     {"Harmonic", "Saw Build"}};
+  for (const auto& [word, ours] : kNearest)
+    if (name.find(word) != std::string::npos)
+      if (const size_t i = meta::wavetableFactoryIndex(ours); i < meta::wavetableFactory().size()) {
+        instead = std::string(ours);
+        return meta::wavetableFactoryData(i);
+      }
+  meta::WavetableData t = liveBasicShapes();
+  instead = t.name;
+  return t;
+}
+
+// ---- What a mapped device has in Live and ours has not ------------------------------------------------------------------
+// One of Live's parameters and the value at which it does nothing ours does not do too. Off it, automated or on a macro it
+// is a loss, and `what` is named in the report.
+struct AlsLoss {
+  const char* path;
+  double rest;
+  const char* what;
+};
+// `at` is put before every path of the table.
+void namedLosses(const AlsDevice& d, const std::string& at, std::span<const AlsLoss> table, std::set<std::string>& lost) {
+  for (const AlsLoss& l : table) {
+    const std::string path = at + l.path;
+    if (std::abs(d.param(path, l.rest) - l.rest) > 1e-3 || d.automation.count(path) != 0 || d.macroMaps.count(path) != 0) lost.insert(l.what);
+  }
+}
+constexpr AlsLoss kOperatorLosses[] = {
+    // (Live's default: what it does there was not measured, and is not named.)
+    {"Globals/Tone", 0.7, "Tone away from its default"},
+    // (Ours is set for each MIDI input, 2 semitones at first; only a bend played live is concerned.)
+    {"Globals/PitchBendRange", 2.0, "the device's own pitch-bend range"},
+    {"Globals/Panorama", 0.0, "Pan"},
+    {"Globals/PanoramaKeyScale", 0.0, "a pan by key or at random"},
+    {"Globals/PanoramaRndScale", 0.0, "a pan by key or at random"},
+    {"EnvScale/EnvTime", 0.0, "the time of all envelopes"},
+    {"EnvScale/EnvTimeKeyScale", 0.0, "envelope times by key"},
+    {"Shaper/Type", 0.0, "the shaper"},
+    {"MidiCtrl/Routed", 0.0, "the modulation by key, velocity and controllers of its MIDI page"},
+};
+constexpr AlsLoss kOperatorOscillatorLosses[] = {
+    {"KeyScale", 0.0, "a level by key"},
+    {"Feedback", 0.0, "feedback"},
+    {"Retrigger", 1.0, "an oscillator that runs on between notes (Retrigger off)"},
+    {"Tune/VelCoarseScale", 0.0, "a frequency by velocity"},
+};
+constexpr AlsLoss kOperatorEnvelopeLosses[] = {
+    {"AttackSlope", 0.0, "envelope slopes away from their default"},
+    {"DecaySlope", 1.0, "envelope slopes away from their default"},
+    {"ReleaseSlope", 1.0, "envelope slopes away from their default"},
+    {"LoopMode", 0.0, "envelope loops"},
+    {"TimeVelScale", 0.0, "envelope times by velocity"},
+};
+constexpr AlsLoss kOperatorFilterLosses[] = {
+    {"Filter/FrequencyVelScale", 0.0, "a cutoff by velocity"},
+    {"Filter/Drive", 0.0, "the filter's drive"},
+    {"Filter/CircuitLpHp", 0.0, "the filter's circuit (ours is clean)"},
+    {"Filter/CircuitBpNoMo", 0.0, "the filter's circuit (ours is clean)"},
+};
+constexpr AlsLoss kWavetableLosses[] = {
+    {"Voice_Modulators_TimeScale", 0.0, "the time of all modulators"},
+    {"Voice_Modulators_Amount", 1.0, "the amount of all modulators"},
+    {"Voice_Modulators_AmpEnvelope_Slopes_Attack", 0.0, "envelope slopes away from their default"},
+    {"Voice_Modulators_AmpEnvelope_Slopes_Decay", 0.5, "envelope slopes away from their default"},
+    {"Voice_Modulators_AmpEnvelope_Slopes_Release", 0.5, "envelope slopes away from their default"},
+    {"Voice_Modulators_AmpEnvelope_LoopMode", 0.0, "envelope loops"},
+};
+constexpr AlsLoss kWavetableFilterLosses[] = {  // (after "Voice_Filter1_")
+    {"CircuitLpHp", 0.0, "the filter's circuit (ours is clean)"},
+    {"CircuitBpNoMo", 0.0, "the filter's circuit (ours is clean)"},
+    {"Drive", 0.0, "the filter's drive"},
+};
+constexpr AlsLoss kWavetableLfoLosses[] = {  // (after "Voice_Modulators_Lfo1_", for an LFO that moves something)
+    {"Shape_Shaping", 0.0, "the shaping of an LFO"},
+    {"Shape_PhaseOffset", 0.0, "the phase offset of an LFO"},
+    {"Time_AttackTime", 0.0, "the attack of an LFO"},
+    {"Time_Sync", 0.0, "the beat rate of an LFO (its rate in Hz instead)"},
+    {"Retrigger", 1.0, "an LFO that runs on between notes"},
+};
+constexpr AlsLoss kMultibandLosses[] = {
+    {"SideChain/OnOff", 0.0, "its sidechain (the bands hear their own sound)"},
+    {"SideListen", 0.0, "listening to the sidechain"},
+};
+constexpr AlsLoss kAutoFilterLosses[] = {
+    {"Filter_Circuit", 0.0, "the filter's circuit (ours is clean)"},
+    {"Output", 1.0, "the output's gain"},
+    {"SoftClipOn", 0.0, "the output's soft clip"},
+    {"SideChainListen", 0.0, "listening to the sidechain"},
+};
+constexpr AlsLoss kAutoFilterLfoLosses[] = {  // (when the LFO moves the filter)
+    {"Lfo_Morph", 0.0, "the LFO's morph"},
+    {"Lfo_QuantizationMode", 0.0, "the LFO's steps"},
+};
+constexpr AlsLoss kAutoFilterEnvelopeLosses[] = {  // (when the envelope does)
+    {"Envelope_SahOn", 0.0, "the envelope's sample and hold"},
+    {"Envelope_HoldOn", 0.0, "the envelope's hold"},
+    {"InternalSideChainGain", 1.0, "the gain of what the envelope follows"},
+};
+
 void rangeOf(pugi::xml_node r, int32_t& lo, int32_t& hi, int32_t& fadeLo, int32_t& fadeHi) {
   if (!r) return;
   lo = static_cast<int32_t>(val(r, "Min", lo));
   hi = static_cast<int32_t>(val(r, "Max", hi));
   fadeLo = static_cast<int32_t>(val(r, "CrossfadeMin", lo));
   fadeHi = static_cast<int32_t>(val(r, "CrossfadeMax", hi));
+}
+
+// Whether a plug-in's parameter of this name is its dry / wet (0 all dry, 1 all wet).
+bool isDryWetName(const std::string& name) {
+  std::string s;
+  for (const char c : name)
+    if (c != ' ' && c != '/' && c != '-' && c != '_') s += static_cast<char>(c >= 'A' && c <= 'Z' ? c - 'A' + 'a' : c);
+  return s == "mix" || s == "wet" || s == "drywet" || s == "wetdry" || s == "drywetmix" || s == "wetmix";
 }
 
 AlsDevice deviceOf(pugi::xml_node n, const Envelopes& envs, int depth);
@@ -250,6 +507,58 @@ AlsDevice deviceOf(pugi::xml_node n, const Envelopes& envs, int depth) {
   // So are an EQ Eight's Mode (0 Stereo, 1 L/R, 2 M/S) and whether a Utility's gain is the old one in dB.
   if (d.name == "Eq8") d.params["Mode"] = val(n, "Mode");
   if (d.name == "StereoGain") d.params["LegacyMode"] = valBool(n, "LegacyMode") ? 1.0 : 0.0;
+  // And the partials of an Operator oscillator whose wave is the user's.
+  if (d.name == "Operator")
+    for (int i = 0; i < 4; ++i) {
+      const std::string o = "Operator." + std::to_string(i);
+      if (d.param(o + "/WaveForm", 0.0) != kOperatorUserWave) continue;
+      const pugi::xml_node u = n.child(o.c_str()).child("UserHarmonics");
+      for (int k = 0; k < kOperatorPartials; ++k)
+        if (const double a = val(u, ("Harmonics." + std::to_string(k)).c_str()); a != 0.0)
+          d.params[o + "/UserHarmonics/" + std::to_string(k)] = a;
+      d.params[o + "/UserHarmonics/ExpansionMode"] = val(u, "ExpansionMode");
+      d.params[o + "/UserHarmonics/Normalize"] = valBool(u, "Normalize", true) ? 1.0 : 0.0;
+    }
+  // Whether its MIDI page sends anything anywhere (the key, the velocity, a controller: two targets each).
+  if (d.name == "Operator")
+    for (pugi::xml_node group : n.child("MidiCtrl").children())
+      for (pugi::xml_node to : group.children())
+        if (val(to, "Amount") != 0.0 && val(to, "Connection") != 0.0) d.params["MidiCtrl/Routed"] = 1.0;
+  // A Wavetable's menus and its modulation matrix.
+  if (d.name == "InstrumentVector") {
+    for (const char* f : {"Voice_Oscillator1_Effects_EffectMode", "Voice_Oscillator2_Effects_EffectMode", "Voice_Global_FilterRouting",
+                          "Voice_Unison_Mode", "Voice_Unison_VoiceCount", "MonoPoly", "PolyVoices"})
+      if (const pugi::xml_attribute v = n.child(f).attribute("Value")) d.params[f] = v.as_double();
+    d.tables = {valStr(n, "SpriteName1"), valStr(n, "SpriteName2")};
+    if (n.child("UserSprite1").child("Value").first_child()) d.tables[0] = "of the user's";
+    if (n.child("UserSprite2").child("Value").first_child()) d.tables[1] = "of the user's";
+    for (pugi::xml_node to : n.child("ModulationConnections").children())
+      for (int k = 0; k < kWavetableSources; ++k)
+        if (const double a = val(to, ("ModulationAmounts." + std::to_string(k)).c_str()); a != 0.0)
+          d.params["Matrix/" + valStr(to, "TargetName") + "/" + std::to_string(k)] = a;
+  }
+  // A Multiband Dynamics' switches that no envelope moves: which splits it makes, the soloed bands.
+  if (d.name == "MultibandDynamics") {
+    for (const char* f : {"SplitLowMidOn", "SplitMidHighOn"}) d.params[f] = valBool(n, f, true) ? 1.0 : 0.0;
+    for (const char* f : {"SoloLow", "SoloMid", "SoloHigh", "SideListen"}) d.params[f] = valBool(n, f) ? 1.0 : 0.0;
+  }
+  if (d.name == "AutoFilter2") {
+    d.params["SideChainListen"] = valBool(n, "SideChainListen") ? 1.0 : 0.0;
+    d.params["InternalSideChainGain"] = val(n, "InternalSideChainGain", 1.0);
+  }
+  if (const pugi::xml_node side = n.child("SideChain"); side && d.param("SideChain/OnOff", 0.0) >= 0.5) {
+    const pugi::xml_node from = side.child("RoutedInput").child("Routable");
+    constexpr std::string_view kTrack = "AudioIn/Track.";
+    if (const std::string target = valStr(from, "Target"); target.rfind(kTrack, 0) == 0) {
+      const char* first = target.data() + kTrack.size();
+      const char* last = target.data() + target.size();
+      if (int32_t id = -1; std::from_chars(first, last, id).ec == std::errc{} && id >= 0) {
+        d.sidechainTrack = id;
+        d.sidechainPreFx = target.find("/PreFx") != std::string::npos;
+        d.sidechainName = valStr(from, "UpperDisplayString");
+      }
+    }
+  }
   if (depth < 8)  // racks inside racks: eight deep at most
     for (pugi::xml_node b : n.child("Branches").children()) d.chains.push_back(chainOf(b, envs, depth));
   for (pugi::xml_node b : n.child("ReturnBranches").children()) (void)b, ++d.returnChains;
@@ -301,6 +610,11 @@ AlsDevice deviceOf(pugi::xml_node n, const Envelopes& envs, int depth) {
     }
     d.pluginUsesTuning = valBool(n, "MpePitchBendUsesTuning", true);
     for (pugi::xml_node fp : n.child("ParameterList").children("PluginFloatParameter")) {
+      if (!d.pluginWet && isDryWetName(valStr(fp, "ParameterName")))
+        if (const pugi::xml_node now = fp.child("ParameterValue").child("Manual")) {
+          d.pluginWet = now.attribute("Value").as_double();
+          for (const AlsPoint& q : pointsOf(fp.child("ParameterValue"), envs)) d.pluginWet = std::min(*d.pluginWet, q.value);
+        }
       const int64_t id = static_cast<int64_t>(val(fp, "ParameterId", -1));
       if (id < 0) continue;
       if (std::vector<AlsPoint> pts = pointsOf(fp.child("ParameterValue"), envs); !pts.empty())
@@ -663,6 +977,7 @@ std::vector<std::string> AlsImportReport::lines() const {
   if (devices) v.push_back(count(devices, "device", "devices") + " imported (Live's devices as their pqdaw counterparts)");
   if (deviceAutomation)
     v.push_back(count(deviceAutomation, "device parameter envelope", "device parameter envelopes") + " imported as automation lanes");
+  if (sidechains) v.push_back(count(sidechains, "sidechain", "sidechains") + " connected");
   if (macroMappings) v.push_back(count(macroMappings, "macro mapping", "macro mappings") + " imported");
   if (skippedMacroMappings)
     v.push_back("Skipped " + count(skippedMacroMappings, "macro mapping", "macro mappings") + " (the rack or the parameter is not ours)");
@@ -970,7 +1285,16 @@ EditResult importAls(const Project& p, IdSource& ids, const AlsSet& set, const A
   // modules, racks as racks, plug-ins by class id; parameters in our units with their automation and macro mappings.
   {
     std::map<std::string, uint32_t> skipped;
+    struct Key {  // a sidechain's cable: made last, when its source track has its devices
+      const AlsDevice* live;
+      DeviceId device, input;  // input: the module's Sidechain group, or the plug-in
+      std::string param;
+      DeviceId on;  // the module's switch
+    };
+    std::vector<Key> keys;
+    std::map<std::string, std::vector<std::string>> without;  // "Operator: feedback not imported" → the tracks whose device has it
     std::set<const std::vector<AlsPoint>*> envelopeUsed;  // Live's envelopes made into lanes
+    std::set<const AlsMacroMap*> macroUsed;               // its macro mappings that have a control of ours (or were counted as skipped)
     // Where a device goes: a track's main path (chain invalid) or the end of a rack chain's series.
     struct Target {
       TrackId track;
@@ -1038,6 +1362,7 @@ EditResult importAls(const Project& p, IdSource& ids, const AlsSet& set, const A
     // (no rack, a control outside it) is counted, not fatal.
     auto macroMap = [&](const Rack& rack, DeviceId dev, const std::string& param, const AlsMacroMap& mm, double minPos,
                         double maxPos) -> Status {
+      macroUsed.insert(&mm);
       if (!rack.id.valid() || rack.live == nullptr || !std::isfinite(minPos) || !std::isfinite(maxPos)) {
         ++rep.skippedMacroMappings;
         return ok();
@@ -1130,33 +1455,34 @@ EditResult importAls(const Project& p, IdSource& ids, const AlsSet& set, const A
     auto add = [&](const Target& t, const char* key, DeviceId& m) {
       return addTo(t, std::string(kModuleItemPrefix) + key, DeviceKind::AudioEffect, m);
     };
-    // The LFO inside Auto Pan / Auto Filter from Live's Lfo record: its rate in Hz, or synced (Live's 22 beat rates, 1/64
-    // … 8 bars, onto our list; 5/16, 3 and 6 bars are not in it: that rate in Hz at the set's tempo, a lane or a macro on
-    // the rate takes the nearest).
+    // Live's 22 beat rates, 1/64 … 8 bars, in beats.
+    auto beatRate = [&](double x) {
+      return 4.0 * pick(x, {1.0 / 64, 1.0 / 48, 1.0 / 32, 1.0 / 24, 1.0 / 16, 1.0 / 12, 1.0 / 8, 1.0 / 6, 3.0 / 16, 1.0 / 4, 5.0 / 16,
+                            1.0 / 3, 3.0 / 8, 1.0 / 2, 3.0 / 4, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0, 8.0});
+    };
+    // The LFO in `m` synced, a cycle of beatsOf(Live's value of `path`): onto our list; one that is not in it (5/16, 3 and 6
+    // bars …) as its rate in Hz at the set's tempo, a lane or a macro on the rate takes the nearest.
+    auto syncedRate = [&](DeviceId m, const Ctx& c, const std::string& path, double fallback, const auto& beatsOf) -> Status {
+      auto nearest = [&](double x) {
+        size_t best = 0;
+        auto off = [&](size_t i) { return std::abs(std::log2(lfoSyncRateBeats(i) / beatsOf(x))); };
+        for (size_t i = 1; i < kLfoSyncRateCount; ++i)
+          if (off(i) < off(best)) best = i;
+        return static_cast<double>(best);
+      };
+      const double now = c.d->param(path, fallback), beats = beatsOf(now);
+      const bool ours = std::abs(lfoSyncRateBeats(static_cast<size_t>(nearest(now))) - beats) < 1e-9;
+      if (!ours && c.d->automation.count(path) == 0 && c.d->macroMaps.count(path) == 0)
+        return setUnits(m, "Rate", std::clamp(set.tempo, kMinBpm, kMaxBpm) / 60.0 / beats);
+      PQ_DOC_TRY(setUnits(m, "Sync", 1.0));
+      return bind(m, "Sync Rate", c, path, fallback, nearest);
+    };
+    // The LFO inside Auto Pan / Auto Filter from Live's Lfo record: its rate in Hz, or synced.
     auto lfo = [&](DeviceId m, const Ctx& c) -> Status {
       if (c.d->param("Lfo/RateType", 0.0) < 0.5) {
         PQ_DOC_TRY(bind(m, "Rate", c, "Lfo/Frequency", 1.0, same));
       } else {
-        const std::string path = "Lfo/BeatRate";
-        auto beatsOf = [&](double x) {
-          return 4.0 * pick(x, {1.0 / 64, 1.0 / 48, 1.0 / 32, 1.0 / 24, 1.0 / 16, 1.0 / 12, 1.0 / 8, 1.0 / 6, 3.0 / 16, 1.0 / 4, 5.0 / 16,
-                                1.0 / 3, 3.0 / 8, 1.0 / 2, 3.0 / 4, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0, 8.0});
-        };
-        auto nearest = [&](double x) {
-          size_t best = 0;
-          auto off = [&](size_t i) { return std::abs(std::log2(lfoSyncRateBeats(i) / beatsOf(x))); };
-          for (size_t i = 1; i < kLfoSyncRateCount; ++i)
-            if (off(i) < off(best)) best = i;
-          return static_cast<double>(best);
-        };
-        const double beats = beatsOf(c.d->param(path, 9.0));
-        const bool ours = std::abs(lfoSyncRateBeats(static_cast<size_t>(nearest(c.d->param(path, 9.0)))) - beats) < 1e-9;
-        if (ours || c.d->automation.count(path) != 0 || c.d->macroMaps.count(path) != 0) {
-          PQ_DOC_TRY(setUnits(m, "Sync", 1.0));
-          PQ_DOC_TRY(bind(m, "Sync Rate", c, path, 9.0, nearest));
-        } else {
-          PQ_DOC_TRY(setUnits(m, "Rate", std::clamp(set.tempo, kMinBpm, kMaxBpm) / 60.0 / beats));
-        }
+        PQ_DOC_TRY(syncedRate(m, c, "Lfo/BeatRate", 9.0, [&](double x) { return beatRate(x); }));
       }
       return bind(m, "Stereo Phase", c, "Lfo/Phase", 180.0, [](double deg) { return std::fmod(deg, 360.0) / 360.0; });
     };
@@ -1364,6 +1690,736 @@ EditResult importAls(const Project& p, IdSource& ids, const AlsSet& set, const A
       return ok();
     };
 
+    // Named in the report: what of device `d` (`label`: ours) is not there, `lost`; and each of its parameters that Live moves
+    // (an envelope, a macro) and nothing of ours follows, but those that start with one of `silent` (not heard, or named in `lost`).
+    auto nameLosses = [&](const AlsDevice& d, const std::string& label, TrackId track, const std::set<std::string>& lost,
+                          const std::vector<std::string>& silent) {
+      const std::string on = findTrackPtr(*sc.snap, track)->name;
+      for (const std::string& what : lost) without[label + ": " + what + " not imported"].push_back(on);
+      auto heard = [&](const std::string& path) {
+        return std::none_of(silent.begin(), silent.end(), [&](const std::string& s) { return path.starts_with(s); });
+      };
+      for (const auto& [path, points] : d.automation)
+        if (envelopeUsed.count(&points) == 0 && heard(path)) without[label + ": automation of " + path + " not imported"].push_back(on);
+      for (const auto& [path, map] : d.macroMaps)
+        if (macroUsed.count(&map) == 0 && heard(path)) without[label + ": a macro on " + path + " not imported"].push_back(on);
+    };
+
+    // Blocks made and wired inside a mapped instrument's group. (`cutWires`: every wire `match` takes.)
+    auto joinWire = [&](DeviceId from, std::string_view port, DeviceId to, std::string_view param) -> Status {
+      EditResult r = connectWire(*sc.snap, ids, from, std::string(port), to, std::string(param));
+      return takeAll(r);
+    };
+    auto cutWires = [&](const auto& match) -> Status {
+      std::vector<WireId> gone;
+      for (const Wire& w : wiresOf(*sc.snap))
+        if (match(w)) gone.push_back(w.id);
+      if (gone.empty()) return ok();
+      EditResult r = deleteWires(*sc.snap, gone);
+      return takeAll(r);
+    };
+    auto pasteIn = [&](DeviceId group, const BlockSet& blocks) -> Result<DeviceId> {
+      EditResult r = pasteBlocks(*sc.snap, ids, trackOfDevice(group), blocks, group);
+      if (!r) return std::move(r).error();
+      const DeviceId id = r->devices.front();
+      PQ_DOC_TRY(takeAll(r));
+      return id;
+    };
+    auto atomIn = [&](DeviceId group, std::string_view of, std::string name) -> Result<DeviceId> {
+      auto b = std::make_shared<Device>(*makeDevice(ids.device(), std::string(kAtomDevicePrefix) + std::string(of), DeviceKind::AudioEffect));
+      b->name = std::move(name);
+      BlockSet blocks;
+      blocks.devices.push_back(std::move(b));
+      return pasteIn(group, blocks);
+    };
+    auto valueIn = [&](DeviceId group, std::string name, const dsp::Curve& curve, double units) -> Result<DeviceId> {
+      const double at = dsp::curvePosition(curve, dsp::curveOutput(curve, units), 0.0);
+      auto b = std::make_shared<Device>(*makeDevice(ids.device(), std::string(kValueDevice), DeviceKind::AudioEffect));
+      b->name = std::move(name);
+      b->params = {DeviceValue{std::string(kValueParam), at}};
+      b->defaultPosition = at;
+      b->curves = {ControlCurve{std::string(kValueParam), curve}};
+      BlockSet blocks;
+      blocks.devices.push_back(std::move(b));
+      return pasteIn(group, blocks);
+    };
+    auto constantIn = [&](DeviceId group, double v) {
+      char name[32];
+      std::snprintf(name, sizeof name, "%g", v);
+      return valueIn(group, name, dsp::curvePreset(dsp::CurvePreset::Linear, v, v), v);
+    };
+    auto engineOf = [&](DeviceId group, std::string_view type) {
+      return memberIf(group, [&](const Device& x) { return isMetaDevice(x) && metaDeviceType(x) == type; });
+    };
+    // One constant a channel, side by side.
+    auto channelsIn = [&](DeviceId group, const std::vector<double>& v) -> Result<std::pair<DeviceId, std::string>> {
+      std::vector<std::pair<DeviceId, std::string>> parts;
+      for (const double x : v) {
+        Result<DeviceId> k = constantIn(group, x);
+        if (!k) return std::move(k).error();
+        parts.emplace_back(*k, std::string(kValueOutput));
+      }
+      while (parts.size() > 1) {
+        std::vector<std::pair<DeviceId, std::string>> pairs;
+        for (size_t i = 0; i < parts.size(); i += 2) {
+          if (i + 1 == parts.size()) {
+            pairs.push_back(parts[i]);
+            continue;
+          }
+          Result<DeviceId> pack = atomIn(group, "pack", "lanes");
+          if (!pack) return std::move(pack).error();
+          PQ_DOC_TRY(joinWire(parts[i].first, parts[i].second, *pack, "in0"));
+          PQ_DOC_TRY(joinWire(parts[i + 1].first, parts[i + 1].second, *pack, "in1"));
+          pairs.emplace_back(*pack, "out");
+        }
+        parts = std::move(pairs);
+      }
+      return parts.front();
+    };
+    // The note's Hz in `group` with a channel per entry of `parts` (−1 … 1), each detuned by its part of value block `name`
+    // (cents, 0 … `most`; Live's `path` through `conv`): what reads it runs once a channel. Its `out`.
+    auto detunedIn = [&](DeviceId group, const std::string& name, const Ctx& c, const std::string& path, double most, const auto& conv,
+                         const std::vector<double>& parts) -> Result<DeviceId> {
+      dsp::Curve cv = dsp::curvePreset(dsp::CurvePreset::Linear, 0.0, most);
+      cv.unit = dsp::CurveUnit::Cents;
+      Result<DeviceId> amount = valueIn(group, name, cv, 0.0);
+      if (!amount) return std::move(amount).error();
+      PQ_DOC_TRY(bind(group, name, c, path, 0.0, conv));
+      Result<std::pair<DeviceId, std::string>> each = channelsIn(group, parts);
+      if (!each) return std::move(each).error();
+      Result<DeviceId> cents = atomIn(group, "mul", "detune");
+      if (!cents) return std::move(cents).error();
+      Result<DeviceId> ratio = atomIn(group, "cents_to_hz", "detune ratio");
+      if (!ratio) return std::move(ratio).error();
+      Result<DeviceId> unity = constantIn(group, 1.0);
+      if (!unity) return std::move(unity).error();
+      Result<DeviceId> hz = atomIn(group, "mul", "x detune");
+      if (!hz) return std::move(hz).error();
+      PQ_DOC_TRY(joinWire(*amount, kValueOutput, *cents, "a"));
+      PQ_DOC_TRY(joinWire(each->first, each->second, *cents, "b"));
+      PQ_DOC_TRY(joinWire(*cents, "out", *ratio, "cents"));
+      PQ_DOC_TRY(joinWire(*unity, kValueOutput, *ratio, "ref"));
+      PQ_DOC_TRY(joinWire(group, kGroupInPort, *hz, "a"));
+      PQ_DOC_TRY(joinWire(*ratio, "out", *hz, "b"));
+      return *hz;
+    };
+    // (1 − s) + s · velocity / 100: nothing at velocity 100 (ASSUMED), the level in proportion to it at s = 1. Its `out`.
+    auto velocityGainIn = [&](DeviceId group, double s) -> Result<DeviceId> {
+      Result<DeviceId> v = atomIn(group, "voice.velocity", "velocity");
+      if (!v) return std::move(v).error();
+      Result<DeviceId> gain = atomIn(group, "muladd", "velocity gain");
+      if (!gain) return std::move(gain).error();
+      Result<DeviceId> by = constantIn(group, s * 127.0 / 100.0);
+      if (!by) return std::move(by).error();
+      Result<DeviceId> rest = constantIn(group, 1.0 - s);
+      if (!rest) return std::move(rest).error();
+      PQ_DOC_TRY(joinWire(*v, "out", *gain, "a"));
+      PQ_DOC_TRY(joinWire(*by, kValueOutput, *gain, "b"));
+      PQ_DOC_TRY(joinWire(*rest, kValueOutput, *gain, "c"));
+      return *gain;
+    };
+
+    // ---- Operator → our Operator `m` ----
+    // Its oscillators onto our rows (coarse, fine, phase, wave, level, envelope, velocity), its algorithm onto the cables
+    // between them, its filter, pitch envelope and volume as blocks added in the group. Live's values against ours, measured on
+    // the previews of Live's own presets unless it says otherwise:
+    //   pitch     Coarse (0: a half) · (1 + Fine / 1000)
+    //   level     linear, −70 dB is off; a modulator's 1 is ±kOperatorFmCycles cycles of the phase
+    //   envelope  ms, falls of 80 dB in the time as ours; levels linear
+    //   velocity  velocityGainIn
+    //   Spread    two copies of the voice, left and right, S / 10 cents down and up at S % (measured: 20 cents apart at 100 %)
+    //   filter    Type as Simpler's, Morph by its nearest type, cutoff following the note about middle C
+    // What is not ours (the LFO, noise, a fixed frequency; kOperatorLosses …) is named in the report with its track.
+    auto operatorFrom = [&](DeviceId m, const Ctx& c, bool polyphony) -> Status {
+      const AlsDevice& d = *c.d;
+      const TrackId track = trackOfDevice(m);
+      static const AlsDevice kNone;
+      const Ctx none{&kNone, {}};
+      std::set<std::string> lost;
+      std::vector<std::string> silent;  // what is (an oscillator, a section that is off), or is named by a table of losses
+      auto moved = [&](const std::string& path) { return d.automation.count(path) != 0 || d.macroMaps.count(path) != 0; };
+      // Envelope engine `env` ← Live's record at `at` as `f` has it.
+      auto envelopeOn = [&](DeviceId env, const std::string& at, const EnvelopeFit& f) -> Status {
+        using S = EnvelopeFit::Shape;
+        const double d0 = d.param(at + "DecayTime", 600.0);
+        if (f.shape == S::Fall || f.atPeak) PQ_DOC_TRY(bindMeta(env, "envelope", "attack", none, "", 0.0, same));
+        else PQ_DOC_TRY(bindMeta(env, "envelope", "attack", c, at + "AttackTime", 0.1, [&](double x) { return ms(f.shape == S::Rise ? x + d0 : x); }));
+        if (f.shape == S::Fall) PQ_DOC_TRY(bindMeta(env, "envelope", "decay", c, at + "AttackTime", 0.1, ms));
+        else PQ_DOC_TRY(bindMeta(env, "envelope", "decay", c, at + "DecayTime", 600.0, ms));
+        if (f.shape == S::Adsr)
+          PQ_DOC_TRY(bindMeta(env, "envelope", "sustain", c, at + "SustainLevel", f.base + f.span * f.sustain,
+                              [&](double x) { return std::clamp((x - f.base) / f.span, 0.0, 1.0); }));
+        else PQ_DOC_TRY(bindMeta(env, "envelope", "sustain", none, "", f.sustain, same));
+        PQ_DOC_TRY(bindMeta(env, "envelope", "release", c, at + "ReleaseTime", 50.0, ms));
+        namedLosses(d, at, kOperatorEnvelopeLosses, lost);
+        for (const AlsLoss& l : kOperatorEnvelopeLosses) silent.push_back(at + l.path);
+        if (!f.exact) lost.insert("an envelope's initial and end levels");
+        return ok();
+      };
+      auto level = [](double x) { return x <= kOperatorOff ? 0.0 : x; };
+
+      const auto which = static_cast<size_t>(std::clamp<long>(std::lround(d.param("Globals/Algorithm", 0.0)), 0, 10));
+      const OperatorAlgorithm& algorithm = kOperatorAlgorithms[which];
+      if (!algorithm.known) without["Operator: algorithm " + std::to_string(which + 1) + " as we know it from Live's picture, not measured"].push_back(findTrackPtr(*sc.snap, track)->name);
+
+      // The pitch envelope: one Envelope in cents into the Pitch of every oscillator that listens to it.
+      const std::string pe = "PitchEnv/PitchEnv/";
+      const double pitchBy = 100.0 * d.param(pe + "EnvelopeAmount", 1.0) * d.param("PitchEnv/PitchEnvAmountA", 100.0) / 100.0;  // cents a semitone
+      const EnvelopeFit pf = d.param("PitchEnv/PitchEnvOn", 0.0) >= 0.5 && pitchBy != 0.0
+                                 ? fitEnvelope(d.param(pe + "AttackLevel", 0.0), d.param(pe + "DecayLevel", 0.0),
+                                               d.param(pe + "SustainLevel", 0.0), d.param(pe + "ReleaseLevel", 0.0))
+                                 : EnvelopeFit{};
+      DeviceId pitchEnv;
+      if (pf.span != 0.0) {
+        EngineModuleOptions o;
+        o.name = "Pitch Envelope";  // (nothing into it: an Envelope alone is the envelope itself)
+        Result<DeviceId> g = pasteIn(m, engineModuleBlocks(ids, ModuleKind::Envelope, o));
+        if (!g) return std::move(g).error();
+        pitchEnv = *g;
+        PQ_DOC_TRY(envelopeOn(engineOf(pitchEnv, "envelope"), pe, pf));
+      }
+
+      // Spread: every oscillator reads the note's Hz in two channels, and all behind them runs in stereo.
+      const bool spread = d.param("Globals/SpreadAmount", 0.0) > 0.0 || moved("Globals/SpreadAmount");
+      DeviceId spreadHz;
+      if (spread) {
+        Result<DeviceId> hz = detunedIn(m, "Spread", c, "Globals/SpreadAmount", 10.0, [](double x) { return x / 10.0; }, {-1.0, 1.0});
+        if (!hz) return std::move(hz).error();
+        spreadHz = *hz;
+      }
+
+      constexpr char kNames[] = {'A', 'B', 'C', 'D'};
+      std::array<bool, 4> plays{};
+      std::array<DeviceId, 4> envelopeGroup, accumulator;
+      std::map<double, DeviceId> velocityGain;  // by VelScale: one for the oscillators that have the same
+      for (size_t i = 0; i < 4; ++i) {
+        const std::string o = "Operator." + std::to_string(i) + "/", n = std::string(" ") + kNames[i];
+        accumulator[i] = member(m, "Phase Accumulator" + n);
+        envelopeGroup[i] = member(m, "Envelope" + n);
+        const DeviceId waveGroup = member(m, "Wavetable" + n);
+        const DeviceId envelope = engineOf(envelopeGroup[i], "envelope"), wave = engineOf(waveGroup, "wavetable");
+        const double volume0 = i == 0 ? 1.0 : 0.0;
+        plays[i] = d.param(o + "IsOn", 1.0) >= 0.5 && (level(d.param(o + "Volume", volume0)) > 0.0 || moved(o + "Volume"));
+        std::optional<std::vector<float>> cycle = plays[i] ? operatorCycle(d, o) : std::vector<float>{};
+        if (!cycle) plays[i] = false, lost.insert("noise (that oscillator is silent)");
+        if (plays[i] && d.param(o + "Tune/FixedFrequencyOn", 0.0) >= 0.5) plays[i] = false, lost.insert("fixed frequencies (that oscillator is silent)");
+        if (!plays[i]) {
+          silent.push_back(o);
+          if (i == 0) PQ_DOC_TRY(bindMeta(envelope, "envelope", "amount", none, "", 0.0, same));
+          continue;  // (B, C and D start at Level 0: not compiled)
+        }
+        // Pitch.
+        if (spread) {
+          const DeviceId hz = member(m, "x coarse" + n);
+          PQ_DOC_TRY(cutWires([&](const Wire& w) { return w.from == m && w.to == hz; }));
+          PQ_DOC_TRY(joinWire(spreadHz, "out", hz, "a"));
+        }
+        {
+          const DeviceId coarse = member(m, "Coarse" + n);
+          dsp::Curve cv = dsp::curvePreset(dsp::CurvePreset::Linear, 0.5, 48.0);
+          cv.step = 0.5;
+          cv.digits = 1;
+          PQ_DOC_TRY(take(SetParamCurve{coarse, std::string(kValueParam), cv, true}));
+          PQ_DOC_TRY(bind(m, "Coarse" + n, c, o + "Tune/Coarse", 1.0, [](double x) { return x < 0.5 ? 0.5 : std::round(x); }));
+          auto fine = [](double x) { return 1200.0 * std::log2(1.0 + std::max(x, 0.0) / 1000.0); };
+          const bool env = pitchEnv.valid() && d.param(o + "PitchEnvOn", 1.0) >= 0.5;
+          const double rest = env ? pf.base * pitchBy : 0.0;
+          if (moved("Globals/Transpose")) {
+            const double f = fine(d.param(o + "Tune/Fine", 0.0));
+            PQ_DOC_TRY(bind(accumulator[i], "Pitch", c, "Globals/Transpose", 0.0, [&](double st) { return 100.0 * st + f + rest; }));
+          } else {
+            const double st = d.param("Globals/Transpose", 0.0);
+            PQ_DOC_TRY(bind(accumulator[i], "Pitch", c, o + "Tune/Fine", 0.0, [&](double x) { return 100.0 * st + fine(x) + rest; }));
+          }
+          if (env) {
+            const DeviceId pitch = member(accumulator[i], "Pitch");
+            const dsp::Curve* pc = findDevice(*sc.snap, pitch).device->curve(kValueParam);
+            EditResult w = connectDepthWire(*sc.snap, ids, pitchEnv, std::string(kMainPort), pitch, std::string(kValueParam),
+                                            pf.span * pitchBy / (pc->max - pc->min), false);
+            PQ_DOC_TRY(takeAll(w));
+          }
+        }
+        // Wave.
+        PQ_DOC_TRY(bindMeta(wave, "wavetable", "phase", c, o + "Phase", 0.0, [](double x) { return x / 100.0; }));
+        if (!cycle->empty()) {
+          meta::WavetableData table;
+          table.keyframes.push_back(meta::WavetableKeyframe{0.0f, std::move(*cycle), {}});
+          table.frames = 1;
+          EditResult r = setMetaData(*sc.snap, wave, "", "wavetable", meta::wavetableData(table));
+          PQ_DOC_TRY(takeAll(r));
+          if (d.param(o + "UserHarmonics/ExpansionMode", 0.0) >= 0.5) lost.insert("a user wave's expansion past its partials");
+        }
+        // Envelope and level: its peak is part of the level.
+        const std::string at = o + "Envelope/";
+        EnvelopeFit f = fitEnvelope(level(d.param(at + "AttackLevel", 0.0)), level(d.param(at + "DecayLevel", 1.0)),
+                                    level(d.param(at + "SustainLevel", 1.0)), 0.0);
+        if (level(d.param(at + "ReleaseLevel", 0.0)) > 0.0) f.exact = false;
+        PQ_DOC_TRY(envelopeOn(envelope, at, f));
+        const double by = f.span * (algorithm.to[i] == kOperatorToOut ? 1.0 : kOperatorFmCycles);
+        auto strength = [&](double x) { return level(x) * by; };
+        if (i == 0) {
+          PQ_DOC_TRY(bindMeta(envelope, "envelope", "amount", c, o + "Volume", 1.0, strength));
+        } else {
+          if (algorithm.to[i] != kOperatorToOut)
+            PQ_DOC_TRY(take(SetParamCurve{member(m, "Level" + n), std::string(kValueParam),
+                                          dsp::curvePreset(dsp::CurvePreset::Linear, 0.0, kOperatorFmCycles), true}));
+          PQ_DOC_TRY(bind(m, "Level" + n, c, o + "Volume", 0.0, strength));
+        }
+        // Velocity: a gain before the envelope, so that the Envelope stays what ends the voice.
+        if (const double by100 = std::clamp(d.param(o + "VelScale", 0.0) / 100.0, -1.0, 1.0); by100 != 0.0) {
+          DeviceId& gain = velocityGain[by100];
+          if (!gain.valid()) {
+            Result<DeviceId> g = velocityGainIn(m, by100);
+            if (!g) return std::move(g).error();
+            gain = *g;
+          }
+          Result<DeviceId> x = atomIn(m, "mul", "x velocity" + n);
+          if (!x) return std::move(x).error();
+          PQ_DOC_TRY(cutWires([&](const Wire& w) { return w.from == waveGroup && w.to == envelopeGroup[i]; }));
+          PQ_DOC_TRY(joinWire(waveGroup, kMainPort, *x, "a"));
+          PQ_DOC_TRY(joinWire(gain, "out", *x, "b"));
+          PQ_DOC_TRY(joinWire(*x, "out", envelopeGroup[i], kMainPort));
+        }
+        namedLosses(d, o, kOperatorOscillatorLosses, lost);
+        for (const AlsLoss& l : kOperatorOscillatorLosses) silent.push_back(o + l.path);
+      }
+      if (moved("Lfo/LfoOn") || (d.param("Lfo/LfoOn", 0.0) >= 0.5 && (d.param("Lfo/LfoAmount", 0.0) > 0.0 || moved("Lfo/LfoAmount")))) lost.insert("the LFO");
+      silent.push_back("Lfo/");  // (named whole)
+      for (const auto& [section, on] : {std::pair{"PitchEnv/", "PitchEnv/PitchEnvOn"}, std::pair{"Filter/", "Filter/OnOff"}})
+        if (d.param(on, 0.0) < 0.5 && !moved(on)) silent.push_back(section);
+      if (pf.span != 0.0 && d.param("PitchEnv/ModDst/Connection", 0.0) != 0.0 && d.param("PitchEnv/ModDst/Amount", 0.0) != 0.0)
+        lost.insert("the pitch envelope's second target");
+
+      // (A cable into a knob is its left channel, unless the knob takes both: model.h kValueStereoSetting.)
+      if (spread)
+        for (size_t j = 0; j < 3; ++j)
+          if (plays[j] && std::any_of(algorithm.to.begin(), algorithm.to.end(), [&](uint8_t to) { return (to & (1u << j)) != 0; }))
+            PQ_DOC_TRY(take(SetDeviceSetting{member(accumulator[j], "Phase"), std::string(kValueStereoSetting), 1.0}));
+      // The algorithm: ours is Live's first. The carriers into the filter (or the volume), summed.
+      std::vector<std::pair<DeviceId, std::string>> carriers{{envelopeGroup[0], std::string(kMainPort)}};
+      if (which != 0)
+        for (size_t i = 1; i < 4; ++i) {
+          if (!plays[i]) continue;
+          const DeviceId out = member(m, std::string("x level ") + kNames[i]);
+          PQ_DOC_TRY(cutWires([&](const Wire& w) { return w.from == out; }));
+          for (size_t j = 0; j < 3; ++j)
+            if (algorithm.to[i] & (1u << j)) PQ_DOC_TRY(joinWire(out, "out", member(accumulator[j], "Phase"), kValueParam));
+          if (algorithm.to[i] & kOperatorToOut) carriers.emplace_back(out, "out");
+        }
+      PQ_DOC_TRY(cutWires([&](const Wire& w) { return w.to == m && w.param == kGroupOutPort; }));
+      Result<DeviceId> volume = valueIn(m, "Volume", dsp::curvePreset(dsp::CurvePreset::Linear, 0.0, 2.0), 0.0);
+      if (!volume) return std::move(volume).error();
+      PQ_DOC_TRY(bind(m, "Volume", c, "Globals/Volume", 0.12589, level));
+      Result<DeviceId> gained = atomIn(m, "mul", "x volume");
+      if (!gained) return std::move(gained).error();
+      PQ_DOC_TRY(joinWire(*volume, kValueOutput, *gained, "b"));
+      PQ_DOC_TRY(joinWire(*gained, "out", m, kGroupOutPort));
+
+      // The filter.
+      DeviceId filter;
+      if (d.param("Filter/OnOff", 0.0) >= 0.5) {
+        double type = std::clamp(std::round(d.param("Filter/Type", 0.0)), 0.0, 4.0);
+        if (type == 4.0) {  // Morph: low pass, band pass, high pass, notch, low pass
+          const double at = std::clamp(d.param("Filter/Morph", 0.0), 0.0, 1.0) * 4.0;
+          if (std::abs(at - std::round(at)) > 0.1) lost.insert("a filter between two types (the nearer one)");
+          type = pick(at, {0.0, 2.0, 1.0, 3.0, 0.0});
+        }
+        const std::string fe = "Filter/Envelope/";
+        const double amount = d.param("Filter/EnvelopeAmount", 0.0) / 100.0;
+        const EnvelopeFit ff = amount != 0.0 ? fitEnvelope(d.param(fe + "AttackLevel", 0.0), d.param(fe + "DecayLevel", 0.0),
+                                                           d.param(fe + "SustainLevel", 0.0), d.param(fe + "ReleaseLevel", 0.0))
+                                             : EnvelopeFit{};
+        const double octaves = amount * kOperatorFilterEnvOctaves, key = d.param("Filter/FrequencyKeyScale", 0.0) / 100.0;
+        EqBandOptions o;
+        o.name = "Filter";
+        o.type = static_cast<uint32_t>(type);
+        o.stages = d.param("Filter/Slope", 0.0) >= 0.5 ? 2 : 1;
+        Result<DeviceId> g = pasteIn(m, eqBandBlocks(ids, o));
+        if (!g) return std::move(g).error();
+        filter = *g;
+        PQ_DOC_TRY(bind(filter, "Frequency", c, "Filter/Frequency", 12000.0, [&](double hz) { return hz * std::exp2(octaves * ff.base); }));
+        PQ_DOC_TRY(bind(filter, "Q", c, "Filter/Resonance", 0.0, resQ));
+        const DeviceId cutoff = member(filter, "Frequency");
+        const double travel = std::log2(1.0 + kBandMaxHz / kBandAxisHz);  // the Frequency knob's octaves (above ≈ 50 Hz)
+        if (key != 0.0) {  // a note's cable into a knob moves it by its pitch from middle C: ± all of it is ± kPitchOctaves
+          EditResult w = connectDepthWire(*sc.snap, ids, m, std::string(kGroupInPort), cutoff, std::string(kValueParam),
+                                          key * kPitchOctaves / travel, true);
+          PQ_DOC_TRY(takeAll(w));
+        }
+        if (octaves * ff.span != 0.0) {
+          EngineModuleOptions eo;
+          eo.name = "Filter Envelope";
+          Result<DeviceId> e2 = pasteIn(m, engineModuleBlocks(ids, ModuleKind::Envelope, eo));
+          if (!e2) return std::move(e2).error();
+          PQ_DOC_TRY(envelopeOn(engineOf(*e2, "envelope"), fe, ff));
+          EditResult w = connectDepthWire(*sc.snap, ids, *e2, std::string(kMainPort), cutoff, std::string(kValueParam),
+                                          octaves * ff.span / travel, false);
+          PQ_DOC_TRY(takeAll(w));
+        }
+        namedLosses(d, {}, kOperatorFilterLosses, lost);
+      }
+      for (const auto& [from, port] : carriers)
+        PQ_DOC_TRY(filter.valid() ? joinWire(from, port, filter, kMainPort) : joinWire(from, port, *gained, "a"));
+      if (filter.valid()) PQ_DOC_TRY(joinWire(filter, kMainPort, *gained, "a"));
+
+      if (polyphony) {
+        const uint32_t voices = kLiveVoices[static_cast<size_t>(std::clamp(d.param("Globals/NumVoices", 5.0), 0.0, 13.0))];
+        PQ_DOC_TRY(take(SetDeviceSetting{m, std::string(kGroupVoices), static_cast<double>(voices)}));
+        if (voices == 1) PQ_DOC_TRY(take(SetDeviceSetting{m, std::string(kGroupMono), 1.0}));
+        if (d.param("Globals/PortamentoOn", 0.0) >= 0.5)
+          PQ_DOC_TRY(take(SetDeviceSetting{m, std::string(kGroupGlide), std::max(0.0, d.param("Globals/PortamentoTime", 50.0) / 1000.0)}));
+      }
+      namedLosses(d, {}, kOperatorLosses, lost);
+      for (const std::span<const AlsLoss> named : {std::span<const AlsLoss>(kOperatorLosses), std::span<const AlsLoss>(kOperatorFilterLosses)})
+        for (const AlsLoss& l : named) silent.push_back(l.path);  // (named as what they are)
+      nameLosses(d, "Operator", track, lost, silent);
+      return ok();
+    };
+
+    // ---- Wavetable → our Wavetable Synth `m` ----
+    // In → its oscillators (table, position, warp / fold or pulse width / sync, transpose and detune) → levels → filters → velocity
+    // → the amp envelope (its Amount is Live's Volume) → Out. Live's values against ours:
+    //   Unison    N copies of the note's Hz side by side (a lane cable: only the oscillators run N times), spread evenly over
+    //             ± kWavetableUnisonCents · Amount, left and right in turn; merged before the filters. That is Classic; the other
+    //             modes move in time or by chance, which ours has not: the same width held still, named in the report
+    //   Modern    Warp → the warp Pulse Width 1:1, Fold → kWavetableFold of ours; Classic: PW and Sync. Both ASSUMED 1:1
+    //   matrix    the LFOs on the positions, the velocity on the amp; the rest is named
+    // A filter 1 that lets everything through (a low pass at the top, no resonance) is not made.
+    auto wavetableFrom = [&](DeviceId m, const Ctx& c, bool polyphony) -> Status {
+      using Port = std::pair<DeviceId, std::string>;
+      const AlsDevice& d = *c.d;
+      static const AlsDevice kNone;
+      const Ctx none{&kNone, {}};
+      std::set<std::string> lost;
+      std::vector<std::string> silent;
+      auto moved = [&](const std::string& path) { return d.automation.count(path) != 0 || d.macroMaps.count(path) != 0; };
+      auto differs = [&](const std::string& path) { return d.param(path, 0.0) != 0.0 || moved(path); };
+      auto on = [&](const std::string& path, double fallback) { return d.param(path, fallback) >= 0.5; };
+      const std::string mainPort(kMainPort);
+
+      // Unison.
+      const std::string unisonAmount = "Voice_Unison_Amount";
+      const long mode = std::lround(d.param("Voice_Unison_Mode", 0.0));
+      size_t voices = 1;
+      Port hz{m, std::string(kGroupInPort)};
+      if (mode > 0 && differs(unisonAmount)) {
+        voices = static_cast<size_t>(std::clamp<long>(std::lround(d.param("Voice_Unison_VoiceCount", 2.0)), 2, 8));
+        std::vector<double> parts;
+        for (size_t i = 0; i < voices; ++i) parts.push_back(-1.0 + 2.0 * static_cast<double>(i) / static_cast<double>(voices - 1));
+        Result<DeviceId> wide = detunedIn(m, "Unison", c, unisonAmount, kWavetableUnisonCents, [](double x) { return kWavetableUnisonCents * x; }, parts);
+        if (!wide) return std::move(wide).error();
+        hz = {*wide, "out"};
+        if (mode > 1) {
+          constexpr const char* kModes[] = {"Shimmer", "Noise", "Phase Sync", "Position Spread", "Random Note"};
+          lost.insert(std::string("the unison mode ") + kModes[std::min(mode - 2, 4L)] + " (as much detune, held still, instead)");
+        }
+      } else {
+        silent.push_back("Voice_Unison_");
+      }
+
+      // The oscillators; each one's sound (one channel, a stereo pair for its pan, or a lane a unison voice).
+      const DeviceId osc1 = member(m, "Osc"), envelopeGroup = member(m, "Envelope");
+      std::array<DeviceId, 2> pitch{osc1, {}}, wave{member(m, "Wavetable"), {}};
+      PQ_DOC_TRY(cutWires([&](const Wire& w) { return (w.from == m && w.to == osc1) || (w.from == wave[0] && w.to == envelopeGroup); }));
+      std::array<bool, 2> plays{};
+      std::array<std::optional<Port>, 2> sound;
+      for (size_t i = 0; i < 2; ++i) {
+        const std::string k = std::to_string(i + 1), o = "Voice_Oscillator" + k + "_";
+        plays[i] = on(o + "On", i == 0 ? 1.0 : 0.0) && (d.param(o + "Gain", 1.0) > 0.0 || moved(o + "Gain"));
+        if (!plays[i]) {
+          if (!moved(o + "On")) silent.push_back(o);
+          continue;
+        }
+        if (i == 1) {
+          PhaseAccumulatorOptions po;
+          po.name = "Osc 2";
+          Result<DeviceId> g = pasteIn(m, phaseAccumulatorBlocks(ids, po));
+          if (!g) return std::move(g).error();
+          pitch[1] = *g;
+          EngineModuleOptions eo;
+          eo.name = "Wavetable 2";
+          Result<DeviceId> w = pasteIn(m, engineModuleBlocks(ids, ModuleKind::Wavetable, eo));
+          if (!w) return std::move(w).error();
+          wave[1] = *w;
+          PQ_DOC_TRY(joinWire(pitch[1], mainPort, wave[1], mainPort));
+        }
+        PQ_DOC_TRY(joinWire(hz.first, hz.second, pitch[i], mainPort));
+        // Pitch: the first of its three parts that moves is the knob's, the others are in it.
+        const std::array<std::string, 3> parts{o + "Pitch_Transpose", o + "Pitch_Detune", "Voice_Global_Transpose"};
+        const auto lead = std::find_if(parts.begin(), parts.end(), moved);
+        const std::string& by = lead != parts.end() ? *lead : parts[0];
+        double rest = 0.0;
+        for (const std::string& part : parts)
+          if (part != by) rest += d.param(part, 0.0);
+        PQ_DOC_TRY(bind(pitch[i], "Pitch", c, by, 0.0, [&](double st) { return 100.0 * (st + rest); }));
+        // Table, position, effects.
+        const DeviceId engine = engineOf(wave[i], "wavetable");
+        std::string instead;
+        const meta::WavetableData table = tableFor(d.tables[i], instead);
+        if (!instead.empty()) lost.insert("the table " + d.tables[i] + " (our " + instead + " instead)");
+        EditResult data = setMetaData(*sc.snap, engine, "", "wavetable", meta::wavetableData(table));
+        PQ_DOC_TRY(takeAll(data));
+        PQ_DOC_TRY(bindMeta(engine, "wavetable", "position", c, o + "Wavetables_WavePosition", 0.0, same));
+        const std::string e1 = o + "Effects_Effect1", e2 = o + "Effects_Effect2";
+        const long effect = std::lround(d.param(o + "Effects_EffectMode", 0.0));  // none, FM, Classic, Modern
+        if (effect >= 2) {
+          if (differs(e1)) {
+            EditResult w = setMetaSetting(*sc.snap, engine, "", "wavetable", "warpMode", static_cast<double>(dsp::WarpMode::PulseWidth));
+            PQ_DOC_TRY(takeAll(w));
+          }
+          PQ_DOC_TRY(bindMeta(engine, "wavetable", "warp", c, e1, 0.0, same));
+          if (effect == 2) PQ_DOC_TRY(bindMeta(engine, "wavetable", "sync", c, e2, 0.0, same));
+          else PQ_DOC_TRY(bindMeta(engine, "wavetable", "fold", c, e2, 0.0, [](double x) { return kWavetableFold * x; }));
+        } else {
+          if (effect == 1 && differs(e2)) lost.insert("the FM effect of an oscillator");
+          silent.push_back(o + "Effects_");
+        }
+        // Level and pan (a balance: the other side falls in proportion).
+        sound[i] = Port{wave[i], mainPort};
+        if (d.param(o + "Gain", 1.0) != 1.0 || moved(o + "Gain")) {
+          Result<DeviceId> v = valueIn(m, "Osc " + k + " Level", dsp::curvePreset(dsp::CurvePreset::Linear, 0.0, 2.0), 1.0);
+          if (!v) return std::move(v).error();
+          PQ_DOC_TRY(bind(m, "Osc " + k + " Level", c, o + "Gain", 1.0, same));
+          Result<DeviceId> x = atomIn(m, "mul", "x osc level " + k);
+          if (!x) return std::move(x).error();
+          PQ_DOC_TRY(joinWire(sound[i]->first, sound[i]->second, *x, "a"));
+          PQ_DOC_TRY(joinWire(*v, kValueOutput, *x, "b"));
+          sound[i] = Port{*x, "out"};
+        }
+        if (const double pan = std::clamp(d.param(o + "Pan", 0.0), -1.0, 1.0); pan != 0.0) {
+          const auto wide = static_cast<uint32_t>(std::max<size_t>(voices, 2));
+          const double left = std::min(1.0, 1.0 - pan), right = std::min(1.0, 1.0 + pan);
+          std::vector<double> gains;
+          for (uint32_t lane = 0; lane < wide; ++lane) {
+            const LaneEar ear = laneEar(wide, lane);
+            gains.push_back(ear == LaneEar::Left ? left : ear == LaneEar::Right ? right : 0.5 * (left + right));
+          }
+          Result<Port> each = channelsIn(m, gains);
+          if (!each) return std::move(each).error();
+          Result<DeviceId> x = atomIn(m, "mul", "x pan " + k);
+          if (!x) return std::move(x).error();
+          PQ_DOC_TRY(joinWire(sound[i]->first, sound[i]->second, *x, "a"));
+          PQ_DOC_TRY(joinWire(each->first, each->second, *x, "b"));
+          sound[i] = Port{*x, "out"};
+        }
+      }
+      // The sub oscillator: a sine 0, 1 or 2 octaves down, in the middle.
+      std::vector<Port> sub;
+      if (on("Voice_SubOscillator_On", 0.0)) {
+        PhaseAccumulatorOptions po;
+        po.name = "Sub";
+        Result<DeviceId> g = pasteIn(m, phaseAccumulatorBlocks(ids, po));
+        if (!g) return std::move(g).error();
+        EngineModuleOptions eo;
+        eo.name = "Sub Wave";
+        Result<DeviceId> w = pasteIn(m, engineModuleBlocks(ids, ModuleKind::Wavetable, eo));
+        if (!w) return std::move(w).error();
+        EditResult data = setMetaData(*sc.snap, engineOf(*w, "wavetable"), "", "wavetable", meta::wavetableDefaultData());
+        PQ_DOC_TRY(takeAll(data));
+        const double st = d.param("Voice_Global_Transpose", 0.0);
+        PQ_DOC_TRY(bind(*g, "Pitch", c, "Voice_SubOscillator_Transpose", 1.0, [&](double octaves) { return 100.0 * st - 1200.0 * std::round(octaves); }));
+        Result<DeviceId> v = valueIn(m, "Sub Level", dsp::curvePreset(dsp::CurvePreset::Linear, 0.0, 2.0), 0.5);
+        if (!v) return std::move(v).error();
+        PQ_DOC_TRY(bind(m, "Sub Level", c, "Voice_SubOscillator_Gain", 0.50118, same));
+        Result<DeviceId> x = atomIn(m, "mul", "x sub level");
+        if (!x) return std::move(x).error();
+        PQ_DOC_TRY(joinWire(m, kGroupInPort, *g, mainPort));
+        PQ_DOC_TRY(joinWire(*g, mainPort, *w, mainPort));
+        PQ_DOC_TRY(joinWire(*w, mainPort, *x, "a"));
+        PQ_DOC_TRY(joinWire(*v, kValueOutput, *x, "b"));
+        sub.emplace_back(*x, "out");
+        if (differs("Voice_SubOscillator_Tone")) lost.insert("the Tone of the sub oscillator");
+      } else if (!moved("Voice_SubOscillator_On")) {
+        silent.push_back("Voice_SubOscillator_");
+      }
+
+      // The matrix. Our own LFO depths are off first (a saved default could have them on).
+      std::vector<DeviceId> depths;
+      for (const DevicePtr& x : findTrackPtr(*sc.snap, trackOfDevice(m))->devices)
+        if (x->group == m && x->name == "Depth" && isValueDevice(*x)) depths.push_back(x->id);
+      for (const DeviceId x : depths) PQ_DOC_TRY(take(SetDeviceParam{x, std::string(kValueParam), 0.0}));
+      double velocity = 0.0;
+      std::array<bool, 2> lfoUsed{};
+      for (const auto& [path, amount] : d.params) {
+        constexpr std::string_view kMatrix = "Matrix/";
+        if (!path.starts_with(kMatrix) || amount == 0.0) continue;
+        const size_t slash = path.rfind('/');
+        const std::string to = path.substr(kMatrix.size(), slash - kMatrix.size());
+        const int from = std::clamp(std::atoi(path.c_str() + slash + 1), 0, kWavetableSources - 1);
+        if ((to.starts_with("Osc 1") && !plays[0]) || (to.starts_with("Osc 2") && !plays[1]) || (to.starts_with("Sub") && sub.empty()) ||
+            (to.starts_with("Filter 1") && !on("Voice_Filter1_On", 1.0)) || (to.starts_with("Filter 2") && !on("Voice_Filter2_On", 0.0)))
+          continue;
+        if (to == "Amp" && from == 5) {
+          velocity = std::clamp(amount, -1.0, 1.0);
+        } else if ((from == 3 || from == 4) && (to == "Osc 1 Pos" || to == "Osc 2 Pos")) {
+          const size_t i = static_cast<size_t>(from - 3);
+          const std::string k = std::to_string(i + 1), l = "Voice_Modulators_Lfo" + k + "_";
+          const DeviceId shape = member(m, "LFO " + k + " Shape");
+          if (!lfoUsed[i]) {
+            lfoUsed[i] = true;
+            PQ_DOC_TRY(bind(member(m, "LFO " + k), "Frequency", c, l + "Time_Rate", 1.0, same));
+            const long type = std::lround(d.param(l + "Shape_Type", 0.0));  // sine, triangle, saw, square (the order ASSUMED), chance
+            if (type > 3) lost.insert("an LFO that moves by chance (a sine instead)");
+            meta::WavetableData one = liveBasicShapes();
+            one.keyframes = {one.keyframes[static_cast<size_t>(type < 0 || type > 3 ? 0 : type)]};
+            one.keyframes[0].position = 0.0f;
+            one.gaps.clear();
+            one.frames = 1;
+            one.name.clear();
+            EditResult data = setMetaData(*sc.snap, engineOf(shape, "wavetable"), "", "wavetable", meta::wavetableData(one));
+            PQ_DOC_TRY(takeAll(data));
+            namedLosses(d, l, kWavetableLfoLosses, lost);
+          }
+          EditResult w = connectDepthWire(*sc.snap, ids, shape, mainPort, engineOf(wave[to == "Osc 1 Pos" ? 0 : 1], "wavetable"), "position",
+                                          amount * d.param(l + "Shape_Amount", 1.0), true);
+          PQ_DOC_TRY(takeAll(w));
+        } else if (from == 7 || from == 8 || from == 9 || from == 11 || from == 12) {
+          lost.insert("what its matrix gives pitch bend, pressure, mod wheel and slide");
+        } else {
+          lost.insert(std::string("the modulation ") + kWavetableSource[from] + " to " + to);
+        }
+      }
+      for (size_t i = 0; i < 2; ++i) {
+        const std::string l = "Voice_Modulators_Lfo" + std::to_string(i + 1) + "_";
+        if (!lfoUsed[i]) silent.push_back(l);
+        for (const AlsLoss& x : kWavetableLfoLosses) silent.push_back(l + x.path);
+      }
+      silent.push_back("Voice_Modulators_Envelope2_");  // (what they move is named)
+      silent.push_back("Voice_Modulators_Envelope3_");
+
+      // The filters.
+      const long routing = std::lround(d.param("Voice_Global_FilterRouting", 0.0));  // serial, parallel, split
+      auto filterOf = [&](int i) -> Result<DeviceId> {
+        const std::string f = "Voice_Filter" + std::to_string(i) + "_";
+        if (!on(f + "On", i == 1 ? 1.0 : 0.0)) {
+          if (!moved(f + "On")) silent.push_back(f);
+          return DeviceId{};
+        }
+        double type = std::clamp(std::round(d.param(f + "Type", 0.0)), 0.0, 4.0);
+        if (type == 0.0 && routing == 0 && d.param(f + "Frequency", 20480.0) >= 20000.0 && d.param(f + "Resonance", 0.0) < 0.01 &&
+            !moved(f + "Frequency") && !moved(f + "Resonance"))
+          return DeviceId{};
+        if (type == 4.0) {  // Morph: low pass, band pass, high pass, notch, low pass
+          const double at = std::clamp(d.param(f + "Morph", 0.0), 0.0, 1.0) * 4.0;
+          if (std::abs(at - std::round(at)) > 0.1) lost.insert("a filter between two types (the nearer one)");
+          type = pick(at, {0.0, 2.0, 1.0, 3.0, 0.0});
+        }
+        EqBandOptions eq;
+        eq.name = "Filter " + std::to_string(i);
+        eq.type = static_cast<uint32_t>(type);
+        eq.stages = on(f + "Slope", 0.0) ? 2 : 1;
+        Result<DeviceId> g = pasteIn(m, eqBandBlocks(ids, eq));
+        if (!g) return g;
+        PQ_DOC_TRY(bind(*g, "Frequency", c, f + "Frequency", 20480.0, same));
+        PQ_DOC_TRY(bind(*g, "Q", c, f + "Resonance", 0.0, resQ));
+        namedLosses(d, f, kWavetableFilterLosses, lost);
+        for (const AlsLoss& l : kWavetableFilterLosses) silent.push_back(f + l.path);
+        return g;
+      };
+      Result<DeviceId> f1 = filterOf(1), f2 = filterOf(2);
+      if (!f1) return std::move(f1).error();
+      if (!f2) return std::move(f2).error();
+      // Oscillators → one signal each way they go: the unison's lanes merged to left and right there.
+      auto merged = [&](std::vector<Port> from) -> Result<std::vector<Port>> {
+        if (voices < 3 || from.empty()) return from;
+        LaneModuleOptions lo;
+        lo.lanes = static_cast<uint32_t>(voices);
+        Result<DeviceId> g = pasteIn(m, laneModuleBlocks(ids, LaneModule::Merge, lo));
+        if (!g) return std::move(g).error();
+        for (const Port& x : from) PQ_DOC_TRY(joinWire(x.first, x.second, *g, mainPort));
+        return std::vector<Port>{{*g, mainPort}};
+      };
+      // `from` through filter `f` (none: past it).
+      auto through = [&](const std::vector<Port>& from, DeviceId f) -> Result<std::vector<Port>> {
+        if (!f.valid() || from.empty()) return from;
+        for (const Port& x : from) PQ_DOC_TRY(joinWire(x.first, x.second, f, mainPort));
+        return std::vector<Port>{{f, mainPort}};
+      };
+      std::array<std::vector<Port>, 2> way;  // (Split: oscillator 1 and the sub into filter 1, oscillator 2 into filter 2)
+      for (size_t i = 0; i < 2; ++i)
+        if (sound[i]) way[routing == 2 ? i : 0].push_back(*sound[i]);
+      for (std::vector<Port>& w : way) {
+        Result<std::vector<Port>> one = merged(std::move(w));
+        if (!one) return std::move(one).error();
+        w = std::move(*one);
+      }
+      way[0].insert(way[0].end(), sub.begin(), sub.end());
+      if (routing == 1 && f1->valid() && f2->valid()) way[1] = way[0];
+      Result<std::vector<Port>> a = through(way[0], *f1);
+      if (!a) return std::move(a).error();
+      std::vector<Port> ends = std::move(*a);
+      if (routing == 0 || (routing == 1 && !f1->valid())) {
+        Result<std::vector<Port>> b = through(ends, *f2);
+        if (!b) return std::move(b).error();
+        ends = std::move(*b);
+      } else if (!way[1].empty()) {
+        Result<std::vector<Port>> b = through(way[1], *f2);
+        if (!b) return std::move(b).error();
+        ends.insert(ends.end(), b->begin(), b->end());
+      }
+
+      // Velocity, then the amp envelope: last, so that it is what ends the voice.
+      DeviceId last = envelopeGroup;
+      std::string lastPort = mainPort;
+      if (velocity != 0.0) {
+        Result<DeviceId> gain = velocityGainIn(m, velocity);
+        if (!gain) return std::move(gain).error();
+        Result<DeviceId> x = atomIn(m, "mul", "x velocity");
+        if (!x) return std::move(x).error();
+        PQ_DOC_TRY(joinWire(*gain, "out", *x, "b"));
+        PQ_DOC_TRY(joinWire(*x, "out", envelopeGroup, mainPort));
+        last = *x, lastPort = "a";
+      }
+      for (const Port& x : ends) PQ_DOC_TRY(joinWire(x.first, x.second, last, lastPort));
+      const DeviceId env = engineOf(envelopeGroup, "envelope");
+      const std::string amp = "Voice_Modulators_AmpEnvelope_";  // (seconds, the sustain linear)
+      PQ_DOC_TRY(bindMeta(env, "envelope", "attack", c, amp + "Times_Attack", 0.001, same));
+      PQ_DOC_TRY(bindMeta(env, "envelope", "decay", c, amp + "Times_Decay", 0.6, same));
+      PQ_DOC_TRY(bindMeta(env, "envelope", "sustain", c, amp + "Sustain", 0.50118, same));
+      PQ_DOC_TRY(bindMeta(env, "envelope", "release", c, amp + "Times_Release", 0.6, same));
+      if (ends.empty()) PQ_DOC_TRY(bindMeta(env, "envelope", "amount", none, "", 0.0, same));  // (every oscillator off: the envelope alone is a signal)
+      else PQ_DOC_TRY(bindMeta(env, "envelope", "amount", c, "Volume", 0.35481, same));
+
+      if (polyphony) {
+        const bool poly = on("MonoPoly", 1.0);
+        const auto count = static_cast<double>(std::clamp<long>(2 + std::lround(d.param("PolyVoices", 6.0)), 2, 8));  // (a menu of 2 … 8)
+        PQ_DOC_TRY(take(SetDeviceSetting{m, std::string(kGroupVoices), poly ? count : 1.0}));
+        if (!poly) PQ_DOC_TRY(take(SetDeviceSetting{m, std::string(kGroupMono), 1.0}));
+        if (d.param("Voice_Global_Glide", 0.0) > 0.0) PQ_DOC_TRY(take(SetDeviceSetting{m, std::string(kGroupGlide), d.param("Voice_Global_Glide", 0.0)}));
+      }
+      namedLosses(d, {}, kWavetableLosses, lost);
+      for (const AlsLoss& l : kWavetableLosses) silent.push_back(l.path);
+      nameLosses(d, "Wavetable", trackOfDevice(m), lost, silent);
+      return ok();
+    };
+
+    // The sidechain of a device that has become module `m`: its Sidechain section's controls, and the cable for later.
+    auto sidechainOf = [&](DeviceId m, const Ctx& c) -> Status {
+      const AlsDevice& d = *c.d;
+      if (d.sidechainTrack < 0) return ok();
+      const DeviceId section = memberIf(m, [](const Device& x) { return isGroupDevice(x) && x.name == "Sidechain"; });
+      if (!section.valid()) return ok();
+      const DeviceId home = findDevice(*sc.snap, section).device->group;  // the module, or its Envelope Follower
+      const DeviceId on = memberIf(home, [](const Device& x) { return isValueDevice(x) && x.name == "Sidechain"; });
+      const DeviceId mix = memberIf(home, [](const Device& x) { return isValueDevice(x) && x.name == "Mix" && !isGroupMixBlock(x); });
+      if (mix.valid()) {
+        const dsp::Curve cv = *findDevice(*sc.snap, mix).device->curve(kValueParam);
+        PQ_DOC_TRY(take(SetDeviceParam{mix, std::string(kValueParam), dsp::curvePosition(cv, std::clamp(d.param("SideChain/DryWet", 1.0), 0.0, 1.0), 0.0)}));
+      }
+      PQ_DOC_TRY(bind(home, "Listen", c, "SideListen", 0.0, same));
+      PQ_DOC_TRY(bind(section, "Gain", c, "SideChain/RoutedInput/Volume", 1.0, dbOf));
+      const std::string eq = d.params.count("SideChainEq_On") ? "SideChainEq_" : "SideChainEq/";
+      PQ_DOC_TRY(bind(section, "EQ On", c, eq + "On", 0.0, same));
+      // Low shelf, bell, high shelf, low pass, band pass, high pass (5, Live's default, is the high pass; the others from memory).
+      PQ_DOC_TRY(bind(section, "Type", c, eq + "Mode", 5.0, [&](double x) { return pick(x, {5.0, 4.0, 6.0, 0.0, 2.0, 1.0}); }));
+      PQ_DOC_TRY(bind(section, "Frequency", c, eq + "Freq", 200.0, same));
+      PQ_DOC_TRY(bind(section, "Q", c, eq + "Q", 0.7071, same));
+      const DeviceId band = member(section, "EQ");
+      if (band.valid()) PQ_DOC_TRY(bind(band, "Gain", c, eq + "Gain", 0.0, same));
+      keys.push_back(Key{&d, m, section, std::string(kMainPort), on});
+      return ok();
+    };
+
     std::function<Result<bool>(const Target&, const AlsDevice&, const Rack&)> place;
     // `devices` into `t` in their order; a device that does not map (or whose mapping fails: the import goes on
     // without it) is named in the report.
@@ -1380,8 +2436,9 @@ EditResult importAls(const Project& p, IdSource& ids, const AlsSet& set, const A
                        maps0 = rep.macroMappings, skipM0 = rep.skippedMacroMappings;
         const size_t silent0 = rep.missingInstruments.size();
         const size_t states0 = rep.pluginStates.size(), missing0 = rep.missingPlugins.size(), devices0 = rep.devices,
-                     notes0 = rep.notes_.size(), samples0 = rep.missingSamples.size();
+                     notes0 = rep.notes_.size(), samples0 = rep.missingSamples.size(), keys0 = keys.size();
         const std::map<std::string, SampleId> table0 = samples;
+        const std::map<std::string, std::vector<std::string>> without0 = without;
         Result<bool> placed = place(t, d, rack);
         if (placed && *placed) continue;
         // Not placed: whatever it began is undone (the report's counts too).
@@ -1395,7 +2452,9 @@ EditResult importAls(const Project& p, IdSource& ids, const AlsSet& set, const A
         rep.notes_.resize(notes0);
         rep.missingSamples.resize(samples0);
         rep.missingInstruments.resize(silent0);
+        keys.erase(keys.begin() + static_cast<std::ptrdiff_t>(keys0), keys.end());
         samples = table0;
+        without = without0;
         const std::string label = d.pluginName.empty() ? d.name : d.name + " (" + d.pluginName + ")";
         if (!placed) rep.notes_.push_back(d.name + " was not imported: " + placed.error().message);
         else ++skipped[label];
@@ -1494,6 +2553,60 @@ EditResult importAls(const Project& p, IdSource& ids, const AlsSet& set, const A
         // Model: Peak, RMS, Expand.
         PQ_DOC_TRY(bind(m, "Detector", c, "Model", 0.0, [](double x) { return x >= 0.5 && x < 1.5 ? 1.0 : 0.0; }));
         PQ_DOC_TRY(bind(m, "Law", c, "Model", 0.0, [](double x) { return x >= 1.5 ? 1.0 : 0.0; }));
+      } else if (n == "MultibandDynamics") {
+        // Live's numbers are ours but for the times (ms) and the switches: a ratio is its slope in both. A split that is off:
+        // the band outside it goes, the middle one takes its range (Live keeps the middle band's settings).
+        PQ_DOC_TRY(add(t, "multiband_compressor", m));
+        const bool low = d.param("SplitLowMidOn", 1.0) >= 0.5, high = d.param("SplitMidHighOn", 1.0) >= 0.5;
+        std::set<std::string> lost;
+        std::vector<std::string> silent;
+        for (const AlsLoss& l : kMultibandLosses) silent.push_back(l.path);  // (named as what they are)
+        silent.push_back("SideChain");
+        std::vector<std::string> bands;  // Live's, lowest first
+        if (low) bands.push_back("Low");
+        else silent.insert(silent.end(), {"SplitLowMid", "GainLow", "InputGainLow", "ActiveLow", "AboveThresholdLow", "AboveRatioLow",
+                                          "BelowThresholdLow", "BelowRatioLow", "AttackLow", "ReleaseLow"});
+        bands.push_back("Mid");
+        if (high) bands.push_back("High");
+        else silent.insert(silent.end(), {"SplitMidHigh", "GainHigh", "InputGainHigh", "ActiveHigh", "AboveThresholdHigh", "AboveRatioHigh",
+                                          "BelowThresholdHigh", "BelowRatioHigh", "AttackHigh", "ReleaseHigh"});
+        if (bands.size() == 1) {  // (ours has two at least)
+          bands.push_back("Mid");
+          lost.insert("one band for everything (both splits off; two bands with its settings instead)");
+        }
+        if (bands.size() != 3) {
+          EditResult count = setMultibandBands(*sc.snap, ids, m, static_cast<uint32_t>(bands.size()));
+          PQ_DOC_TRY(takeAll(count));
+        }
+        if (low) PQ_DOC_TRY(bind(m, "Crossover 1", c, "SplitLowMid", 120.0, same));
+        if (high) PQ_DOC_TRY(bind(m, low ? "Crossover 2" : "Crossover 1", c, "SplitMidHigh", 2500.0, same));
+        PQ_DOC_TRY(bind(m, "Amount", c, "GlobalAmount", 1.0, same));
+        PQ_DOC_TRY(bind(m, "Time", c, "GlobalTime", 1.0, same));
+        PQ_DOC_TRY(bind(m, "Output", c, "OutputGain", 0.0, same));
+        PQ_DOC_TRY(bind(m, "Knee", c, "SoftKnee", 1.0, [](double x) { return x >= 0.5 ? 6.0 : 0.0; }));  // ASSUMED: 6 dB
+        PQ_DOC_TRY(bind(m, "Detector", c, "EnvelopeIsPeak", 0.0, [](double x) { return x >= 0.5 ? 0.0 : 1.0; }));
+        const std::optional<MultibandInfo> made = multibandInfo(*sc.snap, m);
+        if (!made || made->bands != bands.size()) return Error{ErrorCode::Unknown, "its bands were not made", {}};
+        for (size_t b = 0; b < bands.size(); ++b) {
+          const DeviceId g = made->band[b].group;
+          const std::string& of = bands[b];
+          PQ_DOC_TRY(bind(g, "Input", c, "InputGain" + of, 0.0, same));
+          PQ_DOC_TRY(bind(g, "Above Threshold", c, "AboveThreshold" + of, -20.0, same));
+          PQ_DOC_TRY(bind(g, "Above Ratio", c, "AboveRatio" + of, 0.0, same));
+          PQ_DOC_TRY(bind(g, "Below Threshold", c, "BelowThreshold" + of, -60.0, same));
+          PQ_DOC_TRY(bind(g, "Below Ratio", c, "BelowRatio" + of, 0.0, same));
+          PQ_DOC_TRY(bind(g, "Attack", c, "Attack" + of, 10.0, ms));
+          PQ_DOC_TRY(bind(g, "Release", c, "Release" + of, 200.0, ms));
+          PQ_DOC_TRY(bind(g, "Active", c, "Active" + of, 1.0, same));
+          // ASSUMED (its manual): a band that is off is passed as it is, its output gain too. Ours keeps the Gain.
+          const std::string active = "Active" + of;
+          if (d.param(active, 1.0) >= 0.5) PQ_DOC_TRY(bind(g, "Gain", c, "Gain" + of, 0.0, same));
+          else silent.push_back("Gain" + of);
+          if (d.automation.count(active) != 0 || d.macroMaps.count(active) != 0) lost.insert("a band's Gain going off with it");
+          if (d.param("Solo" + of, 0.0) >= 0.5) PQ_DOC_TRY(setUnits(g, "Solo", 1.0));
+        }
+        namedLosses(d, {}, kMultibandLosses, lost);
+        nameLosses(d, "Multiband Compressor", t.track, lost, silent);
       } else if (n == "GlueCompressor") {
         PQ_DOC_TRY(add(t, "compressor", m));
         PQ_DOC_TRY(bind(m, "Threshold", c, "Threshold", 0.0, same));
@@ -1532,6 +2645,60 @@ EditResult importAls(const Project& p, IdSource& ids, const AlsSet& set, const A
         PQ_DOC_TRY(bind(m, "Release", c, "Release", 200.0, ms));
         PQ_DOC_TRY(bind(m, "LFO Amount", c, "LfoAmount", 0.0, [](double x) { return x / 100.0; }));
         PQ_DOC_TRY(lfo(m, c));
+      } else if (n == "AutoFilter2") {  // Live 12.2's
+        const std::string track = findTrackPtr(*sc.snap, t.track)->name;
+        const long type = std::lround(d.param("Filter_Type", 0.0));
+        if (type > 4) {
+          constexpr const char* kOthers[] = {"DJ", "Comb", "Resampling", "Notch + LP", "Vowel"};
+          return invalid("its filter type " + std::string(kOthers[std::min(type - 5, 4L)]) + " is not one of ours (" + track + ")");
+        }
+        PQ_DOC_TRY(add(t, "auto_filter", m));
+        std::set<std::string> lost;
+        if (type == 4) {  // Morph: low pass, band pass, high pass, notch, low pass
+          const double at = std::clamp(d.param("Filter_Morph", 0.0), 0.0, 1.0) * 4.0;
+          if (std::abs(at - std::round(at)) > 0.1) lost.insert("a filter between two types (the nearer one)");
+          PQ_DOC_TRY(bind(m, "Type", c, "Filter_Morph", 0.0, [&](double x) { return pick(4.0 * x, {0.0, 2.0, 1.0, 3.0, 0.0}); }));
+        } else {
+          PQ_DOC_TRY(bind(m, "Type", c, "Filter_Type", 0.0, [&](double x) { return pick(x, {0.0, 1.0, 2.0, 3.0}); }));
+        }
+        PQ_DOC_TRY(bind(m, "Stages", c, "Filter_Slope", 1.0, [](double x) { return x >= 0.5 ? 2.0 : 1.0; }));
+        PQ_DOC_TRY(bind(m, "Frequency", c, "Filter_Frequency", 1000.0, same));  // (in Hz now)
+        PQ_DOC_TRY(bind(m, "Q", c, "Filter_Resonance", 0.0, resQ));
+        // ASSUMED (all of it 0 at rest): the drive's 0 … 1 is our 0 … 24 dB; both amounts, 1 the whole sweep, as ours.
+        PQ_DOC_TRY(bind(m, "Drive", c, "Filter_Drive", 0.0, [](double x) { return 24.0 * x; }));
+        PQ_DOC_TRY(bind(m, "LFO Amount", c, "Lfo_Amount", 0.0, same));
+        PQ_DOC_TRY(bind(m, "Env Amount", c, "Envelope_Amount", 0.0, same));
+        PQ_DOC_TRY(bind(m, "Mix", c, "DryWet", 1.0, same));
+        const DeviceId env = member(m, "Envelope Follower"), osc = member(m, "LFO");
+        PQ_DOC_TRY(bind(env, "Attack", c, "Envelope_Attack", 0.001, same));  // (seconds now)
+        PQ_DOC_TRY(bind(env, "Release", c, "Envelope_Release", 0.25, same));
+        // Sine, Triangle, Saw, Square, Ramp Up, Ramp Down, Wander, S & H (the order of Live's manual).
+        PQ_DOC_TRY(bind(osc, "Shape", c, "Lfo_Waveform", 0.0, [&](double x) { return pick(x, {0.0, 1.0, 2.0, 4.0, 2.0, 3.0, 6.0, 5.0}); }));
+        const long time = std::lround(d.param("Lfo_TimeMode", 0.0));  // Hz, seconds, synced, triplet, dotted, sixteenths
+        if (time <= 0) PQ_DOC_TRY(bind(osc, "Rate", c, "Lfo_Frequency", 1.0, same));
+        else if (time == 1) PQ_DOC_TRY(bind(osc, "Rate", c, "Lfo_Time", 1.0, [](double x) { return 1.0 / std::max(x, 1e-3); }));
+        else if (time >= 5) PQ_DOC_TRY(syncedRate(osc, c, "Lfo_Sixteenth", 16.0, [](double x) { return std::max(1.0, std::round(x)) / 4.0; }));
+        else {  // (the same 22 rates as ever, the slowest first now)
+          const double by = time == 3 ? 2.0 / 3.0 : time == 4 ? 1.5 : 1.0;
+          PQ_DOC_TRY(syncedRate(osc, c, "Lfo_SyncedRate", 12.0, [&](double x) { return by * beatRate(21.0 - x); }));
+        }
+        auto turns = [](double deg) { return deg / 360.0 - std::floor(deg / 360.0); };
+        PQ_DOC_TRY(bind(osc, "Phase", c, "Lfo_PhaseOffset", 0.0, turns));
+        if (d.param("Lfo_StereoMode", 0.0) < 0.5) PQ_DOC_TRY(bind(osc, "Stereo Phase", c, "Lfo_Phase", 0.0, turns));
+        else PQ_DOC_TRY(bind(osc, "Spin", c, "Lfo_Spin", 0.0, same));
+        PQ_DOC_TRY(bind(osc, "Smooth", c, "Lfo_Smoothing", 0.0, same));
+        namedLosses(d, {}, kAutoFilterLosses, lost);
+        auto uses = [&](const char* amount) { return d.param(amount, 0.0) != 0.0 || d.automation.count(amount) != 0 || d.macroMaps.count(amount) != 0; };
+        std::vector<std::string> silent;
+        for (const AlsLoss& l : kAutoFilterLosses) silent.push_back(l.path);  // (named as what they are)
+        if (uses("Lfo_Amount")) namedLosses(d, {}, kAutoFilterLfoLosses, lost);
+        else silent.push_back("Lfo_");
+        if (uses("Envelope_Amount")) namedLosses(d, {}, kAutoFilterEnvelopeLosses, lost);
+        else silent.push_back("Envelope_");
+        for (const AlsLoss& l : kAutoFilterLfoLosses) silent.push_back(l.path);
+        for (const AlsLoss& l : kAutoFilterEnvelopeLosses) silent.push_back(l.path);
+        silent.push_back("SideChain");  // (sidechainOf's)
+        nameLosses(d, "Auto Filter", t.track, lost, silent);
       } else if (n == "AutoPan") {
         PQ_DOC_TRY(add(t, "auto_pan", m));
         PQ_DOC_TRY(bind(m, "Amount", c, "Lfo/LfoAmount", 1.0, same));
@@ -1688,6 +2855,14 @@ EditResult importAls(const Project& p, IdSource& ids, const AlsSet& set, const A
           ++rep.devices;
           return true;
         }
+      } else if (n == "Operator") {
+        if (!t.midi) return false;
+        PQ_DOC_TRY(addTo(t, std::string(kModuleItemPrefix) + "operator", DeviceKind::Instrument, m));
+        PQ_DOC_TRY(operatorFrom(m, c, !t.chain.valid()));
+      } else if (n == "InstrumentVector") {  // Live's Wavetable
+        if (!t.midi) return false;
+        PQ_DOC_TRY(addTo(t, std::string(kModuleItemPrefix) + "wavetable_synth", DeviceKind::Instrument, m));
+        PQ_DOC_TRY(wavetableFrom(m, c, !t.chain.valid()));
       } else if (n == "DrumGroupDevice") {
         // A Drum Rack → a Drum Sampler: pad i ← the i-th branch with a note (its key, name, volume / pan, activator,
         // choke group; its Simpler — directly, or inside a rack of one chain — as the pad's Sampler; the devices after
@@ -1802,7 +2977,25 @@ EditResult importAls(const Project& p, IdSource& ids, const AlsSet& set, const A
         ++rep.devices;
         return true;
       } else if (n == "PluginDevice") {
-        if (d.pluginFormat != "vst3" || d.pluginUid.empty()) return false;
+        // On a return a plug-in that is not here and was all wet: nothing passes (als_import.h).
+        auto silence = [&]() -> Result<bool> {
+          if (!isOn || d.pluginInstrument || d.pluginWet.value_or(0.0) < 0.99 ||
+              std::find(returns.begin(), returns.end(), t.track) == returns.end())
+            return false;
+          DeviceId mute;
+          PQ_DOC_TRY(add(t, "utility", mute));
+          PQ_DOC_TRY(setUnits(mute, "Mute", 1.0));
+          const std::string name = d.pluginName.empty() ? std::string("Plug-in") : d.pluginName;
+          PQ_DOC_TRY(take(RenameDevice{mute, name + " (missing)"}));
+          rep.notes_.push_back(findTrackPtr(*sc.snap, t.track)->name + ": " + name + (d.pluginFormat == "vst2" ? " (a VST2)" : d.pluginFormat == "au" ? " (an Audio Unit)" : "") +
+                               " is missing and was 100 % wet; a muted Utility in its place keeps the dry sound out of the return");
+          return true;
+        };
+        if (d.pluginFormat != "vst3" || d.pluginUid.empty()) {
+          Result<bool> silent = silence();
+          if (silent && *silent) ++rep.devices;
+          return silent;
+        }
         const bool instrument = d.pluginInstrument;
         if (instrument && !t.midi) return false;
         std::optional<PluginRef> found = opt.findPlugin ? opt.findPlugin("vst3", d.pluginUid) : std::nullopt;
@@ -1833,9 +3026,16 @@ EditResult importAls(const Project& p, IdSource& ids, const AlsSet& set, const A
           rep.pluginStates.emplace_back(m, vst3StateBlob(d.pluginUid, d.processorState, d.controllerState));
         for (const auto& [id, pts] : d.pluginAutomation)
           PQ_DOC_TRY(laneOn(m, pluginParamName(id), pts, [](double v) { return std::clamp(v, 0.0, 1.0); }));
+        if (!found)
+          if (Result<bool> silent = silence(); !silent) return silent;
+        if (d.sidechainTrack >= 0) {
+          if (findDevice(*sc.snap, m).device->plugin->sidechainIn > 0) keys.push_back(Key{&d, m, m, "sc", {}});
+          else if (found) rep.notes_.push_back(d.pluginName + "'s sidechain was not connected: the plug-in has no such input");
+        }
       } else {
         return false;
       }
+      if (m.valid() && isGroupDevice(*findDevice(*sc.snap, m).device)) PQ_DOC_TRY(sidechainOf(m, c));
       if (!isOn && m.valid()) PQ_DOC_TRY(take(SetDeviceActive{m, false}));
       ++rep.devices;
       return true;
@@ -1849,6 +3049,41 @@ EditResult importAls(const Project& p, IdSource& ids, const AlsSet& set, const A
     if (!unused.empty()) {
       EditResult gone = dissolveDevices(*sc.snap, ids, nullptr, unused);
       PQ_DOC_TRY(takeAll(gone));
+    }
+    // The sidechains, now that every source has its devices (and no track our default synth any more).
+    for (const Key& k : keys) {
+      const TrackId home = trackOfDevice(k.device);
+      const std::string& homeName = findTrackPtr(*sc.snap, home)->name;
+      const std::string what = homeName + ": the sidechain of " + (k.live->pluginName.empty() ? k.live->name : k.live->pluginName);
+      const auto it = byLiveId.find(k.live->sidechainTrack);
+      const Track* from = it != byLiveId.end() ? findTrackPtr(*sc.snap, it->second) : nullptr;
+      if (from == nullptr) {
+        rep.notes_.push_back(what + " was not connected: its source (" + k.live->sidechainName + ") is not in the set");
+        continue;
+      }
+      const std::vector<CableSource> offered = cableSources(*sc.snap, home, k.input);
+      const CableSource* source = nullptr;
+      for (const CableSource& s : offered)  // (Pre comes first; a track without devices has it alone)
+        if (s.track == from->id && !s.own && (source == nullptr || (s.post && !k.live->sidechainPreFx))) source = &s;
+      if (source == nullptr) {
+        rep.notes_.push_back(what + " was not connected: " + from->name + " gives it no sound");
+        continue;
+      }
+      const std::string fromName = from->name;
+      EditResult wired = setCableSource(*sc.snap, ids, nullptr, k.input, k.param, source->ends, k.on, k.on.valid() ? std::string(kValueParam) : std::string());
+      if (const Status s = takeAll(wired); !s) {
+        rep.notes_.push_back(what + " was not connected: " + s.error().message);
+        continue;
+      }
+      ++rep.sidechains;
+      if (!k.live->sidechainName.empty() && k.live->sidechainName != fromName)
+        rep.notes_.push_back(what + " comes from " + fromName + ", the track the set names by its id; its menu text says " + k.live->sidechainName);
+    }
+    for (const auto& [what, tracks] : without) {
+      std::string s;
+      for (auto it = tracks.begin(); it != tracks.end(); ++it)  // (a track once, however many of its devices have it)
+        if (std::find(tracks.begin(), it, *it) == it) s += (s.empty() ? "" : ", ") + *it;
+      rep.notes_.push_back(what + " (" + s + ")");
     }
     for (const auto& [name, n] : skipped) rep.skippedDevices.push_back(n > 1 ? name + " \xC3\x97" + std::to_string(n) : name);
   }

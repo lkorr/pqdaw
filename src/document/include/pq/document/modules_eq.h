@@ -193,13 +193,23 @@ Panel layEqStrip(const Panel& panel, const std::vector<BandInfo> (&bands)[2]);
 inline constexpr std::string_view kMultibandBandsSetting = "multibandBands";
 inline constexpr std::string_view kMultibandRoleSetting = "multibandRole";
 inline constexpr uint32_t kMultibandMaxBands = 5;
-enum class MultibandRole : uint8_t { None = 0, Slope = 1, Crossover = 10, Band = 20, Gain = 30, Mute = 31, Solo = 32 };
+enum class MultibandRole : uint8_t {
+  None = 0, Slope = 1,
+  Amount = 2, Time = 3, Knee = 4, Detector = 5, Output = 6,  // MC.1: the Multiband Compressor's own, for every band
+  Crossover = 10, Band = 20, Gain = 30, Mute = 31, Solo = 32,
+  Dynamics = 33,                                             // MC.1: the band's child group "Dynamics", and in it:
+  Active = 40, Input = 41, Above = 42, AboveRatio = 43, Below = 44, BelowRatio = 45, Attack = 46, Release = 47
+};
 // The name index (0 Low, 1 Low-Mid, 2 Mid, 3 High-Mid, 4 High) of band b (0 = lowest) of `bands`, and that name.
 uint32_t multibandNameIndex(uint32_t bands, uint32_t b) noexcept;
 std::string_view multibandName(uint32_t nameIndex) noexcept;
 std::string multibandCrossoverName(uint32_t c);  // "Crossover 1" …
 struct MultibandBand {
   DeviceId group, gain, mute, solo;
+  // MC.1 (a Multiband Compressor's band; else none): the `gain` atom inside the band's group, its child group "Dynamics", that
+  // group's controls, and the block that carries (what the band hears, linear; the dB it is moved by) for the face
+  // (`meter`: not found by multibandInfo, which stays cheap: multibandMeters).
+  DeviceId vca, dynamics, active, input, above, aboveRatio, below, belowRatio, attack, release, meter;
   bool valid() const noexcept { return group.valid(); }
 };
 struct MultibandInfo {
@@ -208,14 +218,58 @@ struct MultibandInfo {
   DeviceId slope;
   std::array<DeviceId, kMultibandMaxBands - 1> crossover{};  // by position (lowest first)
   std::array<MultibandBand, kMultibandMaxBands> band{};       // by position (lowest first)
+  // MC.1: the Multiband Compressor's blocks for every band. `dynamics`: the group is one (its bands have a Dynamics group).
+  bool dynamics = false;
+  DeviceId amount, time, knee, detector, output;
 };
 std::optional<MultibandInfo> multibandInfo(const Project& p, DeviceId group);
+void multibandMeters(const Project& p, MultibandInfo& info);  // MC.1: fills band[].meter (walks the project's cables once)
 // The inside for `bands` (without the group device): `keep` (may be null) names the Slope, crossovers and band groups
 // that stay, by their NEW position (not rebuilt, only wired; their roles and names are the caller's to update); a
 // crossover position without one is made at `hz[c]` (empty: the count's default); `roles` gets every role of the result.
+// `dynamics` (MC.1): a Multiband Compressor's inside; `keep` then names its blocks for every band too.
 BlockSet multibandInside(IdSource& ids, DeviceId group, uint32_t bands, const MultibandInfo* keep, MultibandInfo& roles,
-                         std::span<const double> hz = {});
-Panel multibandPanel(const MultibandInfo& roles);
+                         std::span<const double> hz = {}, bool dynamics = false);
+Panel multibandPanel(const MultibandInfo& roles);  // (a Multiband Compressor's: multibandCompressorPanel)
 BlockSet multibandSplitBlocks(IdSource& ids, const StockModuleOptions& o = {});
+
+// ---- MC.1: the Multiband Compressor (pq/dsp/level_gain.h: the law) ---------------------------------------------------
+// module:multiband_compressor: the Multiband Split with a DYNAMICS submodule in every band. It is the same group (the same
+// settings, roles, crossover display and band ops), and a band is the same child group with its jack, Gain, Mute and Solo;
+// between the band's In and its gain lies a child group of its own, "Dynamics", that the user can open:
+//
+//   band:      In → Dynamics → `gain` (Gain · (1 − Mute) · heard · Output) → Out
+//   Dynamics:  In → L, R → `level_gain` (Input, Above Threshold / Ratio, Below Threshold / Ratio, Attack · Time, Release · Time,
+//              Amount, Knee, Detector) → pack → Active? → Out
+//
+// Above Threshold the level is pushed down (or, with a positive ratio, up), below Below Threshold it is lifted (or, with a
+// negative one, pushed down: a gate), both at once: two controls of one atom, because they share the level, the followers' step
+// and the gain. The ratio controls hold the SLOPE v (Ableton's own number: −1 … 1, and to ±2 here): v dB of gain per dB past the
+// threshold; the ratio a compressing one makes is 1 / (1 − |v|), what the face shows beside it.
+//
+// Active is a switch: off, the lowering takes the band's In and nothing of its Dynamics is compiled (lower.h "Structural value
+// blocks"); so is Detector. A band's Gain, Mute and Solo work with Dynamics off.
+//
+// With every ratio at 0 (a new module) a band's Dynamics gives its input bit for bit, and the module is the Multiband Split.
+//
+// The bands: 2 … 5 (ops::setMultibandBands: adding splits the widest band, removing drops the top one). ops::removeMultibandBand
+// drops any one of them, the band beside it taking its range: the lowest one is Ableton's Low split switched off, the highest
+// its High split.
+Panel multibandCompressorPanel(const MultibandInfo& roles);
+Panel multibandDynamicsPanel(const MultibandBand& band, uint32_t nameIndex);  // the submodule's own
+BlockSet multibandCompressorBlocks(IdSource& ids, const StockModuleOptions& o = {});
+
+// Its factory presets: control names as the panel's blocks have them, a band's as "Low/Input" (the band's name at that count),
+// in the control's units (dB, Hz, seconds, 0 … 1, a switch's index). What a preset does not name keeps the module's default.
+struct MultibandPresetValue {
+  std::string_view control;
+  double value;
+};
+struct MultibandPreset {
+  std::string_view name, description;
+  uint32_t bands;
+  std::span<const MultibandPresetValue> values;
+};
+std::span<const MultibandPreset> multibandCompressorPresets() noexcept;
 
 }  // namespace pq::doc

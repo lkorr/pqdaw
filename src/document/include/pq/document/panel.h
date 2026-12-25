@@ -43,6 +43,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -210,7 +211,11 @@ FoldLayout foldLayout(const Panel& p, const std::function<bool(const PanelElemen
 inline constexpr float kStripH = 24.0f;  // (a multiple of 4: the project patch's blocks are)
 inline constexpr float kStripPad = 3.0f;  // the strip's elements: kStripPad under its top
 inline constexpr float kStripOsW = 44.0f;
-inline constexpr uint32_t kStripMixId = 0x7FFF0001u, kStripOsId = 0x7FFF0002u;
+inline constexpr uint32_t kStripMixId = 0x7FFF0001u, kStripOsId = 0x7FFF0002u, kStripPresetId = 0x7FFF0003u;
+// PS.1: a built-in module's face in the circuit has its preset's name first on the strip (a "presetmenu" bound to the group: a click
+// opens the list), before the Mix bar, which gives way: Named, with a preset, wider than the quiet "Presets" without. Too little
+// room for the word: a small triangle; for that too: nothing (the block's menu has the list).
+enum class StripPreset : uint8_t { None, Unnamed, Named };
 inline constexpr std::string_view kStripOsItems = "1×|2×|4×|8×";
 struct Track;
 struct Project;
@@ -219,15 +224,42 @@ struct Project;
 // block: the bar is then bound to the group's own (virtual) setting kGroupMixSetting, shows 100 %, and the first drag off
 // it makes the block (ops::setGroupMix; the views' doc target). An instrument or source group: OS alone.
 bool offersGroupMix(const Project& p, const Track& t, const Device& g);
+// Every device of a project by id, each group's Mix block (groupMixBlockOf) and what offersGroupMix says of it, from one
+// pass over the devices and one over the cables: for who asks for every group (offersGroupMix reads all of the project's
+// cables per group). Points into `p`, which outlives it.
+class GroupMixIndex {
+public:
+  explicit GroupMixIndex(const Project& p);
+  struct At {
+    const Device* device = nullptr;
+    const Track* track = nullptr;
+    uint32_t place = 0;  // in the track's list
+  };
+  At find(DeviceId d) const noexcept;                   // (nulls: no such device)
+  const Device* mixBlock(DeviceId group) const noexcept;  // groupMixBlockOf in the group's own track
+  bool offers(const Device& g) const noexcept;          // offersGroupMix in the group's own track
+
+private:
+  struct Group {
+    const Device* mix = nullptr;
+    bool read = false, fed = false;
+    bool notes = false;  // a MIDI track or a note device plays into its main input
+    DeviceId outer;      // the group whose In passes its signal to this one's main input (the last such cable)
+  };
+  std::unordered_map<uint32_t, At> devices_;
+  std::unordered_map<uint32_t, Group> groups_;
+};
 // True when `p`'s first element gives it a round outline (the views' panel::panelShape): a circle or ellipse shape (the
 // Phase Accumulator, a Math op, the Sampler), a dial (the VCA), or an embedded group whose panel is round (looked up in
 // `list`, the track's devices; null: not looked up).
 bool roundFace(const Panel& p, const std::vector<DevicePtr>* list) noexcept;
-Panel withStrip(const Panel& p, DeviceId group, DeviceId mixBlock, bool offerMix = false);  // (`p` itself when it is round; with an embedded child: the caller asks roundFace)
+StripPreset stripPresetOf(const Device& g);  // PS.1: a built-in module's (Device::module), Named with a preset
+Panel withStrip(const Panel& p, DeviceId group, DeviceId mixBlock, bool offerMix = false, StripPreset preset = StripPreset::None);  // (`p` itself when it is round; with an embedded child: the caller asks roundFace)
 // `p` without the strip withStrip added (what a face writes back to its group: a stretch).
 Panel withoutStrip(const Panel& p);
 // Group `g`'s (of track `t`; it has a panel) face panel: its panel with the strip (its Mix block found in `t`).
 Panel facePanel(const Project& p, const Track& t, const Device& g);
+Panel facePanel(const GroupMixIndex& index, const Track& t, const Device& g);  // (the same, for who asks for many groups)
 
 // The panel's own rules: size in (0, kMaxPanelSize] when it has elements, at most kMaxPanelElements, ids ≥ 1 and unique,
 // a kind for each, finite rects with w, h > 0, style fields sorted / unique / named / finite, bindings well formed (a

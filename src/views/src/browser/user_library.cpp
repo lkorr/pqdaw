@@ -10,6 +10,7 @@
 #include "pq/core/file_io.h"
 #include "pq/document/devices.h"
 #include "pq/document/library_files.h"
+#include "pq/document/panel.h"
 #include "pq/library/index.h"
 #include "pq/views/browser/library.h"
 
@@ -98,16 +99,71 @@ std::string safeStem(std::string_view name) {
   return s.empty() ? std::string("Untitled") : s;
 }
 
-const std::string& Library::presetName(doc::DeviceId d) const {
-  static const std::string kNone;
-  const auto it = presetNames_.find(d.value);
-  return it == presetNames_.end() ? kNone : it->second;
+const doc::PresetState* Library::preset(doc::DeviceId d) const {
+  const doc::GroupMixIndex* index = ctx_.groupMixes();
+  const doc::GroupMixIndex::At at = index != nullptr ? index->find(d) : doc::GroupMixIndex::At{};
+  if (at.track == nullptr || at.device->preset.empty()) return nullptr;
+  TrackPresets& t = presets_[at.track->id.value];
+  if (t.track.get() != at.track) {
+    const auto held = [&](const auto& self, const std::vector<doc::TrackPtr>& list) -> doc::TrackPtr {
+      for (const doc::TrackPtr& x : list) {
+        if (x.get() == at.track) return x;
+        if (doc::TrackPtr in = self(self, x->children)) return in;
+      }
+      return nullptr;
+    };
+    const doc::Project& p = *ctx_.doc();
+    t.track = held(held, p.tracks);
+    if (!t.track) t.track = held(held, p.returns);
+    if (!t.track) t.track = p.master;
+    t.states = doc::presetStates(at.track->devices);
+  }
+  const auto it = t.states.find(d.value);
+  return it != t.states.end() ? &it->second : nullptr;
 }
 
-void Library::setPresetName(doc::DeviceId d, std::string name) {
-  if (name.empty()) presetNames_.erase(d.value);
-  else presetNames_[d.value] = std::move(name);
-  ctx_.libraryChanged();
+const std::string& Library::presetName(doc::DeviceId d) const {
+  static const std::string kNone;
+  const doc::PresetState* s = preset(d);
+  return s != nullptr ? s->name : kNone;
+}
+
+namespace {
+// PS.1: a file does not say which preset its device had: its own name does.
+void unmark(doc::BlockSet& blocks) {
+  for (doc::DevicePtr& d : blocks.devices)
+    if (!d->group.valid() && !d->preset.empty()) {
+      auto x = std::make_shared<doc::Device>(*d);
+      x->preset.clear();
+      d = std::move(x);
+    }
+}
+bool isRackItem(std::string_view item) noexcept { return item == doc::kAudioEffectRack || item == doc::kInstrumentRack; }
+}  // namespace
+
+std::string Library::presetPath(std::string_view item, std::string_view deviceName, std::string_view name) const {
+  if (userLibrary_.empty()) return {};
+  return join(isRackItem(item) ? userPath("Racks") : userPath("Presets\\" + safeStem(deviceName)), safeStem(name) + std::string(doc::kPresetExtension));
+}
+
+std::vector<Library::UserPreset> Library::userPresets(std::string_view item, std::string_view deviceName) {
+  std::vector<UserPreset> out;
+  const std::shared_ptr<const library::Index> ix = index();
+  if (!ix || userLibrary_.empty()) return out;
+  const std::string rel = "Presets\\" + safeStem(deviceName);
+  for (uint32_t p = 0; p < ix->places.size(); ++p) {
+    if (ix->places[p].kind != library::PlaceKind::UserLibrary) continue;
+    const uint32_t top = ix->findDir(p, rel);
+    if (top == library::Index::kNone) continue;
+    for (uint32_t d = top; d < ix->dirCount() && (d == top || (ix->dirs.place[d] == p && ix->dirs.depth[d] > ix->dirs.depth[top])); ++d)  // (depth-first)
+      for (uint32_t e = ix->dirs.firstEntry[d], n = e + ix->dirs.entryCount[d]; e < n; ++e) {
+        if (ix->kind(e) != library::ItemKind::Preset) continue;
+        std::string path = ix->path(e);
+        if (presetPatch(path) == item) out.push_back({std::string(ix->stem(e)), std::move(path)});
+      }
+  }
+  std::sort(out.begin(), out.end(), [](const UserPreset& a, const UserPreset& b) { return library::compareFolded(a.name, b.name) < 0; });
+  return out;
 }
 
 std::string Library::userPath(std::string_view sub) const {
@@ -128,23 +184,28 @@ std::string Library::uniqueFile(std::string_view dir, std::string_view stem, std
 }
 
 Result<std::string> Library::savePreset(const doc::Device& d, std::string_view deviceName, std::string_view name,
-                                        std::span<const uint8_t> pluginState) {
+                                        std::span<const uint8_t> pluginState, bool replace) {
   if (userLibrary_.empty()) return noLibrary();
   const std::string dir = userPath("Presets\\" + safeStem(deviceName));
   const std::string stem(name.empty() ? deviceName : name);
-  const std::string path = uniqueFile(dir, stem, doc::kPresetExtension);
+  const std::string path = replace ? presetPath(d.patch, deviceName, stem) : uniqueFile(dir, stem, doc::kPresetExtension);
   const std::string shown = utf8Of(pathFromUtf8(path).stem());
-  auto text = doc::serializePreset(d, shown, pluginState);
+  doc::Device plain = d;
+  plain.preset.clear();
+  auto text = doc::serializePreset(plain, shown, pluginState);
   if (!text) return std::move(text).error();
   if (Status s = doc::writeTextFileAtomic(path, *text); !s) return std::move(s).error();
   return path;
 }
 
-Result<std::string> Library::savePreset(doc::BlockSet blocks, std::string_view item, std::string_view deviceName) {
+Result<std::string> Library::savePreset(doc::BlockSet blocks, std::string_view item, std::string_view deviceName, std::string_view name,
+                                        bool replace) {
   if (userLibrary_.empty()) return noLibrary();
-  const bool rack = item == doc::kAudioEffectRack || item == doc::kInstrumentRack;
-  const std::string path = uniqueFile(rack ? userPath("Racks") : userPath("Presets\\" + safeStem(deviceName)), deviceName,
-                                      doc::kPresetExtension);
+  const std::string_view stem = name.empty() ? deviceName : name;
+  const std::string path = replace ? presetPath(item, deviceName, stem)
+                                   : uniqueFile(isRackItem(item) ? userPath("Racks") : userPath("Presets\\" + safeStem(deviceName)), stem,
+                                                doc::kPresetExtension);
+  unmark(blocks);
   // (A rack's macros may stand before its chains in the track's list: the file starts with a chain.)
   std::stable_partition(blocks.devices.begin(), blocks.devices.end(),
                         [](const doc::DevicePtr& d) { return !d->group.valid() && doc::isGroupDevice(*d); });
@@ -157,7 +218,9 @@ Result<std::string> Library::savePreset(doc::BlockSet blocks, std::string_view i
 Result<std::string> Library::saveGroupPreset(const doc::BlockSet& blocks, std::string_view name) {
   if (userLibrary_.empty()) return noLibrary();
   const std::string path = uniqueFile(userPath("Groups"), name.empty() ? std::string_view("Group") : name, doc::kPresetExtension);
-  auto text = doc::serializeGroupPreset(blocks, utf8Of(pathFromUtf8(path).stem()));
+  doc::BlockSet plain = blocks;
+  unmark(plain);
+  auto text = doc::serializeGroupPreset(plain, utf8Of(pathFromUtf8(path).stem()));
   if (!text) return std::move(text).error();
   if (Status s = doc::writeTextFileAtomic(path, *text); !s) return std::move(s).error();
   return path;
@@ -172,7 +235,9 @@ Result<std::string> Library::saveDefaultPreset(const doc::Device& d, std::string
                                                std::span<const uint8_t> pluginState) {
   if (userLibrary_.empty()) return noLibrary();
   const std::string path = defaultPresetPath(deviceName);
-  auto text = doc::serializePreset(d, deviceName, pluginState);
+  doc::Device plain = d;
+  plain.preset.clear();
+  auto text = doc::serializePreset(plain, deviceName, pluginState);
   if (!text) return std::move(text).error();
   if (Status s = doc::writeTextFileAtomic(path, *text); !s) return std::move(s).error();
   presetCache_.erase(library::foldedPathKey(path));
@@ -182,7 +247,9 @@ Result<std::string> Library::saveDefaultPreset(const doc::Device& d, std::string
 Result<std::string> Library::saveDefaultPreset(const doc::BlockSet& blocks, std::string_view item, std::string_view deviceName) {
   if (userLibrary_.empty()) return noLibrary();
   const std::string path = defaultPresetPath(deviceName);
-  auto text = doc::serializeGroupPreset(blocks, deviceName, item);
+  doc::BlockSet plain = blocks;
+  unmark(plain);
+  auto text = doc::serializeGroupPreset(plain, deviceName, item);
   if (!text) return std::move(text).error();
   if (Status s = doc::writeTextFileAtomic(path, *text); !s) return std::move(s).error();
   presetCache_.erase(library::foldedPathKey(path));

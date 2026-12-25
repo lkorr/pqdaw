@@ -90,7 +90,7 @@
           </MainSequencer>
           <DeviceChain>
             <Devices>
-              <Operator Id="0" />
+              <Collision Id="0" />
               <Eq8 Id="1">
                 <On><Manual Value="true" /></On>
                 <GlobalGain><Manual Value="-2" /></GlobalGain>

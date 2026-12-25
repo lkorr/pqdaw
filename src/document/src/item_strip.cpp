@@ -114,6 +114,7 @@ Panel itemsPanel(const Panel& p, const ItemStrip& s, float width, std::span<cons
       if (w <= 0.0f) continue;
     } else if (e.id == kStripOsId) {  // (panel.h withStrip: the menu and the Mix bar before it stay with the right edge)
       x -= cut;
+    } else if (e.id == kStripPresetId) {  // (PS.1: at the left edge, where it is)
     } else if (e.id == kStripMixId) {
       w = std::max(1.0f, w - cut);
     } else {

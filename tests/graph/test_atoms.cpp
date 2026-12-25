@@ -89,6 +89,8 @@ TEST_CASE("atoms: every SPEC §7.2 leaf atom and every language operator is regi
       "band_dynamics",
       // SI.7: the stereo side between two frequencies (Mono Low / Mono High).
       "side_band",
+      // MC.1: a band of the Multiband Compressor.
+      "level_gain",
       // MX.7a: the n-signal analysis tap.
       "trace_tap",
       // VP.4: a hosted plugin (one engine call per block into its plugin slot).

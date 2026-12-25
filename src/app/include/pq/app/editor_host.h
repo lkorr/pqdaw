@@ -167,6 +167,7 @@ public:
   // ---- views::PluginEditors ----
   bool hasEditor(doc::DeviceId d) override;
   bool loading(doc::DeviceId d) override;
+  bool asleep(doc::DeviceId d) override;
   std::string paramText(doc::DeviceId d, uint32_t param, double normalised) override;
   std::string paramName(doc::DeviceId d, uint32_t param) override;
   uint32_t paramInfoSerial(doc::DeviceId d) override;
@@ -307,6 +308,7 @@ private:
   // BR.S
   std::vector<uint32_t> eager_;  // devices whose editor the user asked for just now (their entries open without being shown)
   float lastZoom_ = 0.0f;        // the canvas's last settled zoom (device px per world unit; 0: none yet)
+  double probedAt_ = 0.0;        // the last look at the probes (update)
   std::map<std::string, ui::Vec2> lastWorld_;  // by plugin key: its editor's own size (world units) when last opened
   struct Kept;                                 // a closed editor's last frame (its texture)
   std::map<uint32_t, std::unique_ptr<Kept>> kept_;

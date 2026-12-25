@@ -108,7 +108,7 @@ doc::AudioClipPtr heard(const doc::AudioClipPtr& p) {
 }
 doc::DevicePtr heard(const doc::DevicePtr& p) {
   if (!p || (p->name.empty() && !p->panel && !p->defaultPosition && p->editorW == 0.0f && p->editorH == 0.0f &&
-             p->configured.empty() && p->module.empty()))
+             p->configured.empty() && p->module.empty() && p->preset.empty()))
     return p;
   auto n = std::make_shared<doc::Device>(*p);
   n->name.clear();
@@ -117,6 +117,7 @@ doc::DevicePtr heard(const doc::DevicePtr& p) {
   n->editorW = n->editorH = 0.0f;
   n->configured.clear();
   n->module.clear();
+  n->preset.clear();
   return n;
 }
 doc::TuningSlotPtr heard(const doc::TuningSlotPtr& p) {

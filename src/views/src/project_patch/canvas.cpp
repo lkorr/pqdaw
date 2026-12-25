@@ -19,10 +19,12 @@
 #include "internal.h"
 #include "pq/ui/lines.h"
 #include "pq/ui/face_painter.h"
+#include "pq/views/browser/preset_menu.h"
 #include "pq/views/browser/sample_picker.h"
 #include "pq/views/arrangement/arrangement.h"
 #include "pq/views/circuit/cables.h"
 #include "pq/views/circuit/probes.h"
+#include "pq/views/devices/analysis.h"
 #include "pq/views/mixer/mixer.h"
 #include "pq/views/meta/face_targets.h"
 #include "pq/views/panel/group_panel_face.h"
@@ -143,6 +145,10 @@ ProjectCanvas::ProjectCanvas(ProjectPatchView& view) : CircuitCanvas("patch-canv
   };
   // The blocks drawn as panels (closed groups, AP.9 type panels, value knobs, mixers, tuning blocks): the view's.
   panelMaker = [this](const circuit::SceneFace& f) { return view_.makePanel(f); };
+  onFacesMade = [this] { view_.refreshAutomation(); };  // TL.6: the new faces' automated controls
+  onFacesDropped = [this] {
+    if (devices::AnalysisHub* hub = view_.context().analysisHub()) (void)hub->trim();
+  };
   onHoverChanged = [this](const circuit::CanvasHit& hit) {
     uint32_t edge = kNone;
     const ProjectScene& ps = view_.scene();
@@ -759,6 +765,7 @@ void ProjectCanvas::paintUnderlay(ui::PaintContext& ctx) {
     const Rect r = snapRect(deviceRect(fr.x0, fr.y0, fr.x1 - fr.x0, fr.y1 - fr.y0));
     if (!overlaps(r, clip)) continue;
     const Rgba accent = n.instrument ? th.accent.primary : th.circuit.wireAudio;
+    presetSlots_.erase(n.device.value);  // PS.1 (put back below where it is drawn)
     // TMM.13-fix2 (MM review "UI and aesthetic" 9: "a grouped capsule", the user's word): pill-round ends — a short
     // capsule is a true stadium, a tall one keeps a 28-unit radius so its contents stay inside the curve.
     // TH.2: a toothed board or an ornate tile has square-ish corners (Theme::Style::frame, read once above the loop).
@@ -811,8 +818,20 @@ void ProjectCanvas::paintUnderlay(ui::PaintContext& ctx) {
         const float tin = frameStyle == ui::Theme::FrameStyle::Rounded ? rad : std::max(rad, std::round(14.0f * s));
         const ui::IRect box{static_cast<int32_t>(r.x0 + tin), static_cast<int32_t>(r.y0), static_cast<int32_t>(r.x1 - r.x0 - 2.0f * tin),
                             static_cast<int32_t>(stripH)};
-        const int32_t adv = paint::text(ctx, font, box, n.title, th.text.primary, ui::TextAlign::Left);
+        int32_t adv = paint::text(ctx, font, box, n.title, th.text.primary, ui::TextAlign::Left);
         const int32_t gap = static_cast<int32_t>(std::round(10.0f * us));
+        // PS.1: a built-in module's preset after its name (a click opens the list), clear of the strip's right-end buttons.
+        if (adv > 0)
+          if (const std::string preset = presetSlotText(view_.context(), n.device); !preset.empty()) {
+            const int32_t x = box.x + adv + gap, right = static_cast<int32_t>(r.x1 - 72.0f * s);
+            const int32_t want = ctx.res.text->measure(font, preset);
+            if (x + want <= right) {
+              paint::text(ctx, font, {x, box.y, want + 2, box.h}, preset, preset == "Presets" ? ui::lerp(th.text.disabled, th.text.primary, 0.5f) : accent,
+                          ui::TextAlign::Left);
+              presetSlots_[n.device.value] = {static_cast<float>(x) - 4.0f * us, r.y0, static_cast<float>(x + want) + 4.0f * us, r.y0 + stripH};
+              adv += gap + want;
+            }
+          }
         const std::string count =
             n.instrument ? std::string("Instrument") + (n.voices == 1 ? " \xC2\xB7 mono" : n.voices > 1 ? " \xC2\xB7 " + std::to_string(n.voices) + " voices" : "")
                          : std::to_string(n.members.size()) + (n.members.size() == 1 ? " device" : " devices");
@@ -2131,6 +2150,12 @@ bool ProjectCanvas::onPointer(const ui::PointerEvent& e) {
       // MX.18: and inside a circuit area (the press is over the module that holds it: its interior's cables are hit before
       // it, as an opened group's are).
       if (cablesUnder(node, e.pos) && routePress(e)) return true;
+      // PS.1: its preset's name in the title strip: the list, under it.
+      if (const doc::DeviceId g = presetSlotAt(e.pos); g.valid()) {
+        const Rect b = presetSlots_.at(g.value);
+        (void)openPresetMenu(v.context(), *this, {b.x0, b.y1}, g);
+        return true;
+      }
       // GU.5: an opened capsule's panel-window button.
       if (node != kNone && pp.nodes[node].group && pp.nodes[node].groupOpen && !v.embedded() &&
           deviceScale() * metrics::kCapsuleTitle >= 12.0f) {
@@ -2813,6 +2838,17 @@ bool ProjectCanvas::tuningWheelPress(Vec2 pos) {
   const doc::TrackId t = pp.bands[n.band].track;
   v.setTuningWheel(t, !v.tuningWheel(t));
   return true;
+}
+
+doc::DeviceId ProjectCanvas::presetSlotAt(Vec2 pos) const {
+  if (presetSlots_.empty() || !rect().contains(pos)) return {};
+  const uint32_t node = nodeAt(pos);
+  const ProjectPatch& pp = view_.patch();
+  if (node == kNone || node >= pp.nodes.size() || !pp.nodes[node].group || !pp.nodes[node].groupOpen || pinAt(pos).valid()) return {};
+  const auto it = presetSlots_.find(pp.nodes[node].device.value);
+  if (it == presetSlots_.end()) return {};
+  const Rect& b = it->second;
+  return pos.x >= b.x0 && pos.x <= b.x1 && pos.y >= b.y0 && pos.y <= b.y1 ? pp.nodes[node].device : doc::DeviceId{};
 }
 
 uint32_t ProjectCanvas::bypassAt(Vec2 pos) const {
@@ -4930,6 +4966,10 @@ ui::InfoText ProjectCanvas::info() const {
             "The module on its lane cable, its page of controls: drag to move the module, click to select it. The tabs "
             "above pick the page — All or one lane; the column at its left spreads a knob over the lanes."};
   }
+  if (drag_ == Drag::None && presetSlotAt(pointer_).valid())  // PS.1
+    return {"Preset",
+            "The preset this module has (* : changed since). Click for the built-in ones and yours: Up / Down puts one in place "
+            "while it plays, Enter keeps it, Esc puts back what was there. Cables and automation stay."};
   if (const uint32_t bp = drag_ == Drag::None ? bypassAt(pointer_) : kNone; bp != kNone) {  // BP.1
     const Node& n = view_.patch().nodes[bp];
     infoTitle_ = std::string("Bypass (") + (n.active ? "on" : "off") + ")";

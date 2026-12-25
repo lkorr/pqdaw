@@ -300,6 +300,20 @@ Case multibandJackCase() {
   return k;
 }
 
+// MC.1: a Multiband Compressor, both stages of every band at work: each lane its own levels.
+Case multibandCompressorCase() {
+  Case k{"Multiband Compressor", stock<StockModuleOptions>([](IdSource& i, const StockModuleOptions& o) { return multibandCompressorBlocks(i, o); }), {}};
+  k.edit = [](Song& s, DeviceId mb) {
+    const std::optional<MultibandInfo> info = multibandInfo(*s.store.current(), mb);
+    REQUIRE(info.has_value());
+    for (uint32_t b = 0; b < info->bands; ++b) {
+      run(s, ops::setDeviceParam(*s.store.current(), info->band[b].aboveRatio, std::string(kValueParam), 0.3));  // -0.8
+      run(s, ops::setDeviceParam(*s.store.current(), info->band[b].belowRatio, std::string(kValueParam), 0.7));  // 0.8
+    }
+  };
+  return k;
+}
+
 // Lane k of the module on N lanes against the module alone on lane k's signal.
 void perLane(const Case& k) {
   CAPTURE(k.name);
@@ -333,6 +347,8 @@ TEST_CASE("MB.1 per lane: a Multiband Split (Mid soloed) on 4 stereo lanes — l
   perLane(multibandCase());
   perLane(multibandJackCase());
 }
+
+TEST_CASE("MC.1 per lane: a Multiband Compressor on 4 stereo lanes — lane k is the module alone on lane k") { perLane(multibandCompressorCase()); }
 
 TEST_CASE("SL.3 per lane: an Envelope Follower on 4 stereo lanes follows each lane (its Env on both channels of the lane)") {
   perLane(followerCase());

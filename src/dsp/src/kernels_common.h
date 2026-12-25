@@ -285,5 +285,10 @@ KernelFn findSideBandKernel(Atom a, uint32_t lanes) noexcept;
 void sideBandStateInit(void* state, double sampleRate) noexcept;
 bool sideBandStateSmall(const void* state, float eps) noexcept;
 bool sideBandStateFlush(void* state) noexcept;
+// MC.1 (kernels_level_gain.cpp): level_gain (1 lane); its level and followers decay under silence.
+KernelFn findLevelGainKernel(Atom a, uint32_t lanes) noexcept;
+void levelGainStateInit(void* state, double sampleRate) noexcept;
+bool levelGainStateSmall(const void* state, float eps) noexcept;
+bool levelGainStateFlush(void* state) noexcept;
 
 }  // namespace pq::dsp::detail

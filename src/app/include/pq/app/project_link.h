@@ -374,6 +374,9 @@ struct LinkConfig {
   // presented frame, after their block was painted with a "Loading …" placeholder (PluginPool::Config::deferCreate;
   // the app's live link). Off: created inside the dispatch / the load.
   bool deferPluginCreate = false;
+  // BIGSET-1: each of those is named in the status line first and waits for the frame that shows it (Config::announce);
+  // while the project is parked none is created: its window part is not on screen. The app's live link.
+  bool announcePlugins = false;
   // T6.7: where an untitled project records (empty: %LOCALAPPDATA%/pqdaw/Unsaved/<pid-time>/samples/recorded).
   std::string unsavedDir;
   RecycleFn recycle;  // app-8: where discarded takes go (the app: recycleFiles). Empty: they stay
@@ -857,6 +860,8 @@ public:
   // followed), with the port, channel and key they came from, their track and for how long. From the tracks' capture
   // rings: nothing is asked of the audio thread.
   std::string describeLiveInput() const;
+  // BIGSET-1, UI thread (F12): the plugins that did not accept their saved settings, a line each ("" none).
+  std::string describeRefusedPluginStates() const { return plugins_ ? plugins_->describeRefused() : std::string(); }
   const std::shared_ptr<engine::LivePorts>& livePorts() const noexcept { return livePorts_; }
   // The tracks the last published route image listens with (tests).
   uint32_t liveRouteTracks() const noexcept { return liveTracks_; }
@@ -1038,7 +1043,7 @@ public:
   // own param the drag moves answers it (it rounds the value, or moves a param linked to it): that belongs to the drag.
   bool pumpPlugins();
   double pluginPollSeconds() const noexcept {  // (TB.4: once a second while parked)
-    if (!plugins_ || plugins_->size() == 0) return 0.0;
+    if (!plugins_ || !plugins_->needsPump()) return 0.0;  // (BIGSET-1: only switched-off ones: the waker starts it)
     return background_.load(std::memory_order_relaxed) ? 1.0 : 0.05;
   }
 
@@ -1075,6 +1080,10 @@ public:
   void pluginFramePresented() {
     if (plugins_) plugins_->framePresented();
   }
+  // BIGSET-1, UI thread: whether the device's plugin is still on its way (its placeholder plays: a pass-through, a silent
+  // instrument). False for one that is switched off, missing or there. SourceWatch::onPluginMade says when it has it.
+  bool pluginLoading(doc::DeviceId d) const { return plugins_ && plugins_->pending(d); }
+  size_t pluginsLoading() const noexcept { return plugins_ ? plugins_->pendingCount() : 0; }
   // VP.4b: the main-thread queue offline renders' plugin pools call through (LinkConfig::pluginMainThread); drained by
   // pumpPlugins, woken by the plugin waker. Made on the thread that creates the link (the app's main thread).
   MainThreadCalls& pluginMainThread() noexcept { return pluginMain_; }
@@ -1194,6 +1203,11 @@ private:
   void takeFreezeResults();          // finished renders → publishAudio
   std::string freezeCacheDir();      // the project's folder, or the untitled document's
   void requestCompile();             // a structural compile of current_ (debounced like an edit)
+  // BIGSET-1: ... because a plugin arrived. While more are on their way it waits until kPluginCompileSeconds after the last
+  // compile (on the worker: the UI thread may stand in the next plugin's load); the last one's, or an edit's, does not.
+  static constexpr double kPluginCompileSeconds = 1.0;
+  void requestPluginCompile();
+  void showPluginProgress(const std::string& text);  // UI thread: PumpResult::loading in the status line
   void releaseFrozenSlot(uint32_t track);  // mutex_ held
   // The tracks' meters: one program read of every metered bus (it restarts all of them), kept per bus; `out` gets what
   // came since each was last read here.
@@ -1640,6 +1654,10 @@ private:
   void* pluginWakerUser_ = nullptr;
   MainThreadCalls pluginMain_;  // VP.4b
   uint64_t pluginGesture_ = 0;
+  void tellRefusedStates();       // BIGSET-1: once all are loaded: which plugins did not accept their saved settings
+  bool pluginEditsIn_ = false;    // BIGSET-1: pumpPlugins writes a plugin's own edits into the document
+  std::string pluginProgress_;  // BIGSET-1: what showPluginProgress put into the status line ("": nothing), and what was there
+  std::pair<std::string, views::StatusAction> statusBefore_;
   std::pair<uint32_t, uint32_t> pluginOpenGesture_{0, 0};  // PB.7: (device, param) of the gesture open now
   struct PluginEdit {
     doc::DeviceId device;
@@ -1977,6 +1995,7 @@ private:
   uint64_t pendingSerial_ = 0;  // EQ.4b: its ViewContext::docSerial()
   double pendingSince_ = 0.0;   // seconds (steady clock) of the last structural change
   double pendingFirst_ = 0.0;   // SW.J5: ... and of the first one of the pending batch
+  bool forPlugins_ = false;     // BIGSET-1: the pending compile is only for plugins that arrived, with more to come
   double lastCompileEnd_ = -1e300;  // SW.J5: when the worker's last compile ended
   std::atomic<uint64_t> workerWakeups_{0};  // TB.4: turns of the compile worker and the impulse worker
   LinkStats stats_;

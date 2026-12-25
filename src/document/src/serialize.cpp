@@ -1059,6 +1059,10 @@ private:
       w_.key("module");
       w_.string(PathSeg(&at, "module"), d.module);
     }
+    if (!d.preset.empty()) {  // PS.1: the preset it was loaded from or saved as
+      w_.key("preset");
+      w_.string(PathSeg(&at, "preset"), d.preset);
+    }
     if (!d.configured.empty()) {  // PB.7: the plugin params the user configured, in order
       w_.key("configured");
       w_.beginArray(false);
@@ -2807,7 +2811,7 @@ private:
   static constexpr std::string_view kDeviceKeys[] = {"id",       "patch",  "kind", "active", "params",
                                                      "settings", "source", "crlf", "rack", "name", "meta",
                                                      "chainInput", "group", "curves", "panel", "default", "plugin",
-                                                     "editorSize", "configured", "module"};
+                                                     "editorSize", "configured", "module", "preset"};
 
   std::vector<DevicePtr> devices(const PathSeg& listAt) {
     std::vector<DevicePtr> list;
@@ -2861,6 +2865,7 @@ private:
         d.editorH = wh[1];
         break;
       }
+      case 20: d.preset = str(f); break;  // PS.1
       case 19: d.module = str(f); break;  // RD.1 (checkList: groups only)
       case 18: {  // PB.7: plugin param ids (checkList: plugin devices, each once)
         r_.beginArray(f);

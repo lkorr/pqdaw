@@ -2499,10 +2499,12 @@ void registerGeneric() {
     registerPanCurveElement(reg);  // SI.2
     registerMonoEdgeElement(reg);  // SI.7
     registerCrossoverElements(reg);  // MB.2
+    registerLevelStripElements(reg);  // MC.1
     registerResetElement(reg);  // MX.19
     registerMathLetterElement(reg);  // BR17.F
     registerDrumElements(reg);  // DR.1
     registerDrumSeqElements(reg);  // DR.4
+    registerPresetElement(reg);  // PS.1
   });
 }
 

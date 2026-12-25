@@ -981,6 +981,9 @@ struct Device {
   // kDefaultInstrumentKey), stamped by the module's builder (nested modules too); "" none (a user's own group). It is
   // what "Reset to default" rebuilds the group's values from (ops::resetModule). Meta (it changes no sound); groups only.
   std::string module;
+  // PS.1 (module_presets.h PresetMark): the preset the device was loaded from or saved as, for its title; "" none. Meta
+  // (SetDevicePreset).
+  std::string preset;
   bool hasPanel() const noexcept { return panel != nullptr && !panel->empty(); }
   const dsp::Curve* curve(std::string_view param) const noexcept;  // null: the declared curve
   const MetaInstance* metaAt(std::string_view path) const noexcept;  // nullptr: no entry

@@ -5386,6 +5386,11 @@ stripes), and the Display tab golden with the new rows. Not checked live.
 - **A selected track** has its tint and a narrow bar at the edge instead of the glowing frame: in the mixer, the track headers and the circuit.
 - **Highlight from right to left**: the start marker goes to the left edge, whichever way the highlight was made.
 - **A new groove** starts on a MOS whose large and small steps are the same length (7 steps: 4 large, 3 small), never on Even.
+## PS.1 👁 Presets for modules (2026-12-24)
+- The strip under a closed module (left of Mix) shows its preset, or a quiet "Presets". Click it: the built-in ones, then yours. Up / Down puts one in place while the song plays, Enter keeps it, Esc puts back what was there; one undo step, cables and automation stay. The same list: an opened module's title, a panel window's title bar, "Presets…" in a block's right-click menu (plug-ins too; there the arrows only move, Enter loads).
+- A star after the name: something was changed since. "Save Preset…" asks for a name, and once more before it replaces one of yours.
+- In the browser a module unfolds into its presets; its search (All, or a category of modules) and the Tab picker's find a preset by name.
+- **To judge by ear:** the values were set by reading the modules, nobody has heard them. Compressor: Vocal Level, Drum Punch, Bus Hold, Parallel Squash. EQ: Low Cut, Less Mud, Air, Telephone. Saturator: Soft Warmth, Bass Edge, Crunch. Auto Filter: Slow Sweep, Eighth Pulse, Touch. Chorus: Gentle Width, Thick Ensemble, Slow Vibrato. Delay Tap: Slapback, Dotted Eighth, Quarter. They are one table in `src/document/src/module_presets.cpp`.
 - Not tried in the live app.
 
 ## SV.1 👁 The Device view and the mixer view are switched off (2026-12-24)
@@ -5444,4 +5449,11 @@ stripes), and the Display tab golden with the new rows. Not checked live.
 - **The Visualizer** draws its first pictures while plug-ins are still loading; tracks whose plug-in is missing yet come later.
 - **An LFO, a Spread or another block without a sound** put on a track no longer silences it: it stands beside the path, ready to be cabled.
 - **The panel of an EQ on a frozen track** shows its curve.
+- Not tried in the live app.
+
+## MC.1, BIGSET-2 👁 The Multiband Compressor, and the big Ableton set
+- **Multiband Compressor**: Tab menu or browser; presets OTT and Flatline. Three bands; in each band's strip you drag the edge of the block above or below for the threshold and the block itself for the amount.
+- **To judge by ear**: OTT and Flatline beside Ableton's. Their numbers are Ableton's; the timing between them is not documented and is a guess.
+- **The set**: import the .als again, then see what the report says is lost. Plug-ins load one after the other with their name at the bottom; one that is switched off loads when you switch it on.
+- Far zoomed out, blocks of a few pixels are plain boxes.
 - Not tried in the live app.

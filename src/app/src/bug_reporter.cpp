@@ -304,6 +304,7 @@ std::string BugReporter::firstShotContext(const BugWindowInfo& info) {
     s += b;
     s += "- JIT state (engine block " + std::to_string(link_->engine().config().blockFrames) + "): " + link_->jitStateText(false) + "\n";  // AQ.21
     s += link_->describeLiveInput();
+    s += link_->describeRefusedPluginStates();  // BIGSET-1
     if (const std::string e = link_->lastError(); !e.empty()) s += "- engine last error: " + e + "\n";
   }
   s += "\n## Recent input\n\n(oldest first; seconds before the first shot. Pointer moves are not logged.)\n\n";

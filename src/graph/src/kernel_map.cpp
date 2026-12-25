@@ -65,6 +65,9 @@ constexpr ArgMap kBandDynamics[] = {{U::Input, 0}, {U::Input, 1}, {U::Input, 2},
                                     {U::Input, 4}, {U::Input, 5}, {U::Input, 6},                 // gain, threshold, ratio,
                                     {U::InputSeconds, 7}, {U::InputSeconds, 8}, {U::Input, 9}};  // attack, release, mode
 constexpr ArgMap kSideBand[] = {{U::Input, 0}, {U::Input, 1}, {U::Input, 2}, {U::Input, 3}};  // SI.7: x, xr, lo, hi
+constexpr ArgMap kLevelGain[] = {{U::Input, 0}, {U::Input, 1}, {U::Input, 2}, {U::Input, 3}, {U::Input, 4},  // MC.1: x, xr, input,
+                                 {U::Input, 5}, {U::Input, 6}, {U::InputSeconds, 7}, {U::InputSeconds, 8},    // above, aboveSlope, below,
+                                 {U::Input, 9}, {U::Input, 10}, {U::Input, 11}};  // belowSlope, attack, release, amount, knee, detector
 constexpr ArgMap kTuningHz[] = {{U::Input, 0}, {U::Input, 1}, {U::Input, 2}, {U::Input, 3},  // degree, equave, hz,
                                 {U::Input, 4}, {U::Input, 5}, {U::Input, 6}, {U::Input, 7},  // cents, generator, period,
                                 {U::Resource, 0},                                            // stretch, reference, table,
@@ -118,6 +121,7 @@ constexpr Special kSpecial[] = {
     {"crossover", kCrossover},       // MB.1
     {"band_dynamics", kBandDynamics},  // VS.11
     {"side_band", kSideBand},          // SI.7
+    {"level_gain", kLevelGain},      // MC.1
     {"tuning_hz", kTuningHz},
     {"gain", kGain},
     {"gain_add", kGainAdd},

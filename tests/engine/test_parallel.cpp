@@ -1635,6 +1635,7 @@ TEST_CASE("DF.1 oracle: Drum Sequencer live changes (a moving slot, a mid-bar im
 // MB.1: the crossover atom on the pool. Three tracks of noise through a `crossover` (5 bands 24 dB, 3 bands 12 dB, a
 // fourth reading two of them: 4 bands 6 dB) whose first frequency is a param stepping every few blocks (each step a
 // 20 ms ramp: the per-sample design path); the master sums. Each unit's sections are its own: bit for bit.
+Result threeUnits(eng::AudioWorkers* w, const char* text, const char* file, const std::array<float, 6>& steps);
 Result crossoverScenario(eng::AudioWorkers* w) {
   const char* text = R"(
 patch WA {
@@ -1665,7 +1666,12 @@ patch M {
   out = in
 }
 )";
- auto pr = graph::parseDetailed(text, "crossover.pqp");
+  return threeUnits(w, text, "crossover.pqp", {300.0f, 100.0f, 1200.0f, 50.0f, 700.0f, 400.0f});
+}
+// Three tracks (the third reads the other two) into a master (the file's fourth patch), each one's first param stepping through
+// `steps`. (MC.1: shared by the crossover and the level_gain scenario.)
+Result threeUnits(eng::AudioWorkers* w, const char* text, const char* file, const std::array<float, 6>& steps) {
+  auto pr = graph::parseDetailed(text, file);
   REQUIRE_MESSAGE(pr.ok(), (pr.diagnostics.empty() ? std::string() : pr.diagnostics.front().message));
   std::vector<std::unique_ptr<graph::Patch>> patches;
   for (graph::Patch& p : pr.file.patches) patches.push_back(std::make_unique<graph::Patch>(std::move(p)));
@@ -1697,9 +1703,8 @@ patch M {
   std::vector<float> l(kBlock), r(kBlock);
   float* outs[2] = {l.data(), r.data()};
   constexpr uint32_t kBlocks = 240;
-  const float steps[] = {300.0f, 100.0f, 1200.0f, 50.0f, 700.0f, 400.0f};
   for (uint32_t k = 0; k < kBlocks; ++k) {
-    if (k % 20 == 1)  // (after a block: the images are in) every unit's first frequency: a different step of the list
+    if (k % 20 == 1)  // (after a block: the images are in) every unit's first param: a different step of the list
       for (uint32_t u = 0; u < 3; ++u) {  // (each patch's one param)
         const std::span<float> params = program.params(compiler.partition().unitOf[u]);
         REQUIRE(params.size() >= 1);
@@ -1729,6 +1734,42 @@ patch M {
 }
 
 TEST_CASE("MB.1 oracle: crossover on three tracks and one reading two of them, a frequency stepping, on the pool") { oracle(crossoverScenario); }
+
+// MC.1: the level_gain atom on the pool: three tracks (OTT's middle band, a gate reading its Peak, one reading both of them), the
+// upper threshold a param that steps every few blocks; each unit's followers are its own: bit for bit.
+Result levelGainScenario(eng::AudioWorkers* w) {
+  const char* text = R"(
+patch LA {
+  param g = -30 [-80..0]
+  out out : audio global stereo
+  a = noise(seed: 11) * sine(phasor(3Hz)) * 0.5
+  x = level_gain(a, a * 0.7, input: 1.8, above: g, aboveSlope: -0.985, below: -41.75, belowSlope: 0.76, attack: 0.02236, release: 0.28236)
+  out = pack(x.out, x.right)
+}
+patch LB {
+  param g = -20 [-80..0]
+  out out : audio global stereo
+  a = noise(seed: 21) * sine(phasor(5Hz)) * 0.4
+  x = level_gain(a, a, above: 0, below: g, belowSlope: -2, attack: 0.001, release: 0.05, detector: 0)
+  out = pack(x.out, x.right)
+}
+patch LC {
+  param g = -24 [-80..0]
+  in in : audio global stereo
+  out out : audio global stereo
+  x = level_gain(channel(in, 0), channel(in, 1), above: g, aboveSlope: -0.5, knee: 12, amount: 0.8)
+  out = pack(x.out, x.right)
+}
+patch M {
+  in in : audio global stereo
+  out out : audio global stereo
+  out = in
+}
+)";
+  return threeUnits(w, text, "level_gain.pqp", {-30.0f, -12.0f, -50.0f, -24.0f, -6.0f, -40.0f});
+}
+
+TEST_CASE("MC.1 oracle: level_gain on three tracks and one reading two of them, a threshold stepping, on the pool") { oracle(levelGainScenario); }
 
 // SL.1: what the lowering makes of a STEREO-LANE cable, on the pool — per unit a stereo pair fanned out to 4 stereo
 // lanes (8 channels: L R L R …), the Matrix's Mix of 4 lanes on the left channels and on the right ones (the butterflies

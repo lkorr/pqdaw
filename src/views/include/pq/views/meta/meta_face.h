@@ -245,6 +245,9 @@ struct FaceEnv {
   bool section = false;
   // SW.P6: the host's paint serial (ui::PaintContext::frame: one value for every damage rect of one frame; 0: unknown).
   uint64_t frame = 0;
+  // The host shows very many faces (CircuitCanvas::sparse): one drawn as a tile leaves out what is costly to work out and
+  // moves its colour little (a filter's analytic curve: an inference of its whole track).
+  bool sparse = false;
 };
 
 struct FacePointer {
@@ -400,6 +403,13 @@ public:
   // AQ.9: from false on the host neither polls nor paints the face, so whatever works for its displays has to be let go
   // here (an analysis feed is a thread at work); its next paint takes it again.
   virtual void setShown(bool /*shown*/) {}
+  // The smaller side, in device px at a UI scale of 1, under which the host takes the face for not on screen (setShown): a
+  // plugin's editor a few px high is not worth opening. 0: any size counts.
+  virtual float leastShownPx() const noexcept { return 0.0f; }
+  // What the face keeps that the document does not (a group panel's unbound tabs, by element id): the host drops a face
+  // out of sight for long and gives this to the one it makes in its place.
+  virtual void saveLocal(std::vector<std::pair<uint32_t, double>>& /*out*/) const {}
+  virtual void restoreLocal(std::span<const std::pair<uint32_t, double>> /*from*/) {}
   // AQ.9: the part of the face (face-local) that is on screen, said before a poll: what stands still is not painted, and a
   // display would take itself for hidden (paint_probe.h). Default: nothing.
   virtual void setShownPart(const ui::Rect& /*part*/) {}

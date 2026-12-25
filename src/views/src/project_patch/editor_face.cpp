@@ -226,6 +226,8 @@ public:
     shown_ = shown;
     if (PluginEditors* pe = editors()) pe->setShown(device_, shown);
   }
+  // Under this an editor is a smudge: it is not opened for that (up to a second of this thread each) nor captured.
+  float leastShownPx() const noexcept override { return 64.0f; }
   bool needsPrepare(float pxPerUnit) const noexcept override { return pxPerUnit != preparedAt_; }
   bool prepare(float pxPerUnit) override {
     preparedAt_ = pxPerUnit;
