@@ -66,7 +66,7 @@ std::unique_ptr<Face> ProjectPatchView::makePanel(const circuit::SceneFace& f) {
     const doc::DeviceId g{f.owner};
     const float w = std::strtof(f.path.c_str() + kStripFacePrefix.size(), nullptr);
     if (!(w > 0.0f)) return nullptr;
-    auto face = std::make_unique<panel::GroupPanelFace>(panel::docPanelSource(ctx_, g, true, w),
+    auto face = std::make_unique<panel::GroupPanelFace>(panel::docPanelSource(ctx_, g, true, w, f.path.back() == kStripWithPreset),
                                                         panel::makeDocPanelTarget(ctx_, g, [c = canvas_]() -> ui::Widget* { return c; }));
     face->setOwner(g);
     return face;

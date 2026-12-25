@@ -1204,6 +1204,10 @@ its symbol, a value block a knob, an engine its face. Opening a block opens a gr
   (`CircuitCanvas::onMovedByHand`). *Edits hold the picture*: a rebuild keeps the group that opens or closes, the block under the pointer (`stillNode`), else those nearest the view's middle, where
   they are on the screen (`anchors`, `heldBy`), what was framed stays framed (`levelsChanged`), new blocks come into view (`reveal`). *Water*: what is put down on
   the ground between tracks goes to the track the view is on, else the selected one (`takerOf`); a block dragged out there stays on its track (`keeperOf`). The layout has the places of blocks outside a device group, of mixers and of islands (`ProjectCanvas::fixedNode`); places by hand come with IS.7b.
+  *An opened group* (IS.8): its Mix / oversampling strip (`NodeKind::Strip`, with a module's preset in it: the face path ends in `kStripWithPreset`) is a member of
+  its island like its blocks: `shapeGroups` puts it under what stands at the group's right end (`addStripTo`), then the outline goes round it. Its buttons (panel window,
+  Bypass, a chain's M and S, close) stand right of the name on the line, shown while the pointer is in the group and at least 14 px large where it is wide enough (`Node::labelX`, `labelK`, `labelScale`; `island_label.cpp`,
+  painted over the cables). A double click on a name types a new one there, a group's or a track's.
   *Drags that change the circuit* (IS.7a; `island_drag.cpp`; the path: `series_drop.cpp`, as in Classic): a block, a selection, an opened group goes into the path where the drop is lit, else onto the island
   under the pointer (`islandDrop()`: another track's, an opened group's, out of its group; tried once on a copy of the document: `fitsOnIsland`), with Ctrl a copy of it (`copyToIsland`; `CircuitCanvas::setDragCopies`:
   the original stays drawn and plugged where it is, the lifted pass draws it once more), a track by its island's name into a group, out of it or beside another (`updateTrackDrop`, `ops::moveTracks`). The island that takes it is

@@ -579,8 +579,12 @@ public:
   // SV.1b: a type-in over the title of `device` (an opened group's title strip, else the block's top); it stays on it
   // while the canvas moves. `commit` gets the new name (RenameField). False: the device has no block here.
   bool beginRename(doc::DeviceId device, std::function<void(const std::string&)> commit);
+  bool beginRename(doc::TrackId track, std::function<void(const std::string&)> commit);  // IS.8: over its island's name
   bool renaming() const noexcept { return rename_.editing(); }
+  bool renamingAt(uint32_t node, uint32_t band) const noexcept;  // IS.8: that group's or track's name is being typed (kNone: not asked)
+  bool labelButtons(uint32_t node) const;                        // IS.8: the buttons right of that opened group's name are drawn (labelAt)
   ui::IRect renameRect(uint32_t node) const;  // device px, inside the canvas
+  ui::IRect renameRect(const LaneRect& name) const;  // IS.8: … over a name on its island's line (world units)
 
 protected:
   void paintUnderlay(ui::PaintContext& ctx) override;
@@ -685,6 +689,15 @@ private:
   doc::DeviceId presetSlotAt(ui::Vec2 pos) const;
   std::unordered_map<uint32_t, ui::Rect> presetSlots_;
   bool bypassShown(uint32_t node, LaneRect& out) const;
+  // IS.8 (island_label.cpp): an opened group's label where it is an island (Node::labelK): its name on the line and, while the
+  // pointer is in the group, its buttons right of it. What is under a world point: the group whose label it is (kNone: none), the
+  // track whose island's name it is; a press on a label (true: taken); its info.
+  uint32_t labelAt(graph::Point2 w) const;
+  uint32_t trackNameAt(graph::Point2 w) const;  // band
+  bool closeAt(uint32_t node, graph::Point2 w) const;
+  bool labelPointer(const ui::PointerEvent& e);
+  ui::InfoText labelInfo(uint64_t* key = nullptr) const;
+  void paintLabel(ui::PaintContext& ctx) const;  // the hovered group's buttons, over the cables and blocks
   uint32_t bypassHover_ = kNone;
   // BR21.D: the warning mark's tooltip (its text while shown) and the hover that keeps it.
   std::string warnTip_;
@@ -867,6 +880,7 @@ private:
   void renameMoved();                                     // the view or the scene changed under the field
   RenameField rename_;
   doc::DeviceId renameDevice_;
+  doc::TrackId renameTrack_;  // IS.8: … or the track
 };
 
 class ProjectPatchView : public ui::Widget {
@@ -1571,6 +1585,7 @@ public:
   // SV.1b: Ctrl+R, the block menu's Rename — a type-in over the block's title; Enter or a click elsewhere is one undo
   // step (doc::ops::renameDevice), Esc leaves the name. The selection: exactly one block or opened group.
   bool renameBlock(doc::DeviceId device);
+  bool renameTrack(doc::TrackId track);  // IS.8: over its island's name
   bool renameSelection();
   // An opened group's capsule (its contents placed inside) or a closed block (a miniature): view state of the session.
   void setGroupOpen(doc::DeviceId group, bool open);
@@ -1629,6 +1644,11 @@ public:
   std::optional<std::pair<ui::Vec2, float>> controlDevice(const doc::Binding& b) const;
   // The panel-window button in an opened capsule's title strip (world units).
   static LaneRect panelButtonRect(const Node& capsule) noexcept;
+  // IS.8: an island's stand right of its name, `labelScale` times their size: as large as the name, but never too small to hit
+  // while the group is wide enough on the screen. The i-th of them (0: its panel window's, 1: Bypass), and the last, which closes it.
+  float labelScale(const Node& capsule) const noexcept;
+  LaneRect labelButton(const Node& capsule, int i) const noexcept;
+  LaneRect closeButtonRect(const Node& capsule) const noexcept;
   // BP.1 (docs/plans/TD.md "BP.1"): the BYPASS BUTTON of a module's face (Node::bypassable; world units): the hit box in
   // `out`, false when node `n` has none. It sits at the face's top right — in the title strip's right end where the face
   // has one (an opened capsule: left of its panel-window button; a plugin's editor or plugin face: left of the strip's

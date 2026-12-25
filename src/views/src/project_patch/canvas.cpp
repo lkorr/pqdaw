@@ -278,6 +278,8 @@ uint32_t ProjectCanvas::nodeAt(Vec2 d) const {
     }
     return kNone;
   }
+  if (!pp.islands.empty())  // IS.8
+    if (const uint32_t l = labelAt(w); l != kNone) return l;
   for (uint32_t i = static_cast<uint32_t>(pp.nodes.size()); i-- > 0;) {
     const Node& n = pp.nodes[i];
     if (!shownNode(n) || n.kind == NodeKind::Terminal || n.kind == NodeKind::Input || n.kind == NodeKind::AudioIn ||
@@ -340,6 +342,7 @@ bool ProjectCanvas::cablesUnder(uint32_t node, Vec2 d) const {
 bool ProjectCanvas::capsuleTitleAt(const Node& n, Vec2 d) const {
   // Zoomed out, the strip keeps a height that can be hit (at most half the frame).
   const float minH = kMinHitPx * (tree() ? tree()->scale() : 1.0f) / std::max(deviceScale(), 1e-6f);
+  if (n.labelK > 0.0f && labelAt(toWorld(d)) == static_cast<uint32_t>(&n - view_.patch().nodes.data())) return true;  // IS.8: (the line under its name may lie lower)
   return toWorld(d).y < n.y + std::max(metrics::kCapsuleTitle, std::min(minH, 0.5f * n.h));
 }
 
@@ -650,6 +653,7 @@ void ProjectCanvas::paintNodeOverlay(ui::PaintContext& ctx) {
         }
       }
     }
+    if (!liftPass) paintLabel(ctx);  // IS.8
     paintChains(ctx);  // SV.2: the silent chains' veils, their M and S (chain_buttons.cpp)
     // BP.1: every module's Bypass button, over its face and over its veil (full strength while bypassed): the device
     // chain activator's square, lit while the module is on.
@@ -1561,7 +1565,12 @@ bool ProjectCanvas::onPointer(const ui::PointerEvent& e) {
     if (drag_ == Drag::None) {  // BP.1: a compact face's Bypass button shows while the pointer is over it
       uint32_t h = kNone;
       if (scene() && rect().contains(e.pos))
-        if (const uint32_t n = nodeAt(e.pos); n != kNone && view_.patch().nodes[n].bypassHover) h = n;
+        if (const uint32_t n = nodeAt(e.pos); n != kNone) {
+          const std::vector<Node>& nodes = view_.patch().nodes;
+          if (nodes[n].bypassHover) h = n;
+          for (uint32_t c = nodes[n].capsule; h == kNone && c != kNone; c = nodes[c].capsule)  // IS.8: the island it is in
+            if (nodes[c].labelK > 0.0f) h = c;
+        }
       if (h != bypassHover_) {
         bypassHover_ = h;
         markDirty();
@@ -1575,6 +1584,7 @@ bool ProjectCanvas::onPointer(const ui::PointerEvent& e) {
       else if (const uint32_t pg = lanePageAt(e.pos); pg != kNone) key = (uint64_t{3} << 62) | (uint64_t{pg} << 8);
       else if (const uint32_t bp = bypassAt(e.pos); bp != kNone) key = (uint64_t{1} << 61) | (uint64_t{bp} << 8);  // BP.1
       else if (const ChainButton cb = chainButtonAt(e.pos); cb.node != kNone) key = (uint64_t{3} << 61) | (uint64_t{cb.node} << 8) | (cb.solo ? 1u : 0u);  // SV.2
+      else (void)labelInfo(&key);  // IS.8
       if (key != laneInfoKey_) {
         laneInfoKey_ = key;
         infoChanged();
@@ -1692,6 +1702,7 @@ bool ProjectCanvas::onPointer(const ui::PointerEvent& e) {
     swallowUp_ = false;
     return true;
   }
+  if (drag_ == Drag::None && labelPointer(e)) return true;  // IS.8
   // BP.1: a module's Bypass button (before its face's controls: the button sits over the face's corner).
   if (drag_ == Drag::None && e.type == ui::PointerType::Down && e.button == ui::PointerButton::Left && !(e.mods & ui::mod::kAlt))
     if (const uint32_t b = bypassAt(e.pos); b != kNone) {
@@ -1807,7 +1818,7 @@ bool ProjectCanvas::onPointer(const ui::PointerEvent& e) {
       }
       // GU.5: an opened capsule's panel-window button.
       if (node != kNone && pp.nodes[node].group && pp.nodes[node].groupOpen && !v.embedded() &&
-          deviceScale() * metrics::kCapsuleTitle >= 12.0f) {
+          pp.nodes[node].labelK <= 0.0f && deviceScale() * metrics::kCapsuleTitle >= 12.0f) {
         const LaneRect br = ProjectPatchView::panelButtonRect(pp.nodes[node]);
         const graph::Point2 w = toWorld(e.pos);
         if (w.x >= br.x0 && w.x <= br.x1 && w.y >= br.y0 && w.y <= br.y1) {
@@ -1964,7 +1975,8 @@ bool ProjectCanvas::onPointer(const ui::PointerEvent& e) {
       }
       // A band's title strip: nudge the band (TX.free-rack: the rack's band is only the space around its blocks).
       if (node == kNone && !v.freeRack()) {
-        if (const uint32_t b = bandAt(e.pos); b != kNone) {
+        const uint32_t named = trackNameAt(toWorld(e.pos));  // IS.8: (half of it stands outside its island)
+        if (const uint32_t b = named != kNone ? named : bandAt(e.pos); b != kNone) {
           if (ground_->takesHold(b, toWorld(e.pos))) {
             drag_ = Drag::Nudge;
             headerClick_ = false;
@@ -2544,7 +2556,8 @@ uint32_t ProjectCanvas::bypassAt(Vec2 pos) const {
 bool ProjectCanvas::bypassShown(uint32_t node, LaneRect& out) const {
   const Node& n = view_.patch().nodes[node];
   if (!shownNode(n) || !view_.bypassButton(n, out)) return false;
-  if (n.group && n.groupOpen && deviceScale() * metrics::kCapsuleTitle < 12.0f) return false;  // its strip too thin
+  if (n.labelK > 0.0f && !labelButtons(node) && n.active) return false;  // IS.8
+  if (n.group && n.groupOpen && n.labelK <= 0.0f && deviceScale() * metrics::kCapsuleTitle < 12.0f) return false;  // its strip too thin
   const Rect d = deviceRect(out.x0, out.y0, out.x1 - out.x0, out.y1 - out.y0);
   if (d.x1 - d.x0 < 8.0f) return false;  // too small to hit (far out)
   return !n.bypassHover || !n.active || bypassHover_ == node;  // a compact face: on hover (or while bypassed)
@@ -2684,7 +2697,8 @@ ui::Cursor ProjectCanvas::pressCursor(Vec2 pos) const {
     }
   if (node == kNone) {
     if (columnBandAt(pos) != kNone) return ui::Cursor::Arrow;  // CI.2: a click unfolds
-    if (const uint32_t b = bandAt(pos); b != kNone && dragsBand(b) && ground_->takesHold(b, toWorld(pos))) return ui::Cursor::Move;
+    const uint32_t named = trackNameAt(toWorld(pos));  // IS.8
+    if (const uint32_t b = named != kNone ? named : bandAt(pos); b != kNone && dragsBand(b) && ground_->takesHold(b, toWorld(pos))) return ui::Cursor::Move;
     return ui::Cursor::Arrow;
   }
   if (interiorAt(node, pos) || !dragsNode(node)) return ui::Cursor::Arrow;  // BR23.A: a selection box; IS.5
@@ -4082,7 +4096,7 @@ void ProjectCanvas::endCut(bool keep) {
 void ProjectCanvas::onFrame(double now) {
   CircuitCanvas::onFrame(now);
   stepSettle(now);  // IS.7a
-  if (rename_.editing() && blockOf(renameDevice_) == kNone) rename_.end(false);
+  if (rename_.editing() && (renameTrack_.valid() ? view_.patch().bandOf(renameTrack_) : blockOf(renameDevice_)) == kNone) rename_.end(false);
   rename_.frame();
   if (flip_.valid()) {  // FD.11: the page flip (frames only while it runs)
     if (flipT0_ < 0.0) flipT0_ = now;
@@ -4297,6 +4311,7 @@ ui::InfoText ProjectCanvas::info() const {
             "selected one. One undo step (0 does the same for the selection)."};
   }
   if (ui::InfoText chain = chainButtonInfo(); !chain.empty()) return chain;  // SV.2
+  if (ui::InfoText label = labelInfo(); !label.empty()) return label;        // IS.8
   if (drag_ == Drag::Stretch || (drag_ == Drag::None && stretchEdgeAt(pointer_) != kNone))  // DT.3
     return {"Stretch module",
             "Drag the edge to widen the module (its height stays): a longer slider, more markings and labels. One undo step; "
@@ -4804,7 +4819,7 @@ uint32_t ProjectCanvas::blockOf(doc::DeviceId device) const noexcept {
 bool ProjectCanvas::beginRename(doc::DeviceId device, std::function<void(const std::string&)> commit) {
   const uint32_t n = blockOf(device);
   if (n == kNone || rename_.shown()) return false;
-  renameDevice_ = device;
+  renameDevice_ = device, renameTrack_ = {};
   rename_.begin(*this, view_.patch().nodes[n].title, std::move(commit));
   return true;
 }
@@ -4820,6 +4835,7 @@ ui::IRect ProjectCanvas::renameRect(uint32_t node) const {
   const WorldRect f = frameNow(node);
   const Rect r = deviceRect(f.x0, f.y0, f.x1 - f.x0, f.y1 - f.y0);
   const float us = tree() != nullptr ? tree()->scale() : 1.0f, s = deviceScale();
+  if (n.labelK > 0.0f) return renameRect(LaneRect{n.labelX0, n.labelY - kLabelHalf * n.labelK, n.labelX, n.labelY + kLabelHalf * n.labelK});  // IS.8
   const bool open = n.group && n.groupOpen;
   const float strip = open ? metrics::kCapsuleTitle * s : metrics::kEditorTitleH * n.scale * s;
   // A field one can type in at any zoom: over a wide block no wider than a name, over a tiny one wider than the block.
@@ -4841,8 +4857,13 @@ void ProjectCanvas::arrange(ui::LayoutPass& pass) {
   CircuitCanvas::arrange(pass);
   updateColumn();  // CI.2
   if (rename_.shown()) {
-    const uint32_t n = blockOf(renameDevice_);
-    rename_.place(pass, n != kNone ? renameRect(n) : ui::IRect{});
+    if (renameTrack_.valid()) {  // IS.8
+      const uint32_t b = view_.patch().bandOf(renameTrack_);
+      rename_.place(pass, b != kNone ? renameRect(ground_->labelRect(b)) : ui::IRect{});
+    } else {
+      const uint32_t n = blockOf(renameDevice_);
+      rename_.place(pass, n != kNone ? renameRect(n) : ui::IRect{});
+    }
   }
   ui::Widget* ruler = view_.ruler();
   if (ruler == nullptr) return;

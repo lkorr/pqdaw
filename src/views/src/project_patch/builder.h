@@ -1277,6 +1277,7 @@ struct Builder {
     for (Node& s : out.nodes) {
       if (s.kind != NodeKind::Strip) continue;
       Node& g = out.nodes[s.capsule];
+      if (g.groupOpen && !out.nudged) continue;  // IS.8: that layout has put it among what is in the group
       const float k = g.groupOpen ? (g.groupIn != kNone ? out.nodes[g.groupIn].scale : 1.0f) : g.scale;
       const float w = g.groupOpen ? std::clamp(g.w / k - 2.0f * m::kStripInset, m::kStripOsOnlyW, s.mixBar ? m::kStripMaxW : m::kStripOsOnlyW) : g.w / k;
       s.scale = k;

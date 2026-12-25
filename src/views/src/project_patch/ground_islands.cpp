@@ -178,7 +178,7 @@ public:
     const ProjectPatch& pp = view_.patch();
     if (band >= pp.islands.size()) return {};
     const Island& is = pp.islands[band];
-    return {is.nameX, is.nameY - 0.6f * is.nameSize, is.nameX + 0.62f * is.nameSize * static_cast<float>(is.name.size()), is.nameY + 0.6f * is.nameSize};
+    return {is.nameX, is.nameY - 0.6f * is.nameSize, is.nameX + nameEms(is.name) * is.nameSize, is.nameY + 0.6f * is.nameSize};
   }
   bool takesHold(uint32_t band, Point2 w) const override {
     const LaneRect r = labelRect(band);
@@ -477,6 +477,7 @@ private:
   }
   void paintName(ui::PaintContext& ctx, uint32_t r) {
     const Island& is = view_.patch().islands[r];
+    const uint32_t node = view_.patch().regions[r].node;
     const float size = is.nameSize * deviceScale();
     const float us = ctx.scale.factor, seen = seenOf(size, us);
     if (seen <= 0.0f || ctx.res.text == nullptr || ctx.res.uiFonts == nullptr) return;
@@ -484,6 +485,7 @@ private:
     if (at.x1 < clip.x0 || at.x0 > clip.x1 || at.y1 < clip.y0 || at.y0 > clip.y1) return;
     const ui::Theme& th = *ctx.res.theme;
     const float y = 0.5f * (at.y0 + at.y1);
+    if (c_.renamingAt(node, node == kNone ? r : kNone)) return;  // (typed there now)
     const float x = at.x0 + text(ctx, is.name, at.x0, y, size, ui::mulAlpha(lookOf(th, r).name, seen));
     if (!is.tag.empty() && kTagSize * size >= kNameFull * us)
       (void)text(ctx, is.tag, x + 0.45f * size, y + 0.12f * size, kTagSize * size, ui::mulAlpha(th.text.primary, 0.8f * seen));

@@ -276,6 +276,9 @@ struct Node {
   // drawn as an instrument; `voices` its polyphony (1: mono; 0: the link's default).
   bool group = false;
   bool groupOpen = false;
+  // IS.8: an opened group that is an island: its name's left end and the middle of its height, where its buttons start right of
+  // it, and how many times their size they are (world units; labelK 0: they are in the frame's title strip).
+  float labelX0 = 0.0f, labelX = 0.0f, labelY = 0.0f, labelK = 0.0f;
   // GU.3 (pq/document/panel.h): a closed group whose panel has elements is drawn AS ITS PANEL (the view's panel maker:
   // pq/views/panel/group_panel_face.h GroupPanelFace), at the panel's size; no miniature (`mini` empty). An empty panel:
   // the miniature as before.
@@ -516,6 +519,10 @@ struct Island {
   float nameSize = 0.0f;             // of its type; 0: no name
   float grow = 1.0f;                 // how much wider its lines and margins are than a small one's
 };
+// IS.8: about how wide the ground draws a name (ems of the UI's bold face), closer than the room the layout leaves it; half the height
+// a name on an island's line is hit in, in buttons' units (Node::labelK: 0.7 of the name's size is one of 16).
+float nameEms(std::string_view name) noexcept;
+inline constexpr float kLabelButton = 0.7f, kLabelHalf = 0.6f * 16.0f / kLabelButton;
 
 struct ProjectPatch {
   std::optional<doc::CircuitLayout> layout = kStrips;  // IS.2: LayoutOptions::layout: how it was arranged

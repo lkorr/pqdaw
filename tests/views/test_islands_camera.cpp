@@ -513,7 +513,7 @@ TEST_CASE("islands edits (IS.5): what is done to blocks works by the window's ev
     CHECK(u.path(u.keys).size() == 3);
     sound();
   }
-  SUBCASE("two blocks grouped, the group opened and shut by a double click") {
+  SUBCASE("two blocks grouped, the group opened and shut by a double click beside its name") {
     u.d.click(u.at(u.a, 0.5f, 0.1f));
     u.d.click(u.at(u.b, 0.5f, 0.1f), mod::kShift);
     CHECK(u.view().selectedDevices().size() == 2);
@@ -524,13 +524,9 @@ TEST_CASE("islands edits (IS.5): what is done to blocks works by the window's ev
     sound();
     const bool open = u.view().groupOpen(g);
     REQUIRE(open);
-    const auto name = [&] {
-      for (uint32_t r = 0; r < u.pp().regions.size(); ++r)
-        if (u.pp().regions[r].node == u.pp().nodeOf(g)) return u.dev({u.pp().islands[r].nameX + 0.8f * u.pp().islands[r].nameSize, u.pp().islands[r].nameY});
-      FAIL("no island");
-      return Vec2{};
-    };
-    u.d.doubleClick(name());
+    // (IS.8: on the name it types a new one, test_islands_group.cpp. Beside it: on the frame's top, left of it.)
+    const Node& shown = u.node(g);
+    u.d.doubleClick(u.dev({0.5f * (shown.x + shown.labelX0), shown.y + 6.0f}));
     u.rest();
     CHECK_FALSE(u.view().groupOpen(g));
     CHECK(u.seen(g));

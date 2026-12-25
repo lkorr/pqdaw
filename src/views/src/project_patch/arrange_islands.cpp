@@ -21,6 +21,7 @@ constexpr float kDockRow = 24.0f;                      // … opened: under it
 constexpr float kRowGap = 78.0f, kIslandLess = 20.0f;  // between a row's blocks; between a block and an island (its line) less
 constexpr float kSourceGap = 96.0f, kMixerGap = 90.0f;  // after the track node, before the mixer
 constexpr float kBack = 24.0f;                          // how far a cable that comes back swings out
+constexpr float kStripGap = 18.0f;                     // over an opened group's Mix / oversampling strip
 constexpr float kUnder = 56.0f;                        // between the rows under each other of one track
 constexpr float kPad = 52.0f, kGap = 28.0f, kTopGap = 90.0f, kGutter = 150.0f;  // IslandArrangeParams
 constexpr float kSumRing = 60.0f;                      // a Σ's size
@@ -240,6 +241,7 @@ struct IslandsBuilder final : Builder {
       }
       addWires(static_cast<uint32_t>(out.bands.size()) + c);
       if (members.empty() && inside.empty()) members.push_back({cn.x, cn.y, cn.x + std::max(cn.w, 80.0f), cn.y + std::max(cn.h, 60.0f), 0.0f});
+      if (cn.strip != kNone) addStripTo(cn);
       Box all;
       for (const IslandRect& r : members) all.add(r.x0, r.y0, r.x1, r.y1);
       for (const IslandOutline* o : inside) all.add(o->bounds.x0, o->bounds.y0, o->bounds.x1, o->bounds.y1);
@@ -258,6 +260,44 @@ struct IslandsBuilder final : Builder {
       frameSockets(capsules[c].node);
       socketsOnLine(cn, is.outline);
     }
+  }
+
+  // IS.8: an opened group's Mix / oversampling strip, with its preset: one more thing in it, under what stands at its right end
+  // (`members`, `inside`: all of that so far).
+  void addStripTo(const Node& cn) {
+    Node& s = out.nodes[cn.strip];
+    const doc::Device* g = deviceOf(cn.device);
+    const doc::StripPreset preset = g != nullptr ? doc::stripPresetOf(*g) : doc::StripPreset::None;
+    const float k = cn.groupIn != kNone ? out.nodes[cn.groupIn].scale : 1.0f;
+    Box all;
+    for (const IslandRect& r : members) all.add(r.x0, r.y0, r.x1, r.y1);
+    for (const IslandOutline* o : inside) all.add(o->bounds.x0, o->bounds.y0, o->bounds.x1, o->bounds.y1);
+    const float w = stripWidth(s.mixBar, preset, (all.x1 - all.x0) / k);
+    s.scale = k, s.w = w * k, s.h = doc::kStripH * k;
+    s.x = std::round(std::max(all.x1 - s.w, std::min(all.x0, 0.5f * (all.x0 + all.x1 - s.w))));
+    const float room = kStripGap * k;
+    float y = all.y0;
+    auto under = [&](float x0, float x1, float y1) {
+      if (x0 < s.x + s.w + room && x1 > s.x - room) y = std::max(y, y1 + room);
+    };
+    for (const IslandRect& r : members) under(r.x0, r.x1, r.y1);
+    for (const IslandOutline* o : inside) {  // (what of its line is over the strip, not its lowest place anywhere)
+      const std::span<const Point2> line = o->line(0);
+      for (size_t i = 0; i + 1 < line.size(); ++i) under(std::min(line[i].x, line[i + 1].x), std::max(line[i].x, line[i + 1].x), std::max(line[i].y, line[i + 1].y));
+    }
+    s.y = std::round(y);
+    addMember(s);
+    if (s.inputs.empty()) return;
+    doc::Panel bare;
+    bare.width = w;
+    const doc::Panel face = doc::withStrip(bare, cn.device, doc::DeviceId{1}, false, preset);  // (as its face has it)
+    for (const doc::PanelElement& e : face.elements)
+      if (e.id == doc::kStripMixId) s.inputs[0].ax = (e.x + 0.5f * e.w) * k, s.inputs[0].ay = (e.y + 0.5f * e.h) * k;
+  }
+  static float stripWidth(bool mix, doc::StripPreset preset, float inside) {  // (a bar gives way in a narrow group, in steps: a width is a face)
+    using enum doc::StripPreset;
+    const float most = preset == None ? 200.0f : m::kStripMaxW, least = preset == None ? 128.0f : 184.0f;
+    return mix ? std::clamp(8.0f * std::floor(inside / 8.0f), least, most) : preset == Named ? 176.0f : preset == Unnamed ? 110.0f : m::kStripOsOnlyW;
   }
 
   // The sockets' rows are frameSockets'; here each goes from the bounds' edge to where the line is at its height.
@@ -298,6 +338,7 @@ struct IslandsBuilder final : Builder {
     is.nameX += dx, is.nameY += dy;
     if (nd.groupIn != kNone) out.nodes[nd.groupIn].x += dx, out.nodes[nd.groupIn].y += dy;
     if (nd.groupOut != kNone) out.nodes[nd.groupOut].x += dx, out.nodes[nd.groupOut].y += dy;
+    if (nd.strip != kNone) out.nodes[nd.strip].x += dx, out.nodes[nd.strip].y += dy;
     for (const uint32_t k : nd.members) shift(k, dx, dy);
   }
   bool isIsland(uint32_t n) const { return n < capsuleOf.size() && capsuleOf[n] != kNone; }
@@ -705,8 +746,15 @@ struct IslandsBuilder final : Builder {
       if (b.kind == doc::TrackKind::Group) b.cx0 = r.x0, b.cy0 = r.y0, b.cx1 = r.x1, b.cy1 = r.y1;
     }
     placeAreas();
-    placeStrips();
-    hideStrips();
+    for (uint32_t c = 0; c < capsules.size(); ++c) {  // IS.8: where their buttons stand
+      const Island& is = islandOf(c);
+      if (is.nameSize <= 0.0f) continue;
+      Node& cn = out.nodes[capsules[c].node];
+      cn.labelX0 = is.nameX, cn.labelY = is.nameY, cn.labelK = kLabelButton * is.nameSize / 16.0f;
+      cn.labelX = is.nameX + is.nameSize * (nameEms(is.name) + (is.tag.empty() ? 0.0f : 0.45f + 0.55f * nameEms(is.tag)) + 0.45f);
+      cn.bypassHover = true;
+    }
+    placeStrips();  // (the closed ones': an opened group's stands already)
     findBounds();
     for (const Island& is : out.islands)
       if (!is.outline.empty()) {
@@ -783,14 +831,6 @@ struct IslandsBuilder final : Builder {
     members.push_back({cx - hw, is.nameY - hh, cx + hw, is.nameY + hh, 0.0f});
   }
 
-  // An opened group's Mix / OS strip has no place on an island yet (IS.8: its own buttons): shown where a cable needs it.
-  void hideStrips() {
-    for (uint32_t i = 0; i < out.nodes.size(); ++i) {
-      Node& s = out.nodes[i];
-      if (s.kind != NodeKind::Strip || s.capsule == kNone || !isIsland(s.capsule)) continue;
-      s.folded = true;
-    }
-  }
   void fold() override {
     for (Edge& e : out.edges)
       if (out.nodes[e.from].folded || out.nodes[e.to].folded) e.points.clear();

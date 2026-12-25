@@ -2577,6 +2577,7 @@ bool ProjectPatchView::bypassButton(const Node& n, LaneRect& out) const noexcept
   if (n.device == scope_) return false;  // a group's own circuit in the Device view: its title bar has the activator
   constexpr float kHit = 16.0f, kGap = 2.0f;  // the hit box (world units at the face's scale), as the strips' buttons
   if (n.group && n.groupOpen) {  // the capsule's title strip, left of its panel-window button (where it has one)
+    if (n.labelK > 0.0f) return out = labelButton(n, 1), true;  // IS.8
     const LaneRect p = panelButtonRect(n);
     const float dx = embedded() ? 0.0f : kHit + 4.0f;
     out = {p.x0 - dx, p.y0, p.x1 - dx, p.y1};

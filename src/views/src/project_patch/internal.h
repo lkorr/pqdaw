@@ -158,6 +158,7 @@ inline constexpr std::string_view kGroupPanelFacePrefix = "\x01group-panel:";
 inline constexpr std::string_view kValueKnobFacePrefix = "\x01value-knob:";
 // BR22.B: the SceneFace path of a group's strip node (NodeKind::Strip; "<prefix><w>", owner: the group).
 inline constexpr std::string_view kStripFacePrefix = "\x01strip:";
+inline constexpr char kStripWithPreset = 'p';  // IS.8: … last in it: with the group's preset (it has no title strip that shows it)
 // AP.9: the SceneFace path of a device drawn as the panel its type supplies ("<prefix><w>x<h>").
 inline constexpr std::string_view kTypePanelFacePrefix = "\x01type-panel:";
 // VP.6: the SceneFace path of a plugin device drawn as its node editor (BR.S: the prefix alone: one face per device,

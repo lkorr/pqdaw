@@ -318,6 +318,7 @@ ProjectScene buildProjectScene(const ProjectPatch& pp, std::span<const InnerScen
       const float k = n.scale > 0.0f ? n.scale : 1.0f;
       f.path.reserve(prefix.size() + 16);  // (one allocation)
       f.path.append(prefix).append(std::to_string(std::lround(n.w / k))).append("x").append(std::to_string(std::lround(n.h / k)));
+      if (n.kind == NodeKind::Strip && !pp.nudged && n.capsule < pp.nodes.size() && pp.nodes[n.capsule].groupOpen) f.path.push_back(kStripWithPreset);  // IS.8
       f.panel = true;
       sc.faces.push_back(std::move(f));
     }
