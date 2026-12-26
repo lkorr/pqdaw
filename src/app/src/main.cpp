@@ -8,6 +8,7 @@
 
 #include "pq/app/cli.h"
 #include "pq/app/commands.h"
+#include "pq/app/song_picture_maker.h"
 #include "pq/app/jit_cache.h"
 #include "pq/app/startup.h"
 #include "pq/engine/callback_stats.h"
@@ -47,6 +48,8 @@ int main(int argc, char** argv) {
     LocalFree(wargv);
     return rc;
   }
+  // SS.2: `pqdaw --song-pictures <look> <scale>` draws the songs of the songs folder for another pqdaw (song_picture_child.cpp).
+  if (argc == 4 && std::string_view(argv[1]) == "--song-pictures") return pq::app::songPictureChildMain(argv[2], argv[3]);
   pq::app::markProcessStart();  // first-frame timing (T3.7)
   pq::app::markStartupPhaseAt("first static initializer (exe + DLLs loaded, CRT start)", gFirstInitializer.ms);
   pq::app::markStartupPhase("main() entered (static initialization done)");

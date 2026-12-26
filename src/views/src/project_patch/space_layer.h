@@ -7,12 +7,17 @@
 //
 // SS.3, the way there. It is read while the view flies to its island (ProjectTabs::flyTo), and waited for on it if that takes longer: the island's
 // outline fills, under its name stands for how long. Then its tab is shown, its circuit with the song lying just where the island lay and
-// the island over it, which fades: paintArrival (SS.2's picture of a song goes there and into paintIsland, and nothing else changes). Until that
+// the island over it, which fades: paintArrival. Until that
 // moment nothing has happened to this song. Another click goes to that song instead; Q, Esc, a hand on the view or being sent elsewhere ends it. One
 // that cannot be opened: the view goes back out, its island is red, and the status line and the pointer's info say why.
 //
 // By hand: a drag puts a song or a folder anywhere on the ground of the folder the view is in. The others make room when it is let go, and only those
 // it lies on. Ctrl+Z / Ctrl+Y are the places' own while the view is out here. NO FILE is moved, renamed or changed by any of it.
+//
+// SS.2, SS.5: a song is seen as what it is: its circuit, as a picture (SongPictures: made by a helper process, kept as files) that is as sharp as it
+// is large. So the way out of one song and into another is one zoom. The island has the picture's shape, the name stands in its upper line, and
+// goes as one comes close. A song without a picture yet is a plain island with its name in it. A Live Set is paler. The open one is drawn as it is while
+// it is large; small, by its picture where that still has its shape.
 //
 // The parts: SongSpace (pq/views/song_space.h) has the folder and the places, for all tabs; SpaceGeo (space_geo.h) says where each lies in this
 // circuit's world, whose measure is the open song; this is what is seen and done of it in one circuit. A song's Master is never drawn here: the
@@ -78,7 +83,8 @@ public:
   bool chosen() const noexcept { return !space_.folder().empty(); }
 
   // ---- the canvas
-  bool alone();  // of the open song only the ground is worth drawing
+  bool alone();  // the open song is so small that its picture does, or its ground
+  bool paintOwn(ui::PaintContext& ctx);  // … its picture. false: it has none of its shape
   void paint(ui::PaintContext& ctx);      // under the song
   void paintOver(ui::PaintContext& ctx);  // over it: its name, what is dragged, what the pointer is on
   bool pointer(const ui::PointerEvent& e);  // (out(): it takes all but the wheel, and Alt's and the middle button's pan)
@@ -107,6 +113,9 @@ public:
 
   void songSpaceChanged() override;
   void songOpened() override;
+  void songPicturesChanged() override;
+  // SS.2: the shape of the canvas the song that comes up here was laid out for in its picture; 0: this canvas's own.
+  float laidOutFor() const;
   void projectTabsChanged() override;
 
   // ---- for tests
@@ -205,7 +214,15 @@ private:
   void paintRing(Paint& p);
   void paintArrival(ui::PaintContext& ctx);
   void paintOutline(Paint& p, const SpaceGeo::Shape& s, const SpaceFrame& f, float alpha, bool lit);
-  void paintLabel(Paint& p, uint32_t i, const SpaceRect& r, ui::Rgba col, bool plate);
+  void paintLabel(Paint& p, uint32_t i, const SpaceRect& r, ui::Rgba col);
+  // Its name in the upper line of its island: `line`, closed, in device px.
+  void paintName(Paint& p, uint32_t i, const ui::Rect& d, std::span<const ui::Vec2> line, float alpha);
+  static float nameSize(std::string_view name, float w, float h, float us);  // device px
+  void paintPicture(Paint& p, const SongPictures::Shown& pic, const ui::Rect& d, float alpha);
+  const SongPictureHead* pictured(uint32_t i) const;  // null: it has no picture, or not one that can be drawn
+  void outlineOf(uint32_t i, const ui::Rect& d, bool close, std::vector<ui::Vec2>& to) const;
+  void sawPictures();  // after the folders were drawn: what was seen
+  void more();         // some are still on their way: another frame
   void paintTag(Paint& p);
   void stroke(Paint& p, std::span<const ui::Vec2> closed, ui::Rgba col, float w);
   float text(Paint& p, std::string_view s, float x, float y, float size, ui::Rgba col, bool middle = false);
@@ -247,6 +264,11 @@ private:
   std::vector<SongLabel> labels_;
   uint32_t labelsOf_ = 0;
   std::vector<ui::Vec2> pts_;
+  std::vector<SongPictures::Seen> seen_;  // songs drawn in this paint, and how wide
+  bool looked_ = false, again_ = false;   // pictures are in use; one of them comes in
+  std::vector<float> aspects_;            // SpaceGeo::make
+  uint64_t aspectsOf_ = 0;
+  float cameFor_ = 0.0f;                  // Going::canvas of the arrival
   std::vector<std::pair<std::string, ui::TextOutline>> large_;  // names drawn as shapes
   std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
 };

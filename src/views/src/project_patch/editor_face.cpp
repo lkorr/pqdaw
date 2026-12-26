@@ -169,7 +169,8 @@ public:
       // BR.S: what it is waiting for — the plugin itself (it was just added: this plate is painted first, then it
       // loads), or its editor.
       std::string text = "No editor";
-      if (pe != nullptr && pe->loading(device_)) text = "Loading " + title_ + "\xE2\x80\xA6";
+      if (pe != nullptr && pe->plateOnly()) text = title_;
+      else if (pe != nullptr && pe->loading(device_)) text = "Loading " + title_ + "\xE2\x80\xA6";
       else if (pe != nullptr && pe->nodeSize(device_)) text = "Opening editor\xE2\x80\xA6";
       p.textAligned(mid, text, 12.0f, th.face.ink, 0.5f);
     }

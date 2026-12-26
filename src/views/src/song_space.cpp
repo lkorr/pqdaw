@@ -16,8 +16,13 @@ namespace {
 double seconds() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
 }  // namespace
 
-SongSpace::SongSpace(std::filesystem::path file, std::string folder, Poster post)
-    : folder_(std::move(folder)), post_(std::move(post)), state_(folder_.empty() ? State::None : State::Unread), map_(std::move(file)) {}
+SongSpace::SongSpace(std::filesystem::path file, std::string folder, Poster post, std::filesystem::path pictures)
+    : folder_(std::move(folder)), post_(post), state_(folder_.empty() ? State::None : State::Unread), map_(std::move(file)),
+      pictures_(std::move(pictures), std::move(post), [this] {
+        const std::vector<Listener*> all = listeners_;
+        for (Listener* l : all)
+          if (std::find(listeners_.begin(), listeners_.end(), l) != listeners_.end()) l->songPicturesChanged();
+      }) {}
 
 SongSpace::~SongSpace() {
   *alive_ = false;

@@ -93,9 +93,16 @@ bool SpaceLayer::refresh() {
   ui::Rect r;
   if (!view_.levelRect(Level{}, r)) return false;
   if (!openAsked_ || openOf_ != map().version()) open_ = findOpen(), openOf_ = map().version(), openAsked_ = true;
+  if (const uint64_t v = space_.pictures().version(); v != aspectsOf_) {
+    std::vector<float> is(map().items().size());
+    for (uint32_t i = 0; i < is.size(); ++i)
+      if (const SongPictureHead* h = space_.pictures().head(i)) is[i] = h->aspect();
+    if (is != aspects_) aspects_ = std::move(is), stale_ = true;
+    aspectsOf_ = v;
+  }
   const SpaceRect song{r.x0, r.y0, r.x1, r.y1};
   if (stale_ || geoOf_ != map().version() || geo_.open() != open_ || !(geo_.song() == song)) {
-    geo_.make(map(), open_, song, put_, on_);
+    geo_.make(map(), open_, song, put_, on_, aspects_);
     geoOf_ = map().version(), stale_ = false;
   }
   return !geo_.empty();
@@ -370,6 +377,7 @@ void SpaceLayer::onFrame(double now) {
       view_.requestFrame();
     }
   }
+  if (std::exchange(again_, false)) damage();
   if (flight_ && flight_->step >= Flight::Step::Flying) wait(now);
   if (arrival_) {
     // The first frame of a tab made just now is its slowest: the island goes only once that one was seen, and in no fewer than four (the next ones of a
@@ -402,6 +410,7 @@ void SpaceLayer::movedByHand() {
 }
 
 void SpaceLayer::hidden() {
+  if (looked_) space_.pictures().stop();  // SS.2
   dropFlight();
   arrival_.reset();
   arriving_.reset();
@@ -429,7 +438,7 @@ void SpaceLayer::replaced() {
   put_.clear();
   glide_ = {};
   dropFlight();
-  if (const doc::Snapshot of = taken_.lock(); of == nullptr || of != view_.context().doc()) arrival_.reset();  // (replacedAndBuilt)
+  if (const doc::Snapshot of = taken_.lock(); of == nullptr || of != view_.context().doc()) arrival_.reset(), cameFor_ = 0.0f;  // (replacedAndBuilt)
   pressed_.reset(), clicked_.reset(), hover_.reset(), tag_.reset();
   sent_ = wantOut_ = false;
   openAsked_ = false;
@@ -659,6 +668,7 @@ bool SpaceLayer::handOver() {
   const SpaceRect& r = geo_.rect(i);
   const View& v = view_.canvas().view();
   space_.going->item = i;
+  if (const SongPictureHead* h = pictured(i)) space_.going->canvas = h->canvas;
   space_.going->at = {static_cast<float>((r.x0 - v.x) * v.zoom), static_cast<float>((r.y0 - v.y) * v.zoom), static_cast<float>((r.x1 - v.x) * v.zoom),
                       static_cast<float>((r.y1 - v.y) * v.zoom)};
   sent_ = true;
@@ -707,6 +717,7 @@ void SpaceLayer::projectTabsChanged() {
 void SpaceLayer::takeOver() {
   fresh_ = false;
   const SongSpace::Going from = *std::exchange(space_.going, std::nullopt);  // (before anything below tells others)
+  cameFor_ = from.canvas;
   if (!view_.shown()) view_.setShown(true, false);
   if (ui::FloatingWindow* w = windowOf(view_); w != nullptr && from.window) {
     w->setGeometry(*from.window);
@@ -739,6 +750,15 @@ void SpaceLayer::stand() {
   v.y = 0.5 * (static_cast<double>(r.y0) + r.y1) - 0.5 * (static_cast<double>(at.y0) + at.y1) / v.zoom;
   setView(v);
   damage();
+}
+
+float SpaceLayer::laidOutFor() const {
+  if (space_.going && (space_.going->liveSet ? fresh_ : sameFolder(view_.context().projectDir(), space_.going->path))) return space_.going->canvas;
+  return cameFor_;
+}
+
+void SpaceLayer::songPicturesChanged() {
+  if (view_.shown() && shade() > 0.0f) damage();
 }
 
 void SpaceLayer::songOpened() {

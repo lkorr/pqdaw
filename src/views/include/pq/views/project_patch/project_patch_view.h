@@ -1012,6 +1012,10 @@ public:
   std::vector<Level> pathTo(const Level& l) const;    // from the song to it; empty: there is no such level
   // The camera to a level, or to several tracks together: all of it in view. False: not there (or the layout has no levels).
   bool goToLevel(Level l, bool animate = true);
+  // SS.2 (pq/views/song_picture.h): all of the song in the canvas at once, also one that is small. Then where it is, in device px: the Master's
+  // island, all that is to be seen of it (its faint lines and glow, the end of its cable), and its outer line, 0 ... 1 across the island. False:
+  // there is none.
+  bool framePicture(ui::Rect& island, ui::Rect& all, std::vector<graph::Point2>& outline);
   bool goToTracks(std::span<const doc::TrackId> tracks, bool animate = true);
   // One layer out: all of the level the view is in, or, when that is in view already, of the one around it. False: the whole
   // song is in view.

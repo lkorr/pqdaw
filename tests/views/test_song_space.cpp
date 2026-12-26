@@ -4,6 +4,8 @@
 
 #include "islands_ui.h"
 
+#include <algorithm>
+#include <array>
 #include <chrono>
 #include <filesystem>
 #include <fstream>
@@ -17,6 +19,8 @@
 #include "../../src/views/src/project_patch/space_layer.h"
 #include "pq/core/file_io.h"
 #include "pq/views/project_tabs.h"
+#include "pq/views/song_picture.h"
+#include "pq/views/song_pictures.h"
 #include "pq/views/song_space.h"
 
 using namespace islands_ui;
@@ -117,7 +121,7 @@ struct Disk {
   }
 };
 
-enum class How { Chosen, NotChosen, Worker };
+enum class How { Chosen, NotChosen, Worker, Pictures };
 
 struct Songs : Disk, Ui {
   explicit Songs(const std::string& tag, How how = How::Chosen)
@@ -129,7 +133,7 @@ struct Songs : Disk, Ui {
             const std::lock_guard lock(mutex);
             posted.push_back(std::move(fn));
           };
-          space = std::make_shared<SongSpace>(kept, how == How::NotChosen ? std::string() : utf8(songs), std::move(post));
+          space = std::make_shared<SongSpace>(kept, how == How::NotChosen ? std::string() : utf8(songs), std::move(post), how == How::Pictures ? kept.parent_path() / "pictures" : fs::path());
           context.setSongSpace(space);
           context.setProjectTabs(&tabs);
         }) {
@@ -720,6 +724,141 @@ TEST_CASE("songs around (SS.3): under the song waited for stands for how long; u
     CHECK(u.layer().word().empty());
     CHECK(u.stayed());
   }
+}
+
+// ---- SS.2, SS.5: a song is seen as what it is: its circuit ----------------------------------------------------------------
+
+namespace {
+
+// Pictures of one colour each, their island all of them, for a canvas of `canvas` to one.
+struct Pictures final : SongPictures::Maker {
+  Songs& u;
+  std::vector<std::vector<std::string>> asked;
+  explicit Pictures(Songs& songs) : u(songs) { u.space->pictures().setMaker(this); }
+  ~Pictures() { u.space->pictures().setMaker(nullptr); }
+  void make(std::vector<SongPictures::Wanted> songs, const SongLook&, const SongPictures::Canvas&) override {
+    asked.emplace_back();
+    for (const SongPictures::Wanted& w : songs) asked.back().push_back(utf8(pathFromUtf8(w.song).filename()));
+  }
+  std::string look() const {
+    const ViewPrefs& p = u.ctx.viewPrefs();
+    return SongLook{p.theme, p.themeParts, p.islandOrder}.text();
+  }
+  void write(const std::string& path, uint32_t w, uint32_t h, std::array<uint8_t, 3> rgb, float canvas) {
+    const library::SongItem& it = u.map()[u.id(path)];
+    SongPictureHead head;
+    head.of = {it.key.size, it.changed}, head.look = look(), head.canvas = canvas;
+    head.island = {0.0f, 0.0f, static_cast<float>(w), static_cast<float>(h)};
+    head.outline = {{0.0f, 0.0f}, {1.0f, 0.0f}, {1.0f, 1.0f}, {0.0f, 1.0f}, {0.0f, 0.0f}};
+    Image img;
+    img.width = w, img.height = h;
+    for (uint32_t i = 0; i < w * h; ++i) img.rgba.insert(img.rgba.end(), {rgb[0], rgb[1], rgb[2], 255});
+    REQUIRE(writeSongPicture(u.space->pictures().fileOf(it), head, {img}).ok());
+  }
+  // Read, handed over and laid out: a few frames.
+  void frames() {
+    for (int i = 0; i < 6; ++i) {
+      u.view().canvas().markDirty();
+      u.d.step();
+      u.space->pictures().take();
+      u.d.advance(0.05);
+    }
+  }
+  bool is(Vec2 at, std::array<uint8_t, 3> rgb) {  // on the screen
+    auto img = u.d.render();
+    REQUIRE(img.ok());
+    const uint8_t* p = img->pixel(static_cast<uint32_t>(at.x), static_cast<uint32_t>(at.y));
+    return std::abs(p[0] - rgb[0]) < 12 && std::abs(p[1] - rgb[1]) < 12 && std::abs(p[2] - rgb[2]) < 12;
+  }
+};
+constexpr std::array<uint8_t, 3> kRed{200, 30, 40}, kBlue{30, 60, 210};
+
+}  // namespace
+
+TEST_CASE("songs around (SS.2): a song is its picture, in an island of its shape; one without is a plain island, and its picture is asked for") {
+  Songs u("pictures", How::Pictures);
+  Pictures pics(u);
+  u.outTo("Songs > 2026");
+  pics.frames();
+  // Moth's file comes when it is known already that there is none: it is looked for again when its maker says so.
+  pics.write("2026/Moth", 512, 192, kRed, 1.5f);
+  u.space->pictures().made(u.id("2026/Moth"), true);
+  pics.frames();
+  const SpaceRect moth = u.layer().geo().rect(u.id("2026/Moth")), plain = u.layer().geo().rect(u.id("2026/Glass harbour"));
+  CHECK(moth.w() / moth.h() == doctest::Approx(512.0 / 192.0).epsilon(0.001));
+  const SongBox& box = u.now("2026/Glass harbour");
+  CHECK(plain.w() / plain.h() == doctest::Approx(box.w / box.h).epsilon(0.001));
+  CHECK(pics.is(u.on("2026/Moth"), kRed));
+  CHECK_FALSE(pics.is(u.on("2026/Glass harbour"), kRed));
+  REQUIRE_FALSE(pics.asked.empty());
+  const auto last = [&](const std::string& name) { return std::find(pics.asked.back().begin(), pics.asked.back().end(), name) != pics.asked.back().end(); };
+  CHECK(last("Glass harbour"));
+  CHECK(last("Slow lift"));
+  CHECK_FALSE(last("Tin roof"));  // (of another year, a few pixels large)
+
+  // Back in the song: nothing more is asked for, and what was, is not.
+  u.key("F");
+  pics.frames();
+  CHECK(pics.asked.back().empty());
+  const size_t n = pics.asked.size();
+  pics.frames();
+  CHECK(pics.asked.size() == n);
+  CHECK(u.space->pictures().own() == 0);
+}
+
+TEST_CASE("songs around (SS.2): the circuit is closed while the view is out there: nothing more is drawn") {
+  Songs u("pictures_closed", How::Pictures);
+  Pictures pics(u);
+  u.outTo("Songs > 2026");
+  pics.frames();
+  REQUIRE_FALSE(pics.asked.empty());
+  REQUIRE_FALSE(pics.asked.back().empty());
+  u.view().setShown(false, false);
+  CHECK(pics.asked.back().empty());
+  u.view().setShown(true, false);
+}
+
+TEST_CASE("songs around (SS.2): the open song, small enough, is its picture as well, if that still has its shape") {
+  Songs u("pictures_own", How::Pictures);
+  Pictures pics(u);
+  u.outTo("Songs > 2026");
+  pics.frames();
+  const SpaceRect own = u.layer().geo().song();
+  const double shape = own.w() / own.h();
+  bool same = true;
+  SUBCASE("it has") {}
+  SUBCASE("it was laid out anew since") { same = false; }
+  const auto w = static_cast<uint32_t>(std::lround(256.0 * (same ? shape : 2.0 * shape)));
+  pics.write("2026/Night drive", w, 256, kBlue, 1.5f);
+  u.space->pictures().made(u.id("2026/Night drive"), true);
+  pics.frames();
+  u.outTo("Songs");
+  pics.frames();
+  REQUIRE(u.layer().alone());
+  CHECK(pics.is(u.on("2026/Night drive"), kBlue) == same);
+  CHECK(u.layer().geo().rect(u.id("2026/Night drive")) == own);
+  u.key("F");
+  pics.frames();
+  CHECK_FALSE(pics.is(u.on("2026/Night drive"), kBlue));  // in it: the song itself
+}
+
+TEST_CASE("songs around (SS.5): one that comes up is laid out for the window its picture was drawn for, so nothing on it moves") {
+  Songs u("pictures_come", How::Pictures);
+  Pictures pics(u);
+  u.outTo("Songs > 2026");
+  pics.frames();
+  CHECK(u.layer().laidOutFor() == 0.0f);
+  pics.write("2026/Moth", 512, 256, kRed, 2.75f);
+  u.space->pictures().made(u.id("2026/Moth"), true);
+  pics.frames();
+  u.clickAt(u.on("2026/Moth"));
+  REQUIRE(u.where() == "Songs > 2026 > Moth");
+  CHECK(u.layer().laidOutFor() == 2.75f);
+  // One without a picture: the window's own shape. So for a project that is opened in any other way.
+  u.outTo("Songs > 2026");
+  u.clickAt(u.on("2026/Night drive"));
+  REQUIRE(u.where() == kIn);
+  CHECK(u.layer().laidOutFor() == 0.0f);
 }
 
 TEST_CASE("songs around (SS.1): the cable that was under the pointer is not read any more out there") {

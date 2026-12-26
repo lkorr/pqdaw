@@ -135,6 +135,9 @@ Status saveMidiSettings(const std::string& path, const std::vector<MidiPortSetti
 // $PQ_SETTINGS_DIR is set (test runs of the exe never touch the user's %LOCALAPPDATA%), else
 // %LOCALAPPDATA%\pqdaw\library. Empty when none can be made.
 std::string libraryDataDir();
+// SS.2: where the pictures of the songs in the songs folder are kept (song_picture.h); made with the first one.
+std::filesystem::path songPicturesDir();
+std::filesystem::path editorSizesFile();  // editor_sizes.h
 // The User Library (created when missing): $PQ_USER_LIBRARY, else the location saved in the settings file
 // (loadUserLibrarySetting; skipped when it cannot be created), else Documents\pqdaw\User Library (QUESTIONS Q4 / plan
 // answer 4). Under $PQ_SETTINGS_DIR (test runs) there is no default: empty unless one of the first two names one.

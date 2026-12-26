@@ -1248,6 +1248,11 @@ its symbol, a value block a knob, an engine its face. Opening a block opens a gr
   (`space_paint.cpp`). *To another song* (SS.3): `ProjectTabs::flyTo` reads it while the view flies there and, if need be, waits on its island (a ring shows how far the
   reading is); `SongSpace::going` tells the circuit of the project that comes up to show itself and where the island was seen: it puts its Master there, under the island,
   which fades once the song was drawn. `SongSpace::arriving` is held until the view has come to rest: plugins load after that (`ProjectTab::arriving`).
+  *What a song looks like* (SS.2): its own circuit, as a picture. `SongPictures` (`views/song_pictures.h`; `SongSpace::pictures()`, one for all tabs) is told what a paint saw and how large, reads the
+  files (a thread of its own), keeps textures within a budget and asks a `Maker` for what is missing or old, only while somebody looks. The app's `SongPictureMaker` starts a second pqdaw
+  without a window (`pqdaw --song-pictures`, below normal priority, in a job that ends with this process), in which `SongPainter` opens each song read-only, lays out the real
+  circuit view and writes a `.pqi` (`views/song_picture.h`: stamp, look, outline, the picture and its halves). A song that breaks something breaks the helper. No plugin is loaded there:
+  `app/editor_sizes.h` remembers how large each editor was, for the plates in the picture and for a song whose plugins are still to come.
 - **The whole song in the circuit** (IS.5; `ProjectPatchView::wholeSong()`: `Islands`, not embedded; `levels.cpp`, `path_bar.h`). Every track is there whatever is
   selected; a track selected or opened from outside moves the camera (`followSelection`, `goToTracks`), a selection made in the circuit does not. *Levels*
   (`Level`: the song, a track, an opened group, a Math area; from the document: `levelsIn`, `pathTo`): `goToLevel` frames one, `zoomOut` the one around,

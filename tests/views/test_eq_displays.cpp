@@ -2960,6 +2960,7 @@ TEST_CASE("PL.2 curve points: drawn small, a display has fewer of them, more whe
       CAPTURE(c.q);
       CAPTURE(hz);
       Alone a;
+      test_blocks::openStrip(a.st(), a.group);  // EQ.7: the picture `mean` is of has every band's column, as when its bound was set
       const doc::EqInfo e = a.info();
       setUnits(a.st(), e.bands[0][1].frequency, hz);
       setUnits(a.st(), e.bands[0][1].gain, 18.0);

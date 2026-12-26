@@ -1489,6 +1489,7 @@ struct CircuitCanvas::Impl final : FaceHost {
   std::vector<std::pair<uint64_t, float>> orbitWas;  // syncOrbits scratch
   double orbitLast = -1.0;
   bool orbitAnimated = true;         // follows setCablesAnimated (tests / goldens: at once)
+  bool noGround = false;             // SS.2: setBare
   uint64_t orbitSolves = 0;
   std::shared_ptr<const CircuitScene> scene0;  // the scene the orbits were built for (their keys across a new one)
 
@@ -3431,7 +3432,7 @@ void CircuitCanvas::paint(ui::PaintContext& ctx) {
   const ui::IRect clip = ui::intersect(ctx.clip, r);
   if (clip.empty()) return;
   dl.pushClip(r.toRect());
-  dl.addRectFilled(clip.toRect(), C.background);
+  if (!m.noGround) dl.addRectFilled(clip.toRect(), C.background);
   ++m.stats.paints;
   Stats& st = m.stats;
   st.nodesPainted = st.nodesFromTiles = st.nodesStretched = st.nodesDirect = 0;
@@ -3451,7 +3452,7 @@ void CircuitCanvas::paint(ui::PaintContext& ctx) {
   // TH.2: the theme's background art (Theme::Style::background), in world space so it moves with the canvas, only over
   // the clip. Lines: a field of horizontal lines (at least 4 device px apart); Etched: faint nested squares and traces,
   // one motif per 480-unit tile (≈ 10 primitives per visible tile).
-  if (theme->style.background != ui::Theme::BackgroundArt::None) {
+  if (theme->style.background != ui::Theme::BackgroundArt::None && !m.noGround) {
     const Point2 a0 = toWorld({static_cast<float>(clip.x), static_cast<float>(clip.y)});
     const Point2 a1 = toWorld({static_cast<float>(clip.right()), static_cast<float>(clip.bottom())});
     const float lw = std::max(1.0f, std::round(us));
@@ -3484,7 +3485,7 @@ void CircuitCanvas::paint(ui::PaintContext& ctx) {
   }
 
   // Grid dots (Near), at least 24 device px apart.
-  if (lod == Lod::Near) {
+  if (lod == Lod::Near && !m.noGround) {
     float step = 16.0f;
     while (step * s < 24.0f * us) step *= 2.0f;
     const float dot = std::max(1.0f, std::round(us));
@@ -4646,6 +4647,10 @@ void CircuitCanvas::hideFaces() { impl_->hideFaces(); }
 bool CircuitCanvas::faceDragging() const noexcept { return impl_->faceCapture >= 0; }
 
 // ---- TX.cables -------------------------------------------------------------------------------------------------------
+
+void CircuitCanvas::setBare(bool on) {
+  if (std::exchange(impl_->noGround, on) != on) markDirty();
+}
 
 void CircuitCanvas::setCablesAnimated(bool on) {
   Impl& m = *impl_;

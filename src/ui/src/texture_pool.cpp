@@ -9,11 +9,15 @@
 namespace pq::ui {
 
 Result<TextureId> TexturePool::create(uint32_t w, uint32_t h, TextureFilter filter) {
-  if (renderer_ == nullptr) return Error{ErrorCode::Device, "TexturePool: no renderer", {}};
   Image img;
   img.width = w;
   img.height = h;
   img.rgba.assign(static_cast<size_t>(w) * h * 4, 0);
+  return create(img, filter);
+}
+
+Result<TextureId> TexturePool::create(const Image& img, TextureFilter filter) {
+  if (renderer_ == nullptr) return Error{ErrorCode::Device, "TexturePool: no renderer", {}};
   bytes_ += img.rgba.size();
   ++creates_;
   return renderer_->createTexture(img, filter);

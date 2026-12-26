@@ -20,6 +20,7 @@
 
 #include "pq/core/result.h"
 #include "pq/ui/draw_list.h"
+#include "pq/ui/image.h"
 
 namespace pq::ui {
 
@@ -38,6 +39,7 @@ public:
   std::shared_ptr<TexturePool> share() { return shared_from_this(); }
 
   Result<TextureId> create(uint32_t w, uint32_t h, TextureFilter filter);
+  Result<TextureId> create(const Image& img, TextureFilter filter);  // with this in it (one upload, not two)
   Status update(TextureId id, const TextureRect& rect, std::span<const uint8_t> rgba, uint32_t rowPitch = 0);
   void destroy(TextureId id) noexcept;
   // VS.0: a texture of w × h floats, all `fill` (update: 4 bytes a texel), one the renderer draws into, and the drawing

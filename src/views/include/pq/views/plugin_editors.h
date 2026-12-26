@@ -48,6 +48,8 @@ public:
   virtual std::string paramText(doc::DeviceId /*d*/, uint32_t /*param*/, double /*normalised*/) { return {}; }
   virtual std::string paramName(doc::DeviceId /*d*/, uint32_t /*param*/) { return {}; }
   virtual uint32_t paramInfoSerial(doc::DeviceId /*d*/) { return 0; }
+  // SS.2: nothing will ever come: where its picture goes the plate has the plugin's name (a song's picture, song_picture.h).
+  virtual bool plateOnly() const { return false; }
   // Sets the device's editor mode in the view state and opens / closes its window or node at once.
   virtual void setMode(doc::DeviceId d, doc::PluginEditorMode m) = 0;
   // The plugin's "always in a window" flag (kept in the plugin scan cache, for every device of that plugin): an editor

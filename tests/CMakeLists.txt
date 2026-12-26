@@ -118,6 +118,7 @@ pq_add_test(pq_tests_app
     app/test_shell_app.cpp
     app/test_project_tabs.cpp  # TB.5: several projects in one window (ShellApp on the dummy video driver): open, switch, close, quit
     app/test_song_flight.cpp  # SS.3: to another song of the songs folder: read on the way, every way out, what is left behind
+    app/test_song_picture_maker.cpp  # SS.2: the helper process that draws the songs' pictures (a stand-in for it: answers, deaths, hangs, idle), the editors' sizes from run to run
     app/test_dictation_report.cpp  # DC.1: dictation in the F12 report (scripted microphone and recogniser): panel, draft, Submit waits
     app/test_startup.cpp
     app/test_patch_preview.cpp
@@ -133,10 +134,12 @@ pq_add_test(pq_tests_app
     app/test_plugin_browser_app.cpp  # VP.7: browser Plugins → real instances, the + picker driving the plugin, presets with state, a real scan in Preferences
   DEPS pq_speech pq_app pq_ui SDL3::SDL3-static opengl32)  # (VP.6c: a GL window of the test's own; TB.5: SDL events)
 # VP.6: the test plugins (tests/plugins/test_plugins) for test_plugin_editors.cpp.
-add_dependencies(pq_tests_app pq_test_plugins pq_plugin_scan_child)
+add_dependencies(pq_tests_app pq_test_plugins pq_plugin_scan_child pq_song_picture_stub)
 target_include_directories(pq_tests_app PRIVATE ${CMAKE_SOURCE_DIR}/src/app/src)  # TB.5: shell_app.h
 target_compile_definitions(pq_tests_app PRIVATE PQ_TEST_PLUGINS_DIR=pq_build_test_plugins_dir
-                           PQ_PLUGIN_SCAN_EXE=pq_build_plugin_scan_exe)
+                           PQ_PLUGIN_SCAN_EXE=pq_build_plugin_scan_exe PQ_SONG_PICTURE_STUB=pq_build_song_picture_stub)
+add_executable(pq_song_picture_stub app/song_picture_stub.cpp)
+pq_target_defaults(pq_song_picture_stub)
 
 # T3.17: project lowering and the playback link (golden render of tests/app/fixtures/playback, compile-count hooks,
 # solo/mute vs effectiveAudible, topology swaps, the NullDevice end-to-end playhead); T2.6-fix1: the tuning signal in
@@ -484,6 +487,7 @@ pq_add_test(pq_tests_views PERF  # T4.13: the project patch view's wall-clock ch
     views/test_step_in.cpp  # NV.1, NV.2: clicks that go into an island, Q out again; a window as large as the app
     views/test_space_geo.cpp  # SS.1: the songs around the open one, as geometry
     views/test_song_space.cpp  # SS.1: … seen, gone to and moved, through the window's events
+    views/test_song_picture.cpp  # SS.2: the pictures of the songs out there: their files, the store of those in sight, the painter
     views/test_leave_card.cpp  # SS.4: Save and Go / Keep It Open / Don't Save: each answer, and nothing else meanwhile
     views/test_island_light.cpp  # PL.1: what sounds glows, over the finished picture
     views/test_warn_marks.cpp  # IS.8d: what is wrong with a block is marked at every zoom

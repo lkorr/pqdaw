@@ -103,6 +103,29 @@ TEST_CASE("song space (SS.1): what is under a point: the innermost island, water
   CHECK(s.geo.at(s.map, all.x0 + 1e-3 * all.w(), all.y0 + 1e-3 * all.h()) == SpaceGeo::kNone);  // a corner of the box, not of the island
 }
 
+TEST_CASE("song space (SS.2): a song with a picture has the picture's shape, in the middle of its place; nothing else moves") {
+  Space s;
+  s.year("2026", 9);
+  s.year("2025", 4);
+  s.read();
+  const uint32_t wide = s.of("2026/Song 1"), high = s.of("2026/Song 2"), none = s.of("2026/Song 3"), year = s.of("2025");
+  const SpaceRect was[] = {s.geo.rect(wide), s.geo.rect(high), s.geo.rect(none), s.geo.rect(year)};
+  std::vector<float> aspects(s.map.items().size());
+  aspects[wide] = 3.5f, aspects[high] = 0.8f, aspects[s.open] = 9.0f;
+  aspects.resize(std::max(wide, std::max(high, s.open)) + 1);  // (beyond its end there are none)
+  s.geo.make(s.map, s.open, kMaster, {}, SpaceGeo::kNone, aspects);
+  const auto shape = [&](uint32_t i) { return s.geo.rect(i).w() / s.geo.rect(i).h(); };
+  CHECK(shape(wide) == doctest::Approx(3.5));
+  CHECK(shape(high) == doctest::Approx(0.8));
+  CHECK(within(s.geo.rect(wide), was[0]));
+  CHECK(within(s.geo.rect(high), was[1]));
+  CHECK(s.geo.rect(wide).cx() == doctest::Approx(was[0].cx()));
+  CHECK(s.geo.rect(high).cy() == doctest::Approx(was[1].cy()));
+  CHECK(s.geo.rect(none) == was[2]);
+  CHECK(s.geo.rect(year) == was[3]);
+  CHECK(s.geo.rect(s.open) == kMaster);  // the open one is what it is
+}
+
 TEST_CASE("song space (SS.1): a song outside the songs folder lies beside it") {
   Space s;
   s.year("2026", 30);

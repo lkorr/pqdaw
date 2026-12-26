@@ -30,6 +30,7 @@
 #include "pq/app/patch_preview.h"
 #include "pq/app/plugin_scanner.h"
 #include "pq/app/plugin_watchdog.h"
+#include "pq/app/song_picture_maker.h"
 #include "pq/app/startup.h"
 #include "pq/app/tone_service.h"
 #include "pq/app/user_settings.h"
@@ -56,6 +57,7 @@ struct WindowHost {
   std::function<void(std::string_view, const ui::ThemeParts&)> applyTheme;  // TH.1
   views::FileDialogs* dialogs = nullptr;                  // tests; null: SDL's
   RecycleFn recycle;  // app-8: where discarded takes go (commands.cpp: recycleFiles). Empty: they stay (no test fills the user's bin)
+  std::string songPictureExe;  // SS.2: the pqdaw that draws the songs' pictures; empty: none are drawn (a test must not start itself)
 };
 
 class ShellApp final : public views::ProjectTabs {
@@ -172,6 +174,7 @@ private:
   std::unique_ptr<library::Indexer> indexer_;  // T5.10: the browser index of the places
   std::unique_ptr<BugReporter> bug_;           // T5.x-bugreport
   std::unique_ptr<SongFlight> flight_;         // SS.3
+  std::unique_ptr<SongPictureMaker> pictureMaker_;  // SS.2; null: no pictures are drawn
   // SS.4: the tab the last flight left, while it was not shown since: closed at the next one, when nothing in it would be missed.
   uint32_t wayBack_ = 0;
   struct Gone {

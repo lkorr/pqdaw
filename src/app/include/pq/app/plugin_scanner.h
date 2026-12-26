@@ -28,6 +28,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <string>
 #include <thread>
 #include <vector>
@@ -37,6 +38,15 @@
 #include "pq/views/prefs/plugin_prefs.h"
 
 namespace pq::app {
+
+// The plugins of a scan as doc refs: one copy of each plugin per format (PB.2; plugins::groupCopies: the first one found).
+std::vector<doc::PluginRef> catalogOf(const std::vector<plugins::PluginDescriptor>& found);
+// … of the last scan, as its cache file has it ("" = plugins::defaultCacheFile()): nothing is scanned (SS.2's helper).
+struct CachedPlugins {
+  std::vector<doc::PluginRef> catalog;
+  std::set<std::string> inNodes;  // the keys of those whose editor can be shown in a node
+};
+CachedPlugins cachedPlugins(const std::string& cacheFile = {});
 
 class PluginScanner final : public views::PluginScanPort {
 public:

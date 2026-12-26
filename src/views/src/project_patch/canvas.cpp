@@ -4226,7 +4226,7 @@ void ProjectCanvas::paint(ui::PaintContext& ctx) {
     ctx.dl.pushClip(rect().toRect());
     ctx.dl.addRectFilled(clip.toRect(), ctx.res.theme->circuit.background);
     space->paint(ctx);
-    ground_->paint(ctx);
+    if (!space->paintOwn(ctx)) ground_->paint(ctx);
     space->paintOver(ctx);
     ctx.dl.popClip();
     return;

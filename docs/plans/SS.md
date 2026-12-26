@@ -92,37 +92,22 @@ The new song does not start to play by itself.
 
 ## 3. Where the picture comes from
 
-**Both ways**, because each fails alone: at save it is free and exact but old songs have none; from the document it works for all
-but costs work and cannot show plugin windows.
+As built (SS.2, SS.5, 2026-12-25). The first plan was: at save from the open window, in the background from the document alone, with flat blocks. Neither is
+needed: **a second pqdaw without a window** (`pqdaw --song-pictures`) opens the song as this one would, lays out its real circuit view and draws it. One way for all songs, old and new,
+Live Sets too, and it is the real thing. What it cannot do is load plugins: they are plates with their names, as large as their editors were when they were last open
+(`app/editor_sizes.h`).
 
-1. **At save.** After `saveProjectAs` has written the file, the app draws the Master island once into an off-screen image when the
-   UI is idle, reads it back, and a worker packs it. It is the real renderer, so it is what the circuit looks like. Written to
-   `<song>/cache/island.pqi` (tmp + rename). `cache/` may be deleted at any time and the browser already skips it.
-2. **In the background**, for songs without one or with an old one: `loadProject` → `lower` → `buildProjectPatch` on a worker below
-   normal priority, one song at a time, only for songs that were on screen, and never while the transport runs. No samples, no
-   plugins, no engine. Kept under `%LOCALAPPDATA%\pqdaw\`, not in the user's folder: looking at a folder must not write into it.
-3. **Until then**: a plain island with the name on it. Never a spinner per song.
-4. **The open song** is not a file picture: it is the live canvas, and below half its fit a picture of that canvas made when the
-   user zooms out past Master (far out, live faces cost 3.0 to 13.6 ms a full paint, *measured*).
-
-**What is in the file**
-
-| | |
-|---|---|
-| stamp | size and time of the `project.pqd` it was made from, format number, theme name |
-| geometry | `M`, the Master's outline points, where its name stands |
-| facts | name, length, tempo, number of tracks |
-| small picture | 256 px wide: about 20 KB, 1 ms to unpack |
-| large picture | 2048 px wide: 510–580 KB, 27 ms to unpack |
-
-Sizes are *measured* on PNGs of two real circuits, with Python; the app's own PNG code was not timed. The ground is transparent and the outline is drawn live
-from its points, so colour of ground, line widths and "open / loading / failed" need no new picture.
-
-**How it stays true.** The stamp decides: another size or time of `project.pqd` means old. An old picture is still shown (a song
-rarely changes its silhouette) and made anew in the background. Another theme: the same.
-
-**What the hand-over needs that is not there yet:** which groups are open is not in the project file (left over from IS.7b). Until
-it is, a song comes back with other groups open than in its picture. SS.2 starts with that.
+- **When:** a song somebody looks at on the map (40 px wide or more) that has no picture, or one of an older file, in another theme or order, or for a window of
+  quite another shape. The largest first. Back in the song nothing more is begun. The helper runs below normal priority and goes after 20 s without work.
+- **Where:** `<library data dir>/song-pictures`, one file a song, named after the file id of its folder. Never in the user's folder. One that belongs to no
+  song of the map goes after 30 days.
+- **What is in the file:** a stamp (size and time of the `project.pqd`), the look it was drawn in, the Master's outline, the shape of the canvas, and the
+  picture at its own size and at every half of that down to 32 px, the smallest first. The halves are drawn as they are, not made from the large one, whose lines
+  would fade.
+- **Until it is there:** a plain island with the name in it. An old picture is shown until the new one comes.
+- **The open song** is drawn as it is while it is large, and by its picture when it is smaller than a quarter of the canvas and the picture still has its shape.
+- **The hand-over:** the song comes up laid out for the canvas its picture was drawn for, so nothing on it moves. Which groups are open is kept
+  in the project file since IS.7b.
 
 ## 4. Where songs lie
 
@@ -142,9 +127,7 @@ it is, a song comes back with other groups open than in its picture. SS.2 starts
 
 ## 5. What it costs
 
-**In normal work: nothing.** No scan, no picture in memory, no draw call until the camera goes past Master. One thing is added to
-every save: the picture (one off-screen frame plus reading it back; not measured, target under 10 ms on the UI thread, packing
-on a worker at about 90 ms).
+**In normal work: nothing.** No scan, no picture in memory, no draw call until the camera goes past Master, and nothing at a save.
 
 **Reading the folder** (*measured* on the real song drive, warm, in Python, only directory listings):
 
@@ -153,22 +136,12 @@ on a worker at about 90 ms).
 | one folder with 185 songs | 10 ms |
 | the whole tree: 965 songs, 10,238 directories listed, 229,000 entries | 0.84 s |
 
-So: the folder around the open song is read first and shown at once, the others follow outwards, all on one worker. The last
-result is kept in one index file together with a 64 px picture per song, so the next time everything is there before the
-disk is asked. A cold or sleeping disk was not measured.
+So: all on one worker, once the view goes past the song.
 
-**By number of songs** (*worked out* from the sizes above)
+**The pictures** (SS.2). Of each song in sight a small copy (128 px and its halves) on one of four shared pages; one that is larger on the screen has the half of its picture
+that fits as a texture of its own: 32 of them and 80 MB at most, 8 MB handed over in a frame. Back in the song only the small ones stay. Nothing is redrawn while the
+camera stands.
 
-| Songs | Index file | Small pictures read, if all are seen | Unpack on a worker | GPU, all in view at once |
-|---|---|---|---|---|
-| 20 | 0.1 MB | 0.4 MB | 20 ms | one shared page |
-| 200 | 0.8 MB | 4 MB | 0.2 s | 2 pages of 256 px pictures, or 64 px ones on one page |
-| 2,000 | 8 MB | only those larger than 64 px on screen: at most about 100 | 0.1 s | 64 px pictures, 1¼ pages (1,632 a page) |
-
-- One page is 2048 × 2048 with halvings, 22 MB. Limit: three pages (67 MB), given back when the camera is in a song again.
-- A large picture is loaded only for a song wider than 320 px on screen, two at most.
-- Drawing: a song is one textured quad, plus outline and name when larger than about 60 px. 2,000 quads in one batch is small for the
-  renderer (*guess*, bench in SS.2). Nothing is redrawn while the camera stands.
 - Audio thread: untouched.
 
 ## 6. What stands in the way, and the simplest way round
@@ -206,21 +179,13 @@ the open one lies there when it is outside the folder); a search field in the pa
 (the new tab shows the whole song at once; that is SS.3).
 
 ### SS.2 · Pictures of the songs
-**Gives:** every song saved from now on is recognisable from far by its shape and colours, and one can zoom in to look without opening it.
+**Gives:** the song map shows every song as its own circuit, islands and all, and going out of one and into another is one zoom.
 
-- First: open groups into `ViewState` and the file (IS.7b leftover).
-- New `src/views/include/pq/views/song_picture.h`:
-  ```cpp
-  struct SongPictureHead { uint64_t bytes = 0; int64_t changed = 0; ui::Rect master; std::vector<graph::Point2> outline; std::string theme; float lengthBars = 0, bpm = 0; uint32_t tracks = 0; };
-  Status writeSongPicture(const std::string& path, const SongPictureHead& head, const ui::Image& large);  // worker; makes the small one too
-  Result<SongPictureHead> readSongPictureHead(const std::string& path);
-  Result<ui::Image> readSongPicture(const std::string& path, bool large);
-  ```
-- Changed: `ViewContext::saveProjectAs` (announces "saved"), the app's idle step (draws and reads back), `song_space.cpp` (loads by size on screen), `space.cpp`.
-- **Tests:** write and read back; a damaged or cut file is "no picture", never an error; stamp; the budget holds with 2,000 songs; a save on a full or
-  read-only disk still succeeds; bench: save with and without picture, frame time with 20 / 200 / 2,000 songs.
-- **Risks:** a save when the circuit was never opened has no canvas to draw from: the model must be made for it (82 ms, 0.9 s for the very large set), so
-  such saves go to the background way of SS.5, or wait until the circuit is next shown. Reading back must not block the frame loop as F12's does.
+As built (headers say design and cost): `views/song_picture.*` the file, `views/song_painter.cpp` a song drawn without a window, `views/song_pictures.*` the pictures in
+sight (what is read, kept and asked for), `app/song_picture_maker.*` the helper process and `app/song_picture_child.cpp` its inside, `app/editor_sizes.*`;
+`space_geo` gives an island its picture's shape, `space_paint.cpp` draws it, `SpaceLayer::laidOutFor` hands the canvas' shape over.
+
+**Left:** a song that is saved gets its new picture when it is next looked at, not at the save.
 
 ### SS.3 · The flight
 **Gives:** the wish itself: fly over, it loads meanwhile, and the picture turns into the song.
@@ -286,14 +251,10 @@ As built (`leave_card.*`, `SpaceLayer::ask`, `ShellApp::flown` / `closeGone`):
 **Not in it:** closing a tab and quitting still ask in the system's box.
 
 ### SS.5 · Pictures for songs that have none
-**Gives:** old songs and songs from another machine get their shapes a little after they are first seen.
+Done with SS.2: they are drawn the same way.
 
-- `song_space.cpp` worker: `loadProject` → `lower` → `buildProjectPatch` → a draw list → off-screen image. Pauses while the transport runs. Songs over 5 MB
-  get outlines and cables only.
-- **First check:** whether `buildProjectPatch` with the device library may run off the UI thread. It is a free function, but its options
-  are callbacks of the view (`typePanel`, `controlAnchor`) and faces are widgets. If faces can not be made off-thread, the background picture
-  shows islands, cables and flat blocks, and the real one comes at the next save.
-- **Tests:** a picture for every project in the test fixtures; the same outline as the live one; no file written in the song's folder.
+### SS.7 · Into another song by the zoom alone
+**Gives:** the wheel goes on: past a song's full view it opens, as a click on it does; with the card (SS.4) if this one has changes.
 
 ### SS.6 · Search
 **Gives:** find a song by typing (placing by hand went into SS.1).

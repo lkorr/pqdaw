@@ -19,6 +19,7 @@
 
 #include "pq/app/audio_manager.h"
 #include "pq/app/editor_host.h"
+#include "pq/app/editor_sizes.h"
 #include "pq/app/os_drag.h"
 #include "pq/app/pipeline_cache.h"
 #include "pq/app/startup.h"
@@ -228,8 +229,17 @@ Result<std::unique_ptr<ShellApp>> ShellApp::create(WindowHost host, SDL_Window* 
   };
   sv.clipboards = std::make_shared<views::Clipboards>();
   sv.clipboards->setFolder(clipboardFolder());
+  sv.editorSizes = std::make_shared<EditorSizes>(editorSizesFile());  // SS.2
   // SS.1: read on its own worker when someone looks out past the song.
-  sv.songSpace = std::make_shared<views::SongSpace>(songPlacesFile(), songsFolderDir(), [raw](std::function<void()> fn) { raw->post(std::move(fn)); });
+  sv.songSpace = std::make_shared<views::SongSpace>(songPlacesFile(), songsFolderDir(), [raw](std::function<void()> fn) { raw->post(std::move(fn)); }, songPicturesDir());
+  // SS.2: a second pqdaw draws them, as they are looked at.
+  if (!app->host_.songPictureExe.empty()) app->pictureMaker_ = std::make_unique<SongPictureMaker>(app->host_.songPictureExe, [raw](uint32_t item, bool ok, const std::string& why) {
+    raw->post([raw, item, ok, why] {
+      if (!ok) std::fprintf(stderr, "pqdaw: no picture of a song: %s\n", why.c_str());
+      if (raw->services_.songSpace) raw->services_.songSpace->pictures().made(item, ok);
+    });
+  });
+  sv.songSpace->pictures().setMaker(app->pictureMaker_.get());
   sv.songSpace->onFolder = [](const std::string& dir) {
     if (const Status s = saveSongsFolderSetting(userSettingsPath(), dir); !s.ok()) std::fprintf(stderr, "pqdaw: %s\n", s.error().message.c_str());
   };
@@ -399,6 +409,8 @@ void ShellApp::startIndexer(const views::Library& lib) {
 
 ShellApp::~ShellApp() {
   flight_.reset();  // SS.3: its thread has ended
+  if (services_.songSpace) services_.songSpace->pictures().setMaker(nullptr);
+  pictureMaker_.reset();  // SS.2: … and the helper
   if (host_.showTree) host_.showTree(nullptr);
   if (watchdog_) watchdog_->setQuitting(true);  // PB.6: a plugin hanging the shutdown ends the process (no question)
   // AS.1: a clean quit (confirmQuit let it go ahead, or nothing differs from the saved file) deletes the autosave; any

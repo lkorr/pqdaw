@@ -19,6 +19,8 @@
 #include <vector>
 
 #include "pq/app/editor_host.h"
+
+#include "pq/app/editor_sizes.h"
 #include "pq/app/gl_capture.h"
 #include "pq/app/plugin_pool.h"
 #include "pq/document/model.h"
@@ -844,6 +846,7 @@ void EditorHost::open(uint32_t device, Entry& e, doc::PluginEditorMode m) {
         return x.first != device && !x.second->opened && x.second->mode == doc::PluginEditorMode::Node && keyOf(doc::DeviceId{x.first}) == key;
       });
     usual = e.world;
+    if (cfg_.sizeMeasured) cfg_.sizeMeasured(key, e.world);
   }
   if (m == doc::PluginEditorMode::Window && e.resizable)
     SetWindowLongPtrW(e.hwnd, GWL_STYLE, GetWindowLongPtrW(e.hwnd, GWL_STYLE) | WS_THICKFRAME | WS_MAXIMIZEBOX);
@@ -1260,10 +1263,13 @@ std::optional<ui::Vec2> EditorHost::nodeSize(doc::DeviceId d) {
     if (e.opened) return std::nullopt;  // (it did not open)
   }
   // BR.S: still to open: the size its node will most likely have, so the block does not jump when it opens — the
-  // node's own, else this plugin's editor's size the last time it was open in this session, else a usual one.
+  // node's own, else this plugin's editor's size the last time it was open, else a usual one.
   if (const ui::Vec2 u = userSize(d.value); u.x > 0.0f && u.y > 0.0f) return u;
-  if (const auto k = lastWorld_.find(keyOf(d)); k != lastWorld_.end()) return k->second;
-  return ui::Vec2{480.0f, 320.0f};
+  const std::string key = keyOf(d);
+  if (const auto k = lastWorld_.find(key); k != lastWorld_.end()) return k->second;
+  if (cfg_.usualSize)
+    if (const std::optional<ui::Vec2> known = cfg_.usualSize(key)) return known;
+  return EditorSizes::kUsual;
 }
 
 // BR.S: the capture device is made on a thread of its own (CaptureDevice::createAsync) as soon as a plugin exists; the

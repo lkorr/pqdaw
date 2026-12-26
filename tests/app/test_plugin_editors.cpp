@@ -32,6 +32,7 @@
 
 #include "../plugins/plugin_test_util.h"
 #include "pq/app/editor_host.h"
+#include "pq/app/editor_sizes.h"
 #include "pq/app/gl_capture.h"
 #include "pq/app/plugin_pool.h"
 #include "pq/app/plugin_wake.h"
@@ -2281,6 +2282,52 @@ TEST_CASE("IS.9 editors: none opens while the canvas zooms; those on screen then
   a.frames(3);
   CHECK(a.host->stats().openLayouts == told);
   CHECK(a.view().stats().relayouts + a.view().stats().rebuilds == laid);
+}
+
+TEST_CASE("SS.2 editors: how large an editor is, is known in the next run: its node has that size before it is open, and nothing moves when it is") {
+  std::map<std::string, ui::Vec2> kept;
+  const auto keeping = [&](app::EditorHost::Config& c) {
+    c.openAdded = false;
+    c.usualSize = [&](const std::string& key) { return kept.contains(key) ? std::optional(kept.at(key)) : std::nullopt; };
+    c.sizeMeasured = [&](const std::string& key, ui::Vec2 size) { kept[key] = size; };
+  };
+  const auto asLoaded = [](EditorApp& a) {  // its mode as a project has it, out of sight
+    views::circuit::CircuitCanvas::View away = a.view().canvas().view();
+    a.view().canvas().setView({away.x + 40000.0, away.y, 1.0});
+    a.d.tree().layoutNow();
+    a.frames(2);
+    doc::DocumentStore& st = a.ctx->store();
+    st.view().pluginEditors[a.dev.value].mode = doc::PluginEditorMode::Node;
+    REQUIRE(st.dispatch(doc::SetPluginParamConfigured{a.dev, doc::findDevice(*a.ctx->doc(), a.dev).device->plugin->params.at(0).id, true}).ok());
+    a.frames(3);
+    REQUIRE(a.node().editor);
+    REQUIRE_FALSE(a.host->opened(a.dev));
+  };
+  ui::Vec2 was;
+  {
+    EditorApp a(PluginFormat::Clap, keeping);
+    asLoaded(a);
+    CHECK(kept.empty());
+    CHECK(a.node().editorW == app::EditorSizes::kUsual.x);
+    a.zoomTo(1.0);
+    REQUIRE(a.waitUntil(10.0, [&] { return a.host->opened(a.dev); }));
+    a.frames(3);
+    was = {a.node().editorW, a.node().editorH};
+    REQUIRE(kept.size() == 1);
+    CHECK(kept.begin()->first.starts_with("clap:"));
+    CHECK(kept.begin()->second.x == was.x);
+    CHECK(kept.begin()->second.y == was.y);
+    CHECK(was.x != app::EditorSizes::kUsual.x);
+  }
+  EditorApp b(PluginFormat::Clap, keeping);
+  asLoaded(b);
+  CHECK(b.node().editorW == was.x);
+  CHECK(b.node().editorH == was.y);
+  const uint64_t told = b.host->stats().openLayouts;
+  b.zoomTo(1.0);
+  REQUIRE(b.waitUntil(10.0, [&] { return b.host->opened(b.dev); }));
+  b.frames(3);
+  CHECK(b.host->stats().openLayouts == told);
 }
 
 // Audit findings 8 and 16: the editor is asked for a zoom's scale once the zoom stood still for Config::rescaleDelay

@@ -791,6 +791,7 @@ Result<std::unique_ptr<WindowApp>> openWindowApp(const CliOptions& o, bool hidde
     host.drawNow = [a = app.get()] { a->drawNow(); };
     host.applyTheme = [a = app.get()](std::string_view id, const ThemeParts& parts) { a->applyThemePreset(id, parts); };
     host.recycle = &recycleFiles;
+    host.songPictureExe = SongPictureMaker::thisExe();  // SS.2
     auto shell = ShellApp::create(std::move(host), app->window->sdl(), o);
     if (!shell) return std::move(shell).error();
     app->shell = std::move(*shell);

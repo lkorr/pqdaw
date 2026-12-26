@@ -849,6 +849,7 @@ void ProjectPatchView::rebuild() {
   std::optional<CablesStill> still;
   if (anew) still.emplace(*canvas_);
   if (const ui::IRect r = canvas_->rect(); (!fitted_ || anew) && r.w > 0 && r.h > 0) aspect_ = static_cast<float>(r.w) / static_cast<float>(r.h);
+  if (const float as = !fitted_ && space_ != nullptr ? space_->laidOutFor() : 0.0f; as > 0.0f) aspect_ = as;  // SS.2: it was seen like that
   opt.aspect = aspect_;
   opt.layoutCache = &layoutCache_;
   opt.snapshot = snap;

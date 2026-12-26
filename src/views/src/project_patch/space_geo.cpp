@@ -186,7 +186,7 @@ std::shared_ptr<const SpaceGeo::Shape> SpaceGeo::build(const SongMap& map, uint3
   return s;
 }
 
-void SpaceGeo::make(const SongMap& map, uint32_t open, const SpaceRect& song, std::span<const SongMap::Put> put, uint32_t ground) {
+void SpaceGeo::make(const SongMap& map, uint32_t open, const SpaceRect& song, std::span<const SongMap::Put> put, uint32_t ground, std::span<const float> aspects) {
   const size_t n = map.items().size();
   root_ = map.root();
   open_ = open;
@@ -249,16 +249,17 @@ void SpaceGeo::make(const SongMap& map, uint32_t open, const SpaceRect& song, st
   // … and from the songs folder inwards.
   frames_[root_] = f;
   rects_[root_] = f.of(fits_[root_]);
-  inwards(map, root_);
+  inwards(map, root_, aspects);
   if (open_ != kNone) rects_[open_] = song;  // (exactly)
 }
 
-void SpaceGeo::inwards(const SongMap& map, uint32_t folder) {
+void SpaceGeo::inwards(const SongMap& map, uint32_t folder, std::span<const float> aspects) {
   const SpaceFrame f = frames_[folder];
   for (const uint32_t c : map[folder].items) {
     if (!map[c].shown) continue;
-    const SongBox b = boxOf(map, c);
+    SongBox b = boxOf(map, c);
     if (map[c].kind != SongKind::Folder) {
+      if (const float a = c < aspects.size() ? aspects[c] : 0.0f; a > 0.0f) b.w > a * b.h ? b.w = a * b.h : b.h = b.w / a;
       rects_[c] = f.of(b);
       continue;
     }
@@ -266,7 +267,7 @@ void SpaceGeo::inwards(const SongMap& map, uint32_t folder) {
     const double k = f.k * std::min(double{b.w} / own.w, double{b.h} / own.h);
     frames_[c] = {f.ox + f.k * b.x - k * own.x, f.oy + f.k * b.y - k * own.y, k};
     rects_[c] = frames_[c].of(own);
-    inwards(map, c);
+    inwards(map, c, aspects);
   }
 }
 

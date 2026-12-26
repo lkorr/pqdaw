@@ -276,6 +276,8 @@ public:
   void setCablesAnimated(bool on);
   bool cablesAnimated() const noexcept;
   bool cablesMoving() const noexcept;  // a cable swings (the canvas runs frames until it settles)
+  // SS.2: only what is on it, on nothing: no ground colour, no background art, no grid (a picture that is laid on another ground).
+  void setBare(bool on);
   // The cable of scene wire `wire` as it hangs now (world units, source → target; empty: not a cable), its middle.
   std::span<const graph::Point2> cablePoints(uint32_t wire) const noexcept;
   graph::Point2 cableMidpoint(uint32_t wire) const noexcept;

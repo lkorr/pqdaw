@@ -21,6 +21,7 @@
 #include "pq/app/clip_export.h"
 #include "pq/app/clip_waves.h"
 #include "pq/app/editor_host.h"
+#include "pq/app/editor_sizes.h"
 #include "pq/app/export_service.h"
 #include "pq/app/note_stage_render.h"
 #include "pq/app/os_drag.h"
@@ -292,6 +293,10 @@ void ProjectTab::makeEditors() {
     ec.windowOnly = [scan](const std::string& key) { return scan->windowEditor(key); };
     ec.setWindowOnly = [scan](const std::string& key, bool on) { scan->setWindowEditor(key, on); };
     ec.editorHint = [scan](const std::string& key) { return scan->hasEditor(key); };
+  }
+  if (app_.editorSizes) {
+    ec.usualSize = [sizes = app_.editorSizes](const std::string& key) { return sizes->of(key); };
+    ec.sizeMeasured = [sizes = app_.editorSizes](const std::string& key, ui::Vec2 size) { sizes->opened(key, size); };
   }
   ec.wakeAfter = [type = app_.userEvent, id = id_](double seconds) { startTimer(type, kEditorPump, seconds, id); };
   // VP.6b: the status line for a node editor that never drew (it opens in a Window).

@@ -131,6 +131,10 @@ public:
     // BR.S: whether the plugin has an editor, when known without asking it (the scan's descriptor): a new device's
     // block is its editor's plate before its instance exists. Unset / nullopt: assumed (the instance is asked at open).
     std::function<std::optional<bool>(const std::string& key)> editorHint;
+    // SS.2: the size a plugin's editor had when it was last open, in an earlier run or another tab (editor_sizes.h), and that it is open now.
+    // Unset: only this host's own are known.
+    std::function<std::optional<ui::Vec2>(const std::string& key)> usualSize;
+    std::function<void(const std::string& key, ui::Vec2 size)> sizeMeasured;
     // BR.S: calls pump() once, `seconds` from now (a session kept for a hidden node ends then). Unset: at a later pump.
     std::function<void(double seconds)> wakeAfter;
     // BR.S: a zoom asks an editor for another scale after this long without another zoom (0: at once; tests).

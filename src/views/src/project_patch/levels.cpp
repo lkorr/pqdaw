@@ -211,6 +211,29 @@ bool ProjectPatchView::levelView(const Level& l, View& to) const {
   return true;
 }
 
+bool ProjectPatchView::framePicture(ui::Rect& island, ui::Rect& all, std::vector<graph::Point2>& outline) {
+  sync();
+  ui::Rect r;
+  double lw = 0.0, lh = 0.0;
+  canvasSize(*this, lw, lh);
+  if (!wholeSong() || !(lw > 0.0) || !(lh > 0.0) || !levelRect({}, r) || !(r.x1 > r.x0) || !(r.y1 > r.y0) || patch_.master >= patch_.islands.size()) return false;
+  constexpr float kRound = 0.03f;  // of its longer side: what glows round it
+  const float by = kRound * std::max(r.x1 - r.x0, r.y1 - r.y0);
+  ui::Rect most{r.x0 - by, r.y0 - by, r.x1 + by, r.y1 + by};
+  float end = -1.0f;  // where its cable goes out: from there its name reads to the right, as large at every zoom (CircuitCanvas, the terminals' names)
+  constexpr double kNameWide = 34.0;  // logical px
+  for (const Node& n : patch_.nodes)
+    if (n.kind == NodeKind::Output && n.band == patch_.master) end = n.x + 0.5f * n.w, most = {std::min(most.x0, n.x - 4.0f), std::min(most.y0, n.y - 4.0f), std::max(most.x1, n.x + n.w + 4.0f), std::max(most.y1, n.y + n.h + 4.0f)};
+  View v = fitted(lw, lh, most, {0.0, 3.0});
+  for (int i = 0; i < 3 && end >= 0.0f && end + kNameWide / v.zoom > most.x1; ++i) most.x1 = end + static_cast<float>(1.02 * kNameWide / v.zoom), v = fitted(lw, lh, most, {0.0, 3.0});
+  if (!(v == canvas_->view())) canvas_->setView(v);
+  const ui::Vec2 a = canvas_->toDevice({r.x0, r.y0}), b = canvas_->toDevice({r.x1, r.y1}), c = canvas_->toDevice({most.x0, most.y0}), d = canvas_->toDevice({most.x1, most.y1});
+  island = {a.x, a.y, b.x, b.y}, all = {c.x, c.y, d.x, d.y};
+  outline.clear();
+  for (const graph::Point2 p : patch_.islands[patch_.master].outline.line(0)) outline.push_back({(p.x - r.x0) / (r.x1 - r.x0), (p.y - r.y0) / (r.y1 - r.y0)});
+  return true;
+}
+
 double ProjectPatchView::levelZoom(const Level& l) const {
   View v;
   return levelView(l, v) ? v.zoom : 0.0;

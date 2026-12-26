@@ -74,7 +74,10 @@ public:
 
   // From the map as it is. `open`: the song that is open (kNone: it is not in the songs folder: it lies beside it); `song`: its Master.
   // `put`: a drag's places instead of the map's, on `ground`: that folder keeps its fit in the one around it until it is let go.
-  void make(const library::SongMap& map, uint32_t open, const SpaceRect& song, std::span<const library::SongMap::Put> put = {}, uint32_t ground = kNone);
+  // SS.2: `aspects`: by item, how wide a song's picture is to its height (0, or beyond the end: it has none): its island has that shape in its
+  // box, as the open song has.
+  void make(const library::SongMap& map, uint32_t open, const SpaceRect& song, std::span<const library::SongMap::Put> put = {}, uint32_t ground = kNone,
+            std::span<const float> aspects = {});
   void clear();
 
   bool empty() const noexcept { return root_ == kNone; }
@@ -101,7 +104,7 @@ public:
 
 private:
   std::shared_ptr<const Shape> build(const library::SongMap& map, uint32_t folder, std::span<const library::SongMap::Put> put);
-  void inwards(const library::SongMap& map, uint32_t folder);
+  void inwards(const library::SongMap& map, uint32_t folder, std::span<const float> aspects);
   library::SongBox boxOf(const library::SongMap& map, uint32_t i) const;
 
   uint32_t root_ = kNone, open_ = kNone;

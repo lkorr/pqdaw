@@ -27,6 +27,7 @@
 
 #include "pq/library/song_map.h"
 #include "pq/ui/overlay.h"
+#include "pq/views/song_pictures.h"
 
 namespace pq::views {
 
@@ -42,14 +43,15 @@ public:
   struct Listener {
     virtual void songSpaceChanged() = 0;  // the map, the state or the folder
     virtual void songOpened() = 0;        // `going` was taken: its project is shown
+    virtual void songPicturesChanged() {}  // SS.2: there is more to show of them
 
   protected:
     ~Listener() = default;
   };
   using Poster = std::function<void(std::function<void()>)>;  // runs it on the UI thread, soon; from any thread
 
-  // `file`: songs.json; `folder`: the songs folder (UTF-8, "" none).
-  SongSpace(std::filesystem::path file, std::string folder, Poster post = {});
+  // `file`: songs.json; `folder`: the songs folder (UTF-8, "" none); `pictures`: where the songs' pictures are kept (empty: none).
+  SongSpace(std::filesystem::path file, std::string folder, Poster post = {}, std::filesystem::path pictures = {});
   ~SongSpace();
   SongSpace(const SongSpace&) = delete;
   SongSpace& operator=(const SongSpace&) = delete;
@@ -65,6 +67,7 @@ public:
   // Someone looks at it: the folder is read again when that was a while ago (`now`: whatever it was).
   void look(bool now = false);
   static constexpr double kLookAgain = 3.0;  // seconds
+  SongPictures& pictures() noexcept { return pictures_; }  // SS.2
   uint32_t scans() const noexcept { return scans_; }  // so far (tests)
 
   // ---- edits (SongMap's; each is saved)
@@ -85,6 +88,7 @@ public:
     // SS.3: its island as it was seen last, in logical px of that circuit's canvas: the song comes up lying just there, and the island fades.
     uint32_t item = library::SongMap::kNone;
     ui::Rect at{};
+    float canvas = 0.0f;  // SS.2: SongPictureHead::canvas of the picture it was seen as: it comes up laid out as that shows it. 0: there was none
   };
   std::optional<Going> going;
   // Held by the circuit that took it until its view has come to rest: what would hold up a frame and can wait (a plugin's load) waits for that.
@@ -115,6 +119,7 @@ private:
   uint32_t scans_ = 0;
   std::vector<Listener*> listeners_;
   std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
+  SongPictures pictures_;
 
   std::shared_ptr<std::atomic<bool>> cancel_;  // the running scan's
   std::thread worker_;

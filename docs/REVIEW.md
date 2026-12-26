@@ -5529,3 +5529,9 @@ stripes), and the Display tab golden with the new rows. Not checked live.
 ## EQ.7 👁 One band beside the EQ's display (2026-12-25)
 - Open a song with EQs in it, and make a new one: only one column of sliders on the right. Click the points on the curve: the column is that band's. The coloured bar under it goes to the others, "Bands" opens all.
 - Before the first click it shows band 1. Or should it be empty until you click one?
+
+## SS.2 👁 Your songs as they are (2026-12-25)
+- In the circuit press Q past the whole song: the other songs are their own circuits now, with all islands. The first time they come one after the other, a second or so each (the 134-track one longer). Go in with Ctrl and the wheel: do they stay sharp, and does it feel like one zoom when you click and the song opens?
+- The songs' names stand in the upper line of their islands and go as you come close. Right, or too much over the picture?
+- Live Sets are paler, with a picture of what they would be as an import. Good, or leave them plain?
+- Plugins are dark plates with their names there: no plugin is loaded for a picture.

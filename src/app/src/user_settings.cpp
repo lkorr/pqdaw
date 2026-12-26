@@ -673,6 +673,16 @@ std::filesystem::path songPlacesFile() {
   return dir.empty() ? std::filesystem::path() : pathFromUtf8(dir) / "songs.json";
 }
 
+std::filesystem::path songPicturesDir() {
+  const std::string dir = libraryDataDir();
+  return dir.empty() ? std::filesystem::path() : pathFromUtf8(dir) / "song-pictures";
+}
+
+std::filesystem::path editorSizesFile() {
+  const std::string dir = libraryDataDir();
+  return dir.empty() ? std::filesystem::path() : pathFromUtf8(dir) / "editor-sizes.json";
+}
+
 void loadMetaDefaults(const std::string& path) {
   std::ifstream in(pathFromUtf8(path), std::ios::binary);
   if (!in) return;
