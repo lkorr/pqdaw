@@ -53,6 +53,7 @@
 #include "pq/views/clipboards.h"
 #include "pq/views/computer_keyboard.h"
 #include "pq/views/export/export_port.h"
+#include "pq/views/island_order.h"
 #include "pq/views/shelved.h"
 #include "pq/views/track_renders.h"
 #include "pq/views/transport_port.h"
@@ -387,6 +388,7 @@ struct ViewPrefs {
   bool visualizerMixer = true;  // VS.34: the Visualizer's names are a small mixer
   float circuitWindowX = 0.0f, circuitWindowY = 0.0f, circuitWindowW = 0.0f, circuitWindowH = 0.0f;
   std::optional<doc::CircuitLayout> circuitLayout;  // IS.5: one of kCircuitLayoutChoices
+  IslandOrder islandOrder = IslandOrder::Track;     // IS.16: in which order the islands lie
   // VS.2: the Visualizer's place (as the circuit window's), the height of its upper view, and which of the two it shows.
   float visualizerX = 0.0f, visualizerY = 0.0f, visualizerW = 0.0f, visualizerH = 0.0f;
   float visualizerSplit = 220.0f;

@@ -293,6 +293,19 @@ private:
   mutable std::vector<int32_t> rowOfBand_;  // per band
 };
 
+// While everything goes somewhere else at once (another layout, a shuffle): the cables hang there, none swings over from where it was.
+class CablesStill {
+public:
+  explicit CablesStill(ProjectCanvas& canvas) : canvas_(canvas), swing_(canvas.cablesAnimated()) { canvas_.setCablesAnimated(false); }
+  ~CablesStill() { canvas_.setCablesAnimated(swing_); }
+  CablesStill(const CablesStill&) = delete;
+  CablesStill& operator=(const CablesStill&) = delete;
+
+private:
+  ProjectCanvas& canvas_;
+  const bool swing_;
+};
+
 // IS.4: the least x and y a top-level block of band `b` has in `p`: its strip's wall and title. An island has neither (its
 // outline follows what it holds), nor has a scoped patch.
 inline bool walled(const ProjectPatch& p) noexcept { return !p.scoped && p.islands.empty(); }

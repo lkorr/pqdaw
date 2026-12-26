@@ -133,14 +133,17 @@ struct IslandParts {
   // (the islands, their names, the ways from them to the Σ), a little less, so that the largest of them show in the line as gentle
   // bends. A calm shape whatever they are like; the box is free anyway (island_arrange.h). What the user has put left of its row,
   // among the islands, is in the second one.
+  // IS.16: with Island::corner no two boxes but all of it, and round that without the corners in which there is nothing (cutCorners):
+  // the row may stand anywhere, and a block of islands seldom fills its rect.
   //   outlineOf(region)   its outline, or null: it is not there
   //   nameBy(band)        how far that island's name is from where the model has it
   //   wayOf(band)         the points of its way to the Σ
   //   by(node)            how far a block of the row is from where the model has it
   template <class OutlineOf, class NameBy, class WayOf, class By>
   void addAround(const ProjectPatch& pp, uint32_t bi, const OutlineOf& outlineOf, const NameBy& nameBy, const WayOf& wayOf, const By& by) {
-    const Band& b = pp.bands[bi];
     const Island& own = pp.islands[bi];
+    if (own.corner > 0.0f) return addAll(pp, bi, outlineOf, nameBy, wayOf, by);
+    const Band& b = pp.bands[bi];
     const float distance = own.grow * shapeOf(own.look).distance;
     IslandRect row = kNothing, all = kNothing;
     addName(own, own);
@@ -185,6 +188,85 @@ private:
   static void add(IslandRect& a, const IslandRect& r) noexcept {
     a.x0 = std::min(a.x0, r.x0), a.y0 = std::min(a.y0, r.y0), a.x1 = std::max(a.x1, r.x1), a.y1 = std::max(a.y1, r.y1);
   }
+
+  template <class OutlineOf, class NameBy, class WayOf, class By>
+  void addAll(const ProjectPatch& pp, uint32_t bi, const OutlineOf& outlineOf, const NameBy& nameBy, const WayOf& wayOf, const By& by) {
+    const Band& b = pp.bands[bi];
+    const Island& own = pp.islands[bi];
+    const float inset = 1.35f * own.grow * shapeOf(own.look).distance;  // (the islands in it bring lines of their own)
+    full_.clear();
+    const auto block = [&](uint32_t n) {
+      if (n >= pp.nodes.size()) return;
+      addMember(pp.nodes[n], by(n));
+      full_.push_back(members.back());
+    };
+    for (const uint32_t n : {b.source, b.tuning, b.groove, b.audioIn, b.mixer}) block(n);
+    for (const uint32_t d : b.devices) block(d);
+    const auto cable = [&](std::span<const graph::Point2> way, float half) {
+      for (size_t k = 0; k + 1 < way.size(); ++k)
+        full_.push_back({std::min(way[k].x, way[k + 1].x) - half, std::min(way[k].y, way[k + 1].y) - half, std::max(way[k].x, way[k + 1].x) + half, std::max(way[k].y, way[k + 1].y) + half, 0.0f});
+    };
+    for (uint32_t c = 0; c < pp.bands.size(); ++c) {
+      if (c == bi || (c == pp.master ? kNone : pp.bands[c].parent >= 0 ? static_cast<uint32_t>(pp.bands[c].parent) : pp.master) != bi) continue;
+      const IslandOutline* o = outlineOf(c);
+      if (o == nullptr || o->empty()) continue;
+      const IslandRect& r = o->outerBounds;
+      const float x = std::min(inset, 0.3f * (r.x1 - r.x0)), y = std::min(inset, 0.3f * (r.y1 - r.y0));
+      full_.push_back({r.x0 + x, r.y0 + y, r.x1 - x, r.y1 - y, 0.0f});
+      inside.push_back(o);
+      addName(pp.islands[c], own, nameBy(c));
+      cable(wayOf(c), 0.0f);
+    }
+    const graph::Point2 name = b.source < pp.nodes.size() ? by(b.source) : graph::Point2{};  // (it stands over the row)
+    addName(own, own, name);
+    if (own.nameSize > 0.0f) {
+      const float h = 0.38f * own.nameSize, x = own.nameX + name.x, y = own.nameY + name.y;
+      full_.push_back({x, y - h, x + islandNameWidth(own.name, own.nameSize), y + h, 0.0f});
+    }
+    if (full_.empty()) return;
+    IslandRect all = kNothing;
+    for (const IslandRect& r : full_) add(all, r);
+    if (bi == pp.master) {  // (its cable leaves it: no corner is cut out there)
+      const size_t from = full_.size();
+      cable(wayOf(bi), 30.0f);
+      for (size_t k = from; k < full_.size(); ++k) {
+        IslandRect& r = full_[k];
+        r = {std::clamp(r.x0, all.x0, all.x1), std::clamp(r.y0, all.y0, all.y1), std::clamp(r.x1, all.x0, all.x1), std::clamp(r.y1, all.y0, all.y1), 0.0f};
+      }
+    }
+    cutCorners(all, own.corner * (all.x1 - all.x0) * (all.y1 - all.y0), 0.35f * inset);
+  }
+  // `all` without the largest empty rect in each corner (`full_` is what there is) that is at least `least` large, `off` less of it.
+  void cutCorners(const IslandRect& all, float least, float off) {
+    const float w = all.x1 - all.x0, h = all.y1 - all.y0;
+    float nx[4] = {}, ny[4] = {};  // corner k: 1 right, 2 bottom
+    for (int k = 0; k < 4; ++k) {
+      near_.clear();
+      for (const IslandRect& r : full_) near_.push_back({(k & 1) != 0 ? all.x1 - r.x1 : r.x0 - all.x0, (k & 2) != 0 ? all.y1 - r.y1 : r.y0 - all.y0});
+      std::sort(near_.begin(), near_.end(), [](graph::Point2 a, graph::Point2 b) { return a.x < b.x; });
+      float y = 1e30f, best = least;
+      for (const graph::Point2 q : near_) {  // (as far as the next one's edge, as deep as those before it leave)
+        if (y < 1e29f && q.x * y > best && q.x > 0.1f * w && y > 0.12f * h) best = q.x * y, nx[k] = q.x, ny[k] = y;
+        y = std::min(y, q.y);
+      }
+      nx[k] = std::max(0.0f, nx[k] - off), ny[k] = std::max(0.0f, ny[k] - off);
+    }
+    const auto less = [&](int a, int b) { (nx[a] * ny[a] < nx[b] * ny[b] ? nx[a] : nx[b]) = 0.0f; };
+    for (const auto& [a, b] : {std::pair{0, 1}, std::pair{2, 3}, std::pair{0, 2}, std::pair{1, 3}})  // (both of a side: what is between them would jut out)
+      if (nx[a] > 0.0f && nx[b] > 0.0f) less(a, b);
+    for (const auto& [a, b] : {std::pair{0, 3}, std::pair{1, 2}})  // (two that reach over each other)
+      if (nx[a] + nx[b] > w && ny[a] + ny[b] > h) less(a, b);
+    float ys[6] = {0.0f, nx[0] > 0.0f ? ny[0] : 0.0f, nx[1] > 0.0f ? ny[1] : 0.0f, nx[2] > 0.0f ? h - ny[2] : h, nx[3] > 0.0f ? h - ny[3] : h, h};
+    std::sort(std::begin(ys), std::end(ys));
+    for (int k = 0; k + 1 < 6; ++k) {
+      if (ys[k + 1] - ys[k] < 0.5f) continue;
+      const float y = 0.5f * (ys[k] + ys[k + 1]);
+      const float x0 = std::max(y < ny[0] ? nx[0] : 0.0f, y > h - ny[2] ? nx[2] : 0.0f), x1 = std::max(y < ny[1] ? nx[1] : 0.0f, y > h - ny[3] ? nx[3] : 0.0f);
+      if (x0 + x1 < w) members.push_back({all.x0 + x0, all.y0 + ys[k], all.x1 - x1, all.y0 + ys[k + 1], 0.0f});
+    }
+  }
+  std::vector<IslandRect> full_;
+  std::vector<graph::Point2> near_;
 };
 
 }  // namespace pq::views::project_patch

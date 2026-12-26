@@ -24,7 +24,18 @@ Pictures: `build/drafts/circuit-mockups/20-I1-Song.png` (whole song), `23-I4-Zoo
 | IS.11 – IS.13 | Free, Columns, Cards | dropped (user, 2026-12-25: "99% sure" that only Islands stays) |
 | IS.14 | Islands as the app's default; Classic stays in the switch, nothing is refined there | done |
 | IS.15 | the strips deleted: only after the user has worked with Islands and says so | |
-| IS.16 | other shapes: Master and the groups' cables not always at the right, an order by name, a shuffle (user, 2026-12-25) | variants being drawn |
+| IS.16 | where the islands lie: Master and the groups' own rows inside the outline, right unless the user moves them (dragged, or Mixer Side), an order by name, age or size, a shuffle (user, 2026-12-25) | patch in four slices: the arranger, the sides and their menu; the drag; Order and Shuffle; today's columns removed |
+
+## IS.16: where the islands lie (2026-12-25)
+The user: "Right now, the master out is always in the same position. And most of the project files have the same kind of weird jutting out shape. And every group always seems to have a cable coming out of the right."
+After the variants: "Let's just default to idk on the right similar to how it is now (doesn't jut out though) when you load a new project but if the user moves the master it's remembered there so E own character".
+- So a song gets its character from what the user moved, never from a number: Right for every song and group; the side, and the place, are in the project. A row moved by hand moves nothing but what is in its way.
+- Order is an app setting (all songs look alike), Shuffle is the project's (`shuffles`, one undo step). Neither moves an island the user has put somewhere, nor a row to another side; but where on that side a row stands, a shuffle, another order and Reset Layout decide with the rest (kept at the very spot the 23-track song was 3 to 10 % looser: Q?-IS.16-a).
+- A shuffle may go through the order backwards or start at another track in Track Order only; by name, age or size the order is what was asked for.
+- By age = by track id: of the tracks that are there, a later one always has the larger id (one that was deleted, saved and opened can give its number to the next; the order stays right). A copy is as old as the copying.
+- The outline of the whole song leaves out only an empty corner of more than a fifth of it (a group's: 4.5 %): with a few tracks it is one calm shape.
+- No Left: a row reads left to right, its mixer would point into the song.
+- Plans are not made again for a new track: it goes beside its neighbour in the order. Shuffle, another order and Reset Layout make one.
 
 ## Decided by the user
 0. 2026-12-25: "99% sure we're just going to commit to only doing the islands look for the circuit view. So don't stress about refining details on the other views". So 1 is
@@ -67,7 +78,7 @@ Pictures: `build/drafts/circuit-mockups/20-I1-Song.png` (whole song), `23-I4-Zoo
 - Lane tabs of a stack show on hover / selection.
 - A block dropped on the ground of an island AROUND its own stays in its track (the island stretches); in a foreign island it moves there.
 
-## From the arranger draft (`arrange/`, accepted)
+## From the arranger draft (`arrange/`, accepted; the columns are gone since IS.16, the homes are as here)
 - A track inserted mid-column goes right under its predecessor and the rest of the column moves down (track order wins over "nearest free spot").
 - A wider island pushes the whole next column, not single islands.
 - A stored home = id, x, y, user, parent, band; each sum row has a home of its own. The place store (P8) saves these.

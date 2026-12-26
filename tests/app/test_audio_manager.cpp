@@ -376,6 +376,7 @@ TEST_CASE("settings: the view prefs section (T4.15) round-trips next to the audi
   v.circuitMode = views::CircuitMode::TrackRow;  // CW.1, CI.1
   v.circuitPinMixers = true;  // CI.3
   v.circuitLayout = doc::CircuitLayout::Islands;  // IS.5
+  v.islandOrder = views::IslandOrder::Added;  // IS.16
   v.circuitWindowX = 400.0f, v.circuitWindowY = 90.0f, v.circuitWindowW = 760.0f, v.circuitWindowH = 520.0f;
   v.visualizerX = 60.0f, v.visualizerY = 280.0f, v.visualizerW = 1100.0f, v.visualizerH = 480.0f;  // VS.2
   v.visualizerSplit = 180.0f, v.visualizerSpectrogram = false, v.visualizerTurn = pq::views::VisualizerTurn::Front, v.visualizerMarks = pq::views::MarkLook::Off, v.visualizerMarkLook = pq::views::MarkLook::Contours;
@@ -403,6 +404,8 @@ TEST_CASE("settings: the view prefs section (T4.15) round-trips next to the audi
   CHECK_FALSE(loadViewPrefs(path).circuitLayout.has_value());  // IS.14: Classic chosen stays
   { std::ofstream(path) << R"({"views": {"circuitLayout": "columns"}})"; }
   CHECK(loadViewPrefs(path).circuitLayout == doc::CircuitLayout::Islands);  // not a choice: the default
+  { std::ofstream(path) << R"({"views": {"islandOrder": "mood"}})"; }
+  CHECK(loadViewPrefs(path).islandOrder == views::IslandOrder::Track);  // IS.16: likewise
   { std::ofstream(path) << R"({"views": {"circuitShowInactive": "yes"}})"; }
   CHECK_FALSE(loadViewPrefs(path).circuitShowInactive);  // the wrong type keeps the default
   { std::ofstream(path) << R"({"views": {"grid": {"adaptive": 1, "level": -40, "fixed": 99, "tuplet": 0}}})"; }  // GZ.1

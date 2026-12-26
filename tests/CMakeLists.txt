@@ -490,8 +490,9 @@ pq_add_test(pq_tests_views PERF  # T4.13: the project patch view's wall-clock ch
     views/test_group_orders.cpp  # IS.8c: groups opened and closed in any order: nothing on another, the signal left to right
     views/test_islands_drag.cpp  # IS.7a: drags in it that change the circuit: onto a cable, a block, another island, a copy, a track
     views/test_islands_places.cpp  # IS.7b: blocks, mixers and tracks put by hand, Reset Layout, undo and its picture, a double click into a group
+    views/test_island_shapes.cpp  # IS.16: where the islands lie: each row on its side, the rest in order round it, homes, shuffles; random songs (slow)
+    views/test_islands_sides.cpp  # IS.16: … by the window's events: the master's and a group's row moved, Mixer Side, Shuffle, Order, what arranges and what not
     views/test_path_bar.cpp  # IS.5: the bar over it: steps, menus, the switch, room, keys, idle
-    views/test_island_arrange.cpp  # IS.4: rows, columns, sums and the cables between them
     views/test_island_outline.cpp  # IS.4: the soft outlines: distances, one closed line each, names, meshes
     views/test_track_face.cpp  # IS.4: the track node: buttons, the miniature, what it costs
     views/test_circuit_layout.cpp  # BR22.B: Ctrl+G packs, the group strip, the note jack, the left wall, room before the mixer, cables of folded tracks, sharp panels, face.on

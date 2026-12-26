@@ -20,6 +20,14 @@
 // Reset Layout (ops::resetCircuitLayout, edit_circuit.h) takes the places away and counts up the islands whose inside is to
 // be arranged afresh (LayoutPlaces::resets): a home made under another count than its parent's is none.
 //
+// Shuffle (ops::shuffleCircuitLayout, IS.16) asks for another arrangement of all of it: it counts up LayoutPlaces::shuffles, and
+// what was made under another count is no home any more. The places stay. A layout that can be arranged in several ways (Islands:
+// the order of the tracks, views island_order.h) numbers them (LayoutPlaces::arrangement); the homes of one say nothing about
+// another.
+//
+// The own row of a group, or of the master, has a SIDE of its island (RowSide): on which one a new arrangement puts it. The user
+// moves it there; Shuffle and Reset Layout arrange the rest round it anew, and leave it on that side.
+//
 // UI thread; the sets are immutable once shared.
 
 #include <array>
@@ -56,6 +64,12 @@ inline constexpr std::array<std::string_view, kPlaceParts> kPlacePartNames{"isla
 
 inline constexpr std::array<std::string_view, 2> kPlaceSetNames{"moved", "homes"};  // in files: PLACES, HOMES
 
+// IS.16: the side of its island on which the row of a group or of the master stands: a PlacePart::Row's `band` (numbers in files). A
+// place has with it in which arrangement it was put there: x and y count in that one; in another, only the side (0, 0 without any).
+enum class RowSide : uint8_t { Right, Bottom, Middle, Top };
+constexpr int32_t rowBand(RowSide side, uint32_t arrangement = 0) noexcept { return static_cast<int32_t>(static_cast<uint32_t>(side) + 4 * arrangement); }
+constexpr RowSide sideOfRow(int32_t band) noexcept { return static_cast<RowSide>(band & 3); }
+
 inline constexpr float kMaxCircuitCoord = 1.0e7f;  // |x|, |y| (a float has every whole number up to 1.6e7)
 
 struct PlaceKey {
@@ -68,7 +82,7 @@ struct CircuitPlace {
   PlaceKey key;
   uint32_t parent = 0;       // the id of what is around it
   float x = 0.0f, y = 0.0f;  // whole numbers
-  int32_t band = 0;          // the arranger's (IslandHome::band)
+  int32_t band = 0;          // the arranger's (IslandHome::band); a row's: rowBand
   uint32_t round = 0;        // a home's: LayoutPlaces::resetsOf(parent) when it was made
   friend bool operator==(const CircuitPlace&, const CircuitPlace&) noexcept = default;
 };
@@ -77,13 +91,15 @@ struct CircuitPlace {
 struct LayoutPlaces {
   std::vector<CircuitPlace> places;                   // sorted by key, one each
   std::vector<std::pair<uint32_t, uint32_t>> resets;  // (island, how often it was reset), sorted; those that never were are not in it
+  uint32_t shuffles = 0;     // PLACES: how often the user has shuffled it; HOMES: under which of these counts they were made
+  uint32_t arrangement = 0;  // HOMES: in which way, as the view numbers them (PLACES: 0)
 
   const CircuitPlace* find(PlaceKey key) const noexcept;
   void put(const CircuitPlace& p);
   void erase(PlaceKey key) noexcept;
   uint32_t resetsOf(uint32_t island) const noexcept;
   void reset(uint32_t island);
-  bool empty() const noexcept { return places.empty() && resets.empty(); }
+  bool empty() const noexcept { return places.empty() && resets.empty() && shuffles == 0; }
   friend bool operator==(const LayoutPlaces&, const LayoutPlaces&) noexcept = default;
 };
 
@@ -113,21 +129,26 @@ private:
 
 // ---- What the view asks and says ------------------------------------------------------------------------------------
 
-// Where `key` is to stand in `parent`: where the user put it, else its home, else none (the arranger makes one). O(log n).
+// Where `key` is to stand in `parent`: where the user put it, else its home in the `arrangement` shown, else none (the arranger
+// makes one). O(log n).
 struct CircuitSpot {
   float x = 0.0f, y = 0.0f;
   int32_t band = 0;
   bool user = false;
 };
-std::optional<CircuitSpot> circuitSpot(const Project& p, const ViewState& v, CircuitLayout l, PlaceKey key, uint32_t parent) noexcept;
+std::optional<CircuitSpot> circuitSpot(const Project& p, const ViewState& v, CircuitLayout l, PlaceKey key, uint32_t parent,
+                                       uint32_t arrangement = 0) noexcept;
+// On which side of its island the user wants the row of `track`: none said, Right.
+RowSide rowSide(const Project& p, CircuitLayout l, uint32_t track) noexcept;
 
-// The homes the arranger has just made (key, parent, x, y, band; `round` is filled in), each in place of the one it had.
-// No edit: do not follow it with ViewContext::viewStateChanged().
-void keepCircuitHomes(ViewState& v, const Project& p, CircuitLayout l, std::span<const CircuitPlace> made);
+// The homes the arranger has just made (key, parent, x, y, band; `round` is filled in), each in place of the one it had; those of
+// another arrangement or another shuffle go. No edit: do not follow it with ViewContext::viewStateChanged().
+void keepCircuitHomes(ViewState& v, const Project& p, CircuitLayout l, std::span<const CircuitPlace> made, uint32_t arrangement = 0);
 
 // ---- Undo, copies ---------------------------------------------------------------------------------------------------
 
-// The homes `then` again, and those made since for what had none, as far as they hold in `p` (where the undo goes).
+// The homes `then` again, and those made since for what had none, as far as they hold in `p` (where the undo goes). A layout
+// that was arranged in another way since (a setting, no edit): what is there now.
 CircuitPlacesPtr homesAgain(const CircuitPlacesPtr& then, const CircuitPlacesPtr& now, const Project& p);
 
 // The places of copies: `ids`: (the original's id, the copy's) of tracks and blocks. What stood in something that was not

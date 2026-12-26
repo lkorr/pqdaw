@@ -103,6 +103,7 @@
 #include "pq/views/circuit/orbit.h"
 #include "pq/views/circuit/ortho.h"
 #include "pq/views/circuit/symbols.h"
+#include "pq/views/island_order.h"
 #include "pq/views/project_patch/island_outline.h"
 
 namespace pq::views::project_patch {
@@ -520,7 +521,9 @@ struct Island {
   float grow = 1.0f;                 // how much wider its lines and margins are than a small one's
   float x = 0.0f, y = 0.0f;          // IS.7b: a track's: its origin (doc::PlacePart::Island), world units; what is in it counts from there
   IslandRect nameRoom;               // … what its line goes round for its name (empty: no more than its blocks)
-  std::vector<graph::Point2> way;    // … the way of its cable to the Σ around it, which the line there goes round too
+  std::vector<graph::Point2> way;    // … the way of its cable to the Σ around it, which the line there goes round too (IS.16: the
+                                     // master's: to the Out)
+  float corner = 0.0f;               // IS.16: of one that holds tracks: its line leaves the empty corners out that are more of it than that; 0: none
 };
 // IS.8: about how wide the ground draws a name (ems of the UI's bold face), closer than the room the layout leaves it; half the height
 // a name on an island's line is hit in, in buttons' units (Node::labelK: 0.7 of the name's size is one of 16).
@@ -679,6 +682,8 @@ struct ExpandedSize {
 //   derived   the tables derived from the document alone (the wires by track; each track's main path, stages and
 //             racks), reused while LayoutOptions::snapshot and ::lowering are the very ones of the last build (a
 //             resize, a nudge, a fold: view state only); held with them, so the pointers into the document stay valid.
+class IslandArranger;  // IS.16: island_shapes.h
+
 struct ModelCache {
   struct Entry {
     std::string key;                  // the layouter's inputs, serialised
@@ -704,6 +709,8 @@ struct ModelCache {
   uint64_t hits = 0, misses = 0;  // layouts reused / made (tests)
   std::shared_ptr<const void> snapshot, lowering;
   std::shared_ptr<void> derived;
+  std::shared_ptr<IslandArranger> arranger;  // IS.16: where the islands lay in the last build, and what for
+  uint32_t arranged = 0;                     // … how often they had to be arranged so far (tests)
 };
 
 struct LayoutOptions {
@@ -770,6 +777,9 @@ struct LayoutOptions {
   std::optional<doc::CircuitLayout> layout = kStrips;
   float aspect = 1.6f;  // IS.4: of the window (width / height) a layout that fills it arranges for
   const doc::ViewState* view = nullptr;  // IS.7b: where the homes made so far are (doc::circuitSpot); null: everything is new
+  // IS.16: in which order the islands are arranged (where the rows stand, and the shuffles, are the project's).
+  IslandOrder islandOrder = IslandOrder::Track;
+  uint32_t arrangement() const noexcept { return arrangementOf(islandOrder); }  // the homes' (doc::LayoutPlaces)
 };
 
 // TX.mod-all: which edge of its block an anchored param's wire enters by (the one nearest the control; never the

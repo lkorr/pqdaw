@@ -776,3 +776,214 @@ TEST_CASE("circuit places: a big set (134 tracks, 4658 blocks) costs its file so
   CHECK(moved.size() - opened.size() < 28 * c.places.size());
   CHECK(*reload(moved).project == *store.current());
 }
+
+// ---- IS.16: arranged in one of several ways ----------------------------------------------------------------------------------------
+
+TEST_CASE("circuit places (IS.16): a shuffle is one undo step that touches no sound; what the user has put somewhere stays, the homes are the shuffle's own") {
+  Doc d;
+  d.move(island(d.lead), 100.0f, 50.0f);
+  d.home(island(d.pad), 0.0f, 400.0f);
+  const Snapshot before = d.store.current();
+  const size_t steps = d.store.history().entries().size();
+  d.edit(ops::shuffleCircuitLayout(d.p(), kIslands));
+  CHECK(d.store.history().entries().size() == steps + 1);
+  CHECK(d.store.history().entries().back().label == "Shuffle Layout");
+  CHECK_FALSE(d.store.lastChanges().structural());
+  CHECK(sameButPlaces(d.p(), *before));
+  CHECK(d.p().circuitPlaces->of(kIslands).shuffles == 1);
+  CHECK(d.p().circuitPlaces->of(kCards).shuffles == 0);
+  CHECK(stands(d.spot(island(d.lead)), 100.0f, 50.0f, true));
+  CHECK_FALSE(d.spot(island(d.pad)));
+  d.home(island(d.pad), 700.0f, 0.0f);  // the arranger's, in the other picture
+  d.edit(ops::shuffleCircuitLayout(d.p(), kIslands));
+  CHECK(d.p().circuitPlaces->of(kIslands).shuffles == 2);
+  CHECK_FALSE(d.spot(island(d.pad)));
+  d.home(island(d.pad), 900.0f, 0.0f);
+  // Each picture again.
+  REQUIRE(d.store.undo());
+  CHECK(stands(d.spot(island(d.pad)), 700.0f, 0.0f, false));
+  REQUIRE(d.store.undo());
+  CHECK(d.store.current() == before);
+  CHECK(stands(d.spot(island(d.pad)), 0.0f, 400.0f, false));
+  REQUIRE(d.store.redo());
+  CHECK(stands(d.spot(island(d.pad)), 700.0f, 0.0f, false));
+  CHECK(stands(d.spot(island(d.lead)), 100.0f, 50.0f, true));
+  // Reset Layout arranges this shuffle afresh.
+  d.edit(ops::resetCircuitLayout(d.p(), kIslands));
+  CHECK(d.p().circuitPlaces->of(kIslands).shuffles == 1);
+  CHECK_FALSE(d.spot(island(d.lead)));
+  CHECK_FALSE(ops::shuffleCircuitLayout(d.p(), static_cast<CircuitLayout>(9)).ok());
+}
+
+TEST_CASE("circuit places (IS.16): a row put somewhere stands there while the rest is arranged as it was; after a shuffle and a reset it is still on its side") {
+  Doc d;
+  constexpr uint32_t kNow = 3;
+  const PlaceKey master = row(d.master());
+  const auto spot = [&](uint32_t arrangement) { return circuitSpot(d.p(), d.store.view(), kIslands, master, d.master().value, arrangement); };
+  const auto side = [&] { return rowSide(d.p(), kIslands, d.master().value); };
+  CHECK(side() == RowSide::Right);
+  const auto put = [&](RowSide to, float x, float y) {
+    SetCircuitPlaces c;
+    c.layout = kIslands;
+    c.places.push_back({master, SetCircuitPlaces::At{x, y, rowBand(to, kNow)}});
+    REQUIRE(d.store.dispatch(c).ok());
+  };
+  put(RowSide::Bottom, 300.0f, 2000.0f);
+  CHECK(side() == RowSide::Bottom);
+  CHECK(stands(spot(kNow), 300.0f, 2000.0f, true));
+  CHECK_FALSE(spot(kNow + 1));  // (the rest is somewhere else)
+  CHECK(*reload(save(d)).project == d.p());
+  const Snapshot there = d.store.current();
+  d.edit(ops::shuffleCircuitLayout(d.p(), kIslands));
+  CHECK(side() == RowSide::Bottom);
+  CHECK_FALSE(spot(kNow));
+  CHECK(*reload(save(d)).project == d.p());
+  REQUIRE(d.store.undo());
+  CHECK(d.store.current() == there);
+  d.edit(ops::resetCircuitLayout(d.p(), kIslands));
+  CHECK(side() == RowSide::Bottom);
+  CHECK_FALSE(spot(kNow));
+  // The menu: the side alone; Right is what a row without any has.
+  d.edit(ops::setRowSide(d.p(), kIslands, d.master(), RowSide::Top));
+  CHECK(side() == RowSide::Top);
+  CHECK_FALSE(spot(kNow));
+  d.edit(ops::setRowSide(d.p(), kIslands, d.master(), RowSide::Right));
+  CHECK(side() == RowSide::Right);
+  CHECK(d.p().circuitPlaces->of(kIslands).find(master) == nullptr);
+  put(RowSide::Right, 40.0f, -20.0f);  // (moved a little on its own side: not after a shuffle)
+  CHECK(stands(spot(kNow), 40.0f, -20.0f, true));
+  d.edit(ops::shuffleCircuitLayout(d.p(), kIslands));
+  CHECK(d.p().circuitPlaces->of(kIslands).find(master) == nullptr);
+  CHECK_FALSE(ops::setRowSide(d.p(), kIslands, d.lead, RowSide::Top).ok());
+  CHECK_FALSE(ops::setRowSide(d.p(), kIslands, d.master(), static_cast<RowSide>(4)).ok());
+}
+
+TEST_CASE("circuit homes (IS.16): those of one arrangement say nothing about another; an undo keeps the arrangement that is shown") {
+  Doc d;
+  const auto home = [&](TrackId t, float x, uint32_t arrangement) {
+    const CircuitPlace h{island(t), PlaceIndex(d.p()).parentOf(island(t)), x, 0.0f, 0, 0};
+    keepCircuitHomes(d.store.view(), d.p(), kIslands, std::span(&h, 1), arrangement);
+  };
+  const auto spot = [&](TrackId t, uint32_t arrangement) { return circuitSpot(d.p(), d.store.view(), kIslands, island(t), PlaceIndex(d.p()).parentOf(island(t)), arrangement); };
+  home(d.pad, 10.0f, 1);
+  home(d.bass, 20.0f, 1);
+  CHECK(stands(spot(d.pad, 1), 10.0f, 0.0f, false));
+  CHECK_FALSE(spot(d.pad, 2));
+  CHECK_FALSE(d.spot(island(d.pad)));
+  d.edit(ops::moveTracks(d.p(), std::vector{d.pad}, {}, d.bass));
+  // Another way is chosen, then the edit from before it is undone: what stands as chosen stays, what comes back is new in it.
+  home(d.bass, 220.0f, 2);
+  home(d.pad, 210.0f, 2);
+  CHECK_FALSE(spot(d.bass, 1));
+  REQUIRE(d.store.undo());
+  CHECK(stands(spot(d.bass, 2), 220.0f, 0.0f, false));
+  CHECK_FALSE(spot(d.bass, 1));
+  CHECK_FALSE(spot(d.pad, 2));
+  home(d.pad, 205.0f, 2);
+  REQUIRE(d.store.redo());
+  CHECK(stands(spot(d.bass, 2), 220.0f, 0.0f, false));
+  CHECK(stands(spot(d.pad, 2), 210.0f, 0.0f, false));
+}
+
+TEST_CASE("circuit places (IS.16): the shuffles and which arrangement the homes are of are in the file; a missing one reads as 0") {
+  Doc d;
+  CHECK(d.p().circuitPlaces == nullptr);
+  d.edit(ops::shuffleCircuitLayout(d.p(), kIslands));
+  const std::string bare = save(d);
+  REQUIRE(reload(bare).project->circuitPlaces);
+  CHECK(reload(bare).project->circuitPlaces->of(kIslands).shuffles == 1);
+  CHECK(reload(bare).view.circuitHomes == nullptr);
+  d.edit(ops::shuffleCircuitLayout(d.p(), kIslands));
+  const CircuitPlace h{island(d.bass), d.master().value, 5.0f, 6.0f, -8192, 0};
+  keepCircuitHomes(d.store.view(), d.p(), kIslands, std::span(&h, 1), 261);
+  const std::string text = save(d);
+  const LoadedProject again = reload(text);
+  CHECK(*again.project == d.p());
+  CHECK(again.project->circuitPlaces->of(kIslands).shuffles == 2);
+  REQUIRE(again.view.circuitHomes);
+  CHECK(*again.view.circuitHomes == *d.store.view().circuitHomes);
+  CHECK(stands(circuitSpot(*again.project, again.view, kIslands, island(d.bass), d.master().value, 261), 5.0f, 6.0f, false));
+  CHECK_FALSE(circuitSpot(*again.project, again.view, kIslands, island(d.bass), d.master().value));
+  CHECK(*serializeProject(*again.project, again.view) == text);
+  // The homes of before a shuffle are not written.
+  d.edit(ops::shuffleCircuitLayout(d.p(), kIslands));
+  CHECK(save(d).find("\"homes\"") == std::string::npos);
+  // Without them.
+  const auto without = [&](std::string s, const std::string& what) {
+    const size_t at = s.find(what);
+    REQUIRE(at != std::string::npos);
+    return s.erase(at, what.size());
+  };
+  CHECK(reload(without(text, "\"shuffles\": 2,")).project->circuitPlaces == nullptr);
+  CHECK(reload(without(text, "\"arrangement\": 261,")).view.circuitHomes->of(kIslands).arrangement == 0);
+  // A wrong one is named, and costs only itself.
+  for (const char* wrong : {"-1", "4294967296", "1.5", "\"x\""}) {
+    CAPTURE(wrong);
+    std::string bad = text;
+    bad.replace(bad.find("\"arrangement\": 261") + 15, 3, wrong);
+    const auto strict = parseProject(bad);
+    REQUIRE_FALSE(strict.ok());
+    CHECK(strict.error().message.find("$.view.circuit.islands.arrangement") != std::string::npos);
+    std::vector<std::string> notes;
+    const auto r = parseProject(bad, {.fileName = {}, .repairs = &notes});
+    REQUIRE_MESSAGE(r.ok(), (r.ok() ? std::string() : r.error().message));
+    CHECK(notes.size() == 1);
+    REQUIRE(r->project->circuitPlaces);
+    REQUIRE(r->view.circuitHomes);
+    CHECK(r->view.circuitHomes->of(kIslands).arrangement == 0);
+    CHECK(r->project->circuitPlaces->of(kIslands).shuffles == 2);
+  }
+}
+
+// The circuit's order "Date Added" reads the tracks' ids (views island_order.h): what is made later has the larger one, whatever
+// makes it, also after an undo and in a file that is opened again.
+TEST_CASE("track ids (IS.16): each new track's is larger than any there was, created, grouped, duplicated, pasted, bounced, after undo, reset and reopening") {
+  DocumentStore store;
+  store.setDeviceLibrary(&library());
+  uint32_t most = maxEntityId(*store.current());
+  size_t made = 0;
+  const auto newer = [&](const std::vector<TrackId>& tracks) {
+    REQUIRE_FALSE(tracks.empty());
+    const uint32_t before = most;
+    for (const TrackId t : tracks) {
+      CHECK(findTrackPtr(*store.current(), t) != nullptr);
+      CHECK(t.value > before);
+      most = std::max(most, t.value);
+      ++made;
+    }
+    most = std::max(most, maxEntityId(*store.current()));
+  };
+  const auto edit = [&](const ops::EditResult& e) {
+    REQUIRE_MESSAGE(e.ok(), (e.ok() ? std::string() : e.error().message));
+    REQUIRE(store.dispatch(e->command).ok());
+    newer(e->tracks);
+    return e->tracks;
+  };
+  const Snapshot& now = store.current();
+  const TrackId a = edit(ops::createTrack(*now, store.ids(), TrackKind::Midi)).at(0), b = edit(ops::createTrack(*now, store.ids(), TrackKind::Audio, a)).at(0);
+  edit(ops::createTrack(*now, store.ids(), TrackKind::Return));
+  const std::vector<TrackId> both{a, b};
+  const TrackId group = edit(ops::groupTracks(*now, store.ids(), both)).at(0);
+  edit(ops::duplicateTracks(*now, store.ids(), std::vector{group}));  // (with what is in it)
+  const auto set = ops::copyTracks(*now, both);
+  REQUIRE(set.ok());
+  edit(ops::pasteTracks(*now, store.ids(), *set));
+  // What an undo takes back is not handed out again; a redo has the track as it was.
+  const TrackId gone = edit(ops::createTrack(*now, store.ids(), TrackKind::Midi)).at(0);
+  REQUIRE(store.undo());
+  CHECK(findTrackPtr(*store.current(), gone) == nullptr);
+  edit(ops::createTrack(*now, store.ids(), TrackKind::Midi));
+  // Between projects, and opened from a file: larger than any in it.
+  DocumentStore other;
+  other.setDeviceLibrary(&library());
+  const auto pasted = ops::pasteTracks(*other.current(), other.ids(), *set);
+  REQUIRE(pasted.ok());
+  const uint32_t there = maxEntityId(*other.current());
+  REQUIRE(other.dispatch(pasted->command).ok());
+  for (const TrackId t : pasted->tracks) CHECK(t.value > there);
+  const auto text = serializeProject(*store.current(), store.view());
+  REQUIRE(text.ok());
+  store.reset(reload(*text).project);
+  edit(ops::createTrack(*now, store.ids(), TrackKind::Midi));
+  CHECK(made >= 10);
+}

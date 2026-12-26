@@ -32,6 +32,9 @@ private:
   const IslandOutline* outlineOf(const ProjectPatch& pp, uint32_t region);
   bool blockHeld(uint32_t node) const noexcept { return node < blocks_.size() && blocks_[node] == 1; }
   bool bandHeld(uint32_t band) const noexcept { return band < bands_.size() && bands_[band] != 0; }
+  bool rowHeld(const ProjectPatch& pp, uint32_t region) const noexcept {  // IS.16: that island's own row, not all of it
+    return region < pp.bands.size() && !bandHeld(region) && blockHeld(pp.bands[region].source);
+  }
   graph::Point2 byNode(uint32_t node) const noexcept { return blockHeld(node) ? by_ : graph::Point2{}; }
 
   IslandParts parts_;

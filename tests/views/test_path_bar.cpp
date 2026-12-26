@@ -31,7 +31,7 @@ struct Bar {
   PathBar* bar = nullptr;
   OverlayLayer* overlay = nullptr;
   Button* other = nullptr;  // something that has the keys
-  int outs = 0;
+  int outs = 0, shuffles = 0;
   std::vector<size_t> went;
   std::vector<std::string> picked;
 
@@ -47,6 +47,7 @@ struct Bar {
     other->setSize(Length::fixed(80), Length::fixed(24));
     overlay = &root.add<OverlayLayer>("overlay");
     bar->onZoomOut = [this] { ++outs; };
+    bar->onShuffle = [this] { ++shuffles; };
     bar->onGo = [this](size_t i) { went.push_back(i); };
     bar->inside = [this](size_t i) {
       std::vector<MenuItem> items;
@@ -201,11 +202,54 @@ TEST_CASE("path bar (IS.5): the layout switch sets the setting and shows it, who
   CHECK(!b.part("layout-switch").visible());
 }
 
+TEST_CASE("path bar (IS.16): Order says in which order the tracks lie and sets it, whoever changes it; Shuffle asks for another arrangement") {
+  Bar b;
+  b.set(Bar::keys());
+  const auto text = [&] { return dynamic_cast<Button&>(b.part("order")).text(); };
+  CHECK(text() == "Order");
+  b.click("order");
+  auto* m = dynamic_cast<Menu*>(b.overlay->top());
+  REQUIRE(m != nullptr);
+  REQUIRE(m->items().size() >= views::kIslandOrders.size());
+  for (size_t i = 0; i < views::kIslandOrders.size(); ++i) {
+    CHECK(m->items()[i].label == views::kIslandOrders[i].name);
+    CHECK(m->items()[i].checked == (i == 0));
+    CHECK_FALSE(m->items()[i].info.empty());
+  }
+  views::test::clickMenuItem(b.d, *b.overlay, "Date Added");
+  CHECK(b.ctx.viewPrefs().islandOrder == views::IslandOrder::Added);
+  CHECK(text() == "Order: Date Added");
+  CHECK(b.part("order").info().title == "Order: Date Added");
+  b.d.tree().layoutNow();
+  CHECK(b.part("order").rect().right() < b.part("shuffle").rect().x);
+  CHECK(b.part("shuffle").rect().right() < b.part("layout-switch").rect().x);
+  views::ViewPrefs p = b.ctx.viewPrefs();
+  p.islandOrder = views::IslandOrder::Track;
+  b.ctx.setViewPrefs(p);
+  CHECK(text() == "Order");
+  b.d.tree().layoutNow();
+  b.click("shuffle");
+  CHECK(b.shuffles == 1);
+}
+
+TEST_CASE("path bar (IS.16): in a bar with no room for them Order and Shuffle go before the path does") {
+  Bar b(340);
+  b.set(Bar::keys());
+  CHECK_FALSE(b.seen("order"));
+  CHECK_FALSE(b.seen("shuffle"));
+  CHECK(b.seen("step2"));
+  b.d.resize(1000, 400);
+  b.d.tree().layoutNow();
+  CHECK(b.seen("order"));
+  CHECK(b.seen("shuffle"));
+  CHECK(b.bar->hidden() == 0);
+}
+
 TEST_CASE("path bar (IS.5): the keys stay where they are") {
   Bar b;
   b.set(Bar::keys());
   b.d.tree().setFocus(b.other);
-  for (const char* name : {"zoom-out", "step1", "layout-switch/islands"}) {
+  for (const char* name : {"zoom-out", "step1", "shuffle", "layout-switch/islands"}) {
     b.click(name);
     CHECK(b.d.tree().focus() == b.other);
   }
@@ -231,7 +275,7 @@ TEST_CASE("path bar (IS.5): every part has an info text and stands on whole pixe
     b.set(Bar::keys());
     INFO(scale);
     const IRect bar = b.bar->rect();
-    for (const char* name : {"zoom-out", "step0", "inside0", "step1", "inside1", "step2", "layout-switch/classic", "layout-switch/islands"}) {
+    for (const char* name : {"zoom-out", "step0", "inside0", "step1", "inside1", "step2", "order", "shuffle", "layout-switch/classic", "layout-switch/islands"}) {
       INFO(name);
       const IRect r = b.part(name).rect();
       CHECK(!r.empty());

@@ -2974,6 +2974,12 @@ Res apply_(const Snapshot& s, const SetCircuitPlaces& c, ChangeSet& cs) {
     if (findTrackPtr(*s, t) == nullptr) return notFound("track not found");
     l.reset(t.value);
   }
+  if (c.shuffle) {
+    ++l.shuffles;
+    for (CircuitPlace& at : l.places)  // (of a row its side: it stands with what is arranged round it)
+      if (at.key.part == PlacePart::Row) at.x = at.y = 0.0f, at.band = rowBand(sideOfRow(at.band));
+    std::erase_if(l.places, [](const CircuitPlace& at) { return at.key.part == PlacePart::Row && at.band == 0; });
+  }
   if (s->circuitPlaces ? next == *s->circuitPlaces : next.empty()) return s;
   auto np = copyOf(s);
   np->circuitPlaces = next.empty() ? nullptr : std::make_shared<const CircuitPlaces>(std::move(next));

@@ -1,5 +1,5 @@
 // IS.4: the circuit view as nested islands (arrange_islands.cpp, ground_islands.cpp; the arranger and the outline alone:
-// test_island_arrange.cpp, test_island_outline.cpp).
+// test_island_shapes.cpp, test_island_outline.cpp).
 //   - the model is the lowered graph's for every fixture project: nothing is lost by drawing it another way
 //   - an island is inside the one around it, two beside each other do not touch, and each holds its blocks and no other's
 //   - a live view changes the layout there and back: the strips are what they were

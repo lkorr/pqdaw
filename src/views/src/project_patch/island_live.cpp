@@ -45,8 +45,9 @@ void LiveIslands::make(const ProjectPatch& pp, std::span<const uint8_t> blocks, 
   for (; count_ < regions_.size(); ++count_) {  // (outlineOf finds those made so far)
     const Island& was = pp.islands[regions_[count_]];
     Island& is = made_[count_];
-    is.look = was.look, is.name = was.name, is.tag = was.tag, is.grow = was.grow;
+    is.look = was.look, is.name = was.name, is.tag = was.tag, is.grow = was.grow, is.corner = was.corner;
     is.nameX = was.nameX, is.nameY = was.nameY, is.nameSize = was.nameSize, is.nameRoom = was.nameRoom;
+    if (rowHeld(pp, regions_[count_])) is.nameX += by.x, is.nameY += by.y;  // IS.16: it goes with the row it stands over
     makeOne(pp, regions_[count_], is);
   }
 }
@@ -75,7 +76,7 @@ void LiveIslands::makeOne(const ProjectPatch& pp, uint32_t region, Island& into)
     for (const uint32_t d : b.devices)
       if (pp.nodes[d].group && pp.nodes[d].groupOpen) addBlock(d);
     parts_.addAround(pp, region, [&](uint32_t c) { return outlineOf(pp, c); }, [&](uint32_t c) { return bandHeld(c) ? by_ : Point2{}; },
-                     [&](uint32_t c) { return bandHeld(c) ? std::span<const Point2>{} : std::span<const Point2>(pp.islands[c].way); },
+                     [&](uint32_t c) { return bandHeld(c) || rowHeld(pp, region) ? std::span<const Point2>{} : std::span<const Point2>(pp.islands[c].way); },
                      [&](uint32_t n) { return byNode(n); });
     parts_.build(into);
     return;

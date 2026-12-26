@@ -86,6 +86,10 @@ public:
   ui::Cursor cursor() const;
   ui::InfoText info() const;
   std::vector<ui::MenuItem> menuOf(const Level& l, bool contents);
+  // IS.16: how the songs lie in the folder `l` is, or is in: the choices, the one it has now ("": My Places), another shuffle.
+  std::vector<ui::MenuItem> arrangeItems(const Level& l);
+  std::string arrangedBy(const Level& l) const;
+  void shuffle(const Level& l);
   ui::MenuItem folderItem();  // "Songs Folder…"
 
   // ---- what happens to the view
@@ -160,6 +164,7 @@ private:
   const library::SongMap& map() const noexcept { return space_.map(); }
   bool refresh();               // geo_ of the map, the song and a drag as they are; false: there is nothing
   uint32_t findOpen() const;    // the open song in the map, if it is there
+  uint32_t folderOf(const Level& l) const;  // it, or the one it is in (the open song: its own)
   uint32_t ground() const;      // the folder the view is in (kNone: not out)
   bool contains(uint32_t folder, uint32_t i) const;  // … somewhere in it
   void glideTo(Glide was, uint32_t hold, const View& before, bool all);

@@ -358,7 +358,7 @@ struct SetMetaLanes { DeviceId device; std::string path; std::vector<DeviceValue
 // Places of one layout: each is set (x, y as PlacePart says, rounded to whole numbers; within ±kMaxCircuitCoord) or, without
 // `at`, taken away (the thing goes back to where the app puts it). What it is in is looked up here: after a MoveTrack in
 // the same Batch that is the new group. `afresh`: the islands whose inside is to be arranged anew (their homes made so far
-// do not count any more). Refused: a track or block that is not there or has no such part (a block inside a device group: its
+// do not count any more). `shuffle`: all of it arranged in another way (LayoutPlaces::shuffles). Refused: a track or block that is not there or has no such part (a block inside a device group: its
 // place is PatchNudge's). Meta, naming no track or device: none of them changes, and never a compile.
 struct SetCircuitPlaces {
   struct At {
@@ -372,6 +372,7 @@ struct SetCircuitPlaces {
   CircuitLayout layout = CircuitLayout::Islands;
   std::vector<One> places;
   std::vector<TrackId> afresh;
+  bool shuffle = false;
 };
 
 // ---- Compound --------------------------------------------------------------------------------------------------

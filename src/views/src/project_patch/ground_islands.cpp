@@ -133,7 +133,8 @@ public:
     }
     // Over all of them: a name may stand on its island's line.
     for (uint32_t r = 0; r < pp.regions.size() && r < pp.islands.size(); ++r)
-      if ((r < pp.bands.size() ? static_cast<uint8_t>(c_.bandCarried(r) ? 1 : 0) : liftLayerOf(pp.regions[r].node)) == layer) paintName(ctx, r);
+      if ((r < pp.bands.size() ? static_cast<uint8_t>(c_.bandCarried(r) || (pp.bands[r].source != kNone && liftLayerOf(pp.bands[r].source) == 1) ? 1 : 0)
+                               : liftLayerOf(pp.regions[r].node)) == layer) paintName(ctx, r);  // (IS.16: with its row)
   }
   // Half as strong as the ground it stands on, in its own shape.
   bool paintVeil(ui::PaintContext& ctx, uint32_t node) override {

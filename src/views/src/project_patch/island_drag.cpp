@@ -60,7 +60,25 @@ bool ProjectCanvas::dragsBand(uint32_t band) const noexcept {
 }
 bool ProjectCanvas::heldPress(Drag d) const noexcept {
   if (d != Drag::Nudge && d != Drag::MaybeMoveDevice && d != Drag::MaybeMoveAlone && d != Drag::MaybeMoveMixer) return false;
-  return dragNode_ == kNone ? !dragsBand(dragBand_) : !dragsNode(dragNode_);
+  return dragNode_ == kNone ? !liftRow_ && !dragsBand(dragBand_) : !dragsNode(dragNode_);
+}
+bool ProjectCanvas::dragsRow(uint32_t band) const noexcept {  // IS.16
+  const ProjectPatch& pp = view_.patch();
+  if (pp.nudged || !view_.wholeSong() || band >= pp.bands.size()) return false;
+  const Band& b = pp.bands[band];
+  return (b.kind == doc::TrackKind::Master || b.kind == doc::TrackKind::Group) && b.source != kNone;
+}
+uint32_t ProjectCanvas::rowBy(uint32_t node) const noexcept {
+  const ProjectPatch& pp = view_.patch();
+  if (node >= pp.nodes.size() || pp.nodes[node].capsule != kNone) return kNone;
+  const NodeKind k = pp.nodes[node].kind;
+  return (k == NodeKind::Sum || k == NodeKind::Mixer || k == NodeKind::Output) && dragsRow(pp.nodes[node].band) ? pp.nodes[node].band : kNone;
+}
+
+void ProjectCanvas::holdRow(uint32_t band, std::optional<ui::Mods> mods) {
+  holdBand(band, ui::mod::kNone);
+  headerMods_ = mods;
+  liftRow_ = true;
 }
 
 bool ProjectCanvas::onOwnGround(uint32_t band, ui::Vec2 pos) const {
@@ -200,6 +218,20 @@ void ProjectCanvas::updateTrackDrop(ui::Vec2 pos) {
   markDirty();
 }
 
+// IS.16: anywhere in its island and off all of them; the master's anywhere.
+void ProjectCanvas::updateRowDrop(ui::Vec2 pos) {
+  const ProjectPatch& pp = view_.patch();
+  IslandDrop to;
+  if (dragBand_ < pp.bands.size()) {
+    const uint32_t at = bandAt(pos);
+    to.spot = onOwnGround(dragBand_, pos) || (at != kNone && rect().contains(pos) && view_.panelWindowAt(pos) == nullptr && view_.within(at, dragBand_));
+  }
+  if (to == target_) return;
+  target_ = to;
+  view_.context().setStatus(to.spot ? std::string() : "The mixer of " + pp.bands[dragBand_].name + " stays in its island: drop it there");
+  markDirty();
+}
+
 // ---- the release ------------------------------------------------------------------------------------------------------
 
 std::vector<doc::DeviceId> ProjectCanvas::finishIslandMove(ui::Vec2 pos) {
@@ -280,6 +312,17 @@ void ProjectCanvas::finishTrackMove() {
   if (to.region != kNone && !to.spot) v.reveal(tracks.front());
 }
 
+void ProjectCanvas::finishRowMove(ui::Vec2 pos) {
+  ProjectPatchView& v = view_;
+  const ProjectPatch& pp = v.patch();
+  if (dragBand_ >= pp.bands.size() || !target_.spot) return;
+  const doc::TrackId track = pp.bands[dragBand_].track;
+  const graph::Point2 w = toWorld(pos), start = toWorld(press_), by{w.x - start.x, w.y - start.y};
+  v.dropping_ = ProjectPatchView::Dropping{pos, {}, track, true, {}, by};  // (it holds the picture)
+  (void)v.moveRow(track, by.x, by.y);
+  v.dropping_.reset();
+}
+
 // ---- what was let go goes to its place --------------------------------------------------------------------------------
 
 static uint32_t settledNode(const ProjectPatch& pp, doc::DeviceId device, doc::TrackId track, bool mixer) noexcept {  // it, or its track's own
@@ -293,7 +336,7 @@ ProjectCanvas::Settle ProjectCanvas::heldNow() const {
   Settle s;
   if (pp.nudged || !liftBuilt_) return s;
   if (dragNode_ == kNone && dragBand_ < pp.bands.size()) {
-    s.track = pp.bands[dragBand_].track, s.tracks = dragTracks_;
+    s.track = pp.bands[dragBand_].track, s.tracks = dragTracks_, s.row = liftRow_;
   } else if (dragNode_ < pp.nodes.size() && pp.nodes[dragNode_].kind == NodeKind::Mixer) {
     s.track = pp.bands[pp.nodes[dragNode_].band].track, s.mixer = true;
   } else if (dragNode_ < pp.nodes.size()) {
@@ -329,6 +372,7 @@ bool ProjectCanvas::settleLift() {
   dragDevices_.swap(settle_.devices), dragTracks_.swap(settle_.tracks);
   if (settle_.mixer) dragNode_ = settledNode(pp, {}, settle_.track, true);
   else dragBand_ = settle_.track.valid() ? pp.bandOf(settle_.track) : kNone;
+  liftRow_ = settle_.row;
   buildLift();
   dragBand_ = dragNode_ = kNone;
   dragDevices_.swap(settle_.devices), dragTracks_.swap(settle_.tracks);

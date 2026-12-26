@@ -153,6 +153,7 @@ constexpr Line kLines[] = {
     {"Unfold All Circuits", "Shows every track's circuit again"},
     {"Reset Layout", "Puts the blocks back where the automatic layout places them"},
     {"Reset Track Layout", "Puts this track, and everything in it, back where the automatic layout places them"},
+    {"Mixer Side", "Where its own row (sum, effects, mixer) stands in its island; you can drag it there too"},
     {"Show Automation Lanes", "Shows the track's automation lanes under its lane"},
     {"Show CPU Cost", "Shows on each block how much of the audio time it uses"},
     {"Tidy Cables", "Re-routes the cables so they cross and overlap less"},

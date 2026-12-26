@@ -5,6 +5,9 @@
 // filled). The arrow behind a step lists what is in it: so one gets to the track beside this one, or further in. It knows nothing
 // of the canvas: a state goes in, presses come out. The owner answers a press with a new state (or with none).
 //
+// At its other end (IS.16): "Order", in which order the tracks lie (ViewPrefs::islandOrder), "Shuffle", and the LayoutSwitch. In a folder of songs
+// the two are the folder's: how its songs lie.
+//
 // What does not fit: the first steps go behind a "…" (its menu has them), then the last name is cut; the whole path is in the info texts.
 // Mouse only, as the window's other bars: a press leaves the keys where they are, Tab does not stop here; the canvas has the key for
 // Zoom out (Esc, with nothing selected).
@@ -59,6 +62,7 @@ public:
   struct State {
     std::vector<Step> path;  // from the whole song to where the view is
     bool canZoomOut = false;
+    std::optional<std::string> songsBy;  // the view is in a folder of songs: how they are arranged ("": where the user has them)
     bool operator==(const State&) const = default;
   };
 
@@ -71,6 +75,8 @@ public:
   std::function<void()> onZoomOut;
   std::function<void(size_t step)> onGo;  // a step of the path, the last one too (the view shows all of it again)
   std::function<std::vector<ui::MenuItem>(size_t step)> inside;  // the menu of what is in a step
+  std::function<void()> onShuffle;  // of what the view is in
+  std::function<std::vector<ui::MenuItem>()> songOrders;  // the menu of Order in a folder of songs
 
   // The steps behind the "…" (the first ones; 0: all are to be seen).
   size_t hidden() const noexcept { return hidden_; }
@@ -86,16 +92,23 @@ private:
   int32_t textWidth(const std::string& s) const;
   std::string pathTo(size_t end) const;
   void openHidden();
+  void openOrder();
+  void showOrder();
   void openInside(size_t step);
   void openMenu(PathButton& under, std::vector<ui::MenuItem> items);
 
+  ViewContext& ctx_;
   State state_;
   PathButton* zoomOut_ = nullptr;
   PathButton* more_ = nullptr;
   LayoutSwitch* switch_ = nullptr;
+  PathButton *order_ = nullptr, *shuffle_ = nullptr;
   std::vector<PathButton*> steps_, arrows_;  // as many as the longest path so far; kept, so that a press may change the path
   size_t hidden_ = 0;
+  std::string orderShown_;
+  bool orderOfSongs_ = false;
   std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);  // what an open menu asks
+  ViewContext::Subscription sub_;
 };
 
 }  // namespace pq::views::project_patch

@@ -19,7 +19,7 @@ using ui::Toggle;
 namespace {
 
 // Logical px.
-constexpr float kEdge = 6.0f, kButtonH = 20.0f, kPad = 9.0f, kArrow = 18.0f, kGap = 12.0f;
+constexpr float kEdge = 6.0f, kButtonH = 20.0f, kPad = 9.0f, kArrow = 18.0f, kGap = 12.0f, kBetween = 4.0f;
 constexpr float kZoomOut = 84.0f, kMore = 24.0f;
 constexpr float kStepMax = 180.0f;   // a name as long as this is cut, whatever room there is
 constexpr float kStepLeast = 36.0f;  // the last one, however narrow the window
@@ -120,7 +120,7 @@ private:
   Rgba colour_ = 0;
 };
 
-PathBar::PathBar(ViewContext& ctx, std::string name) : Widget(std::move(name)) {
+PathBar::PathBar(ViewContext& ctx, std::string name) : Widget(std::move(name)), ctx_(ctx) {
   setLayout(ui::LayoutKind::Custom);
   zoomOut_ = &add<PathButton>("zoom-out", "\xE2\x86\x91 Zoom out", PathButton::Look::Accent);
   zoomOut_->setInfo("Zoom Out", "One layer out: from an instrument to its track, from a track to its group, in the end to the whole song. Q does "
@@ -131,8 +131,65 @@ PathBar::PathBar(ViewContext& ctx, std::string name) : Widget(std::move(name)) {
   };
   more_ = &add<PathButton>("more", "\xE2\x80\xA6", PathButton::Look::Outline);
   more_->onClick = [this] { openHidden(); };
+  order_ = &add<PathButton>("order", "Order", PathButton::Look::Outline);
+  order_->onClick = [this] { openOrder(); };
+  shuffle_ = &add<PathButton>("shuffle", "Shuffle", PathButton::Look::Outline);
+  shuffle_->onClick = [this] {
+    if (onShuffle) onShuffle();
+  };
   switch_ = &add<LayoutSwitch>(ctx);
   switch_->setVisible(false);
+  showOrder();
+  sub_ = ctx_.observe([this](uint32_t bits) {
+    if (bits & view_change::kPrefs) showOrder();
+  });
+}
+
+// ---- in which order the tracks lie -----------------------------------------------------------------------------------
+
+void PathBar::showOrder() {
+  const ViewPrefs& p = ctx_.viewPrefs();
+  std::string text = "Order", now;
+  const bool songs = state_.songsBy.has_value();
+  if (songs) {
+    now = state_.songsBy->empty() ? "My Places" : *state_.songsBy;
+    if (!state_.songsBy->empty()) text += ": " + now;
+  }
+  for (const IslandOrderChoice& c : kIslandOrders)
+    if (!songs && c.order == p.islandOrder) {
+      now = c.name;
+      if (c.order != IslandOrder::Track) text += std::string(": ") + c.name;
+    }
+  if (text == order_->text() && !order_->info().empty() && now == orderShown_ && songs == orderOfSongs_) return;
+  orderShown_ = now, orderOfSongs_ = songs;
+  order_->setText(std::move(text));
+  order_->setInfo("Order: " + now, songs ? "How the songs of this folder lie on the map: where you put them, by name or by date. No file is moved."
+                                         : "In which order the tracks lie in the circuit: as in the arrangement, by name, by age or by size. Only here: the arrangement's "
+                                           "own order stays. What you have put somewhere stays there.");
+  shuffle_->setInfo("Shuffle", songs ? "Spreads the songs of this folder out another way. Order > My Places has them where you put them again."
+                                     : "Lays the tracks out another way, in the same order. What you have put somewhere stays there, and every mixer stays on its "
+                                       "side. Undo brings the last one back.");
+  invalidateArrange();
+}
+
+void PathBar::openOrder() {
+  if (state_.songsBy) {
+    if (songOrders) openMenu(*order_, songOrders());
+    return;
+  }
+  std::vector<ui::MenuItem> items;
+  for (const IslandOrderChoice& c : kIslandOrders) {
+    ui::MenuItem m = ui::MenuItem::item(c.name, [this, order = c.order, life = std::weak_ptr<bool>(alive_)] {
+      if (life.expired()) return;
+      ViewPrefs p = ctx_.viewPrefs();
+      p.islandOrder = order;
+      ctx_.setViewPrefs(p);
+    });
+    m.info = c.info;
+    m.checked = ctx_.viewPrefs().islandOrder == c.order;
+    items.push_back(std::move(m));
+  }
+  openMenu(*order_, std::move(items));
 }
 
 void PathBar::showSwitch(bool on) {
@@ -170,6 +227,7 @@ void PathBar::set(State s) {
     a.show(here ? PathButton::Look::ArrowDown : PathButton::Look::Arrow, 0);
     a.setInfo("In " + path[i].name, "What is in " + path[i].name + ": click for the list, and pick where to go.");
   }
+  showOrder();
   invalidateArrange();
   markDirty();
 }
@@ -232,6 +290,13 @@ void PathBar::arrange(ui::LayoutPass& pass) {
     pass.place(*switch_, {right, r.y + (r.h - sh) / 2, w, sh});
     right -= pass.px(kGap);
   }
+  // IS.16: Order and Shuffle, while the end of the path has room beside them.
+  const auto wide = [&](const PathButton& b) { return textWidth(std::string(b.text())) + 2 * pass.px(kPad) + 1; };
+  const int32_t orderW = wide(*order_), shuffleW = wide(*shuffle_), between = pass.px(kBetween), both = orderW + between + shuffleW;
+  const bool room = right - both - pass.px(kGap) >= x + pass.px(kStepLeast) + pass.px(kArrow) + pass.px(kMore);
+  place(*order_, right - both, room ? orderW : 0);
+  place(*shuffle_, right - shuffleW, room ? shuffleW : 0);
+  if (room) right -= both + pass.px(kGap);
 
   // The path between the two: as many of its last steps as there is room for, the last one at any rate.
   const size_t n = state_.path.size();

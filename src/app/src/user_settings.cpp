@@ -282,6 +282,9 @@ views::ViewPrefs loadViewPrefs(const std::string& path) {
   if (const auto f = it->find("circuitLayout"); f != it->end() && f->is_string())  // IS.5
     for (const views::CircuitLayoutChoice& l : views::kCircuitLayoutChoices)
       if (f->get<std::string>() == l.id) prefs.circuitLayout = l.layout;
+  if (const auto f = it->find("islandOrder"); f != it->end() && f->is_string())  // IS.16
+    for (const views::IslandOrderChoice& o : views::kIslandOrders)
+      if (f->get<std::string>() == o.id) prefs.islandOrder = o.order;
   if (const auto f = it->find("circuitWindow"); f != it->end() && f->is_array() && f->size() == 4) {
     float g[4] = {};
     bool ok = true;
@@ -420,6 +423,8 @@ Status saveViewPrefs(const std::string& path, const views::ViewPrefs& prefs) {
   v["circuitPinMixers"] = prefs.circuitPinMixers;  // CI.3
   for (const views::CircuitLayoutChoice& l : views::kCircuitLayoutChoices)  // IS.5
     if (l.layout == prefs.circuitLayout) v["circuitLayout"] = l.id;
+  for (const views::IslandOrderChoice& o : views::kIslandOrders)  // IS.16
+    if (o.order == prefs.islandOrder) v["islandOrder"] = o.id;
   if (prefs.circuitWindowW > 0.0f && prefs.circuitWindowH > 0.0f)
     v["circuitWindow"] = json::array({prefs.circuitWindowX, prefs.circuitWindowY, prefs.circuitWindowW, prefs.circuitWindowH});
   if (prefs.visualizerW > 0.0f && prefs.visualizerH > 0.0f)  // VS.2

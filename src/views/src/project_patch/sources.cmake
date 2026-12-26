@@ -3,8 +3,8 @@ set(PQ_VIEWS_PROJECT_PATCH_SOURCES
   src/project_patch/model.cpp
   src/project_patch/layouts.cpp  # IS.1: which class does which layout (LayoutOptions::layout)
   src/project_patch/arrange_strips.cpp  # IS.1: Strips: the bands under each other, their lanes, the buses round them
-  src/project_patch/arrange_islands.cpp  # IS.4: Islands: tracks as rows of blocks that wrap into columns, rounded cables to the sums
-  src/project_patch/island_arrange.cpp  # IS.4: … where the rows and the sums stand
+  src/project_patch/arrange_islands.cpp  # IS.4: Islands: each group, track and module an outline round what is in it
+  src/project_patch/island_shapes.cpp  # IS.16: … where they lie: the row of a group and the master on a side of it, the ways of the cables
   src/project_patch/scene.cpp
   src/project_patch/view.cpp
   src/project_patch/group_pack.cpp  # BR22.B: Ctrl+G packs what it groups; its undo / redo of places

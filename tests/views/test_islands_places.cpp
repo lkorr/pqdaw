@@ -229,7 +229,7 @@ TEST_CASE("islands places (IS.7b): a track too small to aim into is taken hold o
   u.all();
   const auto high = [&] { return u.pp().nodes[u.pp().bands[u.pp().bandOf(u.keys)].source].h * u.canvas().deviceScale(); };
   REQUIRE(high() > 6.0f);
-  for (int i = 0; i < 14; ++i) u.run(doc::ops::createTrack(u.now(), u.ctx.store().ids(), doc::TrackKind::Midi, u.drums, "More"));  // a big song
+  for (int i = 0; i < 20; ++i) u.run(doc::ops::createTrack(u.now(), u.ctx.store().ids(), doc::TrackKind::Midi, u.drums, "More"));  // a big song
   u.rest();
   u.all();
   REQUIRE(high() < 6.0f);

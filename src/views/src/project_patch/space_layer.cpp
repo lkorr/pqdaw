@@ -4,6 +4,7 @@
 #include "space_layer.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <string_view>
 #include <utility>
@@ -948,6 +949,48 @@ ui::InfoText SpaceLayer::info() const {
                     (it.kind == SongKind::LiveSet ? "imports it as a new project" : "goes to it") + "; the song that is open plays on until then, and asks first if it has changes." + kDrag};
 }
 
+namespace {
+struct Way {
+  SongArrange how;
+  const char *name, *says;
+};
+constexpr std::array<Way, 4> kWays{{{SongArrange::Mine, "My Places", "Every island where you put it, or where it first grew."},
+                                    {SongArrange::Name, "By Name", "In rows, A at the top left. My Places brings back what was."},
+                                    {SongArrange::Date, "By Date", "In rows by month, the one changed last at the top left. My Places brings back what was."},
+                                    {SongArrange::Shuffle, "Shuffle", "Grown anew, differently each time. My Places brings back what was."}}};
+}  // namespace
+
+uint32_t SpaceLayer::folderOf(const Level& l) const {
+  const uint32_t open = findOpen(), n = static_cast<uint32_t>(map().items().size());
+  if (beyond(l) && l.id >= n) return kNone;
+  const uint32_t f = l.kind == Level::Kind::Folder ? l.id : l.kind == Level::Kind::Away ? map()[l.id].parent : open != kNone ? map()[open].parent : map().root();
+  return f < n ? f : kNone;
+}
+
+std::vector<ui::MenuItem> SpaceLayer::arrangeItems(const Level& l) {
+  std::vector<ui::MenuItem> items;
+  const uint32_t f = folderOf(l);
+  if (f == kNone) return items;
+  for (const Way& w : kWays) {
+    ui::MenuItem& m = items.emplace_back(ui::MenuItem::item(w.name, [this, f, how = w.how] { (void)space_.arrange(f, how); }));
+    m.checked = map()[f].arrange == w.how;
+    m.info = w.says;
+  }
+  return items;
+}
+
+std::string SpaceLayer::arrangedBy(const Level& l) const {
+  const uint32_t f = folderOf(l);
+  if (f != kNone && map()[f].arrange != SongArrange::Mine)
+    for (const Way& w : kWays)
+      if (w.how == map()[f].arrange) return w.name;
+  return {};
+}
+
+void SpaceLayer::shuffle(const Level& l) {
+  if (const uint32_t f = folderOf(l); f != kNone) (void)space_.arrange(f, SongArrange::Shuffle);
+}
+
 std::vector<ui::MenuItem> SpaceLayer::menuOf(const Level& l, bool contents) {
   std::vector<ui::MenuItem> items;
   const bool away = l.kind == Level::Kind::Away, song = !beyond(l);
@@ -965,21 +1008,10 @@ std::vector<ui::MenuItem> SpaceLayer::menuOf(const Level& l, bool contents) {
     items.push_back(ui::MenuItem::sep());
   }
   // … and its folder's.
-  const uint32_t open = findOpen();
-  const uint32_t f = l.kind == Level::Kind::Folder ? l.id : away ? map()[l.id].parent : open != kNone ? map()[open].parent : map().root();
-  if (f != kNone && f < map().items().size()) {
+  const uint32_t f = folderOf(l);
+  if (f != kNone) {
     const SongItem& it = map()[f];
-    const auto how = [&](const char* label, SongArrange a, const char* says) {
-      ui::MenuItem m = ui::MenuItem::item(label, [this, f, a] { (void)space_.arrange(f, a); });
-      m.checked = it.arrange == a;
-      m.info = says;
-      return m;
-    };
-    items.push_back(ui::MenuItem::sub(contents || l.kind == Level::Kind::Folder ? "Arrange" : "Arrange " + it.name,
-                                      {how("My Places", SongArrange::Mine, "Every island where you put it, or where it first grew."),
-                                       how("By Name", SongArrange::Name, "In rows, A at the top left. My Places brings back what was."),
-                                       how("By Date", SongArrange::Date, "In rows by month, the one changed last at the top left. My Places brings back what was."),
-                                       how("Shuffle", SongArrange::Shuffle, "Grown anew, differently each time. My Places brings back what was.")}));
+    items.push_back(ui::MenuItem::sub(contents || l.kind == Level::Kind::Folder ? "Arrange" : "Arrange " + it.name, arrangeItems(l)));
     ui::MenuItem reset = ui::MenuItem::item("Reset Layout", [this, f] { (void)space_.resetLayout(f); });
     reset.enabled = it.arrange == SongArrange::Mine;
     reset.info = "The islands of this folder grow anew: what was put by hand is forgotten (Ctrl+Z brings it back). No file is moved.";
@@ -1001,6 +1033,7 @@ std::vector<ui::MenuItem> SpaceLayer::menuOf(const Level& l, bool contents) {
       if (map()[c].shown) shown.push_back(c);
     return map()[f].arrange == SongArrange::Date ? library::songsByDate(map().items(), shown) : library::songsByName(map().items(), shown);
   }();
+  const uint32_t open = findOpen();
   if (!in.empty()) items.push_back(ui::MenuItem::sep());
   for (size_t k = 0; k < std::min(in.size(), kMostListed); ++k) {
     const Level to = in[k] == open ? Level{} : Level{map()[in[k]].kind == SongKind::Folder ? Level::Kind::Folder : Level::Kind::Away, in[k]};

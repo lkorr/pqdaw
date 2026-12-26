@@ -561,7 +561,7 @@ bool closer(const float* a, const float* b, float gap) noexcept {  // rects {x, 
 
 bool ProjectPatchView::blockGestureRunning() const noexcept {
   const ProjectCanvas::Drag d = canvas_->drag();
-  return d == ProjectCanvas::Drag::MoveDevice || d == ProjectCanvas::Drag::Nudge || d == ProjectCanvas::Drag::MoveMixer || d == ProjectCanvas::Drag::MoveTrack ||
+  return d == ProjectCanvas::Drag::MoveDevice || d == ProjectCanvas::Drag::Nudge || d == ProjectCanvas::Drag::MoveMixer || d == ProjectCanvas::Drag::MoveTrack || d == ProjectCanvas::Drag::MoveRow ||
          d == ProjectCanvas::Drag::Resize || d == ProjectCanvas::Drag::Stretch;  // DT.3
 }
 

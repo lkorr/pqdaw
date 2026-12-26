@@ -361,7 +361,7 @@ public:
   // bug-wire-cut: Cut (a cable cut with X: its halves hang on the pointer, no button held).
   enum class Drag : uint8_t {
     None, Wire, MaybeMoveDevice, MoveDevice, Nudge, MaybeMoveMixer, MoveMixer, Resize, Lane, BackWire, MaybeMoveAlone, Port,
-    LaneSize, Tap, LaneRuler, Stretch, Cut, MaybeRoute, Route, MoveTrack
+    LaneSize, Tap, LaneRuler, Stretch, Cut, MaybeRoute, Route, MoveTrack, MoveRow
   };
   // FD.5 / FD.10 / FD.11: the LANE TABS of a module on a lane cable (Node::maskLanes), drawn from the mid level on a
   // closed and on an opened block alike: the module sits on the FRONT PAGE of a stack (a plate a few px around its
@@ -567,6 +567,9 @@ public:
   // it is lit. One undo step, by the same edits as in Classic.
   // IS.7b: on its own ground (a block: its island and the water around it; a mixer the same; a track: the group it is in) it stays
   // where it is let go, one undo step too (doc::SetCircuitPlaces); the lines around it follow it there as it is held (heldOnGround).
+  // IS.16: a group's own row, or the master's (sum, effects, mixer, the name over it), goes as one: by its sum, its mixer or the
+  // master's name (a group's name takes the group). Where it is let go in its island it stays, and the side of it that is on is
+  // where a new arrangement puts it; what lies there makes room, nothing else moves.
   struct IslandDrop {
     uint32_t region = kNone;  // the island that takes it (ProjectPatch::regions); kNone: a release here changes nothing
     doc::TrackId track;       // … a block's: the track, and the opened group in it (none: the track itself)
@@ -645,10 +648,16 @@ private:
   void buildLift();
   void endLift();
   void holdBand(uint32_t band, ui::Mods mods);  // pressed where its track is taken hold of: a drag moves it, a click selects it
+  void holdRow(uint32_t band, std::optional<ui::Mods> mods);  // IS.16: … its own row; none: a click does nothing
+  bool dragsRow(uint32_t band) const noexcept;                // … one that has a row to move
+  void updateRowDrop(ui::Vec2 pos);
+  void finishRowMove(ui::Vec2 pos);
+  bool liftRow_ = false;  // what is pressed or dragged (or goes to its place) by dragBand_ is its row alone
   void pickDragDevices(uint32_t pressed);  // the pressed block, or the selection it is in
   bool fixedNode(uint32_t node) const noexcept;  // IS.5: the layout has its place
   bool dragsNode(uint32_t node) const noexcept;  // IS.7a: … but a block can be dragged to where it changes something
   bool dragsBand(uint32_t band) const noexcept;  // … and a track by its island's name
+  uint32_t rowBy(uint32_t node) const noexcept;  // IS.16: the band whose own row a drag of `node` moves, or kNone
   bool heldPress(Drag d) const noexcept;         // … a press on what cannot: no drag comes of it
   // NV.1 (step_in.cpp): a click on the island of a track the view is not on goes one layer towards it.
   static constexpr double kWorkZoom = 0.5;  // under it nothing on another track's island is aimed at: all of it is the track
@@ -697,6 +706,7 @@ private:
     doc::DeviceId device;  // it, or (none) the track, or (`mixer`) its mixer
     doc::TrackId track;
     bool mixer = false;
+    bool row = false;     // … or its own row
     bool ground = false;  // it never left its own: the lines around it go with it
     std::vector<doc::DeviceId> devices;
     std::vector<doc::TrackId> tracks;
@@ -718,7 +728,7 @@ private:
   std::vector<uint32_t> liftScene_;
   bool liftBuilt_ = false;
   bool liftDragging() const noexcept {
-    return drag_ == Drag::MoveDevice || drag_ == Drag::Nudge || drag_ == Drag::MoveMixer || drag_ == Drag::MoveTrack;
+    return drag_ == Drag::MoveDevice || drag_ == Drag::Nudge || drag_ == Drag::MoveMixer || drag_ == Drag::MoveTrack || drag_ == Drag::MoveRow;
   }
   void finishMixerMove(ui::Vec2 pos);  // TX.mixer-look: a mixer dropped (placed there)
 
@@ -1391,6 +1401,9 @@ public:
   // group's own and all in it (doc::ops::resetCircuitLayout).
   void resetLayout();
   void resetIsland(doc::TrackId track);
+  // IS.16: the islands another way, as good a one, in the same order, for the window as it is: one undo step. What the user has put
+  // somewhere stays there, and so does the side every group's and the master's own row is on.
+  void shuffleLayout();
   // ---- IS.7b: places by hand in a layout that has the rest (ProjectPatch::nudged off; island_places.cpp): edits of the document, one
   // undo step each (doc::SetCircuitPlaces). A block and a mixer stand so far from where their track's row begins (rowStart), whatever
   // is wired to them and whatever happens in the row; a track so far from the origin of the island it is in. dx, dy: world units.
@@ -1401,6 +1414,11 @@ public:
   // where the layout puts them.
   bool moveTracksTo(std::span<const doc::TrackId> tracks, doc::TrackId group, doc::TrackId before, std::optional<graph::Point2> by);
   bool placedByHand(doc::PlaceKey key) const noexcept;
+  // IS.16: the own row of a group or of the master (its sum, effects, mixer) goes to that side of its island, and stays on it whenever
+  // that is arranged anew. What is there makes room, nothing else moves. One undo step.
+  bool setMixerSide(doc::TrackId track, doc::RowSide side);
+  // … so far from where it is: it stays there (a little off what it would only just touch), and is on the side that is.
+  bool moveRow(doc::TrackId track, float dx, float dy);
   // TX.mixer-look: `track`'s mixer placed with its top-left at world point `at` (stored from its band's top-left corner,
   // doc::PatchNudge::mixerPlaced: view state, saved, not undoable; never above the band's title strip); unplaceMixer:
   // back to the band's top right (the layout's). False when nothing changed.
@@ -2031,6 +2049,7 @@ private:
   bool fitted_ = false;
   std::optional<doc::CircuitLayout> layout_ = kStrips;  // IS.4
   float aspect_ = 1.6f;                                  // … LayoutOptions::aspect: the view's when the layout was chosen
+  uint32_t arrangement_ = 0;                             // IS.16: … LayoutOptions::arrangement, of the last build
   ui::Widget* home_ = nullptr;  // CW.1: the slot over the track area
   Ticks songEnd_ = 0;
   std::vector<doc::TrackId> expandedMixers_;
@@ -2285,7 +2304,7 @@ private:
   bool go(AnimTarget t, std::vector<Level> levels, bool animate);
   void readLevels();   // the view moved, or the model is another
   void showLevels();   // … on the path bar
-  void levelsChanged(bool wasFramed);  // after a rebuild
+  void levelsChanged(bool wasFramed, bool anew = false);  // after a rebuild; `anew`: all of it lies elsewhere: no flight
   std::vector<ui::MenuItem> levelItems(size_t step);
   ui::MenuItem zoomOutItem();
   void goOneOut();  // SS.1: zoomOut() as Q, the button and the menu ask for it
@@ -2315,6 +2334,8 @@ private:
     graph::Point2 by{0.0f, 0.0f};  // … a track: how far it was taken
   };
   // IS.7b (island_places.cpp).
+  void appendMixerSide(std::vector<ui::MenuItem>& items, uint32_t band);
+  void followOrder();  // IS.16: ViewPrefs::islandOrder as it is now
   bool putAt(std::span<const doc::DeviceId> devices, std::span<const graph::Point2> middles, graph::Point2 from);  // `from`: rowStart
   doc::ops::Edit withoutPlaces(doc::ops::Edit e, std::span<const doc::DeviceId> devices) const;
   // An edit made while all of a level was in view: its undo shows all of it again, also where the edit took the view elsewhere —

@@ -80,21 +80,33 @@ uint32_t PlaceIndex::parentOf(PlaceKey key) const noexcept {
 
 // ---- What the view asks and says ------------------------------------------------------------------------------------
 
-std::optional<CircuitSpot> circuitSpot(const Project& p, const ViewState& v, CircuitLayout l, PlaceKey key, uint32_t parent) noexcept {
+std::optional<CircuitSpot> circuitSpot(const Project& p, const ViewState& v, CircuitLayout l, PlaceKey key, uint32_t parent,
+                                       uint32_t arrangement) noexcept {
   const LayoutPlaces* places = p.circuitPlaces ? &p.circuitPlaces->of(l) : nullptr;
   if (places != nullptr)
-    if (const CircuitPlace* at = places->find(key); at != nullptr && at->parent == parent) return CircuitSpot{at->x, at->y, at->band, true};
-  if (v.circuitHomes)
-    if (const CircuitPlace* at = v.circuitHomes->of(l).find(key);
+    if (const CircuitPlace* at = places->find(key);
+        at != nullptr && at->parent == parent && (key.part != PlacePart::Row || at->band == rowBand(sideOfRow(at->band), arrangement)))
+      return CircuitSpot{at->x, at->y, at->band, true};
+  if (const LayoutPlaces* homes = v.circuitHomes ? &v.circuitHomes->of(l) : nullptr;
+      homes != nullptr && homes->arrangement == arrangement && homes->shuffles == (places != nullptr ? places->shuffles : 0))
+    if (const CircuitPlace* at = homes->find(key);
         at != nullptr && at->parent == parent && at->round == (places != nullptr ? places->resetsOf(parent) : 0))
       return CircuitSpot{at->x, at->y, at->band, false};
   return std::nullopt;
 }
 
-void keepCircuitHomes(ViewState& v, const Project& p, CircuitLayout l, std::span<const CircuitPlace> made) {
+RowSide rowSide(const Project& p, CircuitLayout l, uint32_t track) noexcept {
+  const CircuitPlace* at = p.circuitPlaces ? p.circuitPlaces->of(l).find({track, PlacePart::Row}) : nullptr;
+  return at != nullptr ? sideOfRow(at->band) : RowSide::Right;
+}
+
+void keepCircuitHomes(ViewState& v, const Project& p, CircuitLayout l, std::span<const CircuitPlace> made, uint32_t arrangement) {
   if (made.empty()) return;
   auto next = v.circuitHomes ? std::make_shared<CircuitPlaces>(*v.circuitHomes) : std::make_shared<CircuitPlaces>();
   LayoutPlaces& homes = next->of(l);
+  const uint32_t shuffles = p.circuitPlaces ? p.circuitPlaces->of(l).shuffles : 0;
+  if (homes.arrangement != arrangement || homes.shuffles != shuffles) homes.places.clear();
+  homes.arrangement = arrangement, homes.shuffles = shuffles;
   for (CircuitPlace h : made) {
     if (!(std::fabs(h.x) <= kMaxCircuitCoord && std::fabs(h.y) <= kMaxCircuitCoord)) continue;  // (NaN too: it could not be saved)
     h.x = std::round(h.x), h.y = std::round(h.y);
@@ -109,15 +121,19 @@ void keepCircuitHomes(ViewState& v, const Project& p, CircuitLayout l, std::span
 CircuitPlacesPtr homesAgain(const CircuitPlacesPtr& then, const CircuitPlacesPtr& now, const Project& p) {
   if (then == now || !now) return then;
   auto out = then ? std::make_shared<CircuitPlaces>(*then) : std::make_shared<CircuitPlaces>();
+  const auto byKey = [](const CircuitPlace& a, const CircuitPlace& b) { return a.key < b.key; };
   for (size_t l = 0; l < kCircuitLayouts; ++l) {
-    std::vector<CircuitPlace>& v = out->layouts[l].places;
+    const LayoutPlaces& is = now->layouts[l];
+    const LayoutPlaces* places = p.circuitPlaces ? &p.circuitPlaces->layouts[l] : nullptr;
+    LayoutPlaces& to = out->layouts[l];
+    if (is.places.empty() || is.shuffles != (places != nullptr ? places->shuffles : 0)) continue;  // (made after a shuffle that is undone)
+    if (to.arrangement != is.arrangement || to.shuffles != is.shuffles) to.places.clear();
+    to.arrangement = is.arrangement, to.shuffles = is.shuffles;
+    std::vector<CircuitPlace>& v = to.places;
     const size_t had = v.size();
-    for (const CircuitPlace& h : now->layouts[l].places) {
-      if (then && then->layouts[l].find(h.key) != nullptr) continue;
-      if (h.round == (p.circuitPlaces ? p.circuitPlaces->layouts[l].resetsOf(h.parent) : 0)) v.push_back(h);
-    }
-    std::inplace_merge(v.begin(), v.begin() + static_cast<std::ptrdiff_t>(had), v.end(),
-                       [](const CircuitPlace& a, const CircuitPlace& b) { return a.key < b.key; });
+    for (const CircuitPlace& h : is.places)
+      if (h.round == (places != nullptr ? places->resetsOf(h.parent) : 0) && !std::binary_search(v.begin(), v.begin() + static_cast<std::ptrdiff_t>(had), h, byKey)) v.push_back(h);
+    std::inplace_merge(v.begin(), v.begin() + static_cast<std::ptrdiff_t>(had), v.end(), byKey);
   }
   return out;
 }

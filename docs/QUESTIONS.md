@@ -5906,3 +5906,8 @@ Choice: (a) for now (most reversible; the total CPU is what the rule asks about 
   of its own: a click on its tab asks nothing, and going to and fro between two unsaved songs by their islands asks each time.
 - Options: (a) always ask; (b) not when the other one is open: both stay in their tabs, as with a click on a tab; (c) not again for the same state of a song after Keep It Open.
 - Choice: (a): one rule for the islands ("going to a different one would prompt you"). The tabs are there for going to and fro without a question.
+
+## Q359 · 2026-12-25 · IS.16 · Does a shuffle keep the very spot of a Master the user has dragged?
+- Context: Shuffle, another Order and Reset Layout lay the whole song out anew. An island put somewhere by hand stays there. Of a row (Master's, a group's) only the side stays.
+- Options: (a) the side: the plan for that side says where on it (now); (b) the very spot, the rest makes room for it. (b) was tried on the 23-track song: 3 to 10 % less of the outline is islands, its shape is less even, no cable is lost.
+- Choice: (a). To change: `apply.cpp`, SetCircuitPlaces `shuffle`, and `circuitSpot`; the arranger can do both.

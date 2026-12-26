@@ -149,7 +149,7 @@ ProjectPatchView::ProjectPatchView(ViewContext& ctx) : Widget("project-patch"), 
     if (bits & (view_change::kMidiMap | view_change::kKeyboard)) canvas_->markDirty();  // MM.1: the map tints, labels, the pick; VS.19: the S lamps
     if (bits & view_change::kAutomation) refreshAutomation();  // TL.6: overridden / re-enabled
     else if ((bits & view_change::kTransport) && !autoControls_.empty()) applyAutomation();  // TL.6: played, located
-    if (bits & view_change::kPrefs) followLayout(ctx_.viewPrefs().circuitLayout);  // IS.5
+    if (bits & view_change::kPrefs) followLayout(ctx_.viewPrefs().circuitLayout), followOrder();  // IS.5, IS.16
     if (bits & view_change::kTimeWindow) timeWindowChanged();  // TL.1: zoomed / scrolled here or in the arrangement
     if (bits & view_change::kModFocus) {  // MD.1: the knobs' depth arcs (faces and opened panels) follow the focus
       // MD.5: another view set the focus (the Device view's cable layer): the selection here sets it again when it is
@@ -842,7 +842,13 @@ void ProjectPatchView::rebuild() {
   opt.root = root();
   opt.mixerColumn = !embedded() && floating();  // CI.2
   if (!embedded()) opt.layout = layout_;        // IS.4
-  if (const ui::IRect r = canvas_->rect(); !fitted_ && r.w > 0 && r.h > 0) aspect_ = static_cast<float>(r.w) / static_cast<float>(r.h);
+  opt.islandOrder = ctx_.viewPrefs().islandOrder;  // IS.16
+  // Another order, a shuffle, or its undo: all of it lies elsewhere.
+  const auto shuffles = [&](const doc::Snapshot& s) { return s && s->circuitPlaces && layout_ ? s->circuitPlaces->of(*layout_).shuffles : 0; };
+  const bool anew = wholeSong() && fitted_ && (opt.arrangement() != arrangement_ || shuffles(last) != shuffles(snap));
+  std::optional<CablesStill> still;
+  if (anew) still.emplace(*canvas_);
+  if (const ui::IRect r = canvas_->rect(); (!fitted_ || anew) && r.w > 0 && r.h > 0) aspect_ = static_cast<float>(r.w) / static_cast<float>(r.h);
   opt.aspect = aspect_;
   opt.layoutCache = &layoutCache_;
   opt.snapshot = snap;
@@ -1001,7 +1007,8 @@ void ProjectPatchView::rebuild() {
     }
     if (!kept) break;
   }
-  if (!patch_.homes.empty() && opt.layout) doc::keepCircuitHomes(ctx_.store().view(), *snap, *opt.layout, patch_.homes);  // IS.7b (no edit)
+  arrangement_ = opt.arrangement();
+  if (!patch_.homes.empty() && opt.layout) doc::keepCircuitHomes(ctx_.store().view(), *snap, *opt.layout, patch_.homes, arrangement_);  // IS.7b (no edit)
   if (!sameDoc && !patch_.rooted) noteSeenBlocks();  // BR.M
   notePlaceSteps();  // BR22.C
   if (rootLost_) fitted_ = false;  // MX.18: the view was in a level that is gone: what is left, fitted
@@ -1069,7 +1076,7 @@ void ProjectPatchView::rebuild() {
   fitted_ = true;
   rootBuilt();  // MX.18
   if (space_ != nullptr) space_->rebuilt();  // SS.1: seen from outside it is the folder that stands
-  levelsChanged(wasFramed);  // IS.5
+  levelsChanged(wasFramed, anew);  // IS.5
   if (ours && !sameDoc) frameAgain(snap);  // IS.7b
   if (ours) ownView_ = viewAnim_.active ? viewAnim_.to : canvas_->view();
   std::vector<uint32_t> nodes, wires;
@@ -3650,13 +3657,7 @@ bool ProjectPatchView::setBlockScale(doc::DeviceId device, float scale) {
 void ProjectPatchView::setCircuitLayout(std::optional<doc::CircuitLayout> layout) {
   if (layout == layout_) return;
   if (morph_.active) finishMorph();  // (it moves the keys)
-  // Everything is somewhere else: the cables hang there, none swings over from where it was.
-  struct Still {
-    ProjectCanvas& c;
-    const bool swing = c.cablesAnimated();
-    explicit Still(ProjectCanvas& canvas) : c(canvas) { c.setCablesAnimated(false); }
-    ~Still() { c.setCablesAnimated(swing); }
-  } still{*canvas_};
+  const CablesStill still(*canvas_);
   landPush();
   // IS.5: what the view is on: the track around its middle, when that takes up most of it. None: the whole.
   const doc::TrackId on = shown() && fitted_ ? trackOn() : doc::TrackId{};
@@ -3861,6 +3862,7 @@ ui::Menu* ProjectPatchView::openBandMenu(uint32_t band, Vec2 at) {
       if (arr != nullptr && arr->automation().addLane(track)) subLanesChanged();
     }));
   }
+  appendMixerSide(items, band);  // IS.16
   if (wholeSong() && b.kind != doc::TrackKind::Master) {  // IS.7b
     ui::MenuItem one = ui::MenuItem::item("Reset Track Layout", [this, track] { resetIsland(track); });
     const doc::ops::EditResult e = doc::ops::resetCircuitLayout(*ctx_.doc(), *layout_, track);
@@ -4115,6 +4117,7 @@ ui::Menu* ProjectPatchView::openNodeMenu(uint32_t node, Vec2 at) {
       (void)dispatch(doc::Batch{"Route Output", {doc::SetTrackOutput{t, doc::Output{doc::OutputKind::None, {}}}}}, "Route");
     }));
     if (patch_.bands[self].kind != doc::TrackKind::Master) items.push_back(ui::MenuItem::sub("Output", std::move(outs)));
+    appendMixerSide(items, n.band);  // IS.16
   } else if (n.kind == NodeKind::Tuning && n.band < patch_.bands.size()) {
     // BR.tuning-block: open / close it in place, then the track's tuning chip menu (choose a tuning, New Tuning, the
     // full MOS wheel, …).

@@ -487,6 +487,24 @@ TEST_CASE("songs around (SS.1): Arrange in the folder's menu, there and back; Re
   CHECK_FALSE(u.layer().gliding());
   for (size_t i = 0; i < names.size(); ++i) CHECK(u.now(names[i]) == mine[i]);
 
+  // IS.16: … and by the buttons at the end of the bar, which are the song's when the view is in it.
+  const auto order = [&] { return dynamic_cast<ui::Button&>(u.bar("order")).text(); };
+  CHECK(order() == "Order");
+  u.click(u.bar("order"));
+  u.pickFrom({"By Date"});
+  CHECK(u.map()[u.id("2026")].arrange == SongArrange::Date);
+  CHECK(order() == "Order: By Date");
+  u.click(u.bar("shuffle"));
+  u.rest();
+  CHECK(u.map()[u.id("2026")].arrange == SongArrange::Shuffle);
+  CHECK(order() == "Order: Shuffle");
+  CHECK_FALSE(u.ctx.doc()->circuitPlaces);  // (the song that is open stays as it is)
+  u.click(u.bar("order"));
+  u.pickFrom({"My Places"});
+  u.rest();
+  CHECK(order() == "Order");
+  for (size_t i = 0; i < names.size(); ++i) CHECK(u.now(names[i]) == mine[i]);
+
   // Sent elsewhere in the middle of a glide: one of the two has the view.
   REQUIRE(u.space->move(u.id("2026/Moth"), 400.0f, 90.0f));
   u.d.step();

@@ -201,6 +201,13 @@ bool ProjectPatchView::levelView(const Level& l, View& to) const {
   ui::Rect r;
   if (!(lw > 0.0) || !(lh > 0.0) || !levelRect(l, r)) return false;
   to = fitted(lw, lh, r, frameOf(l.kind));
+  if (l.kind == Level::Kind::Song)  // IS.16: where its cable goes out stands outside its line: in view too, on whichever side it is
+    for (const Node& n : patch_.nodes) {
+      if (n.kind != NodeKind::Output || n.band != patch_.master) continue;
+      if (n.x >= to.x && n.y >= to.y && n.x + n.w <= to.x + lw / to.zoom && n.y + n.h <= to.y + lh / to.zoom) continue;
+      const ui::Rect all{std::min(r.x0, n.x), std::min(r.y0, n.y), std::max(r.x1, n.x + n.w), std::max(r.y1, n.y + n.h)};
+      to = fitted(lw, lh, all, frameOf(l.kind));
+    }
   return true;
 }
 
@@ -449,6 +456,7 @@ void ProjectPatchView::showLevels() {
   const ui::Theme* th = res != nullptr ? res->theme : nullptr;
   PathBar::State s;
   s.canZoomOut = canZoomOut() || (space_ != nullptr && space_->asks());
+  if (space_ != nullptr && SpaceLayer::beyond(levels_.back())) s.songsBy = space_->arrangedBy(levels_.back());
   for (size_t i = 0; i < levels_.size(); ++i) {
     const Level& l = levels_[i];
     PathBar::Step& step = s.path.emplace_back();
@@ -572,7 +580,7 @@ View ProjectPatchView::heldBy(std::span<const Anchor> anchors, const View& v) co
   return v;
 }
 
-void ProjectPatchView::levelsChanged(bool wasFramed) {
+void ProjectPatchView::levelsChanged(bool wasFramed, bool anew) {
   if (!wholeSong()) return;
   if (wasFramed && dropping_ && settleHeld_) {  // IS.7b: what was let go is not yet where it goes (ProjectCanvas::finishIslandMove asks again)
     framedView_ = canvas_->view();
@@ -608,7 +616,10 @@ void ProjectPatchView::levelsChanged(bool wasFramed) {
     // IS.7a: some blocks or tracks changed places in it: it stands as a whole (not one of them, and then a flight back).
     if (there && dropping_ && std::fabs(to.zoom / canvas_->view().zoom - 1.0) < 0.02) canvas_->setView(to);
     if (there && to == canvas_->view()) framedView_ = to;  // (as it was: no frames for nothing)
-    else if (there && goTo(AnimTarget(framed_), true)) return showLevels();
+    else if (there && goTo(AnimTarget(framed_), !anew)) {
+      framedView_ = canvas_->view();  // (at once: it has arrived)
+      return showLevels();
+    }
   }
   readLevels();
 }
@@ -654,6 +665,12 @@ void ProjectPatchView::layoutChanged() {
       if (step < levels_.size()) (void)goToLevel(levels_[step]);
     };
     pathBar_->inside = [this](size_t step) { return levelItems(step); };
+    // IS.16: of the song, or of the folder of songs the view is in
+    pathBar_->onShuffle = [this] {
+      if (space_ != nullptr && !levels_.empty() && SpaceLayer::beyond(levels_.back())) space_->shuffle(levels_.back());
+      else shuffleLayout();
+    };
+    pathBar_->songOrders = [this] { return space_ != nullptr && !levels_.empty() ? space_->arrangeItems(levels_.back()) : std::vector<ui::MenuItem>{}; };
   }
   if (pathBar_ != nullptr) pathBar_->setVisible(wholeSong());
   levels_.clear();

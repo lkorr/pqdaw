@@ -944,8 +944,9 @@ TEST_CASE("islands camera (IS.5): Open in Circuit View on a device goes to that 
   CHECK(u.where() == "Master > Synths > Keys");
 }
 
-TEST_CASE("islands edits (IS.5): what stands where it is does not lift: a drag of a track's sum or of the master's island is a click") {
+TEST_CASE("islands edits (IS.5): what stands where it is does not lift: a drag of a return's sum is a click") {
   Ui u;
+  const doc::TrackId send = u.run(doc::ops::createTrack(u.now(), u.ctx.store().ids(), doc::TrackKind::Return, {}, "Echo")).tracks.at(0);
   u.header(u.keys);
   u.open();
   const size_t h = u.history();
@@ -965,15 +966,15 @@ TEST_CASE("islands edits (IS.5): what stands where it is does not lift: a drag o
     CHECK(u.canvas().view() == v);
     CHECK(u.history() == h);
   };
-  // (IS.7a, IS.7b: a block, a track and a mixer can be dragged: test_islands_drag.cpp, test_islands_places.cpp.)
+  // (IS.7a, IS.7b: a block, a track and a mixer can be dragged: test_islands_drag.cpp, test_islands_places.cpp. IS.16: the row of a
+  // group by its sum, and the master's by its name: test_islands_sides.cpp.)
   u.d.press("F");
   u.rest();
   for (const Mods m : {mod::kNone, mod::kCtrl}) {
-    const Node& sum = u.pp().nodes[u.pp().bands[u.pp().bandOf(u.synths)].source];
+    const Node& sum = u.pp().nodes[u.pp().bands[u.pp().bandOf(send)].source];
+    REQUIRE(sum.kind == NodeKind::Sum);
     held(u.dev({sum.x + 0.5f * sum.w, sum.y + 0.5f * sum.h}), m);
   }
-  const Island& is = u.pp().islands[u.pp().master];
-  held(u.dev({is.nameX + 0.8f * is.nameSize, is.nameY}), mod::kNone);
   u.d.click(u.at(u.b, 0.5f, 0.06f), mod::kShift);  // … which selects
   CHECK(u.view().selectedDevices() == Ids{u.b});
 }

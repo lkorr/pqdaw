@@ -5518,3 +5518,10 @@ stripes), and the Display tab golden with the new rows. Not checked live.
 - Are the words right, and is Save the right one for Enter? Does the card stand well over the darkened circuit?
 - A song without changes stays in its tab, so that the way back is short, and closes when you go on to a third one. Do you want that, or should they all stay?
 - Tried in the running app with copies of two songs, silent. Not heard.
+
+## IS.16 👁 Where the islands lie (2026-12-25)
+- Open a few songs in the circuit: Master stands on the right inside the outline, nothing juts out any more. Calm enough, or too much alike?
+- Drag Master by its name, its sum or its mixer to the bottom, the top, the middle. Does it feel right that only what lies there makes room? Save, open again: is it there?
+- The same for a group by its sum or mixer (its name still takes the whole group). Right click, Mixer Side does it without a drag.
+- In the bar: Order (Track Order, Name, Date Added, Size) and Shuffle. Is a shuffled song still easy to read? Ctrl+Z brings the last one back. With the view in a folder of songs the two are the folder's.
+- There is no Left: a row reads from left to right, its mixer would point into the song.

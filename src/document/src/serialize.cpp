@@ -1981,9 +1981,16 @@ private:
     if (!p.circuitPlaces && !v.circuitHomes) return;
     const PlaceIndex index(p);
     bool any = false;
+    const auto begin = [&] {
+      if (std::exchange(any, true)) return;
+      w_.key("circuit");
+      w_.beginObject(true);
+    };
     for (size_t l = 0; l < kCircuitLayouts; ++l) {
       const LayoutPlaces* moved = p.circuitPlaces ? &p.circuitPlaces->layouts[l] : nullptr;
       const LayoutPlaces* homes = v.circuitHomes ? &v.circuitHomes->layouts[l] : nullptr;
+      const uint32_t shuffles = moved != nullptr ? moved->shuffles : 0;
+      if (homes != nullptr && homes->shuffles != shuffles) homes = nullptr;
       std::array<std::vector<const CircuitPlace*>, kPlaceParts> parts[2];
       const auto take = [&](const LayoutPlaces* from, bool home) {
         bool some = false;
@@ -1996,13 +2003,18 @@ private:
         return some;
       };
       const bool some[2] = {take(moved, false), take(homes, true)};
-      if (!some[0] && !some[1]) continue;
-      if (!std::exchange(any, true)) {
-        w_.key("circuit");
-        w_.beginObject(true);
-      }
+      if (!some[0] && !some[1] && shuffles == 0) continue;
+      begin();
       w_.key(kCircuitLayoutNames[l]);
       w_.beginObject(true);
+      if (shuffles != 0) {
+        w_.key("shuffles");
+        w_.integer(shuffles);
+      }
+      if (some[1] && homes->arrangement != 0) {
+        w_.key("arrangement");
+        w_.integer(homes->arrangement);
+      }
       for (size_t s = 0; s < 2; ++s) {
         if (!some[s]) continue;
         w_.key(kPlaceSetNames[s]);
@@ -2160,7 +2172,7 @@ public:
     if (!mappings.empty()) np->controlMappings = std::make_shared<const ControlMappingList>(std::move(mappings));
     out.project = np;
     out.view = resolveView(PathSeg(&root, "view"), rawView, *np);
-    resolveCircuit(PathSeg(&root, "view"), rawView.places, *np, out.view);
+    resolveCircuit(PathSeg(&root, "view"), rawView, *np, out.view);
     return out;
   }
 
@@ -4577,17 +4589,30 @@ private:
     std::vector<RawWindow> windows;  // GU.5 (optional "panels")
     std::vector<RawEditor> editors;  // VP.6 (optional "editors")
     std::vector<RawPlace> places;  // IS.7 (optional "circuit")
+    std::array<std::array<uint32_t, 2>, kCircuitLayouts> numbers{};  // … each layout's: shuffles, arrangement
   };
 
-  // IS.7: {layout: {"moved" | "homes": {part: [[id, x, y] | [id, x, y, band], …]}}}. What an entry lacks or has wrong is
-  // said of the whole of it: without one of its numbers it would be another place (the repair cuts what is named).
-  void circuit(const PathSeg& at, std::vector<RawPlace>& out) {
+  uint32_t circuitNumber(const PathSeg& at) {
+    const int64_t n = r_.readInt(at);
+    if (n < 0 || n > std::numeric_limits<uint32_t>::max()) r_.failValue(at, "a whole number, 0 to 4294967295");
+    return static_cast<uint32_t>(n);
+  }
+  // IS.7: {layout: {"shuffles"?: n, "arrangement"?: n, "moved" | "homes": {part: [[id, x, y] | [id, x, y, band], …]}}}.
+  // What an entry lacks or has wrong is said of the whole of it: without one of its numbers it would be another place (the
+  // repair cuts what is named).
+  void circuit(const PathSeg& at, RawView& view) {
+    std::vector<RawPlace>& out = view.places;
     Members layouts(r_, at, kCircuitLayoutNames);
     for (int l; (l = layouts.next()) >= 0;) {
       const PathSeg inLayout(&at, kCircuitLayoutNames[static_cast<size_t>(l)]);
-      Members sets(r_, inLayout, kPlaceSetNames);
+      static constexpr std::string_view kSets[] = {kPlaceSetNames[0], kPlaceSetNames[1], "shuffles", "arrangement"};
+      Members sets(r_, inLayout, kSets);
       for (int s; (s = sets.next()) >= 0;) {
-        const PathSeg inSet(&inLayout, kPlaceSetNames[static_cast<size_t>(s)]);
+        const PathSeg inSet(&inLayout, kSets[s]);
+        if (s >= 2) {
+          view.numbers[static_cast<size_t>(l)][static_cast<size_t>(s - 2)] = circuitNumber(inSet);
+          continue;
+        }
         Members parts(r_, inSet, kPlacePartNames);
         for (int k; (k = parts.next()) >= 0;) {
           const PathSeg list(&inSet, kPlacePartNames[static_cast<size_t>(k)]);
@@ -4623,7 +4648,7 @@ private:
     for (int k; (k = m.next()) >= 0;) {
       const PathSeg list(&at, K[static_cast<size_t>(k)]);
       if (k == 5) {
-        circuit(list, v.places);
+        circuit(list, v);
         continue;
       }
       if (k == 4) {  // VP.6: a plugin device's editor
@@ -4874,23 +4899,27 @@ private:
 
   // IS.7: what each thing is in is not in the file (circuit_places.h: a place holds only where the thing is). Moved: the
   // project's; the homes: the view's.
-  void resolveCircuit(const PathSeg& at, const std::vector<RawPlace>& raw, Project& p, ViewState& v) {
-    if (raw.empty()) return;
-    const PlaceIndex index(p);
+  void resolveCircuit(const PathSeg& at, const RawView& raw, Project& p, ViewState& v) {
     CircuitPlaces sets[2];
+    for (size_t l = 0; l < kCircuitLayouts; ++l) {
+      sets[0].layouts[l].shuffles = sets[1].layouts[l].shuffles = raw.numbers[l][0];  // (only homes that hold are written)
+      sets[1].layouts[l].arrangement = raw.numbers[l][1];
+    }
+    std::optional<PlaceIndex> index;
     const PathSeg circuitAt(&at, "circuit");
-    for (const RawPlace& e : raw) {
+    for (const RawPlace& e : raw.places) {
+      if (!index) index.emplace(p);
       const PathSeg inLayout(&circuitAt, kCircuitLayoutNames[e.layout]), inSet(&inLayout, kPlaceSetNames[e.set]);
       const PathSeg list(&inSet, kPlacePartNames[static_cast<size_t>(e.place.key.part)]), el(&list, e.i);
       LayoutPlaces& places = sets[e.set].layouts[e.layout];
       CircuitPlace c = e.place;
-      c.parent = index.parentOf(c.key);
+      c.parent = index->parentOf(c.key);
       if (c.parent == 0) json::fail(el, "nothing with this id has such a place in the circuit", ErrorCode::InvalidArgument, e.pos);
       if (places.find(c.key) != nullptr) json::fail(el, "a second place for this id", ErrorCode::InvalidArgument, e.pos);
       places.put(c);
     }
     if (!sets[0].empty()) p.circuitPlaces = std::make_shared<const CircuitPlaces>(std::move(sets[0]));
-    if (!sets[1].empty()) v.circuitHomes = std::make_shared<const CircuitPlaces>(std::move(sets[1]));
+    if (std::any_of(raw.places.begin(), raw.places.end(), [](const RawPlace& e) { return e.set == 1; })) v.circuitHomes = std::make_shared<const CircuitPlaces>(std::move(sets[1]));
   }
 
   Reader r_;

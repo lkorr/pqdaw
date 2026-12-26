@@ -76,6 +76,39 @@ Point2 roomFor(const ProjectPatch& pp, std::span<const doc::TrackId> tracks, uin
   return {by.x + off.x, by.y + off.y};
 }
 
+// IS.16: the row of `band` let go `by` from where it is. What it only just touches it goes off itself; what it lies on makes room for
+// it. The side: the nearest one, if the row's middle is within a quarter of the islands' width or height of it; else the middle.
+struct RowMove {
+  Point2 by;
+  doc::RowSide side = doc::RowSide::Middle;
+};
+RowMove rowMove(const ProjectPatch& pp, uint32_t band, Point2 by) {
+  const Island& own = pp.islands[band];
+  IslandRect row{1e30f, 1e30f, -1e30f, -1e30f, 0.0f}, all = row;
+  const auto unite = [](IslandRect& r, const IslandRect& o) {
+    r = {std::min(r.x0, o.x0), std::min(r.y0, o.y0), std::max(r.x1, o.x1), std::max(r.y1, o.y1), 0.0f};
+  };
+  for (const Node& n : pp.nodes)
+    if (n.band == band && n.capsule == kNone && !n.folded && n.kind != NodeKind::Output) unite(row, {n.x, n.y, n.x + n.w, n.y + n.h, 0.0f});
+  if (own.nameSize > 0.0f) unite(row, {own.nameX, own.nameY - 0.5f * own.nameSize, own.nameX + islandNameWidth(own.name, own.nameSize), own.nameY + 0.5f * own.nameSize, 0.0f});
+  std::vector<IslandRect> there;
+  for (uint32_t b = 0; b < pp.bands.size() && b < pp.islands.size(); ++b) {
+    if (b == band || b == pp.master || (pp.regions[b].parent != kNone ? pp.regions[b].parent : pp.master) != band) continue;
+    there.push_back(pp.islands[b].outline.outerBounds);
+    unite(all, there.back());
+  }
+  RowMove to{by};
+  row = {row.x0 + by.x, row.y0 + by.y, row.x1 + by.x, row.y1 + by.y, 0.0f};
+  if (const Point2 off = wayOff({&row, 1}, there, kIslandNear, kIslandGap); std::fabs(off.x) + std::fabs(off.y) <= 0.3f * (row.y1 - row.y0)) to.by = {by.x + off.x, by.y + off.y};
+  if (there.empty()) return to.side = doc::RowSide::Right, to;
+  const float x = 0.5f * (row.x0 + row.x1), y = 0.5f * (row.y0 + row.y1);
+  float near = 0.25f;
+  for (const auto& [side, far] : {std::pair{doc::RowSide::Right, (all.x1 - x) / (all.x1 - all.x0)}, std::pair{doc::RowSide::Bottom, (all.y1 - y) / (all.y1 - all.y0)},
+                                  std::pair{doc::RowSide::Top, (y - all.y0) / (all.y1 - all.y0)}})
+    if (far < near) near = far, to.side = side;
+  return to;
+}
+
 }  // namespace
 
 bool ProjectPatchView::placedByHand(doc::PlaceKey key) const noexcept {
@@ -136,6 +169,21 @@ bool ProjectPatchView::moveIslands(std::span<const doc::TrackId> tracks, float d
   return done;
 }
 
+bool ProjectPatchView::moveRow(doc::TrackId track, float dx, float dy) {
+  sync();
+  const uint32_t b = patch_.bandOf(track);
+  if (!wholeSong() || b >= patch_.bands.size() || patch_.bands[b].source == kNone) return false;
+  const RowMove to = rowMove(patch_, b, {dx, dy});
+  if (dropping_ && dropping_->here) dropping_->by = to.by;
+  const Point2 row = rowStart(patch_, b), from = originOf(patch_, b);
+  doc::SetCircuitPlaces c;
+  c.layout = *layout_;
+  c.places.push_back({{track.value, doc::PlacePart::Row}, At{row.x + to.by.x - from.x, row.y + to.by.y - from.y, doc::rowBand(to.side, arrangement_)}});
+  const bool done = dispatchSteps(b == patch_.master ? "Move Master" : "Move Mixer", {doc::Command(std::move(c))});
+  sync();
+  return done;
+}
+
 bool ProjectPatchView::moveTracksTo(std::span<const doc::TrackId> tracks, doc::TrackId group, doc::TrackId before, std::optional<Point2> by) {
   sync();
   const char* what = tracks.size() > 1 ? "Move Tracks" : "Move Track";
@@ -181,10 +229,56 @@ doc::ops::Edit ProjectPatchView::withoutPlaces(doc::ops::Edit e, std::span<const
   return doc::ops::withPlaces(std::move(e), std::move(c));
 }
 
+bool ProjectPatchView::setMixerSide(doc::TrackId track, doc::RowSide side) {
+  if (!wholeSong()) return false;
+  landPush();
+  const bool done = apply(doc::ops::setRowSide(*ctx_.doc(), *layout_, track, side), "Mixer Side");
+  sync();
+  return done;
+}
+
+void ProjectPatchView::appendMixerSide(std::vector<ui::MenuItem>& items, uint32_t band) {
+  if (!wholeSong() || band >= patch_.bands.size()) return;
+  const Band& b = patch_.bands[band];
+  if (b.kind != doc::TrackKind::Master && (b.kind != doc::TrackKind::Group || b.lastMember == kNone)) return;
+  struct Side {
+    doc::RowSide side;
+    const char *name, *info;
+  };
+  static constexpr Side kSides[] = {
+      {doc::RowSide::Right, "Right", "Right of what is in it (where it is unless you move it)"},
+      {doc::RowSide::Bottom, "Bottom", "Under what is in it"},
+      {doc::RowSide::Middle, "Middle", "Between what is in it"},
+      {doc::RowSide::Top, "Top", "Over what is in it"},
+  };
+  const doc::RowSide now = doc::rowSide(*ctx_.doc(), *layout_, b.track.value);
+  std::vector<ui::MenuItem> sides;
+  for (const Side& s : kSides) {
+    sides.push_back(ui::MenuItem::item(s.name, [this, track = b.track, side = s.side] { (void)setMixerSide(track, side); }));
+    sides.back().checked = s.side == now;
+    sides.back().info = s.info;
+  }
+  items.push_back(ui::MenuItem::sub("Mixer Side", std::move(sides)));
+}
+
 void ProjectPatchView::resetIsland(doc::TrackId track) {
   if (!wholeSong()) return;
   (void)apply(doc::ops::resetCircuitLayout(*ctx_.doc(), *layout_, track), "Reset Layout");
   sync();
+}
+
+void ProjectPatchView::shuffleLayout() {
+  if (!wholeSong()) return;
+  landPush();
+  (void)apply(doc::ops::shuffleCircuitLayout(*ctx_.doc(), *layout_), "Shuffle Layout");
+  sync();
+}
+
+void ProjectPatchView::followOrder() {
+  if (!wholeSong() || !fitted_ || arrangementOf(ctx_.viewPrefs().islandOrder) == arrangement_) return;
+  landPush();
+  stale_ = true;
+  if (shown()) sync();
 }
 
 // ---- the picture at an undo --------------------------------------------------------------------------------------------

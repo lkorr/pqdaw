@@ -232,8 +232,8 @@ ProjectCanvas::PinHit ProjectCanvas::pinAt(Vec2 d) const {
         for (const circuit::PinSpec& q : *pins) y0 = std::min(y0, n.y + q.y), y1 = std::max(y1, n.y + q.y);
     if (w.y < y0 - reach - out || w.y > y1 + reach + out) continue;
     // TX.block-drag: a small block's pins reach a part of its size (its middle stays its body: it can be grabbed).
-    // (IS.7b: so do a track's node and its mixer among islands, whole songs small)
-    const float nodeReach = n.kind == NodeKind::Device || (!pp.nudged && (n.kind == NodeKind::Track || n.kind == NodeKind::Mixer)) ? std::min(reach, std::max(floorReach, kSmallPinReach * std::min(n.w, n.h))) : reach;
+    // (IS.7b: so do a track's node and its mixer among islands, whole songs small; IS.16: a sum its row is taken hold of by)
+    const float nodeReach = n.kind == NodeKind::Device || (!pp.nudged && (n.kind == NodeKind::Track || n.kind == NodeKind::Mixer || (n.kind == NodeKind::Sum && !from_.valid()))) ? std::min(reach, std::max(floorReach, kSmallPinReach * std::min(n.w, n.h))) : reach;
     // BR.ui (user: "need to be able to drag cables from mixer output"): a face draws its ports as sockets jackInset() in
     // from its edge (Face::paintJacks: a mixer's out 5 units in, ×2 at its default scale): such a port is pressed where it
     // is drawn as well as on the edge its lead starts from (zoomed in, the socket is far outside the edge's reach).
@@ -1551,6 +1551,7 @@ void ProjectCanvas::holdBand(uint32_t band, ui::Mods mods) {
   dragBand_ = band;
   dragNode_ = kNone;
   dragDevices_.clear();  // TX.block-drag: the band's nodes are lifted (buildLift)
+  liftRow_ = false;
 }
 
 bool ProjectCanvas::onPointer(const ui::PointerEvent& e) {
@@ -2035,10 +2036,16 @@ bool ProjectCanvas::onPointer(const ui::PointerEvent& e) {
         const uint32_t named = trackNode ? pp.nodes[node].band : trackNameAt(toWorld(e.pos));  // IS.8: (half of it stands outside its island)
         if (const uint32_t b = named != kNone ? named : bandAt(e.pos); b != kNone) {
           if (trackNode || ground_->takesHold(b, toWorld(e.pos))) {
-            holdBand(b, e.mods);
+            if (!dragsBand(b) && dragsRow(b)) holdRow(b, e.mods);  // IS.16: the master
+            else holdBand(b, e.mods);
             return true;
           }
         }
+      }
+      // IS.16: a group's or the master's own row, by its sum, its mixer (off the controls: its face took those) or the Out.
+      if (const uint32_t b = rowBy(node); b != kNone) {
+        holdRow(b, pp.nodes[node].kind == NodeKind::Mixer ? std::nullopt : std::optional(e.mods));
+        return true;
       }
       // TX.mixer-look: a mixer pressed outside its controls (its face took those): dragged, it is placed where it is
       // dropped (drawn at the pointer meanwhile, like a block).
@@ -2187,9 +2194,15 @@ bool ProjectCanvas::onPointer(const ui::PointerEvent& e) {
             if (std::max(std::fabs(e.pos.x - press_.x), std::fabs(e.pos.y - press_.y)) < drag::kClickSlop * us) break;
             v.landPush();
             dropRestKnown_ = false;
-            drag_ = dragNode_ == kNone ? Drag::MoveTrack : Drag::MoveDevice;
+            drag_ = dragNode_ != kNone ? Drag::MoveDevice : liftRow_ ? Drag::MoveRow : Drag::MoveTrack;
             if (drag_ == Drag::MoveDevice) {
               dragToPlace(e.pos, e.mods);
+              break;
+            }
+            if (drag_ == Drag::MoveRow) {  // IS.16
+              buildLift();
+              updateRowDrop(e.pos);
+              liftDrag();
               break;
             }
             pickDragTracks();
@@ -2204,6 +2217,10 @@ bool ProjectCanvas::onPointer(const ui::PointerEvent& e) {
         case Drag::MoveTrack:  // IS.7a
           if (!liftBuilt_) buildLift();
           updateTrackDrop(e.pos);
+          liftDrag();
+          break;
+        case Drag::MoveRow:  // IS.16
+          updateRowDrop(e.pos);
           liftDrag();
           break;
         case Drag::Resize: {
@@ -2273,8 +2290,9 @@ bool ProjectCanvas::onPointer(const ui::PointerEvent& e) {
       const Drag d = drag_;
       if (d == Drag::MoveDevice) updateDrop(e.pos, e.mods);  // CD.1: what is lit at the release
       if (d == Drag::MoveTrack) updateTrackDrop(e.pos);
+      if (d == Drag::MoveRow) updateRowDrop(e.pos);
       last_ = e.pos;
-      Settle letGo = d == Drag::MoveDevice || d == Drag::MoveTrack || d == Drag::MoveMixer ? heldNow() : Settle{};  // IS.7a
+      Settle letGo = d == Drag::MoveDevice || d == Drag::MoveTrack || d == Drag::MoveMixer || d == Drag::MoveRow ? heldNow() : Settle{};  // IS.7a
       drag_ = Drag::None;
       endMergeEdge();  // BR.AB: the hovered cable's highlight ends (finishWire finds the cable again)
       v.setPanelDropHover(e.pos, false);  // GU.5
@@ -2369,6 +2387,7 @@ bool ProjectCanvas::onPointer(const ui::PointerEvent& e) {
           finishDeviceMove(e.pos);
           break;
         case Drag::MoveTrack: finishTrackMove(); break;  // IS.7a
+        case Drag::MoveRow: finishRowMove(e.pos); break;  // IS.16
         case Drag::MaybeMoveDevice: {
           // A click on a selected block selects only it.
           const uint32_t sn = dragNode_ < v.scene().sceneNode.size() ? v.scene().sceneNode[dragNode_] : kNone;
@@ -2694,6 +2713,7 @@ ui::Cursor ProjectCanvas::cursorAt(Vec2 pos) const {
   switch (drag_) {
     case Drag::Wire: return wireCursor_;
     case Drag::MoveTrack: return ui::Cursor::Move;  // IS.7a
+    case Drag::MoveRow: return target_.spot ? ui::Cursor::Move : ui::Cursor::NotAllowed;  // IS.16
     case Drag::MoveDevice:
       if (!view_.patch().nudged) return target_.refused ? ui::Cursor::NotAllowed : ui::Cursor::Move;  // IS.7a
       return bandAt(pos) == kNone && !view_.freeRack() && !drop_.valid() ? ui::Cursor::NotAllowed : ui::Cursor::Move;
@@ -2765,10 +2785,11 @@ ui::Cursor ProjectCanvas::pressCursor(Vec2 pos) const {
   if (node == kNone) {
     if (columnBandAt(pos) != kNone) return ui::Cursor::Arrow;  // CI.2: a click unfolds
     const uint32_t named = trackNameAt(toWorld(pos));  // IS.8
-    if (const uint32_t b = named != kNone ? named : bandAt(pos); b != kNone && dragsBand(b) && ground_->takesHold(b, toWorld(pos))) return ui::Cursor::Move;
+    if (const uint32_t b = named != kNone ? named : bandAt(pos); b != kNone && (dragsBand(b) || dragsRow(b)) && ground_->takesHold(b, toWorld(pos))) return ui::Cursor::Move;
     return ui::Cursor::Arrow;
   }
   if (!pp.nudged && pp.nodes[node].kind == NodeKind::Track) return ui::Cursor::Move;  // IS.7b
+  if (rowBy(node) != kNone) return ui::Cursor::Move;  // IS.16
   if (interiorAt(node, pos) || !dragsNode(node)) return ui::Cursor::Arrow;  // BR23.A: a selection box; IS.5
   return pp.nodes[node].kind == NodeKind::Device || pp.nodes[node].kind == NodeKind::Mixer ? ui::Cursor::Move : ui::Cursor::Arrow;
 }
@@ -3377,7 +3398,10 @@ void ProjectCanvas::buildLift() {
   const ProjectScene& ps = view_.scene();
   liftModel_.assign(pp.nodes.size(), 0);
   liftBand_.clear();
-  if (dragNode_ == kNone && dragBand_ != kNone) {  // a band by its title: all of its nodes
+  if (liftRow_ && dragBand_ != kNone) {  // IS.16: a row alone: its nodes, no island
+    for (uint32_t i = 0; i < pp.nodes.size(); ++i)
+      if (pp.nodes[i].band == dragBand_) liftModel_[i] = 1;
+  } else if (dragNode_ == kNone && dragBand_ != kNone) {  // a band by its title: all of its nodes
     if (!pp.nudged) {  // IS.7a: a group's tracks with it; IS.7b: all that were picked
       liftBand_.assign(pp.bands.size(), 0);
       for (const doc::TrackId t : dragTracks_)
@@ -3425,6 +3449,7 @@ void ProjectCanvas::endLift() {
   dragDevices_.clear();
   dragTracks_.clear();
   copying_ = false, target_ = {}, settle_ = {};  // IS.7a
+  liftRow_ = false;  // IS.16
   ground_->clearGrow();
   clearNodeDrag();
   updateColumn(true);  // CI.2
@@ -3464,7 +3489,7 @@ void ProjectCanvas::onInteractionCancelled() {
   if (view_.songsAround() != nullptr) view_.songsAround()->cancel();  // SS.1
   step_ = {};  // NV.1
   if (drag_ == Drag::Cut) endCut(false);  // bug-wire-cut: Esc — the cut cable back exactly, nothing else changed
-  Settle letGo = (drag_ == Drag::MoveDevice || drag_ == Drag::MoveTrack || drag_ == Drag::MoveMixer) && !copying_ ? heldNow() : Settle{};  // IS.7a
+  Settle letGo = (drag_ == Drag::MoveDevice || drag_ == Drag::MoveTrack || drag_ == Drag::MoveMixer || drag_ == Drag::MoveRow) && !copying_ ? heldNow() : Settle{};  // IS.7a
   endLift();  // TX.block-drag: the blocks back in place, their cables swing back
   if (drag_ == Drag::Port && portPin_ != kNone) releasePort(portPin_);  // TX.orbit-ports: Esc: where it was
   portPin_ = kNone;
@@ -3585,7 +3610,8 @@ void ProjectCanvas::afterRebuild() {
   keepNode_ = keepFrom_ = {};
   keepBand_ = {};
   const bool indexed = drag_ == Drag::Wire || drag_ == Drag::MaybeMoveDevice || drag_ == Drag::MoveDevice || drag_ == Drag::Nudge ||
-                       drag_ == Drag::MaybeMoveMixer || drag_ == Drag::MoveMixer || drag_ == Drag::MaybeMoveAlone || drag_ == Drag::MoveTrack;
+                       drag_ == Drag::MaybeMoveMixer || drag_ == Drag::MoveMixer || drag_ == Drag::MaybeMoveAlone || drag_ == Drag::MoveTrack ||
+                       drag_ == Drag::MoveRow;
   if (lost && (indexed || sticky_)) {
     // What the gesture held went away (an undo, another edit): it ends here, without an edit (its release does nothing).
     endLift();
@@ -4336,6 +4362,9 @@ ui::InfoText ProjectCanvas::info() const {
                      : "Released here it leaves its signal path, which closes, and stands there. Hold Ctrl to put a copy there, Esc cancels."};
   if (drag_ == Drag::MoveTrack && target_.region != kNone)
     return {"Move Track", "Released here the track goes into the group whose island is lit (the song's: out of its group), to the marked place in the order. Esc cancels."};
+  if (drag_ == Drag::MoveRow)  // IS.16
+    return {"Move the Mixer", "Released here it stands here, with its sum and its effects, and the song opens like that again; what lies here makes room. "
+                              "Its side is in the menu too (Mixer Side). Esc cancels."};
   if (ui::InfoText t = stepInfo(); !t.empty()) return t;  // NV.1
   if (drag_ == Drag::Resize || (drag_ == Drag::None && resizeHeld() && resizableAt(pointer_) != kNone)) {  // TX.resize
     const ProjectPatch& pp = view_.patch();
