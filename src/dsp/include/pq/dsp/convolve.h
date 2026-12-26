@@ -89,6 +89,10 @@ inline constexpr uint32_t kConvBlock = 64;            // B: head taps, the small
 inline constexpr uint32_t kConvMaxPartition = 8192;   // the largest partition (FFT 16384; bench/RESULTS.md CV.1)
 inline constexpr double kConvMaxSeconds = 20.0;       // the longest prepared IR
 inline constexpr uint32_t kConvFadeFrames = 2048;     // the swap crossfade
+// AU1225: a block with nothing above this (−180 dB, engine::kSleepEpsilon) is silence to the atom. Exactly 0 was not
+// enough: behind a filter or an echo in one circuit the residue ≤ ε is flushed only once every state is at rest, this
+// one among them, so the two waited for each other for minutes.
+inline constexpr float kConvQuiet = 0x1p-30f;
 inline constexpr double kConvEnergy = 1.0;            // a prepared IR's energy per channel (Σ h²): 0 dB for white noise
 
 // What prepareIr does to an IR (docs/plans/CV.md "Prep params"): all in seconds of the file (start, length) or of the
@@ -247,7 +251,7 @@ public:
   // is (a newer swap cuts a running fade).
   ConvEngine* takeFadedPrevious() noexcept;
   ConvEngine* detachPrevious() noexcept { return prev_.exchange(nullptr, std::memory_order_acq_rel); }
-  // RT-safe (the audio thread, BR.X): ends a fade at once — exact when both engines' histories are silent (the atom
+  // RT-safe (the audio thread, BR.X): ends a fade at once — exact when both engines' histories are empty (the atom
   // calls it after its tail of silent input: the old engine's output would be 0 from here on).
   void skipFade() noexcept {
     if (prev_.load(std::memory_order_relaxed) == nullptr) return;

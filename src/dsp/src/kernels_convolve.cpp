@@ -1,7 +1,7 @@
 // CV.1: the `convolve` atom (pq/dsp/atoms.h "Tables"): a call of the slot's convolution engine (pq/dsp/convolve.h).
 
 #include <algorithm>
-#include <bit>
+#include <cmath>
 #include <cstring>
 
 #include "kernels_common.h"
@@ -13,15 +13,14 @@ namespace pq::dsp::detail {
 
 namespace {
 
-// True if any of x[0 … n) is not ±0 (OR of the magnitude bits, 8 at a time). RT-safe.
-bool anyNonZero(const float* x, uint32_t n) noexcept {
-  const __m256 mag = _mm256_castsi256_ps(_mm256_set1_epi32(0x7FFFFFFF));
+// True if any of x[0 … n) is above kConvQuiet, or no number. RT-safe.
+bool anySound(const float* x, uint32_t n) noexcept {
+  const __m256 sign = _mm256_set1_ps(-0.0f), most = _mm256_set1_ps(kConvQuiet);
   __m256 acc = _mm256_setzero_ps();
   uint32_t i = 0;
-  for (; i + 8 <= n; i += 8) acc = _mm256_or_ps(acc, _mm256_and_ps(_mm256_loadu_ps(x + i), mag));
-  const __m256i bits = _mm256_castps_si256(acc);
-  bool any = _mm256_testz_si256(bits, bits) == 0;
-  for (; i < n; ++i) any |= (std::bit_cast<uint32_t>(x[i]) & 0x7FFFFFFFu) != 0;
+  for (; i + 8 <= n; i += 8) acc = _mm256_or_ps(acc, _mm256_cmp_ps(_mm256_andnot_ps(sign, _mm256_loadu_ps(x + i)), most, _CMP_NLE_UQ));
+  bool any = _mm256_movemask_ps(acc) != 0;
+  for (; i < n; ++i) any |= !(std::fabs(x[i]) <= kConvQuiet);
   return any;
 }
 
@@ -36,12 +35,11 @@ void convolveKernel(const KernelArgs& a) noexcept {  // RT-safe
   const uint32_t n = a.frames;
   constexpr bool kSplL = (SM & 1u) != 0, kSplR = (SM & 2u) != 0;
   constexpr uint32_t kPosStride = (SM & 4u) != 0 ? 0u : 1u;
+  const bool sound = anySound(a.in[0], kSplL ? 1u : n) || anySound(a.in[1], kSplR ? 1u : n);
   if (e == nullptr) {
     std::memset(a.out[0], 0, n * sizeof(float));
     std::memset(a.out[1], 0, n * sizeof(float));
-    st.silent = (kSplL ? a.in[0][0] != 0.0f : anyNonZero(a.in[0], n)) || (kSplR ? a.in[1][0] != 0.0f : anyNonZero(a.in[1], n))
-                    ? 0
-                    : st.silent + n;
+    st.silent = sound ? 0 : st.silent + n;
     st.tail = 0;
     return;
   }
@@ -70,20 +68,23 @@ void convolveKernel(const KernelArgs& a) noexcept {  // RT-safe
   // BR.X: after the tail of silent input every history is empty (the old engine's output would stay 0): a fade has
   // nothing to cross, so it ends now (and a swap waiting for it — a unit that slept through it — goes in next sweep).
   if (st.tail != 0 && st.silent >= st.tail && e->fading()) e->skipFade();  // (tail 0: unknown, a reset)
-  const bool sound = (kSplL ? a.in[0][0] != 0.0f : anyNonZero(a.in[0], n)) || (kSplR ? a.in[1][0] != 0.0f : anyNonZero(a.in[1], n));
   cache.quiet = sound ? 0 : cache.quiet + n;
   st.silent = cache.quiet;
-  if constexpr (!kSplL && !kSplR) {
+  bool flatL = !sound, flatR = !sound;  // one value for the whole call
+  if constexpr (kSplL) flatL = true;
+  if constexpr (kSplR) flatR = true;
+  if (!flatL && !flatR) {
     st.tail = e->run(a.in[0], a.in[1], a.out[0], a.out[1], n, a.in[2], kPosStride);
   } else {
+    // AU1225: what is not sound goes in as exact zeros, so the history is empty after the tail.
     constexpr uint32_t kChunk = 256;
     float l[kChunk], r[kChunk];
-    if constexpr (kSplL) std::fill(l, l + kChunk, a.in[0][0]);
-    if constexpr (kSplR) std::fill(r, r + kChunk, a.in[1][0]);
+    if (flatL) std::fill(l, l + kChunk, sound ? a.in[0][0] : 0.0f);
+    if (flatR) std::fill(r, r + kChunk, sound ? a.in[1][0] : 0.0f);
     for (uint32_t done = 0; done < n;) {
       const uint32_t m = std::min(kChunk, n - done);
-      const float* xl = kSplL ? l : a.in[0] + done;
-      const float* xr = kSplR ? r : a.in[1] + done;
+      const float* xl = flatL ? l : a.in[0] + done;
+      const float* xr = flatR ? r : a.in[1] + done;
       st.tail = e->run(xl, xr, a.out[0] + done, a.out[1] + done, m, a.in[2] + static_cast<size_t>(done) * kPosStride, kPosStride);
       done += m;
     }

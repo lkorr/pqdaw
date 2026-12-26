@@ -36,8 +36,10 @@
 // track that costs anything is listed: asleep, or why it is not. --sleep-at T,P: the two thresholds (%; default 2,40: the
 // app's); --show ID[,ID …]: these tracks are open in a view (the selected one is, in the app): they stay awake. The renders go
 // to pq_bench_sleep in the temp folder and are found there by the next run.
+// AU1225: --rest S (with --play): the transport stops after the phase and S seconds follow, one line each: what a stopped song
+// still costs, its live voices and output peak; then the tracks that still cost anything (a unit that never goes to rest).
 // Usage: pq_bench_patch_cpu <project dir> [--notes N] [--block FRAMES] [--hold S] [--release S] [--parallel] [--play S]
-//        [--paced] [--sleep S] [--sleep-at T,P] [--show ID,…] [--edits N] [--loop-os N] [--steps "a b …"]
+//        [--paced] [--sleep S] [--sleep-at T,P] [--show ID,…] [--rest S] [--edits N] [--loop-os N] [--steps "a b …"]
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -221,6 +223,7 @@ int main(int argc, char** argv) {
   double hold = 4.0, releaseS = 30.0, play = 0.0;
   bool parallel = false, paced = false;
   double sleep = 0.0;              // CP.6 (0: every track plays live)
+  double rest = 0.0;  // --rest
   app::ProjectLink::AutoSleep sleepAt{.on = true};
   std::vector<doc::TrackId> shown;
   int edits = 0;
@@ -235,6 +238,7 @@ int main(int argc, char** argv) {
     else if (a == "--parallel") parallel = true;
     else if (a == "--play" && i + 1 < argc) play = std::atof(argv[++i]);
     else if (a == "--paced") paced = true;
+    else if (a == "--rest" && i + 1 < argc) rest = std::atof(argv[++i]);
     else if (a == "--sleep" && i + 1 < argc) sleep = std::atof(argv[++i]);
     else if (a == "--sleep-at" && i + 1 < argc) {
       std::istringstream in(argv[++i]);
@@ -521,6 +525,28 @@ int main(int argc, char** argv) {
       writeStereoWav(wav, inter, c.sampleRate);
     }
     if (paced || sleep > 0.0) timeEndPeriod(1);
+    if (rest > 0.0) {
+      link->stop();
+      const engine::ProjectProgram* prog = link->engine().program();
+      for (int k = 0; k < static_cast<int>(rest); ++k) {
+        (void)link->readTrackCosts();  // (the last read's list is of the seconds since the one before)
+        const double cost = runFor(1.0);
+        uint32_t live = 0, ran = 0;
+        for (uint32_t u = 0; prog != nullptr && u < prog->numUnits(); ++u) {
+          if (const engine::VoiceEngine* v = link->engine().program()->voices(u)) live += v->liveVoices();
+          const uint64_t i0 = prog->unitStats(u).idleBlocks;
+          float* ch[2] = {l.data(), r.data()};
+          processDevice(ch);
+          ran += prog->unitStats(u).idleBlocks == i0 ? 1u : 0u;
+        }
+        std::printf("stopped +%2d s: %.2f %% of one core; %u voices live, %u of %u units run, peak %.1f dBFS\n", k + 1, cost, live, ran,
+                    prog != nullptr ? prog->numUnits() : 0u, 20.0 * std::log10(std::max(peak, 1e-12f)));
+      }
+      for (const Link::TrackCost& x : link->readTrackCosts()) {
+        const doc::Track* t = doc::findTrackPtr(*loaded->project, x.track);
+        if (t != nullptr && x.percent > 0.005f) std::printf("  %5.2f %% \"%s\" (%u)\n", static_cast<double>(x.percent), t->name.c_str(), x.track.value);
+      }
+    }
     return 0;
   }
   if (steps.empty()) steps = {0, 7, 4, 5, 2, 9, 11, 12, 14, 16, 17, 19, 21, 23, 24, 26, 28, 29, 31, 33, 35};

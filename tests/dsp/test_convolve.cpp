@@ -16,6 +16,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <limits>
 #include <memory>
 #include <random>
 #include <vector>
@@ -391,6 +392,41 @@ TEST_CASE("CV.1 convolve atom: after the engine's tail of silent input the outpu
   fn(a2);
   CHECK(peakOf(yl) == 0.0);
   CHECK(decayStateSmall(Atom::Convolve, &st2, 0.0f));
+}
+
+TEST_CASE("AU1225 convolve atom: a residue of at most kConvQuiet is silence: at rest after the tail, the output exactly 0; above it is sound") {
+  pq::EpochReclaimer reclaimer(1);
+  SampleSlot slot;
+  slot.setConvolver(ConvEngine::build(noiseIr(3000, 2, 6)), reclaimer);
+  const uint32_t tail = slot.convolver()->tailFrames();
+  const KernelFn fn = findKernel(Atom::Convolve, 1, 0b100);
+  REQUIRE(fn != nullptr);
+  constexpr uint32_t kB = 331;  // (more than a chunk, not a multiple of 8)
+  std::vector<float> xl(kB, 0.0f), xr(kB, 0.0f), yl(kB), yr(kB);
+  const float* ins[3] = {xl.data(), xr.data(), kPos0};
+  float* outs[2] = {yl.data(), yr.data()};
+  ConvolveState st{};
+  const KernelArgs args{ins, outs, &st, &slot, kB, 3, 2, 0};
+  xl[5] = 1.0f;
+  fn(args);
+  // What an echo in the same circuit leaves: never exactly 0.
+  std::fill(xl.begin(), xl.end(), pq::dsp::kConvQuiet);
+  std::fill(xr.begin(), xr.end(), -pq::dsp::kConvQuiet);
+  for (uint32_t done = 0; done < tail; done += kB) {
+    CHECK_FALSE(decayStateSmall(Atom::Convolve, &st, 0.0f));
+    fn(args);
+  }
+  CHECK(decayStateSmall(Atom::Convolve, &st, 0.0f));
+  fn(args);
+  CHECK(peakOf(yl) == 0.0);
+  CHECK(peakOf(yr) == 0.0);
+  // The last frame alone, in the tail of the vector loop, and either channel: heard.
+  xr[kB - 1] = 2.0f * pq::dsp::kConvQuiet;
+  fn(args);
+  CHECK_FALSE(decayStateSmall(Atom::Convolve, &st, 0.0f));
+  xr[kB - 1] = std::numeric_limits<float>::quiet_NaN();
+  fn(args);
+  CHECK_FALSE(decayStateSmall(Atom::Convolve, &st, 0.0f));
 }
 
 TEST_CASE("CP.7 convolve atom: an engine nothing ever sounded in is at rest at once; another atom on it knows what is in it") {
