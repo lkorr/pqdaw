@@ -594,7 +594,7 @@ Status checkParamCurves(const Device& d) {  // GU.1 (model.h ControlCurve)
   for (size_t i = 0; i < d.curves.size(); ++i) {
     const ControlCurve& c = d.curves[i];
     PQ_DOC_TRY(checkDeviceValue(c.param, std::nullopt));
-    if (!dsp::validCurve(c.curve)) return invalid("'" + c.param + "': not a valid curve (pq/dsp/curve.h validCurve)");
+    if (c.curve == nullptr || !dsp::validCurve(*c.curve)) return invalid("'" + c.param + "': not a valid curve (pq/dsp/curve.h validCurve)");
     if (i > 0 && !(d.curves[i - 1].param < c.param)) return invalid("device knob curves must be sorted by param, one per param");
   }
   if (isGroupDevice(d) && !d.curves.empty()) return invalid("a group has no knobs (no knob curves)");  // TMM.13-fix1 L7

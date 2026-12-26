@@ -30,7 +30,7 @@ bool BandShare::poll(PanelTarget& t, const doc::Binding& share, const std::funct
   const float was = share_;
   if (f != feed_) {
     release();
-    if (f != nullptr) f->acquire(devices::kWantScope);
+    if (f != nullptr) f->acquire(devices::kWantScope, 1);
     if (f != nullptr && wake) f->addWaker(this, wake);
     feed_ = f;
   }

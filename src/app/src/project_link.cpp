@@ -71,6 +71,7 @@ constexpr uint32_t kInitialParams = 16384;
 constexpr uint32_t kMaxProjectParams = 1u << 24;
 constexpr uint32_t kEventSlots = ProjectLink::kEventSlots;
 constexpr uint32_t kTimelineEventsPerTrack = 256;  // T7.3 (makeEngine)
+constexpr double kMeterTickSeconds = 0.004;  // OPT A8 (readLevels): shorter than any tick of the views, longer than all reads of one
 
 double nowSeconds() {
   return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
@@ -627,6 +628,7 @@ Status ProjectLink::makeEngine() {
   co.runtimeLoopBounds = cfg_.runtimeLoopBounds;
   co.voiceCones = cfg_.voiceCones;
   co.voice.maxVoices = std::max(cfg_.maxVoices, 1u);
+  co.voice.maxEventsPerBlock = 2 * kTimelineEventsPerTrack;  // OPT E2: as many as a unit's event buffer holds (Engine::projectConfig)
   co.visualMode = true;
   {
     // The slots' addresses never change. No audio thread runs here: the slots get the tables that are current, since
@@ -825,6 +827,7 @@ ProjectLink::~ProjectLink() {
   frozenPub_.clear();  // FZ.2: their samples, before the pool
   frozenQuiet_.clear();
   retiring_.clear();
+  unswept_.clear();
   for (MetaSlot& m : metaSlots_) m.sample.reset();  // SM.2: their entries' pins, before the pool
   metaGone_.clear();                                // (likewise)
   sampleReclaimer_.collect();
@@ -1516,11 +1519,15 @@ void ProjectLink::applyParams(const doc::Project& p, bool forceAll) {
   }
   // VS.27: while the plan stays the same one only numbers of the mixers and tunings have changed (doc::CablePlan::serves) since every
   // param was written: theirs are all there is to write.
-  const std::shared_ptr<const doc::CablePlan> plan = cablePlan(*q);
-  const bool liveOnly = !forceAll && plan == paramsPlan_.lock();
+  // OPT H1: a note, a name, a knob or a depth makes no new plan here either: the last one still has the nodes, and the engine what their
+  // blocks and cables say (paramsTold_). It may have gone with who kept it: then the newest one, which says the same.
+  std::shared_ptr<const doc::CablePlan> plan = !forceAll && paramsTold_ ? paramsPlan_.lock() : nullptr;
+  if (plan == nullptr) plan = cablePlan(*q);
+  const bool liveOnly = !forceAll && paramsTold_;
   const std::vector<doc::LoweredParam> params = liveOnly ? plan->liveParams(*q, listening()) : plan->params(*q, listening());
   bool all = true;  // every one of them reached the engine
   if (!liveOnly) {
+    ++stats_.fullParamPasses;
     wirePolarity_.clear();  // MD.5: every cable's scale and offset are written below (a source's range may have changed)
     drivenKeys_.clear();  // GU.1: the controls whose knob position the patches read (applyDeviceParams)
     for (const doc::LoweredParam& lp : params)
@@ -1556,7 +1563,8 @@ void ProjectLink::applyParams(const doc::Project& p, bool forceAll) {
       all = false;
     }
   }
-  paramsPlan_ = all ? plan : nullptr;  // (else the next change goes through all of them)
+  paramsPlan_ = plan;
+  paramsTold_ = all;  // (else the next change goes through all of them)
 }
 
 std::shared_ptr<const doc::CablePlan> ProjectLink::cablePlan(const doc::Project& p) {
@@ -1569,17 +1577,20 @@ std::shared_ptr<const doc::TrackEqs> ProjectLink::trackEqs(const doc::Project& p
 }
 
 void ProjectLink::applyDeviceParams(const doc::Project& p, std::span<const doc::ParamRef> params) {
-  // VS.27: from here on the engine has other values than the project of that plan. (An undo may take this back together with a mixer's number,
-  // as one change: then the plan of before serves again, and would write the mixer's alone. A ring that is full is retried the same way.)
-  paramsPlan_.reset();
+  // OPT H1: whether what is written here is all that a full pass would write (doc::paramsStayBut has looked at the edit). In doubt it is
+  // not: the next change of a mixer then goes through all params, as it does after a ring that was full.
+  bool exact = true;
   for (const doc::ParamRef& ref : params) {
     if (ref.kind == doc::ParamKind::WireAmount) {  // T4.7; MD.1: a depth or a polarity (the normalisation follows)
       const doc::Wire* w = doc::findWire(p, doc::WireId{ref.owner});
-      if (w == nullptr) continue;
+      if (w == nullptr) {
+        exact = false;
+        continue;
+      }
       // MD.5: the slots this compile's params took (applyParams) — none for a cable that has no depth params (a Raw
       // one, one into an input): nothing is allocated for it here.
       const std::string key = "wire" + std::to_string(ref.owner);
-      if (const uint32_t s = paramSlotIfAny(key + ":amount"); s != kNone) (void)writeParam(s, static_cast<float>(w->amount));
+      if (const uint32_t s = paramSlotIfAny(key + ":amount"); s != kNone) exact &= writeParam(s, static_cast<float>(w->amount));
       // A depth drag changes the amount only: the normalisation (the source's declared range: a walk of the document)
       // is worked out again when the polarity changed — and its scale and offset then reach the engine TOGETHER (one
       // audio block: one at a time they could straddle a block, a jump of up to the depth).
@@ -1593,6 +1604,7 @@ void ProjectLink::applyDeviceParams(const doc::Project& p, std::span<const doc::
       coverSlot(cs);
       const float kv = static_cast<float>(m.scale), cv = static_cast<float>(m.offset);
       if (automated_[ks] || automated_[cs] || (written_[ks] == kv && written_[cs] == cv)) continue;
+      exact = false;  // (another normalisation than the last full pass wrote)
       std::vector<engine::Engine::ParamWrite> pair = {{ks, kv}, {cs, cv}};
       for (const engine::Engine::ParamWrite& k : {pair[0], pair[1]})  // VS.49: an older graph may have one of the two or both in slots of its own
         for (const engine::Engine::ParamWrite& o : olderWrites(k.index, k.value)) pair.push_back(o);
@@ -1607,6 +1619,7 @@ void ProjectLink::applyDeviceParams(const doc::Project& p, std::span<const doc::
     }
     // TMM.3: a param of a nested meta module ("dev<id>:<path>.<name>"): one write.
     if (ref.kind == doc::ParamKind::MetaParam) {
+      exact = false;
       const doc::DeviceLoc d = doc::findDevice(p, doc::DeviceId{ref.owner});
       if (d.device == nullptr || !d.device->meta) continue;
       for (const doc::MetaEntry& e : *d.device->meta) {
@@ -1619,10 +1632,13 @@ void ProjectLink::applyDeviceParams(const doc::Project& p, std::span<const doc::
       }
       continue;
     }
+    bool wrote = false;
     const doc::DeviceLoc d = doc::findDevice(p, doc::DeviceId{ref.owner});
-    if (d.device == nullptr) continue;
-    const graph::Patch* callee = devices_->patchOf(*d.device);
-    if (callee == nullptr) continue;  // bypassed (missing): nothing reads it
+    const graph::Patch* callee = d.device != nullptr ? devices_->patchOf(*d.device) : nullptr;
+    if (callee == nullptr) {  // bypassed (missing): nothing reads it
+      exact = false;
+      continue;
+    }
     for (graph::NodeIndex v = 0; v < callee->nodeCount(); ++v) {
       if (callee->node(v).kind != graph::NodeKind::Param) continue;
       std::string name = callee->nodeName(v);
@@ -1642,6 +1658,7 @@ void ProjectLink::applyDeviceParams(const doc::Project& p, std::span<const doc::
             lane = true;
           }
         if (!lane) continue;
+        exact = false;
       }
       // GU.1: a driven control's knob position (its curve atom maps it; a curve edit of the same class publishes the
       // new curve into its slot: no compile), else its value — the curve at the position, evaluated here.
@@ -1649,15 +1666,17 @@ void ProjectLink::applyDeviceParams(const doc::Project& p, std::span<const doc::
       const std::string key = "dev" + std::to_string(ref.owner) + ":" + name;
       if (drivenKeys_.count(key) != 0) {
         const uint32_t s = slotForParam(key + std::string(doc::kPositionKeySuffix));
-        if (s != kNone) (void)writeParam(s, static_cast<float>(doc::paramPosition(*d.device, name, decl)));
+        wrote = s != kNone && writeParam(s, static_cast<float>(doc::paramPosition(*d.device, name, decl)));
         publishCurve(d.device->id, callee->nodeName(v), doc::controlCurve(*d.device, name, decl));  // (a lane: its control's)
       } else {
         const uint32_t s = slotForParam(key);
-        if (s != kNone) (void)writeParam(s, static_cast<float>(doc::paramValue(*d.device, name, decl)));
+        wrote = s != kNone && writeParam(s, static_cast<float>(doc::paramValue(*d.device, name, decl)));
       }
       break;
     }
+    exact &= wrote;
   }
+  paramsTold_ = paramsTold_ && exact;
 }
 
 void ProjectLink::writeLinked(const std::string& key, float value) {
@@ -1757,7 +1776,7 @@ void ProjectLink::publishSequences(const doc::Project& p, bool onlyIfChanged) {
   if (!img.ok()) {
     tellRefused(kUnplayedNotes, img.error());
     for (const engine::Engine::ParamWrite& w : movedParams_) written_[w.index] = std::numeric_limits<float>::quiet_NaN();
-    if (!movedParams_.empty()) paramsPlan_.reset();
+    if (!movedParams_.empty()) paramsTold_ = false;
     movedParams_.clear();  // (tablesMoved_ stays: the next publish brings the tables, with what applyParams writes again)
     return;
   }
@@ -1766,7 +1785,7 @@ void ProjectLink::publishSequences(const doc::Project& p, bool onlyIfChanged) {
   for (const engine::Engine::ParamWrite& w : movedParams_)
     written_[w.index] = sent ? w.value : std::numeric_limits<float>::quiet_NaN();  // ring full: retried at the next change
   if (sent) stats_.paramWrites += movedParams_.size();
-  else paramsPlan_.reset();
+  else paramsTold_ = false;
   movedParams_.clear();
   tablesMoved_ = false;
   const Status published = engine_->timeline().publishSequence(std::move(img.value()));
@@ -2148,8 +2167,10 @@ void ProjectLink::onDocumentChange(const doc::StoreEvent& e) {
     std::lock_guard lock(mutex_);
     resampleTakes_.clear();
   }
-  current_ = next;
+  const doc::Snapshot was = std::exchange(current_, next);
   const doc::Project& p = *current_;
+  // OPT H1: what the engine was told of the document before says nothing of this one until the edit has been looked at (below).
+  const bool told = std::exchange(paramsTold_, false) && !structural && was != nullptr && e.before == was && doc::paramsStayBut(*was, p, c);
   if (reset) clearSleepers();  // AF.2
   else sleepOnChange();        // ... a sleeping track wakes before it hears the edit
   // BIGSET-1: the user's edit of a plugin's param: its state counts from now on, not the one it refused.
@@ -2195,10 +2216,14 @@ void ProjectLink::onDocumentChange(const doc::StoreEvent& e) {
         const doc::Device* d = deviceAt(p, doc::DeviceId{r.owner}).device;
         return d != nullptr && (doc::isMetaDevice(*d) || d->meta != nullptr);
       })))
-    refreshMetaTables();
+    refreshMetaTables(true);
   // SM.2: a Sampler's data edit (a new sample, its slices) or a relink publishes into its slot, no compile (a new
   // instance's slot is made by its compile, which schedules the refresh itself).
-  if (!structural) refreshMetaSamples();
+  // OPT I10: a binding is made of the instance's data and the sample list, nothing else (a knob, a fader or a note moves none).
+  if (!structural && (!c.metaData.empty() || was == nullptr || was->samples != p.samples || sampleRefreshDue_.load(std::memory_order_acquire)))
+    refreshMetaSamples();
+  else if (!structural)
+    sweepMetaSamples();
   // FZ.2: the frozen tracks' render keys (a frozen track appears only through a structural change; while one is frozen
   // any change may move its key: tempo, tunings, what feeds it). A Reset drops every render slot at once.
   bool frozenChanged = false;
@@ -2235,6 +2260,10 @@ void ProjectLink::onDocumentChange(const doc::StoreEvent& e) {
         if (r.kind == doc::ParamKind::DeviceParam) return r.target != kShape && r.target != kSeed;
         return r.kind == doc::ParamKind::WireAmount || r.kind == doc::ParamKind::MetaParam;  // TMM.3
       });
+  // OPT H1: a device's or a cable's param among others is written by the full pass, one of a mixer or a tuning by the short one.
+  paramsTold_ = paramsTold_ || (told && (deviceParamsOnly || std::none_of(c.params.begin(), c.params.end(), [](const doc::ParamRef& r) {
+                                           return r.kind == doc::ParamKind::DeviceParam || r.kind == doc::ParamKind::WireAmount;
+                                         })));
   if (deviceParamsOnly) {
     applyDeviceParams(p, c.params);
     if (!controls_.empty()) syncControlPositions(p);  // VP.9: a mapped knob moved by the mouse re-arms its takeover
@@ -2242,10 +2271,16 @@ void ProjectLink::onDocumentChange(const doc::StoreEvent& e) {
     return;
   }
   bool sendsChanged = false;
-  if (reset || structural || c.has(doc::kChangeParam)) {
+  // OPT H10: of the params only a send's level, a monitor switch and an arm are in the key; a volume, a pan or a tuning plans no graph.
+  const bool sendsRead = c.has(doc::kChangeParam) && (c.params.empty() || std::any_of(c.params.begin(), c.params.end(), [](const doc::ParamRef& r) {
+                           return r.kind == doc::ParamKind::TrackSend || r.kind == doc::ParamKind::TrackMonitor || r.kind == doc::ParamKind::TrackArm;
+                         }));
+  if (reset || structural || sendsRead) {
+    ++stats_.sendKeys;
     std::vector<uint64_t> key = doc::conditionalSendsKey(p);
     sendsChanged = key != conditionalSends_;
     conditionalSends_ = std::move(key);
+    if (sendsChanged) paramsTold_ = false;  // (another graph: other nodes)
     if (sendsChanged || structural) reportDelayedSends(p);
     // BR22.Q: a track on Resampling armed or disarmed: the second instances of the plugins on its way to the master.
     if (sendsChanged && !structural && plugins_) (void)plugins_->sync(p, e.kind == doc::StoreEventKind::Dispatch);
@@ -3225,7 +3260,7 @@ void ProjectLink::trimTables() {
   });
 }
 
-void ProjectLink::refreshMetaTables() {
+void ProjectLink::refreshMetaTables(bool onUi) {
   if (!tables_) return;
   struct Pending {
     uint32_t id;
@@ -3234,8 +3269,10 @@ void ProjectLink::refreshMetaTables() {
   std::vector<Pending> jobs;
   // TMM.13-fix1 M11: data values are hashed WITHOUT mutex_ (≈ 2 ms per 256-keyframe table; the UI thread takes mutex_
   // every frame for its taps): the first pass collects the values not hashed yet, the second builds the jobs.
-  auto dataOf = [](const MetaSlot& m, const doc::Project& p) -> meta::DataPtr {
-    const doc::Device* d = doc::findDevice(p, m.device).device;
+  // OPT I10: on the UI thread by the context's index, not by a search through the song per slot (a compile's thread must not touch it).
+  auto deviceOf = [this, onUi](const doc::Project& p, doc::DeviceId id) { return (onUi ? deviceAt(p, id) : doc::findDevice(p, id)).device; };
+  auto dataOf = [&deviceOf](const MetaSlot& m, const doc::Project& p) -> meta::DataPtr {
+    const doc::Device* d = deviceOf(p, m.device);
     if (d == nullptr) return nullptr;
     return doc::metaLaneData(*m.type, d->metaAt(m.path), m.instance, m.lanes);  // SL.5: its lane's record
   };
@@ -3266,7 +3303,7 @@ void ProjectLink::refreshMetaTables() {
     for (const auto& [key, id] : metaIds_) {
       MetaSlot& m = metaSlots_[id];
       if (!tableSlot(m)) continue;
-      const doc::Device* d = doc::findDevice(p, m.device).device;
+      const doc::Device* d = deviceOf(p, m.device);
       if (d == nullptr) continue;  // gone in the newest snapshot; the next compile frees the slot
       meta::DataPtr data = dataOf(m, p);
       if (data != m.data) {  // immutable values: hash each one once
@@ -4450,30 +4487,39 @@ void ProjectLink::signalActivity() noexcept {  // any thread
 
 void ProjectLink::readLevels(std::span<const uint32_t> buses, std::span<engine::BusLevel> out) {
   engine::ProjectProgram* program = engine_->program();
-  std::vector<uint32_t> all;
-  std::vector<engine::BusLevel> levels;
+  const double now = nowSeconds();
+  // OPT A8: every mixer in sight asks for its own track in one tick of the views, and each read takes the meters of all: once per tick.
+  bool drain = !(now - lastLevelRead_ < kMeterTickSeconds);
   {
     std::lock_guard lock(mutex_);  // the maps and the program's published layout change together (compileNow)
     if (layoutSerial_ != levelsSerial_) {  // other bus indices: what is pending belongs to the old layout
       pendingLevels_.clear();
       levelsSerial_ = layoutSerial_;
+      drain = true;
     }
-    // Every metered bus at once: the program restarts all of them at each read.
-    for (const auto& [id, b] : levelBus_) all.push_back(b);
-    levels.resize(all.size());
-    if (program != nullptr) program->readMeters(all, levels);
+    if (drain) {
+      // Every metered bus at once: the program restarts all of them at each read.
+      meterBuses_.clear();
+      for (const auto& [id, b] : levelBus_) meterBuses_.push_back(b);
+      meterLevels_.assign(meterBuses_.size(), engine::BusLevel{});
+      if (program != nullptr) program->readMeters(meterBuses_, meterLevels_);
+    }
   }
-  const double now = nowSeconds();
-  const double dt = std::clamp(now - lastLevelRead_, 1e-3, 1.0);
-  lastLevelRead_ = now;
-  for (size_t i = 0; i < all.size(); ++i) {
-    LevelAcc& a = pendingLevels_[all[i]];
-    a.channels = std::max(a.channels, levels[i].channels);
-    for (int c = 0; c < 2; ++c) {
-      a.peak[c] = std::max(a.peak[c], levels[i].peak[c]);
-      a.msTime[c] += static_cast<double>(levels[i].meanSquare[c]) * dt;
+  if (drain) {
+    ++stats_.meterReads;
+    const double dt = std::clamp(now - lastLevelRead_, 1e-3, 1.0);
+    lastLevelRead_ = now;
+    for (size_t i = 0; i < meterBuses_.size(); ++i) {
+      LevelAcc& a = pendingLevels_[meterBuses_[i]];
+      if (a.read) a = LevelAcc{};  // (what nobody has read yet stays in the peak)
+      const engine::BusLevel& l = meterLevels_[i];
+      a.channels = std::max(a.channels, l.channels);
+      for (int c = 0; c < 2; ++c) {
+        a.peak[c] = std::max(a.peak[c], l.peak[c]);
+        a.msTime[c] += static_cast<double>(l.meanSquare[c]) * dt;
+      }
+      a.seconds += dt;
     }
-    a.seconds += dt;
   }
   for (size_t i = 0; i < buses.size() && i < out.size(); ++i) {
     engine::BusLevel l;
@@ -4484,7 +4530,7 @@ void ProjectLink::readLevels(std::span<const uint32_t> buses, std::span<engine::
         l.peak[c] = it->second.peak[c];
         l.meanSquare[c] = it->second.seconds > 0.0 ? static_cast<float>(it->second.msTime[c] / it->second.seconds) : 0.0f;
       }
-      pendingLevels_.erase(it);
+      it->second.read = true;  // (it stays until the next drain: a second reader of this tick sees the same)
     }
     out[i] = l;
   }
@@ -4576,8 +4622,10 @@ void ProjectLink::readModulationNow(std::span<const views::ModTarget> targets, s
 
 void ProjectLink::read(std::span<const doc::TrackId> ids, std::span<ui::MeterLevels> out) noexcept {
   const size_t n = std::min(ids.size(), out.size());
-  std::vector<uint32_t> buses(n, kNone);
-  std::vector<engine::BusLevel> levels(n);
+  std::vector<uint32_t>& buses = readBuses_;  // OPT A8: (kept: a read allocates nothing)
+  std::vector<engine::BusLevel>& levels = readLevels_;
+  buses.assign(n, kNone);
+  levels.assign(n, engine::BusLevel{});
   {
     std::lock_guard lock(mutex_);
     for (size_t i = 0; i < n; ++i)

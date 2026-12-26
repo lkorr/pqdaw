@@ -170,6 +170,10 @@ struct GenResult {
   std::vector<uint32_t> stageRecords, pairRecords;
 };
 
+// PQ_JIT_LOOP_SLICES=0 runs every per-sample loop frame by frame (the tests compare the two; read once per compile). The
+// image's cache key has it (cache.h KeyOptions::loopSlices).
+bool loopSlicesOn();
+
 Result<GenResult> generate(const graph::Schedule& s, const HostLayout& layout, PtrTable& tab, llvm::Module& m,
                            const GenOptions& options);
 

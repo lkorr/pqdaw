@@ -1,3 +1,10 @@
+# The shared test main (OPT J3). MT.6: its 2-thread chaos pool (pq/core/parallel_test.h) injects 0 … 20 µs before each task
+# only in the executables whose tests render the engine itself (CHAOS: engine, project, timeline, playback); elsewhere it
+# keeps the random ready order without the delays (they cost pq_tests_views 14 → 78 s). The determinism oracle
+# (test_parallel*.cpp) sets its own delays.
+pq_add_test_main(pq_doctest_main)
+pq_add_test_main(pq_doctest_main_chaos PQ_TEST_CHAOS_DELAY_US=20)
+
 # Toolchain smoke tests: prove the compiler, CRT, and LLVM ORC JIT link and run.
 pq_add_test(pq_tests_smoke
   SOURCES smoke/test_toolchain.cpp smoke/test_llvm_jit.cpp smoke/test_cpu_baseline.cpp
@@ -15,8 +22,6 @@ pq_add_test(pq_tests_core
     core/test_rt_heap.cpp  # PF.4b
     core/test_spsc_ring.cpp
     core/test_mpsc_queue.cpp
-    core/test_fixed_pool.cpp
-    core/test_arena.cpp
     core/test_epoch_reclaimer.cpp
     core/test_denormal_guard.cpp
     core/test_fast_math.cpp
@@ -145,7 +150,7 @@ pq_target_defaults(pq_song_picture_stub)
 # solo/mute vs effectiveAudible, topology swaps, the NullDevice end-to-end playhead); T2.6-fix1: the tuning signal in
 # playback (tests/app/fixtures/tuning_automation, the bit-identical static render, live tuning params); T1b.4: the AOT
 # seed and the disk cache under ProjectLink (a stock track compiles nothing; a second load of a project neither).
-pq_add_test(pq_tests_playback PERF SHARDS 4  # T5.12: the 60-s clip render (perf)
+pq_add_test(pq_tests_playback PERF CHAOS VIEW_ENTRY SHARDS 4 SLOW_SHARDS 4  # T5.12: the 60-s clip render (perf)
   SOURCES
     app/test_playback.cpp
     app/test_playback_link.cpp
@@ -312,7 +317,7 @@ pq_add_test(pq_tests_audio PERF  # T5.10: the cold preview start (perf)
   DEPS pq_app)
 
 # views (T3.7): ViewContext (project I/O, undo, transport routing), the shell (layout, hotkeys, control bar), goldens.
-pq_add_test(pq_tests_views PERF  # T4.13: the project patch view's wall-clock checks (64 tracks: paint, morph)
+pq_add_test(pq_tests_views PERF SHARDS 4 SLOW_SHARDS 4  # T4.13: the project patch view's wall-clock checks (64 tracks: paint, morph)
   SOURCES
     ui/thread_cpu.cpp  # (SW.P4: perf checks on the UI thread's own CPU time)
     views/test_view_context.cpp
@@ -487,6 +492,7 @@ pq_add_test(pq_tests_views PERF  # T4.13: the project patch view's wall-clock ch
     views/test_step_in.cpp  # NV.1, NV.2: clicks that go into an island, Q out again; a window as large as the app
     views/test_space_geo.cpp  # SS.1: the songs around the open one, as geometry
     views/test_song_space.cpp  # SS.1: … seen, gone to and moved, through the window's events
+    views/test_song_space_worker.cpp  # SS.1: the folder read off the UI thread, how often, what a change does
     views/test_song_picture.cpp  # SS.2: the pictures of the songs out there: their files, the store of those in sight, the painter
     views/test_leave_card.cpp  # SS.4: Save and Go / Keep It Open / Don't Save: each answer, and nothing else meanwhile
     views/test_island_light.cpp  # PL.1: what sounds glows, over the finished picture
@@ -660,7 +666,7 @@ add_dependencies(pq_tests_plugins pq_test_plugins pq_plugin_scan_child)
 target_compile_definitions(pq_tests_plugins PRIVATE PQ_TEST_PLUGINS_DIR=pq_build_test_plugins_dir
                            PQ_PLUGIN_SCAN_EXE=pq_build_plugin_scan_exe)
 
-pq_add_test(pq_tests_engine PERF
+pq_add_test(pq_tests_engine PERF CHAOS
   SOURCES
     engine/test_block_adapter.cpp
     engine/test_null_device.cpp
@@ -697,7 +703,7 @@ pq_add_test(pq_tests_note_stage
   DEPS pq_engine nlohmann_json::nlohmann_json)
 
 # T1.x-arch1: per-track compile units (partition, composition, the project runner, per-unit hot swap).
-pq_add_test(pq_tests_project PERF  # MT.1b: the parallel threshold on measured wall times (perf)
+pq_add_test(pq_tests_project PERF CHAOS  # MT.1b: the parallel threshold on measured wall times (perf)
   SOURCES
     engine/test_project.cpp
     engine/test_project_silence.cpp  # T1.x-silence: dormant units, silent buses, the engine's gate waits for tails
@@ -712,7 +718,7 @@ target_compile_definitions(pq_tests_project PRIVATE PQ_TEST_PLUGINS_DIR=pq_build
                            PQ_PLUGIN_SCAN_EXE=pq_build_plugin_scan_exe)
 
 # T3.16: the engine timeline (transport, note sequencer, automation renderer), with the VoiceEngine and renderOffline.
-pq_add_test(pq_tests_timeline
+pq_add_test(pq_tests_timeline CHAOS
   SOURCES
     engine/test_timeline.cpp
     engine/test_timeline_warp.cpp  # GR.4 / GR.5: groove region warps (notes, chase, curves, automation lanes, RtScope)
@@ -785,7 +791,7 @@ pq_add_test(pq_tests_stdlib SHARDS 4 SLOW_SHARDS 4
     stdlib/test_smooth.cpp  # TX.smooth: every continuous param of every meta module jumps click-free (GU.10: the stock devices retired)
   DEPS pq_jit pq_pqc pq_tuning)
 
-pq_add_test(pq_tests_dsp SLOW_SHARDS 10  # TMM.8: the live path's slow alias proof and slow-modulation cases (≈ 20 – 30 s each)
+pq_add_test(pq_tests_dsp SHARDS 2 SLOW_SHARDS 10  # TMM.8: the live path's slow alias proof and slow-modulation cases (≈ 20 – 30 s each)
   SOURCES
     dsp/test_atoms_math_logic.cpp
     dsp/test_warp_kernels.cpp  # T6.3: the warp kernels (Hann OLA, anchored ramps, best lag, jitter)
@@ -862,7 +868,7 @@ pq_add_test(pq_tests_meta PERF  # TMM.13-fix1 M2: the preview rate of a drag (wa
   DEPS pq_meta pq_pqc)
 
 # document: note sequence, every command kind's ChangeSet, history/gestures, structural sharing.
-pq_add_test(pq_tests_document PERF  # FD.8: a chip's op + dispatch at 16 lanes (wall-clock)
+pq_add_test(pq_tests_document PERF SHARDS 4 SLOW_SHARDS 2  # FD.8: a chip's op + dispatch at 16 lanes (wall-clock)
   SOURCES
     document/test_note_seq.cpp
     document/test_chunk_list.cpp  # AQ.26: the project's cables in chunks its versions share
@@ -998,10 +1004,3 @@ find_program(PQ_PWSH NAMES pwsh powershell REQUIRED)
 add_test(NAME pq_lint_statics_selftest COMMAND ${PQ_PWSH} -NoProfile -File ${PROJECT_SOURCE_DIR}/scripts/lint_statics.ps1 -SelfTest)
 add_test(NAME pq_lint_statics COMMAND ${PQ_PWSH} -NoProfile -File ${PROJECT_SOURCE_DIR}/scripts/lint_statics.ps1 -Root ${PROJECT_SOURCE_DIR})
 set_tests_properties(pq_lint_statics_selftest pq_lint_statics PROPERTIES TIMEOUT 120)
-
-# MT.6: the test main's 2-thread chaos pool (pq/core/parallel_test.h) injects 0 … 20 µs before each task only in the
-# executables whose tests render the engine itself; elsewhere it keeps the random ready order without the delays
-# (they cost pq_tests_views 14 → 78 s). The determinism oracle (test_parallel*.cpp) sets its own delays.
-foreach(_t pq_tests_engine pq_tests_project pq_tests_timeline pq_tests_playback)
-  target_compile_definitions(${_t} PRIVATE PQ_TEST_CHAOS_DELAY_US=20)
-endforeach()

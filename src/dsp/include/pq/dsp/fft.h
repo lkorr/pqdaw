@@ -35,8 +35,8 @@ public:
 
   // Spectrum of n real samples: re[k], im[k] for k = 0 … n/2 (n/2 + 1 bins each). Unnormalised (X[0] = Σ x).
   void forward(const float* x, float* re, float* im) noexcept;
-  // |X[k]|² for k = 0 … n/2 (n/2 + 1 values).
-  void power(const float* x, float* out) noexcept;
+  // |X[k]|² for k = 0 … n/2 (n/2 + 1 values), or for the first `bins` of them only (the rest of `out` is left as it is).
+  void power(const float* x, float* out, uint32_t bins = UINT32_MAX) noexcept;
   // SW.P4: the inverse of a Hermitian spectrum given as forward() returns it (re[k], im[k], k = 0 … n/2; im[0] and
   // im[n/2] ignored) into n real samples, unnormalised (x_i = Σ_k X_k e^(2πiki/n): n × the original). Off-thread
   // callers only when n >= 32 (PFFFT's scratch); RT-safe otherwise as forward().

@@ -552,18 +552,15 @@ std::vector<std::string> memberKeys(std::string_view text, std::span<const PathS
 
 void Writer::indent(size_t depth) {
   // M4 review M9: the indentation stops growing at kMaxIndent levels, so a deep rack nest is written in O(size), not
-  // O(depth²) (20,000 nested racks would otherwise need gigabytes of spaces). Shallower files are unchanged.
+  // O(depth²) (20,000 nested racks would otherwise need gigabytes of spaces). OPT H7: one blank a level.
   constexpr size_t kMaxIndent = 32;
   out_ += '\n';
-  out_.append(std::min(depth, kMaxIndent) * 2, ' ');
+  out_.append(std::min(depth, kMaxIndent), ' ');
 }
 
 void Writer::separator(Level& l) {
   if (!l.first) out_ += ',';
-  if (l.multiline)
-    indent(stack_.size());
-  else if (!l.first)
-    out_ += ' ';
+  if (l.multiline) indent(stack_.size());
   l.first = false;
 }
 
@@ -601,7 +598,7 @@ void Writer::key(std::string_view k) {
   separator(stack_.back());
   out_ += '"';
   out_ += k;
-  out_ += "\": ";
+  out_ += stack_.back().multiline ? "\": " : "\":";
 }
 
 void Writer::string(const PathSeg&, std::string_view v) {

@@ -943,7 +943,8 @@ struct TapReader {
 };
 }  // namespace
 
-// The acceptance case (bug 2026-12-08_20-51-34; tests/app/fixtures/mx16_bandpass: the report's project.pqd as filed).
+// The acceptance case (bug 2026-12-08_20-51-34; tests/app/fixtures/mx16_bandpass: the report's project.pqd with the
+// texts its two hand-built modules print, as it is saved today: OPT K10).
 // Its third track holds a Math module whose inside the user built by hand — W = 2 pi A / 48000, alpha = sin(W) / (2 Q),
 // the two coefficients, the biquad allpass with y, X minus it — and whose face said "? — a module inside feeds back on
 // itself (y)". Now it prints as a program; that program typed into a fresh module plays what the hand-built circuit
@@ -958,7 +959,7 @@ TEST_CASE("MX.16 (bug 2026-12-08_20-51-34): the hand-built band-pass of the repo
   const DeviceId g{7110};
   const std::optional<std::string> printed = mathCircuitEquation(d.doc(), g);
   REQUIRE(printed.has_value());
-  // As filed its text was "" ("a module inside feeds back on itself (y)"): opened now, the module shows its program.
+  // What it prints is what the file has.
   CHECK(d.info(g).equation == *printed);
   CHECK(d.info(g).reason.empty());
   MESSAGE("the hand-built circuit prints as:\n" << *printed);

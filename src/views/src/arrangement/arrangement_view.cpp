@@ -576,6 +576,21 @@ void ArrangementView::onDocument(const doc::StoreEvent& e) {
     automation_->afterDocumentChange();
     return;
   }
+  // OPT B1 / B2: likewise a step of a device's knob, a cable's amount or a module's own param, and an edit of a module's data
+  // (a wavetable being drawn, a keyframe): nothing of it is in a row, a lane or a clip. The knob steps rebuilt every row and
+  // bound every header and strip, the data edits repainted the whole view as well, also under a circuit over all of it.
+  if (e.kind != doc::StoreEventKind::Reset && !e.changes.has(doc::kChangeMeta) &&
+      (e.changes.metaDataOnly() ||
+       (e.changes.paramOnly() && !e.changes.params.empty() && e.changes.tunings.empty() &&
+        std::all_of(e.changes.params.begin(), e.changes.params.end(), [](const doc::ParamRef& r) {
+          return r.kind == doc::ParamKind::DeviceParam || r.kind == doc::ParamKind::WireAmount || r.kind == doc::ParamKind::MetaParam;
+        })))) {
+    rebindTrackNodes();
+    automation_->afterDocumentChange();
+    editor_->afterDocumentChange(e);
+    comper_->afterDocumentChange();
+    return;
+  }
   // SW.6 (SW-A-30): a clip-content change (a roll live-drag frame, a trim, a fade or gain drag, a clip added or moved)
   // keeps every row, take lane and automation lane: repoint the edited tracks' rows and repaint the lanes, instead of
   // rebuilding every row and re-syncing every header (O(tracks) and a layout pass per drag frame).

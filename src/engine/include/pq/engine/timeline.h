@@ -179,6 +179,7 @@
 
 #include "pq/core/aligned_buffer.h"
 #include "pq/core/epoch_reclaimer.h"
+#include "pq/core/grown_buffer.h"
 #include "pq/core/result.h"
 #include "pq/core/spsc_ring.h"
 #include "pq/core/time.h"
@@ -381,6 +382,11 @@ public:
   // Frees retired images every reader has passed; returns how many. publish*() calls it too.
   size_t collect();
   size_t pendingImages() const { return reclaimer_.pending() + held_.size(); }
+  // OPT E1: the per-track, per-lane and per-slot storage the images published so far made (the publishing thread's).
+  size_t storageBytes() const noexcept {
+    return (heapPool_[0].size() + heapPool_[1].size()) * sizeof(Sounding) + events_.size() * sizeof(NoteEvent) +
+           automation_.bufferBytes() + clips_->storageBytes();
+  }
 
   // ---- UI thread ----
   bool post(const TransportCommand& command) noexcept;  // false when the ring is full. RT-safe (wait-free)
@@ -772,12 +778,14 @@ private:
   std::vector<Ticks> next_;      // per track: min(next note-on, next note-off) — the per-track fast path
   SampleTime minNextSample_ = INT64_MAX;  // ticksToSamples(min over tracks of next_) — the per-block fast path
   bool minNextDirty_ = true;
-  AlignedBuffer<Sounding> heapPool_[2];
+  // OPT E1: maxTracks × maxSoundingPerTrack and × maxEventsPerTrack of address space, memory for the tracks of the largest
+  // image published so far (publishSequence).
+  GrownBuffer<Sounding> heapPool_[2];
   uint32_t heapPoolSide_ = 0;
   std::vector<TrackState> scratchTracks_;
   std::vector<uint8_t> matchedScratch_;
   std::vector<uint32_t> chaseScratch_;  // T7.3: note indices found by one chase (maxSoundingPerTrack)
-  AlignedBuffer<NoteEvent> events_;
+  GrownBuffer<NoteEvent> events_;
   std::vector<uint32_t> eventCount_;
   bool anyEvents_ = false;
   std::vector<SourceSlot> sources_;

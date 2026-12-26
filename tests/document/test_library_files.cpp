@@ -22,6 +22,7 @@
 #include "pq/meta/wavetable.h"
 #include "pq/meta/wavetable_factory.h"
 #include "pq/tuning/scala.h"
+#include "../project_text.h"
 
 using namespace pq::doc;
 using pq::Result;
@@ -74,7 +75,7 @@ TEST_CASE("library files: a device preset round-trips exactly; its kind is in th
   const DeviceId sat = l.add(l.midi, std::string(kValueDevice));  // (GU.11: a value block)
   l.edit(ops::setDeviceParam(l.doc(), sat, std::string(kValueParam), 0.75));  // GU.1: a knob position
   l.edit(ops::setDevicesActive(l.doc(), std::span<const DeviceId>(&sat, 1), false));
-  const std::string text = must(serializePreset(l.device(sat), "Warm"));
+  const std::string text = must(pq::test::spaced(serializePreset(l.device(sat), "Warm")));
   CHECK(text.find("\"pqpreset\"") < 64);
   const size_t kind = text.find("\"kind\": \"audioEffect\"");
   CHECK(kind != std::string::npos);
@@ -281,7 +282,7 @@ TEST_CASE("library files: VP.7 a plugin device preset carries its state blob (ba
 TEST_CASE("library files: WT.7 a wavetable table round-trips exactly; a bad table is refused both ways") {
   const pq::meta::WavetableData d = pq::meta::wavetableFactoryData(pq::meta::wavetableFactoryIndex("Vowels"));
   const WavetableFile f{"My Vowels", pq::meta::wavetableData(d)};
-  const std::string text = must(serializeWavetable(f));
+  const std::string text = must(pq::test::spaced(serializeWavetable(f)));
   CHECK(text.find("\"format\": \"pqwavetable\"") != std::string::npos);
   const WavetableFile back = must(parseWavetable(text));
   CHECK(back.name == "My Vowels");

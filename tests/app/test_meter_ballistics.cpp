@@ -152,6 +152,7 @@ TEST_CASE("user settings (OP.2): the meter & visualiser rate round-trips; 60 by 
   CHECK(pq::views::ViewPrefs{}.readoutHz == 60);
   CHECK(pq::app::loadViewPrefs(path).readoutHz == 60);  // no file
   pq::views::ViewPrefs p;
+  p.circuitLayout = pq::doc::CircuitLayout::Islands;  // (the one the app has: a file that says another is read as this)
   p.readoutHz = 60;
   REQUIRE(pq::app::saveViewPrefs(path, p).ok());
   CHECK(pq::app::loadViewPrefs(path).readoutHz == 60);

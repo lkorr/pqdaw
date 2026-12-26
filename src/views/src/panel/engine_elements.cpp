@@ -72,7 +72,7 @@ void SignalWindow::acquire(PanelTarget& t, const doc::Binding* b) {
   if (feed_ != nullptr) return;
   feed_ = feedOf(t, b);
   if (feed_ == nullptr) return;
-  feed_->acquire(devices::kWantScope);
+  feed_->acquire(devices::kWantScope, kFrames);
   feed_->addWaker(this, pollWaker(host_));
   for (auto& v : buf_) v.assign(kFrames, 0.0f);
 }

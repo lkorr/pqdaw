@@ -398,6 +398,7 @@ struct LinkConfig {
   std::shared_ptr<SleepFolderUsers> sleepUsers;  // TB.5: the same for every link with this sleepDir (null: the only one)
   std::function<bool()> otherInstance;  // FreezeCacheRules::otherInstance (null: the PC's processes; tests)
   double (*policyClock)() = nullptr;
+  uint64_t spareSampleBytes = 128ull << 20;  // OPT I9: what files the song no longer names may keep in memory (letGoOfSamples)
   // FZ.2: the tracks whose own contribution is exported as bus "<id>:own" (doc::LowerOptions::captureOwn; the freeze
   // render's private link, makeOfflineLink). Empty: none.
   std::vector<doc::TrackId> captureOwn;
@@ -466,6 +467,9 @@ struct LinkStats {
   uint64_t audioPublishes = 0, audioLowerings = 0;
   uint64_t samplesLoaded = 0, sampleLoadErrors = 0;
   uint64_t prefetches = 0;           // streams prefetched for a locate / the loop start
+  // OPT: work an edit or a tick may leave out, counted for the tests: the passes over every param (H1; the others write the mixers' and
+  // the tunings' only), the conditional sends' key (H10), the drains of the program's meters (A8), the looks at every Sampler slot (I10).
+  uint64_t fullParamPasses = 0, sendKeys = 0, meterReads = 0, sampleRefreshes = 0;
 };
 
 // AF.1: a reason for a track to stay live (ProjectLink::readTrackAwake; docs/plans/AF.md "Rules").
@@ -967,6 +971,7 @@ public:
     bool convolves = false;  // … plus its impulse response's length
     bool may() const noexcept { return why == 0; }
   };
+  views::TransportLoop loop() const noexcept { return loop_; }  // UI thread: as the engine was told last
   std::span<const TrackAwake> readTrackAwake();
   uint64_t awakeWalks() const noexcept;  // graph walks made so far (tests)
   uint64_t unheardWalks() const noexcept;  // CP.6b: walks over every cable to tell who is heard, so far (tests)
@@ -1267,8 +1272,8 @@ private:
   void requestPluginCompile();
   void showPluginProgress(const std::string& text);  // UI thread: PumpResult::loading in the status line
   void releaseFrozenSlot(uint32_t track);  // mutex_ held
-  // The tracks' meters: one program read of every metered bus (it restarts all of them), kept per bus; `out` gets what
-  // came since each was last read here.
+  // The tracks' meters: one program read of every metered bus (it restarts all of them) per tick (OPT A8), kept per bus; `out` gets
+  // what came since the last drain before which each was read here: all readers of one tick get the same.
   void readLevels(std::span<const uint32_t> buses, std::span<engine::BusLevel> out);
   // AQ.21: makes the tempo image of a new timeline; publishAudio, which every caller calls after it, builds the clips
   // for it and hands over both, the clips first: the engine takes the two in one block (Timeline::publishAudio).
@@ -1278,6 +1283,8 @@ private:
   // T5.4 (project_link_audio.cpp). UI thread.
   // Publishes the audio sequence image when a description or a sample changed (force: always; a new engine).
   void publishAudio(const doc::Project& p, bool force = false);
+  // OPT I9: gives back the memory of files that nothing plays and the song no longer names (publishAudio's end).
+  void letGoOfSamples(const doc::Project& p);
   std::string samplePathOf(const doc::Project& p, doc::SampleId id);  // "" = missing
   void requestLoad(const std::string& path, bool check = false);
   void tellSamplesRead(std::span<const std::pair<std::string, std::string>> done);  // BR25: the song's entries for them (loadsDone_)
@@ -1298,6 +1305,7 @@ private:
   // Unchanged bindings publish nothing. UI thread (or the thread that runs the compiles when there is no compile
   // thread); scheduleSampleRefresh() gets it there from a compile.
   void refreshMetaSamples();
+  void sweepMetaSamples();
   std::shared_ptr<const dsp::ConvIr> convBuiltin(dsp::ConvBuiltin k, double rate);  // CV.2: built-in k at `rate` (kept)
   // BR.X: a Convolution Reverb's IR prep (prepareIr, its summary, ConvEngine::build, setConvolver), off the UI thread:
   // refreshMetaSamples submits one job per slot — a newer one replaces a waiting one (latest wins: a run of data edits
@@ -1343,6 +1351,7 @@ private:
   dsp::ConvIrEnvelope convEnvelope(const float* const* ch, uint32_t channels, uint32_t frames, double rate,
                                    const std::shared_ptr<const void>& owner);
   void scheduleSampleRefresh();
+  std::vector<std::pair<std::shared_ptr<dsp::SampleSlot>, bool>> unswept_;  // sweepMetaSamples (UI thread); second: it convolves
   std::atomic<bool> sampleRefreshDue_{false};
   void prefetchAt(Ticks tick);    // UI thread: streams for the clips under `tick` (and the loop start)
   void engageDisk(bool on);
@@ -1550,17 +1559,25 @@ private:
     // SM.2: a Sampler plays it: pinned resident on the loader (refreshMetaSamples asks; dropped when no Sampler wants
     // the path any more — the published slot entries hold their own references until they are retired).
     bool pinAsked = false, pinDone = false;
+    uint32_t pinLevels = 0;  // OPT F4: the reduced copies the pin was asked with (a reverb reads none)
     media::PinRef pin;
     std::string pinError;
+    double unnamedSince = -1.0;  // OPT I9: when letGoOfSamples first found it held here alone and named by nothing (< 0: it is not)
+  };
+  struct PinJob {
+    std::string path;
+    media::SampleRef sample;
+    uint32_t levels = 0;
   };
   mutable std::mutex loadMutex_;
   std::condition_variable loadCv_;
   std::deque<std::string> loadQueue_;
   std::deque<std::pair<media::SampleRef, uint32_t>> mipQueue_;  // (sample, levels) for the loader (loadMutex_)
-  std::deque<std::pair<std::string, media::SampleRef>> pinQueue_;  // SM.2: (path, sample) to pin (loadMutex_)
+  std::deque<PinJob> pinQueue_;  // SM.2: samples to pin (loadMutex_)
   std::unordered_map<std::string, LoadedSample> loaded_;  // by absolute path (loadMutex_)
   std::vector<std::pair<std::string, std::string>> loadsDone_;  // BR25: (path, why it failed) the loader has looked at since takeLoadedSamples (loadMutex_)
   std::vector<std::string> samplesGone_;    // ... and of these the paths whose sample is another one than before (or none was)
+  double samplesLookedAt_ = -1e9;           // UI thread: letGoOfSamples' last look
   bool checkSamples_ = false;               // UI thread: another song: its files may have changed since they were loaded
   uint32_t loadsPending_ = 0;
   bool loaderQuit_ = false;
@@ -1893,7 +1910,7 @@ private:
   std::shared_ptr<const dsp::FrameTable> metaDefaultTable();                            // mutex_ held
   VoiceTapConfig metaTapConfig() const;
   // TMM.5: submits a build for every frame-table slot whose job key changed (metaDoc_; takes mutex_).
-  void refreshMetaTables();
+  void refreshMetaTables(bool onUi = false);  // OPT I10: `onUi`: the caller is the UI thread (deviceAt)
   void deliverMetaTable(uint32_t id, uint64_t key, std::shared_ptr<const dsp::FrameTable> table);  // builder thread
   // Publishes into a frame-table slot and remembers it until collect() has trimmed what a drag left on its chain
   // (FrameTableSlot::trim). Any non-RT thread.
@@ -1993,8 +2010,11 @@ private:
     double msTime[2] = {0.0, 0.0};  // Σ mean square × seconds
     double seconds = 0.0;
     uint8_t channels = 0;
+    bool read = false;  // OPT A8: somebody has had it: the next drain begins anew
   };
   std::unordered_map<uint32_t, LevelAcc> pendingLevels_;  // by bus (UI thread)
+  std::vector<uint32_t> meterBuses_, readBuses_;          // OPT A8: readLevels' and read's, kept between calls
+  std::vector<engine::BusLevel> meterLevels_, readLevels_;
   uint64_t levelsSerial_ = 0;
   double lastLevelRead_ = 0.0;
   std::vector<doc::WireState> wireStates_;  // T4.7 (UI thread)
@@ -2246,9 +2266,12 @@ private:
     std::vector<Held> held;
   } overlayNotes_;
   std::vector<doc::TrackId> resampleTakes_;  // BR22.Q (holdResampling); mutex_, written on the UI thread
-  // VS.27: the cable plan every param was last written from (none: one of them waits for room in the ring), only to know it again: the
-  // link does not keep it, so who replaces it says where it is taken apart. And those of the projects the view context does not have.
+  // VS.27: the cable plan every param was last written from, only to know it again: the link does not keep it, so who replaces it says
+  // where it is taken apart. And those of the projects the view context does not have.
   std::weak_ptr<const doc::CablePlan> paramsPlan_;
+  // OPT H1: the engine has what current_ says of every block and cable, and current_ has the nodes of paramsPlan_: only the mixers' and
+  // tunings' params can be other ones (doc::CablePlan::liveParams). False where in doubt: the next change then writes them all.
+  bool paramsTold_ = false;
   doc::CablePlans cablePlans_;
 
   // ---- VS.54: compilesAsked(), landedUpTo() ----

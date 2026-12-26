@@ -1100,7 +1100,11 @@ void GrooveStrip::syncMarks() const {
   marks_.shared.clear();
   marks_.full.clear();
   marks_.colours.clear();
-  if (!p) return;
+  // OPT B6: no groove with a section: no marks (this is made again for every version of the song).
+  if (!p || !p->grooves ||
+      std::none_of(p->grooves->begin(), p->grooves->end(),
+                   [](const doc::GrooveSlotPtr& g) { return g->enabled && !g->sections.empty(); }))
+    return;
   struct Row {
     doc::TrackId track;
     const doc::GrooveSlot* groove;
@@ -1110,9 +1114,17 @@ void GrooveStrip::syncMarks() const {
   const Rgba straightColour = tr != nullptr && tr->resources() != nullptr && tr->resources()->theme != nullptr ? tr->resources()->theme->text.secondary : hex(0x9AA5A8);
   std::vector<Row> play;  // the tracks that hold clips: what "every track" means
   std::vector<Row> all;
-  doc::forEachTrack(*p, [&](const doc::Track& t, const doc::Track*) {
-    const doc::GrooveSlot* g = doc::trackGroove(*p, t.id);
-    if (g != nullptr && !g->enabled) g = nullptr;
+  // What doc::trackGroove says, going down the tree once (it looks for each track from the top): `in` holds the groups the
+  // track is in and what each plays, null for a disabled groove, which plays nothing in the tracks inheriting it either.
+  std::vector<std::pair<const doc::Track*, const doc::GrooveSlot*>> in;
+  const auto playing = [](const doc::GrooveSlot* g) { return g != nullptr && g->enabled ? g : nullptr; };
+  const doc::GrooveSlot* const master = playing(doc::masterGrooveOf(*p));
+  doc::forEachTrack(*p, [&](const doc::Track& t, const doc::Track* parent) {
+    while (!in.empty() && in.back().first != parent) in.pop_back();
+    const doc::GrooveSlot* g = in.empty() ? master : in.back().second;
+    if (t.groove.mode == doc::GrooveMode::Off) g = nullptr;
+    else if (t.groove.mode == doc::GrooveMode::Main) g = playing(doc::findGroove(*p, t.groove.main));
+    if (!t.children.empty()) in.emplace_back(&t, g);
     all.push_back({t.id, g, !t.clips.empty()});
     if (t.kind == doc::TrackKind::Midi || t.kind == doc::TrackKind::Audio) play.push_back({t.id, g});
   });

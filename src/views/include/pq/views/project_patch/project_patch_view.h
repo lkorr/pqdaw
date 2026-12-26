@@ -783,6 +783,11 @@ private:
   std::string warnTip_;
   mutable std::vector<WarnMark> warnScratch_;  // (warnMarks' list: reused, no allocation per paint / move)
   std::vector<uint32_t> warnPorts_, frozenBlocks_;  // readWarnings
+  // What the paint has something to draw for beside its scene, by the model (a paint runs once per damaged rect, and most blocks have
+  // none of it): modules with lane tabs, devices drawn as their atoms, closed groups with a miniature, blocks under a veil, those with a
+  // Bypass button; delayed edges, edges out of a block that reports latency.
+  std::vector<uint32_t> laneNodes_, expandedNodes_, miniNodes_, veiledNodes_, bypassNodes_, delayedEdges_, lateEdges_;
+  void readDrawn();  // … another model
   std::vector<std::pair<uint32_t, WarnMark::Kind>> warnPlugins_;
   void paintWarnings(ui::PaintContext& ctx, const ui::IRect& clip) const;
   void hoverWarnMark(const ui::PointerEvent& e);
@@ -1863,6 +1868,7 @@ public:
   struct Stats {
     uint64_t rebuilds = 0;       // lower + model + scene
     uint64_t repaints = 0;       // document changes that only repainted
+    uint64_t valueRepaints = 0;  // … and of those the ones that repainted only the faces that show the value (damageValues)
     double lastRebuildMs = 0.0;  // the last rebuild's wall time (lower + model + scene)
     double lastLowerMs = 0.0;    // PF.2: its lowering's part (0: none, or the link's lowering taken)
     uint64_t sharedLowerings = 0;  // PF.2: rebuilds that took the playback link's lowering instead of lowering
@@ -1949,6 +1955,10 @@ public:
 private:
   friend class LaneEditSurface;
   void onDocument(const doc::StoreEvent& e);
+  // Values of controls that only faces show (a device's param, a track's volume, pan, send): those faces are damaged, of a panel
+  // the elements that show another value, and the cables whose control moved; true. False: something else drawn here may
+  // show the change: the whole canvas is to be repainted.
+  bool damageValues(const doc::StoreEvent& e);
   // SW.P2: `after` differs from `before` (the snapshot the shown model was built from) only in tracks' names and
   // colours: they are written into the model's bands (nothing else of the model reads them) and true; else nothing
   // changes and false (the caller rebuilds).

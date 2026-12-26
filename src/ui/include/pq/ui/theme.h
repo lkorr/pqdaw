@@ -84,7 +84,7 @@ struct Theme {
     bool operator==(const Tooltip&) const = default;
   } tooltip{};
   struct Track {  // track headers and arrangement lanes (T3.8, T3.10)
-    Rgba header, headerSelected, lane, laneAlt, laneSelected,
+    Rgba header, lane, laneAlt, laneSelected,
         frozen;  // FZ.3: the icy tint of a frozen track's clips, devices, device lanes and its header badge
     bool operator==(const Track&) const = default;
   } track{};
@@ -159,7 +159,7 @@ struct Theme {
   } code{};
   struct Device {  // device panels (T4.6, SPEC §7.3 / §9): frame, jacks, knob arcs, displays (transfer curve, EQ)
     Rgba background, titleBar, titleText, titleTextOff, border, jackStrip, jack, jackRing, jackRingHover, activatorOn, activatorOff, label,
-        value, knob, display, displayGrid, displayGridMajor, displayText, curve, curveFill, band, bandOff, bandText, bandSelected,
+        value, knob, display, displayGrid, displayGridMajor, displayText, curve, band, bandOff, bandText, bandSelected,
         response, responseGrid;  // EQ.4: the response display's total curve (mint) and its grid (teal)
     bool operator==(const Device&) const = default;
   } device{};
@@ -181,7 +181,7 @@ struct Theme {
     bool operator==(const Fonts&) const = default;
   } fonts{};
   struct Spacing {  // logical px
-    float xs, sm, md, lg;
+    float xs, sm, md;
     bool operator==(const Spacing&) const = default;
   } spacing{};
   struct Radius {  // logical px
@@ -281,9 +281,9 @@ struct ThemeFonts {
   FontId title = kNoFont;       // 14 SemiBold: panel titles
   FontId numeric = kNoFont;     // 12 tabular: number boxes, readouts
 };
-// Creates (first time) or looks up the fonts. Fonts at a new device size cost a FreeType face + ASCII
-// rasterisation (≈1–2 ms each): call on theme load or scale change, never from paint.
-Result<ThemeFonts> resolveThemeFonts(TextSystem& text, FaceId regular, FaceId semiBold, const Theme& theme, UiScale scale);
+// Creates (first time) or looks up the fonts. `warm` (on theme load or a change of the window's scale, never from paint): with their
+// printable ASCII rasterised, ≈1–2 ms for each new device size; otherwise the glyphs come as they are shaped (TextSystem::font).
+Result<ThemeFonts> resolveThemeFonts(TextSystem& text, FaceId regular, FaceId semiBold, const Theme& theme, UiScale scale, bool warm = false);
 
 // --- hot reload -----------------------------------------------------------------------------------------
 // Dev-build theme hot reload: poll() compares the file's last-write time at most once per `interval` (a

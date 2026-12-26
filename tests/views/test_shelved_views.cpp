@@ -230,7 +230,8 @@ TEST_CASE("shelved views (SV.1, real dispatch): no menu names them; with nothing
       CHECK(bar.openIndex() == i);
       eachItem(bar.openMenu()->items(), [&](const MenuItem& m) {
         const bool named = opensShelvedView({}, m.action) || m.action == "view.cycleCables" || m.label.find("Device View") != std::string::npos ||
-                           m.label.find("Arrangement / Mixer") != std::string::npos || m.label == "In device";
+                           m.label.find("Arrangement / Mixer") != std::string::npos || m.label == "In device" || m.label == "Circuit Layout" ||
+                           m.label == "Classic" || m.label == "Keep Circuit Mixers in View";
         if (!named) return;
         ++n;
         if (shelved == ShelvedViews{}) FAIL_CHECK("in a menu: " << m.label);
@@ -241,7 +242,7 @@ TEST_CASE("shelved views (SV.1, real dispatch): no menu names them; with nothing
     return n;
   };
   CHECK(names({}) == 0);
-  CHECK(names(kNothingShelved) == 4);  // the mixer, clip / device, In device, the cables
+  CHECK(names(kNothingShelved) == 7);  // the mixer, clip / device, In device, the cables; OPT K: the layouts, Classic in it, its mixers' column
 }
 
 TEST_CASE("shelved views (SV.1, real dispatch): the volume in a track header is the mixer's, and its meter is read, without the mixer view") {

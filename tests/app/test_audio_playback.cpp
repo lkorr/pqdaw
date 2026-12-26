@@ -165,6 +165,8 @@ struct Song {
   }
 };
 
+double gSeconds = 0.0;  // LinkConfig::policyClock
+
 uint32_t lcg(uint32_t& s) { return s = s * 1664525u + 1013904223u; }
 
 // The golden song: three audio tracks over two files (the plan's audio-clips golden).
@@ -245,6 +247,73 @@ TEST_CASE("audio playback: a clip sounds on its start sample; a missing sample i
     CHECK(peak(render(*l2, 1.0)) == 0.0f);
   }
   CHECK(link->lastError().empty());
+}
+
+// The link kept every file it had ever loaded decoded until it was closed.
+TEST_CASE("OPT I9 audio playback: a file the song no longer names gives its memory back; an undo plays it again") {
+  double wait = 61.0;
+  LinkConfig cfg = linkConfig();
+  SUBCASE("after a minute") {}
+  SUBCASE("at once where there is more of it than may lie about") {
+    wait = 0.0;
+    cfg.spareSampleBytes = 1000;
+  }
+  gSeconds = 1000.0;
+  cfg.policyClock = [] { return gSeconds; };
+  Song song("pq_audio_playback_let_go");
+  constexpr int64_t kFrames = 96000;
+  const SampleRef a = song.sample("a.wav", kFrames, 2, kRate, [](uint32_t, int64_t i) {
+    return static_cast<float>(0.5 * std::sin(2 * std::numbers::pi * 200 * static_cast<double>(i) / kRate));
+  });
+  const SampleRef b = song.sample("b.wav", 4800, 1, kRate, [](uint32_t, int64_t i) { return i == 100 ? 1.0f : 0.0f; });
+  const TrackId ta = song.track(), tb = song.track();
+  const ClipRef ca = song.clip(ta, 0, a);
+  const ClipRef cb = song.clip(tb, kPpq * 8, b);
+  auto link = makeLink(song.store.current(), cfg);
+  [[maybe_unused]] const ListenerId sub = song.store.subscribe([&](const StoreEvent& e) { link->onDocumentChange(e); });
+  const golden::Channels before = render(*link, 0.2);
+  REQUIRE(peak(before) > 0.1f);
+  const uint64_t both = link->samplePool().stats().residentBytes;
+  constexpr uint64_t kA = static_cast<uint64_t>(kFrames) * 2 * sizeof(float);
+  REQUIRE(both > kA);
+  float gain = 0.0f;
+  // An edit of the other track, some time later; what is rendered lets the engine give its old clips back.
+  auto later = [&](double seconds) {
+    gSeconds += seconds;
+    gain -= 1.0f;
+    song.apply(ops::setAudioClipGain(*song.store.current(), std::span<const ClipRef>(&cb, 1), gain));
+    (void)render(*link, 0.02);
+    link->collect();
+  };
+  // While a clip names it, it stays, however long.
+  later(61.0);
+  later(61.0);
+  CHECK(link->samplePool().stats().residentBytes == both);
+  song.apply(ops::deleteClips(*song.store.current(), std::span<const ClipRef>(&ca, 1)));
+  if (wait > 0.0) {
+    for (int i = 0; i < 5; ++i) later(3.0);
+    CHECK(link->samplePool().stats().residentBytes == both);  // (an undo right away finds it)
+    later(wait);
+  } else {
+    for (int i = 0; i < 5; ++i) later(3.0);
+  }
+  CHECK(link->samplePool().stats().residentBytes + kA <= both);
+  CHECK(link->samplePool().stats().residentBytes > 0);  // the other track's
+  while (findTrackPtr(*song.store.current(), ta)->clips.empty()) REQUIRE(song.store.undo());
+  {
+    const golden::Channels again = render(*link, 0.2);
+    float apart = 0.0f;
+    size_t first = again[0].size();
+    // (From 100 ms on: a start depends on what sounded before it, and the first one of a link comes up slowly.)
+    for (size_t i = static_cast<size_t>(0.1 * kRate); i < again[0].size(); ++i)
+      if (const float d = std::fabs(again[0][i] - before[0][i]); d > 1e-5f) apart = std::max(apart, d), first = std::min(first, i);
+    INFO("largest difference " << apart << ", from frame " << first << ", peak " << peak(again));
+    CHECK(apart == 0.0f);
+    CHECK(peak(again) > 0.4f);
+  }
+  CHECK(link->samplePool().stats().residentBytes == both);
+  CHECK(link->lastError().empty());
+  song.store.unsubscribe(sub);
 }
 
 TEST_CASE("audio playback: golden audio-clips; bit-identical across device buffers; interpreter == JIT") {

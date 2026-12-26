@@ -507,7 +507,7 @@ bool ProjectLink::pollControls() {  // UI thread
     e->followedValue = value;  // BR21.F
     const std::optional<doc::Command> cmd = doc::ops::paramValueCommand(*store->current(), e->target, e->param, value);
     const bool took = cmd && store->dispatchCoalescing(*cmd, 0x5650390000000000ull | controlGesture_).ok();
-    if (!took) paramsPlan_.reset();  // VS.27: (the engine has what the document has not: the next change writes them all)
+    if (!took) paramsTold_ = false;  // VS.27: (the engine has what the document has not: the next change writes them all)
     changed |= took;
   }
   return changed;

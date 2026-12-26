@@ -761,6 +761,7 @@ TEST_CASE("spectrum plot: VZ.2 — bars paint the columns (no curve, no peaks); 
   plot.paintSpectrum(dl, r, ax, 1.0f);
   const uint32_t steps = 600;
   CHECK(dl.vtxCurrentIdx() == (steps - 1) * 4);  // one quad per column, nothing else
+  CHECK(dl.indices().size() == (steps - 1) * 6);
   // Ice by level over −80 … 0 dBFS: −30 dB sits 5/8 up the ramp whatever the floor and ceiling (the palette holds
   // 128 levels).
   auto ice = [](float lt) {

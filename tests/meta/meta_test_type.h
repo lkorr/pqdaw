@@ -64,10 +64,6 @@ inline const Type& testType() {
     x.body = &testBody;
     x.defaultData = &testDefaultData;
     x.dataProblem = &testDataProblem;
-    x.upgradeData = [](const DataPtr& d, uint32_t from) -> Result<DataPtr> {
-      if (from != 1) return Error{ErrorCode::Unsupported, "no such version", {}};
-      return d;  // version 1 had the same data
-    };
     return x;
   }();
   return t;

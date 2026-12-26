@@ -106,6 +106,7 @@ public:
   size_t indexOf(uint32_t id) const noexcept;  // kNone: closed
   ProjectTab* tabById(uint32_t id) noexcept;  // null: closed
   void activate(size_t tab);
+  bool opening() const noexcept { return !opening_.empty(); }  // openTab: one is being read, or waits for its turn
   // "" an untitled project; `read`: it was read already (SS.3). false: it does not open; the status line says why.
   bool openNow(const std::string& dirUtf8, ReadProject* read = nullptr);
   bool importNow(const std::string& alsPathUtf8);
@@ -129,6 +130,8 @@ public:
 private:
   ShellApp(WindowHost host, SDL_Window* window);
   void post(std::function<void()> fn);           // on the UI thread, when the event in hand is over
+  void openNext();                               // OPT I7: the first of opening_ is read, then:
+  void opened();                                 // it is open, or was refused
   Result<size_t> addTab(const std::string& project, ReadProject* read = nullptr);  // made and wired, not shown
   void endTake(ProjectTab& t);                   // before anything is asked of it: a drag, a take, what waited for them
   void leaveTab(size_t tab);                     // … nothing is asked any more: its files are left as a clean end leaves them, then:
@@ -174,6 +177,11 @@ private:
   std::unique_ptr<library::Indexer> indexer_;  // T5.10: the browser index of the places
   std::unique_ptr<BugReporter> bug_;           // T5.x-bugreport
   std::unique_ptr<SongFlight> flight_;         // SS.3
+  // OPT I7: openTab reads and parses on a thread too, one project after the other, in the order they were asked for; the
+  // window goes on meanwhile. What each does to the tabs is openNow's, when it was read.
+  std::unique_ptr<SongFlight> reader_;
+  std::vector<std::string> opening_;
+  std::string openingText_;                    // … and the status line meanwhile
   std::unique_ptr<SongPictureMaker> pictureMaker_;  // SS.2; null: no pictures are drawn
   // SS.4: the tab the last flight left, while it was not shown since: closed at the next one, when nothing in it would be missed.
   uint32_t wayBack_ = 0;

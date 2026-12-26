@@ -34,6 +34,7 @@
 #include <span>
 
 #include "pq/ui/color.h"
+#include "pq/ui/kept_size.h"
 
 namespace pq::ui {
 
@@ -128,6 +129,12 @@ public:
     return p;
   }
   void shrinkTo(uint32_t n) noexcept { size_ = n < size_ ? n : size_; }
+  // Empties it and gives its memory back; it grows again from `elements` on.
+  void restart(uint32_t elements) noexcept {
+    data_.reset();
+    size_ = capacity_ = 0;
+    first_ = elements;
+  }
   T& operator[](uint32_t i) noexcept { return data_[i]; }
   const T& operator[](uint32_t i) const noexcept { return data_[i]; }
   T& back() noexcept { return data_[size_ - 1]; }
@@ -136,7 +143,7 @@ public:
 
 private:
   void reallocate(uint32_t need) {
-    uint32_t cap = capacity_ ? capacity_ : 256;
+    uint32_t cap = capacity_ ? capacity_ : first_;
     while (cap < need) cap *= 2;
     std::unique_ptr<T[]> next(new T[cap]);  // default-init: no zeroing for trivial T
     if (size_) std::memcpy(next.get(), data_.get(), sizeof(T) * size_);
@@ -146,6 +153,7 @@ private:
   std::unique_ptr<T[]> data_;
   uint32_t size_ = 0;
   uint32_t capacity_ = 0;
+  uint32_t first_ = 256;
 };
 
 class DrawList {
@@ -153,9 +161,11 @@ public:
   explicit DrawList(const AtlasUv& atlas) noexcept;
   DrawList();  // uses the built-in atlas layout (pq/ui/atlas.h)
 
-  // Starts a new frame for a target of the given pixel size. Keeps capacity. Clip = whole target,
-  // blend = Alpha, texture = atlas.
+  // Starts a new frame for a target of the given pixel size. Keeps capacity (OPT D7: but for one that has been far too large for
+  // seconds, after a rest: KeptSize; `now` in s, else the steady clock). Clip = whole target, blend = Alpha, texture = atlas.
   void reset(uint32_t targetWidth, uint32_t targetHeight) noexcept;
+  void reset(uint32_t targetWidth, uint32_t targetHeight, double now) noexcept;
+  uint64_t capacityBytes() const noexcept { return uint64_t(vtx_.capacity()) * sizeof(Vertex) + uint64_t(idx_.capacity()) * sizeof(uint32_t); }
   uint32_t targetWidth() const noexcept { return targetW_; }
   uint32_t targetHeight() const noexcept { return targetH_; }
 
@@ -243,6 +253,7 @@ public:
   // every point mapped to offset + p · scale, each clip rect mapped the same way and intersected with the current clip.
   // A tree painted into a list of its own (a device panel laid out at one scale) is drawn where a host shows it: with
   // scale 1 and a whole-pixel offset the pixels are the same as painting it here directly. `src` must not be this list.
+  // OPT D4: commands the current clip hides are left out, and the vertices before and after those the others use.
   void appendTransformed(const DrawList& src, Vec2 offset, float scale);
   // SW.P7: appends a recording kept from another list's output (its vertices(), indices() and commands(), copied
   // out) unchanged: vertices copied as they are, each command's clip intersected with the current clip. The pixels
@@ -278,6 +289,11 @@ public:
     uint32_t base;  // index of v[0]
   };
   PrimSpan primReserveSpan(uint32_t idxCount, uint32_t vtxCount);
+  // Gives back the last `vtxCount` vertices of the latest primReserveSpan (no index uses them).
+  void primReturn(uint32_t vtxCount) noexcept {
+    vtx_.shrinkTo(vtx_.size() - vtxCount);
+    vtxWrite_ -= vtxCount;
+  }
 
 private:
   void beginCmd();
@@ -294,6 +310,7 @@ private:
   PodBuffer<Vertex> vtx_;
   PodBuffer<uint32_t> idx_;
   PodBuffer<DrawCmd> cmd_;
+  KeptSize vtxKept_, idxKept_;
   PodBuffer<Vec2> scratchPts_;   // polygon outline scratch (reused across calls)
   PodBuffer<Vec2> scratchNrm_;
   PodBuffer<Rgba> scratchCol_;

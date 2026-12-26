@@ -1162,6 +1162,32 @@ TEST_CASE("pool: a demotion retires a sample's mips and its copy at another rate
   fs::remove_all(dir, ec);
 }
 
+// OPT F4: a reverb plays level 0 only: its pin asks for no decimated copies; a Sampler that pins the same file after it adds them.
+TEST_CASE("OPT F4 pool: a pin without levels builds no mips, a later one with levels adds them") {
+  const fs::path dir = tempDir("pq_media_pin_levels");
+  PoolConfig cfg;
+  cfg.decodedCacheDir = dir / "cache";
+  SamplePool pool(cfg);
+  const fs::path f = dir / "ir.wav";
+  writePatternWav(f, 48000, 2, 1);
+  auto s = pool.load(f);
+  REQUIRE(s.ok());
+  const uint64_t base = pool.stats().residentBytes;
+  auto reverb = pool.pin(*s, 0);
+  REQUIRE(reverb.ok());
+  CHECK((*s)->mips() == nullptr);
+  CHECK(pool.stats().mipBytes == 0);
+  CHECK(pool.stats().residentBytes == base);
+  auto sampler = pool.pin(*s);
+  REQUIRE(sampler.ok());
+  REQUIRE((*s)->mips() != nullptr);
+  CHECK((*s)->mips()->levels == dsp::kMaxMipLevels);
+  CHECK(pool.stats().mipBytes > 0);
+  CHECK(pool.pins(**s) == 2);
+  std::error_code ec;
+  fs::remove_all(dir, ec);
+}
+
 // SM.2: a sampler's sample is pinned: fully resident (a streamed one decoded whole), with its mips, never demoted while
 // pinned, demotable again once the last pin goes; longer than 10 minutes is refused.
 TEST_CASE("pool: pin — a streamed sample becomes resident with mips, pinned samples are never demoted, 10 min cap") {

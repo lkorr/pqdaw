@@ -75,7 +75,6 @@ public:
   void suspend() noexcept;
   void resume() noexcept;
   bool suspended() const noexcept { return suspended_.load(std::memory_order_seq_cst); }
-  void setPassThrough(bool p) noexcept { passThrough_.store(p, std::memory_order_relaxed); }
 
   // BR22.M: whether the plugin may still sound without new input (its ProcessFn says so in each call): the image that
   // calls it reports a tail in progress, so neither the engine's idle gate nor a freeze cuts it. RT-safe.
@@ -96,7 +95,7 @@ private:
   ProcessFn fn_;
   void* user_;
   uint32_t maxFrames_;
-  std::atomic<bool> passThrough_;
+  const bool passThrough_;
   std::atomic<bool> busy_{false};
   std::atomic<bool> suspended_{false};
   std::atomic<bool> ringing_{false};

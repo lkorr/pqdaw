@@ -1618,14 +1618,15 @@ patch M {
   return out;
 }
 
-TEST_CASE("DR.3 oracle: two Drum Sequencer stages (bars built on the workers, a shared image / tempo map / warp) on the pool") {
+TEST_CASE("DR.3 oracle: two Drum Sequencer stages (bars built on the workers, a shared image / tempo map / warp) on the pool" *
+          doctest::test_suite("shelved")) {  // OPT K (pq/views/shelved.h)
   oracle([](eng::AudioWorkers* w) { return drumSeqScenario(w); });
   uint64_t bars = 0;
   (void)drumSeqScenario(nullptr, &bars);
   CHECK(bars >= 5);  // drumBar ran on the audio path, several times per track
 }
 
-TEST_CASE("DF.1 oracle: Drum Sequencer live changes (a moving slot, a mid-bar image) rebuild on the pool") {
+TEST_CASE("DF.1 oracle: Drum Sequencer live changes (a moving slot, a mid-bar image) rebuild on the pool" * doctest::test_suite("shelved")) {
   oracle([](eng::AudioWorkers* w) { return drumSeqScenario(w, nullptr, true); });
   uint64_t live = 0;
   const Result r = drumSeqScenario(nullptr, nullptr, true, &live);

@@ -2334,3 +2334,42 @@ patch Expr {
   CHECK(out.back() == doctest::Approx(1.0f));
   CHECK(jump < 0.01f);  // a 20 ms ramp: ~1 / 960 per sample
 }
+
+TEST_CASE("OPT E2 voices: ops of many lanes, interleaved, several of a lane in one frame and block, are played in their order") {
+  // The buckets hold indices into the block's ops: `f` is the sum of the sounding lanes' Hz.
+  constexpr uint32_t kNotes = 16, kFrames = 128;
+  VoiceConfig cfg;
+  Rig r(kProbe, cfg, 2, kFrames);
+  std::vector<Ev> evs;
+  std::vector<float> want(kFrames, 0.0f);
+  for (uint32_t i = 0; i < kNotes; ++i) evs.push_back(on(0, 1 + i, 100.0f));
+  std::vector<float> hz(kNotes, 100.0f);
+  for (uint32_t f = 0; f < kFrames; ++f) {
+    for (uint32_t k = 0; f > 0 && k < 2; ++k) {  // two steps of one note in a frame: the later one holds
+      const uint32_t i = (f * 7) % kNotes;       // (not lane after lane)
+      hz[i] = 64.0f + static_cast<float>((f * 13 + k * 5 + i) % 400);
+      evs.push_back(pitch(f, 1 + i, hz[i]));
+    }
+    for (const float h : hz) want[f] += h;  // (whole numbers: exact)
+  }
+  const auto out = r.run(kFrames, kFrames, evs);
+  const std::vector<float>& f = out[r.mixIndex("f")];
+  bool same = true;
+  for (uint32_t i = 0; i < kFrames; ++i) same = same && f[i] == want[i];
+  CHECK(same);
+  CHECK(r.ve.stats().droppedEvents == 0);
+  CHECK(r.rtViolations == 0);
+}
+
+TEST_CASE("OPT E2 voices: at 512 events a block (the app's), a block with more of them loses note-ons, no note-off") {
+  VoiceConfig cfg;
+  cfg.maxEventsPerBlock = 512;
+  Rig r(kProbe, cfg, 2, 64);
+  std::vector<Ev> evs;
+  for (uint32_t i = 0; i < 600; ++i) evs.push_back(on(i / 20, 1 + i, 100.0f + static_cast<float>(i)));
+  for (uint32_t i = 0; i < 600; ++i) evs.push_back(off(40 + i / 60, 1 + i));
+  r.run(64, 64, evs);
+  CHECK(r.ve.stats().droppedEvents == 88);
+  CHECK(r.ve.stats().noteOffs == 600);
+  for (uint32_t l = 0; l < r.ve.lanes(); ++l) CHECK(r.ve.laneStatus(l) != eng::LaneStatus::Held);
+}

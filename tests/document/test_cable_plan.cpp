@@ -83,6 +83,19 @@ struct Checked {
   std::shared_ptr<const CablePlan> last;
   Snapshot planOf;
   uint32_t kept = 0, made = 0;
+  // OPT H1: what the playback link does: the plan every param was last taken from, for as long as every edit since says that it leaves
+  // them (paramsStayBut), however many plans were made in between; `told`: the params as they stand with it, `own`: the blocks' and cables'
+  // that the edits named.
+  std::shared_ptr<const CablePlan> staying;
+  std::vector<LoweredParam> told;
+  std::vector<ParamRef> own;
+  uint32_t stayed = 0;
+  ListenerId sub = store.subscribe([this](const StoreEvent& e) {
+    if (e.kind == StoreEventKind::GestureCommit || e.before == e.after) return;
+    if (e.kind == StoreEventKind::Reset || !paramsStayBut(*e.before, *e.after, e.changes)) staying = nullptr;
+    for (const ParamRef& r : e.changes.params)
+      if (r.kind == ParamKind::DeviceParam || r.kind == ParamKind::WireAmount) own.push_back(r);
+  });
 
   // After an edit: what the holder of a plan has against a fresh one. True: the plan before the edit serves still.
   bool look(const std::string& op) {
@@ -114,6 +127,28 @@ struct Checked {
     } else {
       ++made;
     }
+    if (staying != nullptr) {
+      REQUIRE(told.size() == params.size());
+      const std::vector<LoweredParam> live = staying->liveParams(p);
+      size_t m = 0;
+      for (size_t i = 0; i < told.size(); ++i) {
+        if (m < live.size() && live[m].key == told[i].key) told[i].value = live[m++].value;
+        else if (told[i].ref && std::find(own.begin(), own.end(), *told[i].ref) != own.end()) told[i].value = params[i].value;
+      }
+      CHECK(m == live.size());
+      REQUIRE(difference(told, params) == "");
+      ++stayed;
+    } else {
+      staying = plan;
+    }
+    told = params;
+    own.clear();
+    // OPT H2: of one block as of all of them.
+    std::vector<DeviceId> alone;
+    forEachDevice(p, [&](const Device& d, const Track&) {
+      if (lowersAsLiteral(p, d)) alone.push_back(d.id);
+    });
+    REQUIRE(alone == blocksLoweringAsLiteral(p));
     last = plan;
     planOf = store.current();
     return same;
@@ -208,6 +243,8 @@ void walk(std::initializer_list<uint64_t> seeds, uint32_t steps) {
       if (mixer) ++mixed, mixedKept += same;
       if (op.starts_with("value block")) CHECK_FALSE(same);
     }
+    MESSAGE("seed " << seed << ": the params stayed over " << c.stayed << " of " << steps << " steps");
+    CHECK(c.stayed >= mixed);  // OPT H1: (every edit of a mixer's numbers, at least)
     MESSAGE("seed " << seed << ": " << c.kept << " kept, " << c.made << " made; mixers " << mixedKept << " of " << mixed << ", to or from 0 " << zeroed
                     << ", undo " << undone << ", " << lowerParams(*c.store.current(), true, library()).size() << " params at the end");
     CHECK(mixedKept == mixed);  // every edit of a mixer's numbers keeps the plan
@@ -288,4 +325,86 @@ TEST_CASE("a cable plan outlives the drag of a tuning's value, not a tuning that
   mos.system = pq::tuning::MosParams{};
   CHECK_FALSE(edit("a signal again", c.store.dispatch(SetTuningDef{t, mos})));
   CHECK_FALSE(edit("another kind", c.store.dispatch(SetTuningDef{t, TuningDef{}})));
+}
+
+TEST_CASE("OPT H1: the params stay over a note, a name, a knob and a depth, which no plan serves; not where another could follow") {
+  Checked c;
+  c.store.setDeviceLibrary(&library());
+  auto run = [&](const ops::EditResult& e) {
+    REQUIRE_MESSAGE(e.ok(), (e.ok() ? std::string() : e.error().message));
+    REQUIRE(c.store.dispatch(e->command).ok());
+    return *e;
+  };
+  const TrackId a = run(ops::createTrack(*c.store.current(), c.store.ids(), TrackKind::Audio)).tracks.at(0);
+  const TrackId r = run(ops::createTrack(*c.store.current(), c.store.ids(), TrackKind::Return)).tracks.at(0);
+  const DeviceId eq = run(ops::addDevice(*c.store.current(), c.store.ids(), a, "module:eq", DeviceKind::AudioEffect)).devices.at(0);
+  const DeviceId lfo = run(ops::addDevice(*c.store.current(), c.store.ids(), a, "module:lfo", DeviceKind::AudioEffect, ops::kOffPath)).devices.at(0);
+  DeviceId gain;
+  for (const Device* d : groupMembersDeep(findTrackPtr(*c.store.current(), a)->devices, eq))
+    if (isValueDevice(*d) && d->name.starts_with("Gain")) gain = d->id;
+  REQUIRE(gain.valid());
+  Wire ends;
+  ends.from = lfo;
+  ends.to = gain;
+  ends.port = "y";
+  ends.param = std::string(kValueParam);
+  (void)run(ops::connect(*c.store.current(), c.store.ids(), ends));
+  WireId cable;
+  for (const Wire& w : wiresOf(*c.store.current()))
+    if (w.to == gain && w.depth()) cable = w.id;
+  REQUIRE(cable.valid());
+  (void)c.look("the start");
+  const auto edit = [&](const char* what, const pq::Status& s, bool stays, bool serves) {
+    CAPTURE(what);
+    REQUIRE_MESSAGE(s.ok(), (s.ok() ? std::string() : s.error().message));
+    const uint32_t before = c.stayed;
+    CHECK(c.look(what) == serves);
+    CHECK((c.stayed == before + 1) == stays);
+  };
+  edit("a volume", c.store.dispatch(SetTrackVolume{a, -7.0f}), true, true);
+  edit("a name", c.store.dispatch(RenameTrack{a, "Drums"}), true, false);
+  edit("a knob", c.store.dispatch(SetDeviceParam{gain, std::string(kValueParam), 0.7}), true, false);
+  edit("a depth", c.store.dispatch(SetWireAmount{cable, 0.25}), true, false);
+  edit("a mute", c.store.dispatch(SetTrackMute{a, true}), true, true);
+  edit("a polarity", c.store.dispatch(SetWirePolarity{cable, !findWire(*c.store.current(), cable)->bipolar}), false, false);
+  edit("a send that was not there", c.store.dispatch(SetSendLevel{a, r, -12.0f}), false, false);
+  edit("its level", c.store.dispatch(SetSendLevel{a, r, -6.0f}), true, true);
+  edit("a block off", c.store.dispatch(SetDeviceActive{eq, false}), false, false);
+  // Back over all of them in one step after another.
+  for (int i = 0; i < 6; ++i) {
+    REQUIRE(c.store.undo());
+    (void)c.look("undo");
+  }
+  for (int i = 0; i < 6; ++i) {
+    REQUIRE(c.store.redo());
+    (void)c.look("redo");
+  }
+}
+
+TEST_CASE("OPT H2: no step of a knob makes the index of the song's cables") {
+  Checked c;
+  c.store.setDeviceLibrary(&library());
+  const auto t = ops::createTrack(*c.store.current(), c.store.ids(), TrackKind::Midi);
+  REQUIRE(t.ok());
+  REQUIRE(c.store.dispatch(t->command).ok());
+  const auto e = ops::addDevice(*c.store.current(), c.store.ids(), t->tracks.at(0), "module:operator", DeviceKind::Instrument);
+  REQUIRE(e.ok());
+  REQUIRE(c.store.dispatch(e->command).ok());
+  std::vector<DeviceId> knobs;
+  forEachDevice(*c.store.current(), [&](const Device& d, const Track&) {
+    if (isValueDevice(d)) knobs.push_back(d.id);
+  });
+  REQUIRE(knobs.size() > 10);
+  const uint64_t from = literalIndexesMade();
+  uint32_t literal = 0, moved = 0;
+  for (const double at : {0.3, 0.0, 0.6})
+    for (const DeviceId k : knobs) {
+      const Snapshot before = c.store.current();
+      if (c.store.dispatch(SetDeviceParam{k, std::string(kValueParam), at}).ok() && c.store.current() != before) ++moved;
+      literal += c.store.lastChanges().structural() ? 1u : 0u;
+    }
+  MESSAGE(moved << " steps, " << literal << " of them of a literal");
+  CHECK(moved > 10);
+  CHECK(literal > 0);  // (the question was asked, and answered with yes)
+  CHECK(literalIndexesMade() == from);
 }

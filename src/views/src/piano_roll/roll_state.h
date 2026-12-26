@@ -432,11 +432,10 @@ public:
   double playedAtX(float x) const noexcept;
   // THE display-warp seam (GR.7, GR.8, GR.12): content tick → played content tick and back, at fractional ticks: the
   // clip track's groove warp R (its own sections: views/common/region_warp.h, rebuilt when the section list changes)
-  // for the clip's FIRST pass (song = content + regionShift(): R(c + shift) − shift).
+  // for the clip's FIRST pass (song = content + regionShift_: R(c + shift) − shift).
   double displayFwd(double contentTick) const noexcept;
   double displayInv(double playedTick) const noexcept;
   bool displayWarped() const noexcept { return !regionWarp_.identity(); }
-  Ticks regionShift() const noexcept { return regionShift_; }
   int32_t screenY(int32_t contentY) const noexcept;  // content → device y
   int32_t contentY(float screenY) const noexcept;
   void setZoom(double pxPerTick, double anchorTick, float anchorX);  // keeps anchorTick under anchorX
@@ -559,7 +558,6 @@ public:
   const doc::ClipGenerated* preview() const;
   // Flatten to Clip (the roll's command and Arp row): the track's note devices written into its clips (one undo step).
   bool flattenNoteDevices();
-  const std::vector<uint8_t>& highlightScale() const noexcept { return scaleMask_; }
 
   // --- notes ---
   // Content-y placement of a pitch (rows / interpolation), cached anchor lookups for note-anchored ratios.
@@ -675,7 +673,6 @@ public:
   // group. nullptr: none (or the switch is off).
   const doc::JiGroup* guideGroup() const;
   // Alt held over a group (the finer series shows and the plain draw lands on it, M5).
-  bool finerGuides() const noexcept { return finer_; }
   void setFinerGuides(bool on);
   // T7.16a (M7 review M10): a toolbar control took the press: the keys go back to the note area.
   void focusNotes();
@@ -1102,7 +1099,7 @@ public:
   // A path note as it is drawn and hit: `base` = the pitch it resolves to at its start in cents (a warped member:
   // its written pitch, its JI pitch or the point of the glide), `pts` = doc::effectiveNoteCurve (the free curve, the
   // bends, the warps and the vibrato; cents over ticks from the note's start; empty: straight) flattened to
-  // pathTolerance() (bug-curve-render: a fraction of a device px at the vertical zoom it was built for; an entry
+  // pathTol_ (bug-curve-render: a fraction of a device px at the vertical zoom it was built for; an entry
   // too coarse for the current zoom is flattened again, a finer one stands — the paint simplifies in device px).
   // Cached (M7 review M14): a paint walks the cached points and evaluates nothing. An entry
   // stands until what it was flattened from changes: the note (start, length, identity), its curve record (compared
@@ -1140,7 +1137,6 @@ public:
   // more than 2× coarser than this.
   inline static constexpr double kPathToleranceCents = 1.0;
   inline static constexpr double kMinPathToleranceCents = 1.0 / 64.0;
-  double pathTolerance() const noexcept { return pathTol_; }
   void fitPathTolerance(float maxPx) noexcept;
   // The resolved pitches of the shown clip and their index (built once per clip snapshot / tuning / timeline, only
   // when a note needs them).

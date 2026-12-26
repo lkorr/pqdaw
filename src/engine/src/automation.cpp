@@ -129,11 +129,12 @@ Ticks AutomationImage::stepAfter(const Steps& g, double tick) const noexcept {  
   return it != e ? *it : kNoStep;
 }
 
-void AutomationRenderer::prepare(uint32_t maxLanes, uint32_t maxBlockFrames) {
+void AutomationRenderer::prepare(uint32_t maxLanes, uint32_t maxBlockFrames, uint32_t lanesNow) {
   maxLanes_ = maxLanes;
   maxBlock_ = std::max(maxBlockFrames, 1u);
   stride_ = (static_cast<size_t>(maxBlock_) + 15u) & ~size_t{15};
-  buf_ = AlignedBuffer<float>(std::max<size_t>(stride_ * maxLanes, 1));
+  buf_ = GrownBuffer<float>(stride_ * maxLanes);
+  growLanes(lanesNow);
   exact_ = AlignedBuffer<double>(maxBlock_);
   lanes_.assign(std::max(maxLanes, 1u), LaneState{-2, 0.0f, 0, 0, {}});
   rest_.assign(lanes_.size(), -kInf);

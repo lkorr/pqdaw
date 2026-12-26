@@ -61,8 +61,6 @@ public:
   // After prepare, before start: run the image through `voices` (prepared for the same image) with events from
   // `source`. Allocates the event buffer (eventCapacity events per image block).
   void setVoices(VoiceEngine* voices, EventSource source, uint32_t eventCapacity = 1024);
-  // After prepare, before start: call `hook` at the start of every image block (BlockHook above).
-  void setBlockHook(BlockHook hook) noexcept { hook_ = hook; }
 
   AudioCallback callback() noexcept { return {&ImageRunner::onBlock, this}; }
   // One engine block (any frame count: blocks above the image's maxBlockFrames are split). RT-safe.
@@ -90,7 +88,6 @@ private:
   uint32_t chanSlot_[kMaxChannels] = {};
   VoiceEngine* voices_ = nullptr;
   EventSource source_;
-  BlockHook hook_;
   EventBuffer events_;
   bool playMixes_ = false;          // channels play VoiceEngine mixes (chanSlot_ indexes mixes)
   uint64_t blocks_ = 0;

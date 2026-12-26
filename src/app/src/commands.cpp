@@ -381,23 +381,32 @@ struct WindowApp {
   }
 
   // BR.AM developer aid: PQ_FRAME_STATS=1 prints, every 2 s of frames, the presented frames' spacing (a skipped
-  // refresh shows as a gap over 1.5 periods), the draw-list build and the tree updates since the previous frame.
+  // refresh shows as a gap over 1.5 periods), the draw-list build and the tree updates since the previous frame, the frame's begin
+  // (its slot's fence, the acquire) and end (upload, record, submit, present) and what it is made of (OPT D1).
   struct FrameStats {
     bool on = [] {
       const char* e = std::getenv("PQ_FRAME_STATS");
       return e != nullptr && e[0] != 0 && e[0] != '0';
     }();
     double updateMs = 0, lastPresent = -1, windowStart = -1;
-    std::vector<double> gaps, builds, updates;
+    std::vector<double> gaps, builds, updates, begins, ends;
+    Renderer::Stats drawn;  // the renderer's counts when the window began
     double damagedPx = 0, damageRects = 0;  // SW.P6: summed over the window's frames (a full frame: W × H, 1 rect)
   } frameStats;
   void noteFrameStats() {
     FrameStats& fs = frameStats;
     const double t = now();
-    if (fs.windowStart < 0) fs.windowStart = t;
+    if (fs.windowStart < 0) {  // (from the frame after this one: the counts have it in them already)
+      fs.windowStart = fs.lastPresent = t;
+      fs.updateMs = fs.damagedPx = fs.damageRects = 0;
+      fs.drawn = renderer->stats();
+      return;
+    }
     if (fs.lastPresent >= 0) fs.gaps.push_back((t - fs.lastPresent) * 1e3);
     fs.lastPresent = t;
     fs.builds.push_back(lastTiming.buildMs);
+    fs.begins.push_back(lastTiming.beginMs);
+    fs.ends.push_back(lastTiming.endMs);
     fs.updates.push_back(fs.updateMs);
     fs.updateMs = 0;
     if (t - fs.windowStart < 2.0) return;
@@ -413,11 +422,18 @@ struct WindowApp {
     const double period = displayPeriod > 0 ? displayPeriod * 1e3 : 1000.0 / 60.0;
     size_t skips = 0;
     for (double g : fs.gaps) skips += g > 1.5 * period ? 1 : 0;
-    double gm, gp, gx, bm, bp, bx, um, up, ux;
+    double gm, gp, gx, bm, bp, bx, um, up, ux, am, ap, ax, em, ep, ex;
     const size_t n = fs.builds.size();
     stat(fs.gaps, gm, gp, gx);
     stat(fs.builds, bm, bp, bx);
     stat(fs.updates, um, up, ux);
+    stat(fs.begins, am, ap, ax);
+    stat(fs.ends, em, ep, ex);
+    const Renderer::Stats drawnNow = renderer->stats();
+    const auto each = [&](uint64_t Renderer::Stats::*count) {
+      return static_cast<double>(drawnNow.*count - fs.drawn.*count) / std::max(1.0, static_cast<double>(n));
+    };
+    const GpuContext::MemoryStats mem = gpu->memoryStats();
     // The shown project's analysis feeds: the devices', the displays' signal taps', and how many of them have a thread.
     size_t deviceFeeds = 0, pathFeeds = 0, feedThreads = 0;
     if (shell != nullptr)
@@ -428,14 +444,24 @@ struct WindowApp {
       }
     std::printf("frame stats: %zu frames in %.2f s (period %.2f ms); gap mean %.2f p95 %.2f max %.2f ms, %zu over 1.5 periods; "
                 "build mean %.3f p95 %.3f max %.3f ms; update mean %.3f p95 %.3f max %.3f ms; damaged %.0f px in %.1f rects per frame; "
-                "analysis feeds %zu + %zu paths, %zu threads\n",
+                "analysis feeds %zu + %zu paths, %zu threads\n"
+                "             begin mean %.3f p95 %.3f max %.3f ms; end mean %.3f p95 %.3f max %.3f ms; per frame %.0f vertices, %.0f indices, "
+                "%.0f commands (%.0f held against a rect), %.0f draws, %.0f scissors, %.0f texture binds; "
+                "draw buffers %.1f MB, GPU allocations %.1f MB in blocks of %.1f MB\n",
                 n, t - fs.windowStart, period, gm, gp, gx, skips, bm, bp, bx, um, up, ux, fs.damagedPx / std::max(1.0, static_cast<double>(n)),
-                fs.damageRects / std::max(1.0, static_cast<double>(n)), deviceFeeds, pathFeeds, feedThreads);
+                fs.damageRects / std::max(1.0, static_cast<double>(n)), deviceFeeds, pathFeeds, feedThreads,
+                am, ap, ax, em, ep, ex, each(&Renderer::Stats::vertices), each(&Renderer::Stats::indices), each(&Renderer::Stats::commands),
+                each(&Renderer::Stats::clipTests), each(&Renderer::Stats::draws), each(&Renderer::Stats::scissors),
+                each(&Renderer::Stats::textureBinds), static_cast<double>(renderer->drawBufferBytes()) / 1048576.0,
+                static_cast<double>(mem.bytes) / 1048576.0, static_cast<double>(mem.blockBytes) / 1048576.0);
+    fs.drawn = drawnNow;
     fs.damagedPx = fs.damageRects = 0;
     std::fflush(stdout);
     fs.gaps.clear();
     fs.builds.clear();
     fs.updates.clear();
+    fs.begins.clear();
+    fs.ends.clear();
     fs.windowStart = t;
   }
 

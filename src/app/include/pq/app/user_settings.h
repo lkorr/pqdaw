@@ -70,7 +70,8 @@ std::string audioSettingsJson(const views::AudioSettings& s);
 
 // T4.15: the "views" section (views::ViewPrefs). Loading is lenient like the audio section (a missing file or section
 // gives the defaults, a field of the wrong type keeps its default); saving keeps every other section.
-views::ViewPrefs loadViewPrefs(const std::string& path);
+// What is shelved cannot be asked for: a file that says Classic (ViewPrefs::circuitLayout) gives Islands.
+views::ViewPrefs loadViewPrefs(const std::string& path, const views::ShelvedViews& shelved = {});
 Status saveViewPrefs(const std::string& path, const views::ViewPrefs& prefs);
 // VS.0: saveViewPrefs off the UI thread. A save reads, parses, rewrites and FLUSHES the file; the browser's width handle
 // and the detail splitter change a preference on every pointer move, and the UI thread waited for the disk each time. The

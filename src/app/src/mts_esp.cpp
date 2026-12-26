@@ -192,6 +192,7 @@ void MtsEspMaster::run() {  // the push thread
   const HANDLE waits[2] = {stop, timer};
   // VP.13a (review L15): 1 ms while the tables move (within 100 ms of the last change), 5 ms when nothing changes
   // (the thread no longer wakes 1000 times a second for nothing); no timer: the stop event's own timeout.
+  // OPT I8: 50 ms while no plugin listens. Not with one: the first change after a rest would reach it that late, heard.
   auto wait = [&](DWORD ms) -> bool {  // false: stop (or a failed wait: stopping is the safe answer)
     if (timer != nullptr) {
       LARGE_INTEGER due;
@@ -259,7 +260,9 @@ void MtsEspMaster::run() {  // the push thread
       pushed_.store(changes, std::memory_order_release);
       lastChange = GetTickCount64();
     }
-    if (!wait(GetTickCount64() - lastChange < 100 ? 1u : 5u)) break;
+    const bool moving = GetTickCount64() - lastChange < 100;
+    const bool heard = moving || api.GetNumClients == nullptr || api.GetNumClients() > 0;
+    if (!wait(moving ? 1u : heard ? 5u : 50u)) break;
   }
   for (uint32_t k = 1; k < engine::kMtsTables; ++k)  // leave the multi-channel system
     if (used[k] && api.SetMultiChannel != nullptr) api.SetMultiChannel(false, static_cast<signed char>(k));

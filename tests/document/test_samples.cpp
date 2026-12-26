@@ -334,9 +334,9 @@ TEST_CASE("samples: content hash = size + three 64 KiB windows") {
   CHECK_FALSE(isAbsoluteSamplePath("samples/x.wav"));
 }
 
-// SM.2: a Sampler's sample (its data's SampleId, meta::Type::sampleRefs) counts as used: missing → relink, Collect All
-// and Save, and RemoveSample see it like a clip's.
-TEST_CASE("samples: a Sampler's sample counts as used (missing, collect, remove)") {
+// SM.2: a Sampler's sample (its data's SampleId, meta::Type::sampleRefs) counts as used: missing → relink and
+// Collect All and Save see it like a clip's.
+TEST_CASE("samples: a Sampler's sample counts as used (missing, collect)") {
   TempTree t;
   const fs::path a = t.root / "library" / "pluck.wav";
   writeWav(a, 2400, 1, 48000, 4);
@@ -359,7 +359,6 @@ TEST_CASE("samples: a Sampler's sample counts as used (missing, collect, remove)
   edit_test::commit(store, ops::setMetaData(*store.current(), d, "", "sampler", meta::samplerData(id.value)));
   res = resolveSamples(*store.current(), SampleSearch{u8(t.root / "Song"), {}});
   CHECK(missingSamples(*store.current(), res) == std::vector<SampleId>{id});
-  CHECK_FALSE(store.dispatch(Command{RemoveSample{id}}).ok());  // still played
   fs::rename(t.root / "library" / "moved.wav", a);
   res = resolveSamples(*store.current(), SampleSearch{u8(t.root / "Song"), {}});
   const Result<CollectPlan> plan = planCollect(*store.current(), u8(t.root / "Song"), res);

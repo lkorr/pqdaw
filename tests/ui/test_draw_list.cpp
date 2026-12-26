@@ -268,6 +268,38 @@ TEST_CASE("draw list: reset keeps capacity (steady-state frames do not reallocat
   CHECK(dl.vertices().size() == nv);
 }
 
+TEST_CASE("OPT D7: a list that was far too large for seconds starts again smaller, after a rest only, and an ordinary frame then grows nothing") {
+  DrawList dl;
+  double now = 100.0;
+  const auto frame = [&](uint32_t quads, double after) {
+    now += after;
+    dl.reset(64, 64, now);
+    for (uint32_t i = 0; i < quads; ++i) dl.addRectFilled({0, 0, 4, 4}, 0xFFFFFFFFu);
+  };
+  constexpr uint32_t kSpike = 104'000, kOrdinary = 25'000;  // 416k vertices (a large song zoomed out), 100k
+  frame(kSpike, 0.0);
+  const uint64_t large = dl.capacityBytes();
+  CHECK(large > 2 * KeptSize::kKeepBytes);
+  // 20 s of an animation with little in it: kept, however small its frames are.
+  for (int i = 0; i < 1200; ++i) frame(100, 1.0 / 60.0);
+  CHECK(dl.capacityBytes() == large);
+  // A rest, but a large frame a moment ago: kept.
+  frame(kSpike, 1.0 / 60.0);
+  frame(100, 1.0);
+  frame(100, 1.0);
+  CHECK(dl.capacityBytes() == large);
+  // Long enough: given back at the first frame after a rest.
+  frame(100, 10.0);
+  const uint64_t small = dl.capacityBytes();
+  CHECK(small + 6'000'000 < large);  // 10.5 MB of vertices are 4.2
+  // Not to and fro: an ordinary frame fits what was left, and nothing goes again.
+  frame(kOrdinary, 1.0);
+  const Vertex* at = dl.vertices().data();
+  for (int i = 0; i < 20; ++i) frame(i % 2 != 0 ? kOrdinary : 100, 10.0);
+  CHECK(dl.vertices().data() == at);
+  CHECK(dl.capacityBytes() == small);
+}
+
 TEST_CASE("draw list: the shared sprites merge with any glyph atlas page, never with user textures") {
   DrawList dl;
   dl.reset(64, 64);
@@ -300,6 +332,54 @@ TEST_CASE("draw list: the shared sprites merge with any glyph atlas page, never 
   CHECK(isAtlasPageTexture(atlasPageTexture(kMaxAtlasPages - 1)));
   CHECK_FALSE(isAtlasPageTexture(kAtlasTexture));
   CHECK_FALSE(isAtlasPageTexture(kFirstUserTexture));
+}
+
+// OPT D4: a damage pass that reaches only a part of a recording gets the vertices of that part, one that reaches none gets none, and
+// what it draws is what it drew.
+TEST_CASE("OPT D4: a recording appended under a clip brings only the vertices its shown commands use") {
+  DrawList rec;
+  rec.reset(100, 100);
+  constexpr uint32_t kParts = 5;
+  for (uint32_t i = 0; i < kParts; ++i) {  // rows of 20 px, each its own clip: 4 vertices a quad, i + 1 quads
+    const float y = 20.0f * static_cast<float>(i);
+    rec.pushClip({0, y, 100, y + 20});
+    for (uint32_t k = 0; k <= i; ++k) rec.addRectFilled({static_cast<float>(k), y, static_cast<float>(k) + 1, y + 5}, rgba(i, k, 7));
+    rec.popClip();
+  }
+  REQUIRE(rec.commands().size() == kParts);
+  const auto append = [&](DrawList& dl, bool recorded, const Rect& clip) {
+    dl.reset(200, 200);
+    dl.addRectFilled({0, 0, 1, 1}, rgba(9, 9, 9));
+    dl.pushClip(clip);
+    if (recorded) dl.appendRecorded(rec.vertices(), rec.indices(), rec.commands());
+    else dl.appendTransformed(rec, {0, 0}, 1.0f);
+    dl.popClip();
+  };
+  for (const bool recorded : {false, true}) {
+    CAPTURE(recorded);
+    DrawList dl;
+    append(dl, recorded, {0, 0, 200, 200});
+    CHECK(dl.vertices().size() == 4 * (1 + 15));  // all of it
+    append(dl, recorded, {150, 0, 200, 200});
+    CHECK(dl.vertices().size() == 4);  // beside it: nothing
+    CHECK(dl.commands().size() == 1);
+    append(dl, recorded, {0, 25, 200, 55});  // rows 1 and 2: 2 + 3 quads
+    REQUIRE(dl.vertices().size() == 4 * (1 + 5));
+    REQUIRE(dl.commands().size() == 3);
+    for (uint32_t c = 1; c <= 2; ++c) {
+      const DrawCmd &a = dl.commands()[c], &b = rec.commands()[c];
+      REQUIRE(a.idxCount == b.idxCount);
+      for (uint32_t k = 0; k < a.idxCount; ++k) {
+        REQUIRE(dl.indices()[a.idxOffset + k] < dl.vertices().size());
+        const Vertex &x = dl.vertices()[dl.indices()[a.idxOffset + k]], &y = rec.vertices()[rec.indices()[b.idxOffset + k]];
+        CHECK(x.pos.x == y.pos.x);
+        CHECK(x.pos.y == y.pos.y);
+        CHECK(x.col == y.col);
+      }
+    }
+    CHECK(dl.commands()[1].clip == ClipRect{0, 25, 100, 40});
+    CHECK(dl.commands()[2].clip == ClipRect{0, 40, 100, 55});
+  }
 }
 
 // SW.P7: a recording (another list's output copied out) appended as it is draws what painting it here draws: the same

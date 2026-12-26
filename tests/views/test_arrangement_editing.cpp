@@ -353,12 +353,12 @@ TEST_CASE("arrangement editing (SW-A-21, real dispatch): a clip move survives a 
   f.d.move(from);
   f.d.down(from);
   f.d.move({from.x + bar * 0.5f, from.y});
-  REQUIRE(f.ctx.store().dispatch(doc::RenameClip{bassA, "Renamed"}).ok());
+  REQUIRE(f.ctx.store().dispatch(doc::SetClipActive{bassA, false}).ok());
   f.d.step();
   CHECK(f.ctx.status().find("stopped") != std::string::npos);
   f.d.move({from.x + bar + 2.0f, from.y});
   f.d.up({from.x + bar + 2.0f, from.y});
-  CHECK(f.history() == h + 1);  // only the rename
+  CHECK(f.history() == h + 1);  // only that
   CHECK(f.get(bassA).start == s0 + kBar);
 }
 

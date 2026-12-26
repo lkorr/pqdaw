@@ -7,6 +7,7 @@
 #include <cmath>
 #include <filesystem>
 #include <memory>
+#include <optional>
 #include <string>
 #include <thread>
 #include <vector>
@@ -138,6 +139,44 @@ TEST_CASE("sampler link: the data's sample is pinned and published with its slic
   song.edit(link.get(), ops::setMetaData(*song.store.current(), song.sampler, "", "sampler", meta::samplerData(0)));
   REQUIRE(link->waitForSamples(30.0));
   CHECK(slot->acquire()->level[0].length == 0);
+}
+
+TEST_CASE("OPT I10 sampler link: only an edit of the data or of the sample list looks at the Samplers") {
+  Song song("pq_sampler_link_looks");
+  const SampleId a = song.sample("a.wav", 24000, 2, 44100.0);
+  const SampleId b = song.sample("b.wav", 9000, 1, 48000.0);
+  song.edit(nullptr, ops::setMetaData(*song.store.current(), song.sampler, "", "sampler", meta::samplerData(a.value)));
+  auto link = makeLink(song.store.current());
+  link->flush();
+  REQUIRE(link->waitForSamples(30.0));
+  [[maybe_unused]] const ListenerId sub = song.store.subscribe([&](const StoreEvent& e) { link->onDocumentChange(e); });
+  const std::shared_ptr<dsp::SampleSlot> slot = link->metaSampleSlot(song.sampler, "", 0);
+  REQUIRE(slot != nullptr);
+  CHECK(slot->acquire()->level[0].length == 24000);
+  const uint64_t looks = link->stats().sampleRefreshes;
+  for (int i = 1; i <= 5; ++i) REQUIRE(song.store.dispatch(SetTrackVolume{song.track, -static_cast<float>(i)}).ok());
+  REQUIRE(song.store.dispatch(RenameTrack{song.track, "Sampler"}).ok());
+  CHECK(link->stats().sampleRefreshes == looks);
+  // Its data, there and back.
+  song.edit(nullptr, ops::setMetaData(*song.store.current(), song.sampler, "", "sampler", meta::samplerData(b.value)));
+  REQUIRE(link->waitForSamples(30.0));
+  CHECK(link->stats().sampleRefreshes > looks);
+  CHECK(slot->acquire()->level[0].length == 9000);
+  REQUIRE(song.store.undo());
+  REQUIRE(link->waitForSamples(30.0));
+  CHECK(slot->acquire()->level[0].length == 24000);
+  // The sample is found elsewhere: nothing but the list changes.
+  const SampleId there = song.sample("c.wav", 12000, 1, 48000.0);
+  REQUIRE(link->waitForSamples(30.0));
+  std::optional<SampleRef> to;
+  for (const SampleRef& s : *song.store.current()->samples)
+    if (s.id == there) to = s;
+  REQUIRE(to.has_value());
+  to->id = a;
+  const std::vector<SampleRef> moved{*to};
+  song.store.relocateSamples(moved);
+  REQUIRE(link->waitForSamples(30.0));
+  CHECK(slot->acquire()->level[0].length == 12000);
 }
 
 TEST_CASE("sampler link: a missing file plays silence (no load error loop)") {

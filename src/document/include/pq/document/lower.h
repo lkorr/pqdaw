@@ -234,6 +234,7 @@
 
 #include "pq/core/result.h"
 #include "pq/dsp/curve.h"
+#include "pq/document/change_set.h"
 #include "pq/document/model.h"
 #include "pq/graph/infer.h"
 #include "pq/graph/param_curve.h"
@@ -1059,6 +1060,10 @@ double paramValue(const Device& device, std::string_view param, const graph::Par
 //                 what is multiplied is not compiled where nothing else reads it (the Wavetable Synth's LFOs at Depth 0,
 //                 the Operator's operators at Level 0).
 bool lowersAsLiteral(const Project& project, const Device& device);
+// OPT H2: that is asked of one block at every step of its knob, so it looks along that block's cables only. The lowering asks it of all
+// of them, by an index of the project: every block it is true of that way, and how many of those indexes this thread has made (tests).
+std::vector<DeviceId> blocksLoweringAsLiteral(const Project& project);
+uint64_t literalIndexesMade() noexcept;
 // The knob curve menus' presets (the "Knob Curve" submenus; the patch language's names): the curves `declared` can
 // switch to, in menu order — Octave (min > 0 and not a dB gain, or a declared exp0 curve, which it keeps), Exponential,
 // Logarithmic, Linear; none for a stepped or empty range. curveWithPreset builds one over the declared range, unit,
@@ -1248,6 +1253,11 @@ LowerOptions viewLowerOptions(const DeviceLibrary* devices);
 // How many plans this thread has made, and taken apart: tests count them.
 uint64_t cablePlansMade() noexcept;
 uint64_t cablePlansFreed() noexcept;
+// OPT H1: whether an edit `c` from `before` to `after` leaves every param what it was, and which there are, but for those of the mixers and
+// tunings (CablePlan::liveParams of a plan of either project gives them for `after`) and the ones `c.params` names of blocks and cables,
+// each its own new value. It is asked of the edit, not by comparison as `serves`: a note, a name, a knob or a depth makes another project
+// that no plan of before serves. False in doubt.
+bool paramsStayBut(const Project& before, const Project& after, const ChangeSet& c);
 // The plan of the project asked about last: the same object while it serves.
 class CablePlans {
 public:

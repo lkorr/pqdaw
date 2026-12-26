@@ -1679,3 +1679,18 @@ Lanes: w2 = Math (pqdaw-w2), w3 = everything else (pqdaw-w3). Ticket 2026-11-28_
 - [ ] IS.10 Stacked modules, clip lanes in Islands (IS.11 – IS.13, Free / Columns / Cards, dropped: only the Islands stay, user 2026-12-25)
 - [x] IS.14 👁 Islands as the app's default (settings without a choice); Classic by the switch
 - [ ] IS.15 The strips (Classic) deleted: only after the user has worked with Islands and says so
+
+## OPT · Optimisation swarm (user, 2026-12-25)
+- [x] OPT Wave 1: memory, drawing, message sizes, dead code, compile times (PROGRESS 2026-12-26)
+- [ ] OPT.1 Dead code, second part: about 137 functions without a caller, `stdlibDir` / `PQ_STDLIB_FALLBACK` / `LinkConfig::stdlib`, `resolvedGrid`, `modulationFocusSerial`, `sampleSearchFolders`
+- [ ] OPT.2 Compile times, second part: heavy headers cut (J5, J6, J8), precompiled headers tried and measured (J7)
+- [ ] OPT.3 A stepped knob that changes the circuit (Phaser: Notches) takes up to 48 ms of the UI thread a step, 37 to 50 frames a second while it turns; others (Center) at most 7 ms. The same before OPT
+- [ ] OPT.4 Read, to be measured first: dashed grid quads (B4), island outlines after an edit (A9), the 50 ms plugin poll (I5), undo's copies (H5), lowering by track (H8, with BR24.2), 16-byte vertices (D9). The picture atlas has no user (D8): ask before deleting
+- [ ] OPT.5 `build.ps1 -Full` does not build the benches any more (target `pq_benches`): the line for it is the user's file
+- [ ] OPT.6 Seven stale goldens in the shelved suite of pq_tests_views (device-chain, -wiring, -free-rack, -free-rack-collapsed, -frozen, -path-broken, circuit-in-device): only if one of the views comes back
+
+## TW · Ways to tune (user, 2026-12-25; plan docs/plans/TW.md)
+- [ ] TW.1 Notes keep their pitch when the number of notes changes
+- [ ] TW.2 👁 The JI pane in the wheel window: harmonic segments, primodal, Pythagorean, 5-limit, tonality diamond, typed ratios (wanted now)
+- [ ] TW.3 The reference pitch
+- [ ] TW.4 to TW.12: the plan's table (.kbm, EDO page, list, lattice, glide between two tunings). TW.10 waits for the user's research

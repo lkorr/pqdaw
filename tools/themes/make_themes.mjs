@@ -89,7 +89,7 @@ const GOLD = new Set(['#FFC658', '#F0B85A', '#FFC65833', '#FFC6581F', '#FFC65866
 const goldTokens = new Set([
   'field.borderFocus', 'accent.primary', 'accent.activator', 'accent.focus', 'mixer.activatorOn', 'mixer.postOn',
   'circuit.selected', 'circuit.rubberBand', 'circuit.rubberBandEdge', 'device.jackRingHover', 'device.activatorOn',
-  'device.knob', 'device.curve', 'device.curveFill', 'device.band', 'face.value', 'face.valueDriven', 'face.on', 'code.warning',
+  'device.knob', 'device.curve', 'device.band', 'face.value', 'face.valueDriven', 'face.on', 'code.warning',
 ]);
 
 // Ink on data colours (clip names on the clip palette, key labels on the keys): never retinted.

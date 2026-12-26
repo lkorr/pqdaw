@@ -67,6 +67,7 @@ public:
   struct MemoryStats {
     uint32_t allocations = 0;
     uint64_t bytes = 0;
+    uint64_t blockBytes = 0;  // … and what was taken from the driver for them
   };
   MemoryStats memoryStats() const noexcept;
   // submitAndWait() calls so far. Tests assert that per-frame paths (texture updates, glyph uploads) make none:

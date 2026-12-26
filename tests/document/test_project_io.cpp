@@ -129,3 +129,31 @@ TEST_CASE("project io: errors name the file") {
   REQUIRE_FALSE(badPath.ok());
   CHECK(badPath.error().message == "path is not valid UTF-8");
 }
+
+// OPT H4: a save hands over the text it wrote, and the check of it needs no file.
+TEST_CASE("OPT H4 project io: the text a save wrote is the file's, and is checked as the file is") {
+  doctest_fixture::RichProject f;
+  TempDir dir;
+  std::string written = "(untouched)";
+  SaveOptions fails;
+  fails.failAt = SaveFailPoint::BeforeRename;
+  fails.written = &written;
+  REQUIRE_FALSE(saveProject(dir.utf8, f.doc(), f.store.view(), fails).ok());
+  CHECK(written == "(untouched)");
+  SaveOptions o;
+  o.written = &written;
+  REQUIRE(saveProject(dir.utf8, f.doc(), f.store.view(), o).ok());
+  CHECK(written == readFile(dir.file("project.pqd")));
+  CHECK(checkProjectText(written).ok());
+  CHECK(checkSavedProject(dir.utf8).ok());
+  // One of a rule no command kept: both name the same item.
+  auto p = std::make_shared<Project>(f.doc());
+  p->controlMappings = std::make_shared<const ControlMappingList>(ControlMappingList{controlMappingFor(
+      ParamRef::track(ParamKind::TrackVolume, TrackId{999999}), "", "", 0, ControlSourceKind::Cc, 7)});
+  REQUIRE(saveProject(dir.utf8, *p, f.store.view(), o).ok());
+  const pq::Status text = checkProjectText(written), file = checkSavedProject(dir.utf8);
+  REQUIRE_FALSE(text.ok());
+  REQUIRE_FALSE(file.ok());
+  CHECK(text.error().message == file.error().message);
+  CHECK(text.error().message.find("$.controlMappings[0]") != std::string::npos);
+}

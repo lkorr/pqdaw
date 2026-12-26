@@ -2,6 +2,8 @@
 
 #include "pq/dsp/spectrum.h"
 
+#include <immintrin.h>
+
 #include <algorithm>
 #include <cmath>
 #include <complex>
@@ -16,7 +18,8 @@ namespace {
 constexpr double kPi = 3.14159265358979323846;
 constexpr float kCrossLoHz = 353.55339f;   // 500 / √2
 constexpr float kCrossHiHz = 707.10678f;   // 500 · √2
-constexpr float kNodeUnset = 1e30f;        // a dense-read node not read yet this hop
+constexpr float kQuietLog = -46.506993f;   // log2(1e-14): a point at or under this power reads the floor
+constexpr uint32_t kLanes = 8;             // points (OPT F1) read and eased at a time
 constexpr float kSoundPower = 1e-10f;      // a bin above this (−100 dBFS amplitude): the hop counts for the average
 }  // namespace
 
@@ -37,29 +40,30 @@ struct SpectrumAnalyzer::Window {
     peak3 = static_cast<float>((std::norm(w0) + 2.0 * std::norm(w1)) / std::norm(w0));  // 1.5 for Hann
     bins = n / 2 + 1;
     frame.resize(n);
+    top = bins;
     p.resize(bins + 2);
     prefix.resize(bins + 1);
     crest.resize(bins);
-    node.resize(bins);
+    logs.resize(bins);
+    slopes.resize(bins);
     half = static_cast<int32_t>(std::ceil(std::max(6.0f, 1.5f * noiseBins)));
   }
 
-  // Window, transform, power, prefix sums. Clears the crest cache.
+  // Window, transform, power, prefix sums (of the bins below `top`). Clears the crest cache.
   void run(const float* x) noexcept {
     for (uint32_t i = 0; i < n; ++i) frame[i] = x[i] * w[i];
-    fft.power(frame.data(), p.data());
+    fft.power(frame.data(), p.data(), top);
     double acc = 0.0;
     float mx = 0.0f;
     prefix[0] = 0.0;
-    for (uint32_t k = 0; k < bins; ++k) {
+    for (uint32_t k = 0; k < top; ++k) {
       p[k] *= scale;
       acc += p[k];
       mx = std::max(mx, p[k]);
       prefix[k + 1] = acc;
     }
     maxPower = mx;
-    std::fill(crest.begin(), crest.end(), -1.0f);
-    std::fill(node.begin(), node.end(), kNodeUnset);
+    std::fill_n(crest.begin(), top, -1.0f);
   }
 
   float P(int32_t k) const noexcept { return k < 0 || k >= static_cast<int32_t>(bins) ? 0.0f : p[static_cast<size_t>(k)]; }
@@ -108,14 +112,61 @@ struct SpectrumAnalyzer::Window {
     float blo, bhi, bc;
   };
   std::vector<Geo> geo;
-  void prepare(std::span<const float> lo, std::span<const float> centre, std::span<const float> hi) {
-    geo.resize(lo.size());
-    for (size_t i = 0; i < lo.size(); ++i) geo[i] = {lo[i] / binHz, hi[i] / binHz, centre[i] / binHz};
+  // Neighbouring points read the same way: between bin centres (points denser than bins), over their span, or as the
+  // mean over the smoothing's band.
+  enum class How : uint8_t { Dense, Span, Mean };
+  struct Run {
+    uint32_t begin, end;
+    How how;
+  };
+  std::vector<Run> runs;
+  // A dense point's cubic: the bin below it and the Hermite weights of (value, slope) there and (value, slope) at the next.
+  std::vector<int32_t> cell;
+  std::vector<float> h0, m0, h1, m1;
+  std::vector<float> read;  // log2 power per point (readPoints)
+
+  // The points of lo / centre / hi (Hz, ascending). smoothHalf: half the smoothing's width in octaves (0: none). `room`: the
+  // length of the per-point arrays (8 at a time may run over the last point).
+  void prepare(std::span<const float> lo, std::span<const float> centre, std::span<const float> hi, float smoothHalf, size_t room) {
     thresholds.assign(64, 0.0f);
     for (int32_t K = 1; K < 64; ++K) {
       const double k = K;
       thresholds[static_cast<size_t>(K)] = static_cast<float>(std::log(k) + 0.5772157 + 0.5 / k + 7.0);
     }
+    geo.resize(lo.size());
+    cell.assign(room, 0);
+    for (std::vector<float>* v : {&h0, &m0, &h1, &m1, &read}) v->assign(room, 0.0f);
+    const float down = std::exp2(-smoothHalf), up = std::exp2(smoothHalf);
+    const auto last = static_cast<int32_t>(bins) - 1;
+    for (size_t i = 0; i < lo.size(); ++i) {
+      Geo& g = geo[i];
+      g = {lo[i] / binHz, hi[i] / binHz, centre[i] / binHz};
+      How how = How::Span;
+      const float slo = centre[i] * down, shi = centre[i] * up;
+      if (smoothHalf > 0.0f && (shi - slo) / binHz >= noiseBins * peak3) {  // where the band is wider than the window's resolution
+        how = How::Mean;
+        g.blo = slo / binHz, g.bhi = shi / binHz;
+      } else if (g.bhi - g.blo < 1.0f ||  // (or a span of a bin or more that the clamps at the grid's ends empty)
+                 std::min(last, static_cast<int32_t>(std::floor(g.bhi))) < std::max(0, static_cast<int32_t>(std::ceil(g.blo)))) {
+        how = How::Dense;
+        cell[i] = std::clamp(static_cast<int32_t>(std::floor(g.bc)), 0, last - 1);
+        const float t = std::clamp(g.bc - static_cast<float>(cell[i]), 0.0f, 1.0f), t2 = t * t, t3 = t2 * t;
+        h0[i] = 2.0f * t3 - 3.0f * t2 + 1.0f;
+        m0[i] = t3 - 2.0f * t2 + t;
+        h1[i] = 3.0f * t2 - 2.0f * t3;
+        m1[i] = t3 - t2;
+      }
+      const auto at = static_cast<uint32_t>(i);
+      if (runs.empty() || runs.back().how != how) runs.push_back({at, at + 1, how});
+      else runs.back().end = at + 1;
+    }
+  }
+
+  // OPT F2: leaves out what no point reads: the bins past the highest point's own, its crest window and its 3-bin sums.
+  void onlyRead() noexcept {
+    float high = 0.0f;
+    for (const Geo& g : geo) high = std::max({high, g.bhi, g.bc});
+    top = std::min(bins, static_cast<uint32_t>(std::ceil(high)) + static_cast<uint32_t>(half) + 8u);
   }
 
   // The crest weight of the ≥ 13-bin window round bin kc, memoised for the hop.
@@ -126,12 +177,9 @@ struct SpectrumAnalyzer::Window {
     return c;
   }
 
-  // The reading AT bin centre b as log2 power, memoised for the hop (PQ spectrum_grid.h nodeLn): the point reader's
-  // noise / tone blend, the tone being the bin lifted by the 3-bin correction of the lobe it sits on.
+  // The reading AT bin centre b as log2 power (PQ spectrum_grid.h nodeLn): the point reader's noise / tone blend, the
+  // tone being the bin lifted by the 3-bin correction of the lobe it sits on.
   float nodeLog(int32_t b) noexcept {
-    b = std::clamp(b, 0, static_cast<int32_t>(bins) - 1);
-    float& memo = node[static_cast<size_t>(b)];
-    if (memo != kNodeUnset) return memo;
     const float fb = static_cast<float>(b);
     const float noise = noiseBins <= 1.0f ? P(b) : noiseBins * meanPower(fb - 0.5f * noiseBins, fb + 0.5f * noiseBins);
     float r = noise;
@@ -147,37 +195,44 @@ struct SpectrumAnalyzer::Window {
       r = wt >= 1.0f ? tone : noise + wt * (tone - noise);
     }
     // 1e-30 (−300 dB): under any floor, and keeps the log finite through digital silence.
-    memo = fastLog2(std::max(r, 1e-30f));
-    return memo;
+    return fastLog2(std::max(r, 1e-30f));
   }
 
-  // A point between bin centres (points denser than bins): a monotone cubic (Fritsch–Carlson PCHIP) through the node
+  // The dense points [begin, end) (points denser than bins): a monotone cubic (Fritsch–Carlson PCHIP) through the node
   // readings in log power — C1, no overshoot, and every bin centre reads its node exactly (PQ denseRead). It replaces
   // the linear join of the two neighbouring bins (an elbow at every bin, a step where the nearest bin changed).
-  float denseRead(float bc) noexcept {
-    const int32_t i0 = std::clamp(static_cast<int32_t>(std::floor(bc)), 0, static_cast<int32_t>(bins) - 2);
-    const float t = std::clamp(bc - static_cast<float>(i0), 0.0f, 1.0f);
-    const float lm = nodeLog(i0 - 1), l0 = nodeLog(i0), l1 = nodeLog(i0 + 1), l2 = nodeLog(i0 + 2);
-    auto slope = [](float a, float b) { return a * b <= 0.0f ? 0.0f : 2.0f * a * b / (a + b); };
-    const float d0 = slope(l0 - lm, l1 - l0), d1 = slope(l1 - l0, l2 - l1);
-    const float t2 = t * t, t3 = t2 * t;
-    const float l = (2.0f * t3 - 3.0f * t2 + 1.0f) * l0 + (t3 - 2.0f * t2 + t) * d0 + (3.0f * t2 - 2.0f * t3) * l1 +
-                    (t3 - t2) * d1;
-    return fastExp2(std::max(l, -126.0f));
+  // OPT F1: a node's reading and slope once per hop, whatever the number of points between two of them; writes up to 7
+  // points past the end.
+  void readDense(uint32_t begin, uint32_t end) noexcept {
+    const int32_t last = static_cast<int32_t>(bins) - 1;
+    const int32_t b0 = cell[begin], b1 = cell[end - 1] + 1;  // the points ascend
+    for (int32_t b = std::max(b0 - 1, 0); b <= std::min(b1 + 1, last); ++b) logs[static_cast<size_t>(b)] = nodeLog(b);
+    for (int32_t b = b0; b <= b1; ++b) {
+      const float here = logs[static_cast<size_t>(b)];
+      const float a = b > 0 ? here - logs[static_cast<size_t>(b) - 1] : 0.0f, c = b < last ? logs[static_cast<size_t>(b) + 1] - here : 0.0f;
+      slopes[static_cast<size_t>(b)] = a * c <= 0.0f ? 0.0f : 2.0f * a * c / (a + c);
+    }
+    const float *const l = logs.data(), *const s = slopes.data();
+    for (uint32_t i = begin; i < end; i += kLanes) {
+      const __m256i at = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(cell.data() + i));
+      __m256 v = _mm256_mul_ps(_mm256_loadu_ps(h0.data() + i), _mm256_i32gather_ps(l, at, 4));
+      v = _mm256_fmadd_ps(_mm256_loadu_ps(m0.data() + i), _mm256_i32gather_ps(s, at, 4), v);
+      v = _mm256_fmadd_ps(_mm256_loadu_ps(h1.data() + i), _mm256_i32gather_ps(l + 1, at, 4), v);
+      v = _mm256_fmadd_ps(_mm256_loadu_ps(m1.data() + i), _mm256_i32gather_ps(s + 1, at, 4), v);
+      _mm256_storeu_ps(read.data() + i, v);
+    }
   }
 
-  // The power reading of point `pt` (PQ SpectrumGrid::readPoint).
-  float read(uint32_t pt) noexcept {
+  // The power reading of a point over its span of a bin or more (PQ SpectrumGrid::readPoint).
+  float readSpan(uint32_t pt) noexcept {
     const float blo = geo[pt].blo, bhi = geo[pt].bhi, bc = geo[pt].bc;
     const float width = bhi - blo;
-    if (width < 1.0f) return denseRead(bc);
     // Noise: the mean per reference bin over the span, or over one reference bin round the point when narrower.
     const float noise = width >= noiseBins ? noiseBins * meanPower(blo, bhi)
                                            : noiseBins * meanPower(bc - 0.5f * noiseBins, bc + 0.5f * noiseBins);
     // Tone: the strongest bin inside the span, 3-bin corrected when it is a lobe peak.
     const int32_t k0 = std::max(0, static_cast<int32_t>(std::ceil(blo)));
     const int32_t k1 = std::min(static_cast<int32_t>(bins) - 1, static_cast<int32_t>(std::floor(bhi)));
-    if (k1 < k0) return denseRead(bc);  // (only the clamps at the grid's ends empty a span of a bin or more)
     int32_t k = k0;
     for (int32_t i = k0 + 1; i <= k1; ++i)
       if (P(i) > P(k)) k = i;
@@ -189,14 +244,26 @@ struct SpectrumAnalyzer::Window {
     return noise + wgt * (tone - noise);
   }
 
+  // `read` for the points from `from` on. The dense ones first: what they write past their end is then written over.
+  void readPoints(uint32_t from) noexcept {
+    for (const Run& r : runs)
+      if (r.how == How::Dense && r.end > from) readDense(std::max(r.begin, from), r.end);
+    for (const Run& r : runs) {
+      if (r.how == How::Dense) continue;
+      for (uint32_t i = std::max(r.begin, from); i < r.end; ++i)
+        read[i] = fastLog2(std::max(r.how == How::Span ? readSpan(i) : noiseBins * meanPower(geo[i].blo, geo[i].bhi), 1e-30f));
+    }
+  }
+
   uint32_t n;
   RealFft fft;
   float binHz;
   float noiseBins;
   float scale = 1.0f, peak3 = 1.5f, maxPower = 0.0f;
   uint32_t bins = 0;
+  uint32_t top = 0;  // the bins run() works out (from 0)
   int32_t half = 6;
-  std::vector<float> w, frame, p, crest, node, thresholds;
+  std::vector<float> w, frame, p, crest, logs, slopes, thresholds;
   std::vector<double> prefix;
 };
 
@@ -222,8 +289,9 @@ SpectrumAnalyzer::SpectrumAnalyzer(const SpectrumConfig& config) : cfg_(config) 
   pointHz_.resize(P);
   spanLo_.resize(P);
   spanHi_.resize(P);
-  tilt_.resize(P);
-  lowWeight_.resize(P);
+  const size_t room = static_cast<size_t>(P) + kLanes;  // (the arrays read 8 points at a time run past the last)
+  tilt_.assign(room, 0.0f);
+  lowWeight_.assign(room, 0.0f);
   const float nyq = static_cast<float>(0.5 * sr);
   for (uint32_t p = 0; p < P; ++p) {
     const float t = static_cast<float>(p) / static_cast<float>(P - 1);
@@ -237,13 +305,20 @@ SpectrumAnalyzer::SpectrumAnalyzer(const SpectrumConfig& config) : cfg_(config) 
     const float u = std::clamp(std::log2(std::max(pointHz_[p], 1e-3f) / kCrossLoHz), 0.0f, 1.0f);
     lowWeight_[p] = lowN_ ? 1.0f - u * u * (3.0f - 2.0f * u) : 0.0f;
   }
-  main_->prepare(spanLo_, pointHz_, spanHi_);
-  if (low_) low_->prepare(spanLo_, pointHz_, spanHi_);
-  levels_.resize(P);
-  peaks_.resize(P);
-  peakAge_.resize(P);
-  reading_.resize(P);
-  avgPow_.resize(P);
+  main_->prepare(spanLo_, pointHz_, spanHi_, 0.5f * cfg_.smoothingOct, room);
+  if (low_) {  // the points it has a share in: the first ones (the points ascend, the weight falls)
+    size_t n = 0;
+    while (n < P && lowWeight_[n] > 0.0f) ++n;
+    low_->prepare(std::span<const float>(spanLo_).first(n), std::span<const float>(pointHz_).first(n),
+                  std::span<const float>(spanHi_).first(n), 0.5f * cfg_.smoothingOct, room);
+    low_->onlyRead();
+    while (mainFrom_ < P && lowWeight_[mainFrom_] >= 1.0f) ++mainFrom_;
+  }
+  levels_.resize(room);
+  peaks_.resize(room);
+  peakAge_.resize(room);
+  reading_.resize(room);
+  avgPow_.resize(room);
   hopSec_ = static_cast<float>(cfg_.hop / sr);
   applyLive();
   reset();
@@ -291,9 +366,9 @@ void SpectrumAnalyzer::averageDb(float* out) const noexcept {
 SpectrumAnalyzer::~SpectrumAnalyzer() = default;
 
 bool SpectrumAnalyzer::carryFrom(const SpectrumAnalyzer& old) noexcept {
-  if (old.levels_.size() != levels_.size() || old.tilt_.size() != tilt_.size() || !(old.axis_ == axis_)) return false;
+  if (old.cfg_.points != cfg_.points || !(old.axis_ == axis_)) return false;
   const float was = old.cfg_.floorDb;
-  for (size_t p = 0; p < levels_.size(); ++p) {
+  for (uint32_t p = 0; p < cfg_.points; ++p) {
     const float d = tilt_[p] - old.tilt_[p];  // (silence stays at the floor: it carries no tilt)
     levels_[p] = old.levels_[p] > was ? std::max(old.levels_[p] + d, cfg_.floorDb) : cfg_.floorDb;
     peaks_[p] = old.peaks_[p] > was ? std::max(old.peaks_[p] + d, cfg_.floorDb) : cfg_.floorDb;
@@ -318,7 +393,7 @@ void SpectrumAnalyzer::reset() noexcept {
 }
 
 bool SpectrumAnalyzer::allBelow(float db) const noexcept {
-  for (float v : levels_)
+  for (const float v : levelsDb())
     if (v > db) return false;
   return true;
 }
@@ -344,55 +419,55 @@ uint32_t SpectrumAnalyzer::push(const float* x, uint32_t n) noexcept {
 void SpectrumAnalyzer::analyse() noexcept {
   // The window of the newest histN_ samples is hist_[histPos_ … histPos_ + histN_).
   const float* newest = hist_.data() + histPos_ + histN_;  // one past the newest sample
+  const bool useLow = low_ && total_ >= lowN_;
   main_->run(newest - cfg_.fftSize);
-  bool useLow = false;
-  if (low_ && total_ >= lowN_) {
-    if (!lowEveryOther_ || !lowValid_ || (hops_ & 1u) == 0) low_->run(newest - lowN_);
+  main_->readPoints(useLow ? mainFrom_ : 0);  // below the crossover the long window alone is read
+  if (useLow && (!lowEveryOther_ || !lowValid_ || (hops_ & 1u) == 0)) {  // (its reading stands until it runs again)
+    low_->run(newest - lowN_);
+    low_->readPoints(0);
     lowValid_ = true;
-    useLow = true;
   }
-  const uint32_t P = cfg_.points;
-  const float smoothHalf = 0.5f * cfg_.smoothingOct;
   // The average counts hops with something in them (a pause between songs must not sink it).
   const bool avgOn = cfg_.average && main_->maxPower > kSoundPower;
   if (avgOn) avgWeight_ += (1.0f - avgWeight_) * avgA_;
-  for (uint32_t p = 0; p < P; ++p) {
-    const float f = pointHz_[p];
-    const float lw = useLow ? lowWeight_[p] : 0.0f;
-    float power = 0.0f;
-    if (lw < 1.0f) {  // below the crossover the long window alone is read (the main reading would get weight 0)
-      power = main_->read(p);
-      if (smoothHalf > 0.0f) {  // 1/N-octave smoothing where the band is wider than the window's resolution
-        const float slo = f * std::exp2(-smoothHalf), shi = f * std::exp2(smoothHalf);
-        if ((shi - slo) / main_->binHz >= main_->peak3) power = main_->meanPower(slo / main_->binHz, shi / main_->binHz);
+  // OPT F1: 8 points at a time.
+  const __m256 zero = _mm256_setzero_ps(), one = _mm256_set1_ps(1.0f), floorDb = _mm256_set1_ps(cfg_.floorDb);
+  const __m256 attack = _mm256_set1_ps(attackA_), release = _mm256_set1_ps(releaseA_), avgA = _mm256_set1_ps(avgA_);
+  const __m256 hop = _mm256_set1_ps(hopSec_), hold = _mm256_set1_ps(cfg_.holdSeconds),
+               fall = _mm256_set1_ps(cfg_.fallDbPerSecond * hopSec_);
+  for (uint32_t i = 0; i < cfg_.points; i += kLanes) {
+    __m256 lg = _mm256_loadu_ps(main_->read.data() + i);  // log2 power
+    const __m256 lw = useLow ? _mm256_loadu_ps(lowWeight_.data() + i) : zero;
+    const __m256 low = _mm256_cmp_ps(lw, zero, _CMP_GT_OQ);
+    if (const int some = _mm256_movemask_ps(low); some != 0) {
+      const __m256 only = _mm256_cmp_ps(lw, one, _CMP_GE_OQ), ll = _mm256_loadu_ps(low_->read.data() + i);
+      if (_mm256_movemask_ps(only) != some) {  // the crossover octave: mixed in power
+        const __m256 mix = _mm256_add_ps(_mm256_mul_ps(lw, fastExp2(ll)), _mm256_mul_ps(_mm256_sub_ps(one, lw), fastExp2(lg)));
+        lg = _mm256_blendv_ps(lg, fastLog2(mix), low);
       }
-    }
-    if (lw > 0.0f) {
-      float lp = low_->read(p);
-      if (smoothHalf > 0.0f) {
-        const float slo = f * std::exp2(-smoothHalf), shi = f * std::exp2(smoothHalf);
-        if ((shi - slo) / low_->binHz >= low_->noiseBins * low_->peak3)
-          lp = low_->noiseBins * low_->meanPower(slo / low_->binHz, shi / low_->binHz);
-      }
-      power = lw * lp + (1.0f - lw) * power;
+      lg = _mm256_blendv_ps(lg, ll, only);
     }
     // Tilt only on signal: silence stays at the floor at every frequency.
     // 10·log10 through the fast log2 (4.5e-6 absolute in log2: 1.4e-5 dB, far below what a display shows).
-    const float db = power > 1e-14f ? std::max(3.0102999566f * fastLog2(power) + tilt_[p], cfg_.floorDb) : cfg_.floorDb;
-    reading_[p] = db;
-    // The average in power, not dB: a dB mean reads a band with sparse hits low. 10^(db / 10) = 2^(db · 0.3322).
-    if (avgOn) avgPow_[p] += ((db > cfg_.floorDb ? fastExp2(db * 0.33219281f) : 0.0f) - avgPow_[p]) * avgA_;
-    float& cur = levels_[p];
-    cur += (db - cur) * (db > cur ? attackA_ : releaseA_);
+    __m256 db = _mm256_add_ps(_mm256_mul_ps(_mm256_set1_ps(3.0102999566f), lg), _mm256_loadu_ps(tilt_.data() + i));
+    db = _mm256_blendv_ps(floorDb, _mm256_max_ps(db, floorDb), _mm256_cmp_ps(lg, _mm256_set1_ps(kQuietLog), _CMP_GT_OQ));
+    _mm256_storeu_ps(reading_.data() + i, db);
+    if (avgOn) {  // the average in power, not dB: a dB mean reads a band with sparse hits low. 10^(db / 10) = 2^(db · 0.3322)
+      const __m256 was = _mm256_loadu_ps(avgPow_.data() + i);
+      const __m256 pw = _mm256_and_ps(fastExp2(_mm256_mul_ps(db, _mm256_set1_ps(0.33219281f))), _mm256_cmp_ps(db, floorDb, _CMP_GT_OQ));
+      _mm256_storeu_ps(avgPow_.data() + i, _mm256_add_ps(was, _mm256_mul_ps(_mm256_sub_ps(pw, was), avgA)));
+    }
+    __m256 cur = _mm256_loadu_ps(levels_.data() + i);
+    const __m256 ease = _mm256_blendv_ps(release, attack, _mm256_cmp_ps(db, cur, _CMP_GT_OQ));
+    cur = _mm256_add_ps(cur, _mm256_mul_ps(_mm256_sub_ps(db, cur), ease));
+    _mm256_storeu_ps(levels_.data() + i, cur);
     if (cfg_.peakHold) {
-      float& pk = peaks_[p];
-      if (cur >= pk) {
-        pk = cur;
-        peakAge_[p] = 0.0f;
-      } else {
-        peakAge_[p] += hopSec_;
-        if (peakAge_[p] > cfg_.holdSeconds) pk = std::max(cur, pk - cfg_.fallDbPerSecond * hopSec_);
-      }
+      const __m256 pk = _mm256_loadu_ps(peaks_.data() + i), held = _mm256_cmp_ps(cur, pk, _CMP_LT_OQ);  // (not a new peak)
+      const __m256 age = _mm256_and_ps(held, _mm256_add_ps(_mm256_loadu_ps(peakAge_.data() + i), hop));
+      const __m256 falling = _mm256_and_ps(held, _mm256_cmp_ps(age, hold, _CMP_GT_OQ));
+      const __m256 to = _mm256_blendv_ps(pk, _mm256_max_ps(cur, _mm256_sub_ps(pk, fall)), falling);
+      _mm256_storeu_ps(peakAge_.data() + i, age);
+      _mm256_storeu_ps(peaks_.data() + i, _mm256_blendv_ps(cur, to, held));
     }
   }
   ++hops_;

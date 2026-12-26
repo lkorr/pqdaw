@@ -5286,7 +5286,16 @@ double paramValue(const Device& device, std::string_view param, const graph::Par
 }
 
 namespace {
-// GU.f4: what lowersAsLiteral reads of a project, indexed once (plan() asks it of every value block).
+// Whether cable `w` into an active atom block `atom` decides a choice (PF.6).
+bool intoChoice(std::string_view atom, const Wire& w) noexcept {
+  return ((atom == "mux" || atom == "demux") && w.param == "index") || (atom == "select" && w.param == "cond");
+}
+// ... and whether it is a factor of a product (ZERO PRODUCT, lower.h).
+bool intoProduct(std::string_view atom, const Wire& w) noexcept { return atom == "mul" && (w.param == "a" || w.param == "b"); }
+
+thread_local uint64_t literalIndexes = 0;  // literalIndexesMade()
+
+// GU.f4: what lowersAsLiteral says of every value block of a project, indexed once (plan() asks it of all of them).
 struct LiteralIndex {
   std::unordered_map<uint32_t, std::vector<const Wire*>> from;  // device id → the wires out of it
   std::unordered_map<uint32_t, std::vector<const Wire*>> into;  // PF.6: device id → the wires into it
@@ -5294,6 +5303,7 @@ struct LiteralIndex {
   std::unordered_set<uint32_t> laned;                           // devices with a lane on their `value`
   std::unordered_map<uint32_t, const Device*> devices;
   explicit LiteralIndex(const Project& p) {
+    ++literalIndexes;
     const size_t wires = wiresOf(p).size();
     from.reserve(wires);
     driven.reserve(wires);
@@ -5323,9 +5333,9 @@ struct LiteralIndex {
       const Device* t = activeAtom(w.to.value);
       if (t == nullptr) continue;
       const std::string_view atom = atomDeviceName(*t);
-      if (((atom == "mux" || atom == "demux") && w.param == "index") || (atom == "select" && w.param == "cond")) mark(w.from.value);
+      if (intoChoice(atom, w)) mark(w.from.value);
       // ZERO PRODUCT (lower.h): an off-at-zero block straight into a product drops what it is multiplied with.
-      if (atom == "mul" && (w.param == "a" || w.param == "b"))
+      if (intoProduct(atom, w))
         if (const auto v = devices.find(w.from.value); v != devices.end() && v->second->setting(kValueOffAtZeroSetting) != nullptr)
           choosing.insert(w.from.value);
     }
@@ -5388,10 +5398,95 @@ std::unordered_set<uint32_t> literalValueBlocks(const Project& p) {
 bool lowersAsLiteral(const Project& p, const Device& d) {
   const dsp::Curve* c = isValueDevice(d) ? d.curve(kValueParam) : nullptr;
   if (c == nullptr || !(c->step > 0.0 || c->min == c->max || offAtZeroNow(d))) return false;  // (before indexing the project)
-  const LiteralIndex ix(p);
-  // EQ.3: a block setting a const input is structural even when driven (the input takes its knob value).
-  return literalIn(ix, d) || (d.active && feedsConstIn(ix, d));
+  if (!d.active) return false;
+  // OPT H2: LiteralIndex's answer for this one block (a knob step asks it twice or more; the index of a song of 78,000 cables takes over 10 ms).
+  std::vector<const Wire*> out;
+  bool driven = false;
+  for (const Wire& w : wiresOf(p)) {
+    if (w.from.valid() && w.from == d.id) out.push_back(&w);
+    if (w.to.valid() && w.to == d.id) driven = true;
+  }
+  // The active block a cable goes into: nearly always one of the track that the last one was found in.
+  const Track* home = nullptr;
+  const auto activeAt = [&](DeviceId id) -> const Device* {
+    const auto in = [id](const Track& t) -> const Device* {
+      const auto at = std::find_if(t.devices.begin(), t.devices.end(), [id](const DevicePtr& x) { return x->id == id; });
+      return at != t.devices.end() ? at->get() : nullptr;
+    };
+    const Device* x = home != nullptr ? in(*home) : nullptr;
+    if (x == nullptr)
+      forEachTrack(p, [&](const Track& t, const Track*) {
+        if (x != nullptr) return;
+        x = in(t);
+        if (x != nullptr) home = &t;
+      });
+    return x != nullptr && x->active ? x : nullptr;
+  };
+  struct Into {
+    const Wire* wire;
+    const Device* atom;  // active
+  };
+  std::vector<Into> into;
+  for (const Wire* w : out) {
+    if (!w->to.valid() || w->toMixer()) continue;
+    const Device* t = activeAt(w->to);
+    if (t == nullptr) continue;
+    // EQ.3: a block setting a const input is structural even when driven (the input takes its knob value).
+    if (w->port == kValueOutput && atomConstInput(*t, w->param)) return true;
+    if (isAtomDevice(*t)) into.push_back({w, t});
+  }
+  if (driven) return false;
+  const uint32_t valueHash = deviceParamHash(kValueParam);
+  bool laned = false;
+  forEachTrack(p, [&](const Track& t, const Track*) {
+    for (const LanePtr& l : t.lanes)
+      laned = laned || (l->param.kind == ParamKind::DeviceParam && l->param.target == valueHash && l->param.owner == d.id.value);
+  });
+  if (laned) return false;
+  if (!offAtZeroNow(d) && c->step <= 0.0 && c->min == c->max) return true;  // (literalIn: an undriven constant)
+  // Forward through active atom blocks to a choice: the first of them are known.
+  const bool zeroes = d.setting(kValueOffAtZeroSetting) != nullptr;
+  std::vector<uint32_t> next;
+  std::unordered_set<uint32_t> seen;
+  for (const Into& x : into) {
+    const std::string_view atom = atomDeviceName(*x.atom);
+    if (intoChoice(atom, *x.wire) || (zeroes && intoProduct(atom, *x.wire))) return true;
+    if (seen.insert(x.wire->to.value).second) next.push_back(x.wire->to.value);
+  }
+  if (next.empty()) return false;
+  std::vector<std::pair<uint32_t, const Wire*>> from;  // every cable by the block it comes from
+  from.reserve(wiresOf(p).size());
+  for (const Wire& w : wiresOf(p))
+    if (w.from.valid() && w.to.valid() && !w.toMixer()) from.emplace_back(w.from.value, &w);
+  const auto before = [](const std::pair<uint32_t, const Wire*>& a, const std::pair<uint32_t, const Wire*>& b) { return a.first < b.first; };
+  std::sort(from.begin(), from.end(), before);
+  while (!next.empty()) {
+    const std::pair<uint32_t, const Wire*> at{next.back(), nullptr};
+    next.pop_back();
+    const auto [lo, hi] = std::equal_range(from.begin(), from.end(), at, before);
+    for (auto it = lo; it != hi; ++it) {
+      const Wire& w = *it->second;
+      if (seen.count(w.to.value) != 0 && !(w.param == "index" || w.param == "cond")) continue;
+      const Device* t = activeAt(w.to);
+      if (t == nullptr || !isAtomDevice(*t)) continue;
+      if (intoChoice(atomDeviceName(*t), w)) return true;
+      if (seen.insert(w.to.value).second) next.push_back(w.to.value);
+    }
+  }
+  return false;
 }
+
+std::vector<DeviceId> blocksLoweringAsLiteral(const Project& p) {
+  std::vector<DeviceId> out;
+  const LiteralIndex ix(p);
+  forEachDevice(p, [&](const Device& d, const Track&) {
+    const dsp::Curve* c = isValueDevice(d) ? d.curve(kValueParam) : nullptr;
+    if (c == nullptr || !(c->step > 0.0 || c->min == c->max || offAtZeroNow(d))) return;
+    if (literalIn(ix, d) || (d.active && feedsConstIn(ix, d))) out.push_back(d.id);
+  });
+  return out;
+}
+uint64_t literalIndexesMade() noexcept { return literalIndexes; }
 
 std::vector<dsp::CurvePreset> curvePresets(const dsp::Curve& d) {
   std::vector<dsp::CurvePreset> out;
@@ -6370,6 +6465,57 @@ bool CablePlan::serves(const Project& p) const {
   Project rest = p;
   rest.tracks = a.tracks, rest.returns = a.returns, rest.master = a.master, rest.tunings = a.tunings;
   return rest == a;
+}
+
+bool paramsStayBut(const Project& before, const Project& after, const ChangeSet& c) {
+  if (c.structural() || (c.has(kChangeParam) && c.params.empty())) return false;
+  // (A spread's shape and seed are what its fractions are made of: params of their own, SW-B-09.)
+  static const uint32_t kShape = deviceParamHash(laneSpreadParamName(kValueParam, LaneSpreadPart::Shape));  // lint-static-ok: immutable
+  static const uint32_t kSeed = deviceParamHash(laneSpreadParamName(kValueParam, LaneSpreadPart::Seed));    // lint-static-ok: immutable
+  for (const ParamRef& r : c.params) {
+    switch (r.kind) {
+      case ParamKind::TrackVolume:
+      case ParamKind::TrackPan:
+      case ParamKind::TrackMute:
+      case ParamKind::TrackSolo:
+      case ParamKind::TrackArm: break;
+      case ParamKind::TrackSend: {  // a level alone (sameButMixers): one that was not stored, or is no more, may be another cable of the graph
+        const Track *a = findTrackPtr(before, TrackId{r.owner}), *b = findTrackPtr(after, TrackId{r.owner});
+        const Send* x = a != nullptr ? storedSend(*a, TrackId{r.target}) : nullptr;
+        const Send* y = b != nullptr ? storedSend(*b, TrackId{r.target}) : nullptr;
+        if (x == nullptr || y == nullptr || x->preFader != y->preFader) return false;
+        break;
+      }
+      case ParamKind::TuningReference:
+      case ParamKind::TuningEquave:
+      case ParamKind::MosGenerator:
+      case ParamKind::MosPeriod:
+      case ParamKind::MosStretch: break;  // (below)
+      case ParamKind::WireAmount: {  // a depth; with a polarity the cable's scale and offset are other ones
+        const Wire *a = findWire(before, WireId{r.owner}), *b = findWire(after, WireId{r.owner});
+        if (a == nullptr || b == nullptr || a->bipolar != b->bipolar) return false;
+        break;
+      }
+      case ParamKind::DeviceParam: {
+        if (r.target == kShape || r.target == kSeed) return false;
+        // The block, by the tracks the edit touched (a search through the song at every step of a knob else), at the same place in both.
+        const Device *a = nullptr, *b = nullptr;
+        for (const TrackId id : c.tracks) {
+          const Track *x = findTrackPtr(before, id), *y = findTrackPtr(after, id);
+          if (x == nullptr || y == nullptr || x->devices.size() != y->devices.size()) continue;
+          for (size_t i = 0; i < y->devices.size() && b == nullptr; ++i)
+            if (y->devices[i]->id.value == r.owner) a = x->devices[i].get(), b = y->devices[i].get();
+          if (b != nullptr) break;
+        }
+        // Its curves say its range too, and with it how the cables out of it are normalised (declaredRange). A plugin has the params it
+        // shows, a note device's are not in its callee.
+        if (b == nullptr || a->id != b->id || !(a->curves == b->curves) || isPluginDevice(*b) || isNoteDevice(*b)) return false;
+        break;
+      }
+      default: return false;  // a monitor switch (Plan::hearsAudioIn), a nested meta module's
+    }
+  }
+  return before.tunings == after.tunings || sameButTuningValues(*before.tunings, *after.tunings);
 }
 
 std::vector<LoweredParam> CablePlan::params(const Project& p, const std::vector<TrackId>* soloed) const {

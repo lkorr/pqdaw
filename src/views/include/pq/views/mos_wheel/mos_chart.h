@@ -166,7 +166,6 @@ public:
   void clearSelection();
   const std::optional<MosSelection>& selection() const noexcept { return selection_; }
   int32_t selectedRegion() const noexcept { return selected_; }  // index into regionSet().regions, −1 = none
-  int32_t hoveredRegion() const noexcept { return hovered_; }
   // Region i's band colour before alpha: its collapsed palette colour; the selected region's moves toward its
   // equalized colour as the generator nears the equalized end (drawMOS).
   ui::Rgba regionColour(int32_t region) const noexcept;

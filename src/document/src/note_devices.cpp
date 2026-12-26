@@ -86,6 +86,8 @@ std::vector<NoteDeviceType> makeTypes() {
   return out;
 }
 
+constexpr size_t kShelvedNoteDevices = 1;  // the last ones above are not offered (pq/views/shelved.h drumMachine)
+
 const std::vector<NoteDeviceType>& types() {
   static const std::vector<NoteDeviceType> t = makeTypes();
   return t;
@@ -111,7 +113,9 @@ int32_t NoteDeviceType::paramIndex(std::string_view n) const noexcept {
   return -1;
 }
 
-std::span<const NoteDeviceType> noteDeviceTypes() { return types(); }
+std::span<const NoteDeviceType> allNoteDeviceTypes() { return types(); }
+std::span<const NoteDeviceType> noteDeviceTypes() { return allNoteDeviceTypes().first(types().size() - kShelvedNoteDevices); }
+std::span<const NoteDeviceType> shelvedNoteDeviceTypes() { return allNoteDeviceTypes().last(kShelvedNoteDevices); }
 
 const NoteDeviceType* findNoteDeviceType(std::string_view id) noexcept {
   for (const NoteDeviceType& t : types())

@@ -26,21 +26,21 @@ TEST_CASE("lines: smoothPolyline on a straight line is a core plus a 0.75 px fea
   dl.reset(100, 100);
   const Vec2 pts[3] = {{10, 50}, {30, 50}, {60, 50}};
   smoothPolyline(dl, pts, 3, rgba(10, 20, 30, 200), 2.0f);
-  REQUIRE(dl.vertices().size() == 2 * 8);
+  REQUIRE(dl.vertices().size() == 3 * 4);  // OPT D3: 4 per point (it was 8 per segment)
   REQUIRE(dl.indices().size() == 2 * 18);
   const auto v = dl.vertices();
-  // Segment 0: core ring 0..3 at y = 50 ± 1 (half thickness), outer ring 4..7 at ± 1.75, alpha 0.
-  CHECK(v[0].pos.x == 10.0f);
-  CHECK(v[0].pos.y == doctest::Approx(51.0f));
-  CHECK(v[3].pos.y == doctest::Approx(49.0f));
-  CHECK(v[4].pos.y == doctest::Approx(51.75f));
-  CHECK(v[7].pos.y == doctest::Approx(48.25f));
-  CHECK(v[0].col == rgba(10, 20, 30, 200));
-  CHECK(v[4].col == rgba(10, 20, 30, 0));
+  // The first point: the core's edges at y = 50 ± 1 (half thickness), the feather's at ± 1.75, alpha 0.
+  CHECK(v[1].pos.x == 10.0f);
+  CHECK(v[1].pos.y == doctest::Approx(51.0f));
+  CHECK(v[2].pos.y == doctest::Approx(49.0f));
+  CHECK(v[0].pos.y == doctest::Approx(51.75f));
+  CHECK(v[3].pos.y == doctest::Approx(48.25f));
+  CHECK(v[1].col == rgba(10, 20, 30, 200));
+  CHECK(v[0].col == rgba(10, 20, 30, 0));
   for (const Vertex& x : v) CHECK(x.uv.x == dl.whiteUv().x);
-  // Indices stay within the segment's 8 vertices.
+  // Indices stay within the segment's two points.
   for (uint32_t i = 0; i < 18; ++i) CHECK(dl.indices()[i] < 8);
-  for (uint32_t i = 18; i < 36; ++i) CHECK((dl.indices()[i] >= 8 && dl.indices()[i] < 16));
+  for (uint32_t i = 18; i < 36; ++i) CHECK((dl.indices()[i] >= 4 && dl.indices()[i] < 12));
   // Degenerate input draws nothing.
   const size_t n = dl.vertices().size();
   smoothPolyline(dl, pts, 1, rgba(255, 255, 255), 2.0f);
@@ -56,15 +56,15 @@ TEST_CASE("lines: smoothPolyline miters keep the width around a bend and clamp a
   smoothPolyline(dl, bend, 3, rgba(255, 255, 255), 4.0f, 1.0f);
   const auto v = dl.vertices();
   // Segment 0 end b = (60,100): core offset = hw · ext along the averaged normal.
-  CHECK(dist(v[1].pos, {60, 100}) == doctest::Approx(2.0f * std::sqrt(2.0f)).epsilon(1e-4));
+  CHECK(dist(v[4 + 1].pos, {60, 100}) == doctest::Approx(2.0f * std::sqrt(2.0f)).epsilon(1e-4));
   // A hairpin: the averaged normal is nearly along the segment, so the exact miter (1/0.0995 ≈ 10×) would
   // shoot off; it is clamped to 2.5 · hw.
   dl.reset(200, 200);
   const Vec2 hairpin[3] = {{10, 100}, {100, 100}, {14, 140}};
   smoothPolyline(dl, hairpin, 3, rgba(255, 255, 255), 4.0f, 1.0f);
   const auto w = dl.vertices();
-  CHECK(dist(w[1].pos, {100, 100}) == doctest::Approx(2.5f * 2.0f).epsilon(1e-4));
-  CHECK(dist(w[5].pos, {100, 100}) == doctest::Approx(2.5f * 3.0f).epsilon(1e-4));
+  CHECK(dist(w[4 + 1].pos, {100, 100}) == doctest::Approx(2.5f * 2.0f).epsilon(1e-4));
+  CHECK(dist(w[4].pos, {100, 100}) == doctest::Approx(2.5f * 3.0f).epsilon(1e-4));
 }
 
 TEST_CASE("lines: smoothPolylineCols bevels turns sharper than 120 degrees only") {
@@ -78,11 +78,11 @@ TEST_CASE("lines: smoothPolylineCols bevels turns sharper than 120 degrees only"
     cols.push_back(rgba(static_cast<uint32_t>(i * 20), 100, 200, 255));
   }
   smoothPolylineCols(dl, zz.data(), cols.data(), 9, 2.0f);
-  CHECK(dl.vertices().size() == 8 * 8 + 7 * 5);
+  CHECK(dl.vertices().size() == (9 + 7) * 4 + 7 * 5);  // OPT D3: 4 per point, twice at a bevel (each side ends square)
   CHECK(dl.indices().size() == 8 * 18 + 7 * 9);
   // Per-vertex colour carried on the core; the feather ring is transparent.
-  CHECK(dl.vertices()[8].col == cols[1]);
-  CHECK(alphaOf(dl.vertices()[12].col) == 0);
+  CHECK(dl.vertices()[4 + 1].col == cols[1]);
+  CHECK(alphaOf(dl.vertices()[4].col) == 0);
   // A gentle polyline (turns of ~10°) gets miters, no bevels.
   dl.reset(400, 200);
   std::vector<Vec2> arc;
@@ -91,11 +91,10 @@ TEST_CASE("lines: smoothPolylineCols bevels turns sharper than 120 degrees only"
     arc.push_back({200.0f + 80.0f * std::sin(a), 150.0f - 80.0f * std::cos(a)});
   }
   smoothPolylineCols(dl, arc.data(), cols.data(), 9, 2.0f);
-  CHECK(dl.vertices().size() == 8 * 8);
-  // Interior shared vertices get ONE offset (no bead where two segments meet): segment 0's end equals
-  // segment 1's start.
-  CHECK(dl.vertices()[1].pos.x == doctest::Approx(dl.vertices()[8].pos.x));
-  CHECK(dl.vertices()[1].pos.y == doctest::Approx(dl.vertices()[8].pos.y));
+  // Interior points get ONE offset (no bead where two segments meet): segment 0 ends in the vertices segment 1 starts from.
+  CHECK(dl.vertices().size() == 9 * 4);
+  CHECK(dl.indices()[1] == 4 + 1);
+  CHECK(dl.indices()[18] == 4 + 1);
 }
 
 TEST_CASE("lines: splinePath interpolates the input and subdivides long segments") {
@@ -142,9 +141,9 @@ TEST_CASE("lines: smoothBand, gradientPolyline, gradientBand geometry") {
   smoothBand(dl, up, dn, 2, rgba(1, 2, 3, 255));
   auto v = dl.vertices();
   REQUIRE(v.size() == 8);
-  CHECK(v[4].pos.y == doctest::Approx(40.0f - kSmoothFeather));
-  CHECK(v[6].pos.y == doctest::Approx(70.0f + kSmoothFeather));
-  CHECK(alphaOf(v[4].col) == 0);
+  CHECK(v[0].pos.y == doctest::Approx(40.0f - kSmoothFeather));
+  CHECK(v[7].pos.y == doctest::Approx(70.0f + kSmoothFeather));
+  CHECK(alphaOf(v[0].col) == 0);
 
   dl.reset(100, 100);
   const Vec2 pts[3] = {{0, 10}, {10, 10}, {10, 30}};
@@ -169,9 +168,53 @@ TEST_CASE("lines: smoothBand, gradientPolyline, gradientBand geometry") {
   gradientBand(dl, pts, top, 90.0f, 0.5f, 2);
   v = dl.vertices();
   REQUIRE(v.size() == 4);
-  CHECK(v[2].pos.y == 90.0f);
-  CHECK(alphaOf(v[2].col) == 50);   // bottom alpha = top alpha × bottomScale
-  CHECK(alphaOf(v[3].col) == 100);
+  CHECK(v[3].pos.y == 90.0f);
+  CHECK(alphaOf(v[3].col) == 50);   // bottom alpha = top alpha × bottomScale
+  CHECK(alphaOf(v[1].col) == 100);
+}
+
+TEST_CASE("OPT D3: a ribbon's segments share the vertices they meet in: fewer of them, the same triangles") {
+  // (The triangles are held against PQ Meter's, corner by corner, in test_pqmeter_diff.cpp. Here: how many vertices, and that a joint
+  // is shared only where both segments put it in the same place.)
+  DrawList dl;
+  dl.reset(400, 400);
+  std::vector<Vec2> arc, up, dn;
+  std::vector<Rgba> cols;
+  for (int i = 0; i < 100; ++i) {
+    const float a = 0.03f * static_cast<float>(i);
+    arc.push_back({200.0f + 80.0f * std::cos(a), 200.0f + 80.0f * std::sin(a)});
+    up.push_back({static_cast<float>(i), 100.0f - a});
+    dn.push_back({static_cast<float>(i), 110.0f + a});
+    cols.push_back(rgba(static_cast<uint32_t>(i), 100, 200, 200));
+  }
+  smoothPolylineCols(dl, arc.data(), cols.data(), 100, 2.0f);
+  CHECK(dl.vertices().size() == 100 * 4);
+  CHECK(dl.indices().size() == 99 * 18);
+  dl.reset(400, 400);
+  smoothBand(dl, up.data(), dn.data(), 100, cols[0]);
+  CHECK(dl.vertices().size() == 100 * 4);
+  CHECK(dl.indices().size() == 99 * 18);
+  dl.reset(400, 400);
+  gradientBand(dl, up.data(), cols.data(), 200.0f, 0.5f, 100);
+  CHECK(dl.vertices().size() == 100 * 2);
+  CHECK(dl.indices().size() == 99 * 6);
+  // smoothPolyline: a straight run shares every joint, segments of very different lengths around a bend share none.
+  dl.reset(400, 400);
+  smoothPolyline(dl, up.data(), 2, cols[0], 2.0f);
+  CHECK(dl.vertices().size() == 2 * 4);
+  const Vec2 flat[4] = {{0, 50}, {10, 50}, {11, 50}, {300, 50}};
+  dl.reset(400, 400);
+  smoothPolyline(dl, flat, 4, cols[0], 2.0f);
+  CHECK(dl.vertices().size() == 4 * 4);
+  const Vec2 bent[3] = {{0, 0}, {10, 0}, {10, 300}};
+  dl.reset(400, 400);
+  smoothPolyline(dl, bent, 3, cols[0], 2.0f);
+  REQUIRE(dl.vertices().size() == 4 * 4);
+  CHECK(dist(dl.vertices()[4 + 1].pos, dl.vertices()[8 + 1].pos) > 0.5f);
+  // What follows starts behind the vertices that were kept.
+  dl.addRectFilled({0, 0, 4, 4}, cols[0]);
+  CHECK(dl.vertices().size() == 5 * 4);
+  CHECK(dl.indices()[2 * 18] == 4 * 4);
 }
 
 TEST_CASE("lines: splineSmooth passes through the window maxima at the knots") {
@@ -205,20 +248,20 @@ TEST_CASE("lines: glow passes use the requested blend mode and restore the previ
   CHECK(dl.commands()[0].blend == BlendMode::Additive);  // the two glow passes
   CHECK(dl.commands()[1].blend == BlendMode::Alpha);     // the core
   CHECK(dl.blend() == BlendMode::Alpha);
-  CHECK(dl.vertices().size() == 3 * 49 * 8);  // 2 glow passes + core
+  CHECK(dl.indices().size() == 3 * 49 * 18);  // 2 glow passes + core
 
   dl.reset(200, 100);
   std::vector<Rgba> cols(pts.size(), rgba(110, 217, 255));
   std::vector<float> lvl(pts.size(), 0.8f);
   SpectrumCurveStyle st;
   spectrumCurve(dl, pts.data(), cols.data(), lvl.data(), 50, 100.0f, st);
-  // VZ.2: the fill (4 vertices per segment) and the core stroke (4 per point); the glow is off by default.
-  CHECK(dl.vertices().size() == 49 * 4 + 50 * 4);
+  // VZ.2: the fill (OPT D3: 2 vertices per point) and the core stroke (4 per point); the glow is off by default.
+  CHECK(dl.vertices().size() == 50 * 2 + 50 * 4);
   CHECK(dl.commands().size() == 1);
   st.glow = true;  // one glow pass
   dl.reset(200, 100);
   spectrumCurve(dl, pts.data(), cols.data(), lvl.data(), 50, 100.0f, st);
-  CHECK(dl.vertices().size() == 49 * 4 + 2 * 50 * 4);
+  CHECK(dl.vertices().size() == 50 * 2 + 2 * 50 * 4);
   st.glowBlend = BlendMode::Additive;
   dl.reset(200, 100);
   spectrumCurve(dl, pts.data(), cols.data(), lvl.data(), 50, 100.0f, st);
@@ -262,20 +305,20 @@ TEST_CASE("lines (WF.2): strokePolyline is smoothPolyline on a gentle path and b
   const Vec2 sq[4] = {{10, 80}, {100, 80}, {100, 20}, {190, 20}};
   dl.reset(200, 100);
   strokePolyline(dl, sq, rgba(255, 255, 255), 4.0f);
-  // Two 90 degree turns: mitred (under 120 degrees: no bevel), 3 segments of 8 vertices.
-  REQUIRE(dl.vertices().size() == 3 * 8);
-  // Segment 0's end and segment 1's start share one offset: the true mitre (2, -2) · (half width 2) from the corner.
+  // Two 90 degree turns: mitred (under 120 degrees: no bevel), 4 points of 4 vertices.
+  REQUIRE(dl.vertices().size() == 4 * 4);
+  // Segment 0's end and segment 1's start are the same vertices: the true mitre (2, -2) · (half width 2) from the corner.
   const auto v = dl.vertices();
-  CHECK(dist(v[1].pos, v[8].pos) < 1e-4f);
-  CHECK(dist(v[2].pos, v[8 + 3].pos) < 1e-4f);
-  const float d1 = dist(v[1].pos, {100, 80}), d2 = dist(v[2].pos, {100, 80});
+  CHECK(dl.indices()[1] == 4 + 1);
+  CHECK(dl.indices()[18] == 4 + 1);
+  const float d1 = dist(v[4 + 1].pos, {100, 80}), d2 = dist(v[4 + 2].pos, {100, 80});
   CHECK(d1 == doctest::Approx(2.0f * std::sqrt(2.0f)).epsilon(1e-4));
   CHECK(d2 == doctest::Approx(2.0f * std::sqrt(2.0f)).epsilon(1e-4));
   // A hairpin (a reversal): bevelled, one bevel of 5 vertices.
   const Vec2 pin[3] = {{10, 50}, {100, 52}, {10, 54}};
   dl.reset(200, 100);
   strokePolyline(dl, pin, rgba(255, 255, 255), 2.0f);
-  CHECK(dl.vertices().size() == 2 * 8 + 5);
+  CHECK(dl.vertices().size() == (3 + 1) * 4 + 5);
 }
 
 TEST_CASE("lines (WF.2): strokeSeries — denser than the pixels, one antialiased column per device px (the cost follows the "
@@ -334,7 +377,7 @@ TEST_CASE("lines (WF.2): strokeSeries — denser than the pixels, one antialiase
   for (int i = 0; i < 12; ++i) sparse.push_back({10.0f + 20.0f * static_cast<float>(i), 40.0f + (i % 2 ? 15.0f : -15.0f)});
   dl.reset(W, H);
   strokeSeries(dl, sparse, rgba(255, 255, 255), 1.5f);
-  CHECK(dl.vertices().size() >= 8 * 220);
+  CHECK(dl.indices().size() >= 18 * 220);  // a segment per px
   img = rasterOf(dl);
   for (size_t i = 0; i + 1 < sparse.size(); ++i)  // (the last point is the stroke's butt end: its pixel's centre lies past it)
     CHECK(img[static_cast<uint32_t>(sparse[i].y) * W + static_cast<uint32_t>(sparse[i].x)] >= 200);
@@ -375,18 +418,16 @@ TEST_CASE("face painter (WF.2): a dash is one ribbon through the polyline's vert
   // butt-ended ribbons that overlapped inside the corner and left a notch outside it).
   const Vec2 corner[3] = {{0, 0}, {6, 0}, {6, 10}};
   p.dashed(corner, 2.0f, 20.0f, 5.0f, rgba(255, 255, 255));
-  REQUIRE(dl.vertices().size() == 2 * 8);
-  const auto v = dl.vertices();
-  CHECK(dist(v[1].pos, v[8].pos) < 1e-4f);
-  CHECK(dist(v[2].pos, v[8 + 3].pos) < 1e-4f);
+  REQUIRE(dl.vertices().size() == 3 * 4);
+  CHECK(dl.indices()[1] == 4 + 1);
+  CHECK(dl.indices()[18] == 4 + 1);
   // Dashes of 4 on, 4 off along 40 straight units cut into 40 segments: 5 ribbons of 4 segments.
   std::vector<Vec2> line;
   for (int i = 0; i <= 40; ++i) line.push_back({static_cast<float>(i), 50.0f});
   dl.reset(400, 400);
   p.dashed(line, 1.0f, 4.0f, 4.0f, rgba(255, 255, 255));
-  CHECK(dl.vertices().size() == 5 * 4 * 8);
-  // Consecutive segments of one dash share their joint.
-  CHECK(dist(dl.vertices()[1].pos, dl.vertices()[8].pos) < 1e-4f);
+  CHECK(dl.vertices().size() == 5 * 5 * 4);  // (consecutive segments of one dash share their joint)
+  CHECK(dl.indices().size() == 5 * 4 * 18);
   // series: world -> device (origin + world · scale); a column per device px when dense.
   std::vector<Vec2> s;
   for (int i = 0; i <= 1000; ++i) s.push_back({static_cast<float>(i) * 0.05f, 30.0f + std::sin(static_cast<float>(i) * 0.7f)});
@@ -402,12 +443,12 @@ TEST_CASE("face painter (WF.2): a dash is one ribbon through the polyline's vert
   const Rgba cc[3] = {rgba(255, 0, 0), rgba(0, 255, 0), rgba(0, 0, 255, 100)};
   dl.reset(400, 400);
   p.polylineCols(pc, cc, 2.0f);
-  REQUIRE(dl.vertices().size() == 2 * 8);
-  CHECK(dl.vertices()[0].col == rgba(255, 0, 0));
-  CHECK(dl.vertices()[1].col == rgba(0, 255, 0));
+  REQUIRE(dl.vertices().size() == 3 * 4);
+  CHECK(dl.vertices()[1].col == rgba(255, 0, 0));
+  CHECK(dl.vertices()[4 + 1].col == rgba(0, 255, 0));
   CHECK(dl.vertices()[8 + 1].col == rgba(0, 0, 255, 100));
-  CHECK(dl.vertices()[0].pos.x == 10.0f);
-  CHECK(dl.vertices()[1].pos.x == 30.0f);
+  CHECK(dl.vertices()[1].pos.x == 10.0f);
+  CHECK(dl.vertices()[4 + 1].pos.x == 30.0f);
 }
 
 TEST_CASE("color: PQ Meter helpers round as the originals do") {

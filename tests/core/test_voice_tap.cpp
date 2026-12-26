@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "pq/core/alloc_trap.h"
+#include "pq/core/grain_tap.h"
 #include "pq/core/voice_tap.h"
 
 using pq::VoiceTap;
@@ -211,4 +212,33 @@ TEST_CASE("voice tap: at 48 kHz / 64 frames, a 60 Hz reader receives ≥ 95 % of
                                                                       << rd.lost());
   CHECK(share >= 0.95);
   CHECK(intact);
+}
+
+TEST_CASE("OPT E4 voice tap, grain tap: no memory for the records before a reader; then as ever") {
+  VoiceTap t(config(2, 16, 8));
+  std::vector<float> x(64 * 8, 0.5f);
+  t.write(1, 8, x.data(), 8, 64, false, nullptr, nullptr);
+  VoiceTapRecord r;
+  CHECK_FALSE(t.read(1, 0, r));
+  CHECK_FALSE(t.allocated());
+  t.addReader();
+  CHECK(t.allocated());
+  CHECK(pq::alloc_trap::countRtViolations([&] { t.write(1, 8, x.data(), 8, 64, false, nullptr, nullptr); }) == 0);
+  REQUIRE(t.read(1, 0, r));
+  CHECK(r.sample[7][7] == 0.5f);
+
+  pq::GrainTap g(pq::GrainTapConfig{2, 8});
+  pq::GrainTapRecord out;
+  CHECK(g.begin(1) == nullptr);
+  CHECK_FALSE(g.latest(1, out));
+  CHECK_FALSE(g.allocated());
+  g.addReader();
+  CHECK(g.allocated());
+  pq::GrainTapRecord* const rec = g.begin(1);
+  REQUIRE(rec != nullptr);
+  rec->grain[0].position = 0.25f;
+  g.commit(1, 1);
+  REQUIRE(g.latest(1, out));
+  CHECK(out.count == 1);
+  CHECK(out.grain[0].position == 0.25f);
 }

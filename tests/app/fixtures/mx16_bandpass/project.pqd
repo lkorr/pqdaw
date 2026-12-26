@@ -464,7 +464,7 @@
             "elements": [
               {"id": 1, "kind": "shape", "rect": [0.0, 0.0, 300.0, 300.0], "style": {"fill": "none", "plate": 1.0, "radius": 10.0, "stroke": "none"}},
               {"id": 9, "kind": "circuit", "rect": [8.0, 124.0, 284.0, 132.0], "bind": [{"kind": "data", "device": 4708}, {"kind": "data", "device": 4709}, {"kind": "data", "device": 4710}, {"kind": "data", "device": 4711}, {"kind": "data", "device": 4712}, {"kind": "data", "device": 4723}, {"kind": "data", "device": 4725}, {"kind": "data", "device": 4713}]},
-              {"id": 2, "kind": "equation", "rect": [8.0, 8.0, 284.0, 35.0], "bind": [{"kind": "data", "device": 4708}], "style": {"last": "A * B * X", "reason": "a module inside feeds back on itself (y)", "text": ""}},
+              {"id": 2, "kind": "equation", "rect": [8.0, 8.0, 284.0, 35.0], "bind": [{"kind": "data", "device": 4708}], "style": {"text": "W = 6.283185307179586 * A / 48000\nm2 = sin(W) / (2 * B)\nm3 = (1 - m2) / (1 + m2)\nm4 = -2 * cos(W) / (1 + m2)\nm5 = m3 * X + m4 * X[-1] + X[-2] - m4 * m5[-1] - m3 * m5[-2]\nm5 - X"}},
               {"id": 3, "kind": "scope", "rect": [156.0, 46.0, 136.0, 70.0], "bind": [{"kind": "signal", "device": 4709, "name": "y"}, {"kind": "signal", "device": 4711, "name": "y"}, {"kind": "signal", "device": 4723, "name": "y"}, {"kind": "signal", "device": 4708, "name": "y"}], "style": {"colour": "third", "name": "Out", "scale": "auto", "slot": 3.0}},
               {"id": 4, "kind": "menu", "rect": [8.0, 264.0, 72.0, 28.0], "bind": [{"kind": "setting", "device": 4708, "name": "oversample"}], "style": {"items": "Off|2×|4×", "label": "Oversample"}},
               {"id": 6, "kind": "label", "rect": [244.0, 272.0, 32.0, 12.0], "style": {"align": "right", "text": "Out"}},
@@ -1657,7 +1657,7 @@
             "elements": [
               {"id": 1, "kind": "shape", "rect": [0.0, 0.0, 300.0, 300.0], "style": {"fill": "none", "plate": 1.0, "radius": 10.0, "stroke": "none"}},
               {"id": 9, "kind": "circuit", "rect": [8.0, 124.0, 284.0, 132.0], "bind": [{"kind": "data", "device": 7110}, {"kind": "data", "device": 7141}, {"kind": "data", "device": 7142}, {"kind": "data", "device": 7143}, {"kind": "data", "device": 7144}, {"kind": "data", "device": 7146}, {"kind": "data", "device": 7147}, {"kind": "data", "device": 7145}]},
-              {"id": 2, "kind": "equation", "rect": [8.0, 8.0, 284.0, 35.0], "bind": [{"kind": "data", "device": 7110}], "style": {"last": "A * B * X", "reason": "a module inside feeds back on itself (y)", "text": ""}},
+              {"id": 2, "kind": "equation", "rect": [8.0, 8.0, 284.0, 35.0], "bind": [{"kind": "data", "device": 7110}], "style": {"text": "W = 6.283185307179586 * A / 48000\nm2 = sin(W) / (2 * B)\nm3 = (1 - m2) / (1 + m2)\nm4 = -2 * cos(W) / (1 + m2)\nm5 = m3 * X + m4 * X[-1] + X[-2] - m4 * m5[-1] - m3 * m5[-2]\nm5 - X"}},
               {"id": 3, "kind": "scope", "rect": [156.0, 46.0, 136.0, 70.0], "bind": [{"kind": "signal", "device": 7141, "name": "y"}, {"kind": "signal", "device": 7143, "name": "y"}, {"kind": "signal", "device": 7146, "name": "y"}, {"kind": "signal", "device": 7110, "name": "y"}], "style": {"colour": "third", "name": "Out", "scale": "auto", "slot": 3.0}},
               {"id": 4, "kind": "menu", "rect": [8.0, 264.0, 72.0, 28.0], "bind": [{"kind": "setting", "device": 7110, "name": "oversample"}], "style": {"items": "Off|2×|4×", "label": "Oversample"}},
               {"id": 6, "kind": "label", "rect": [244.0, 272.0, 32.0, 12.0], "style": {"align": "right", "text": "Out"}},

@@ -4,11 +4,13 @@
 
 #include <doctest/doctest.h>
 
+#include <chrono>
 #include <fstream>
 #include <iterator>
 #include <memory>
 #include <ostream>
 #include <string>
+#include <thread>
 
 #include "../support/late_edits.h"
 #include "../support/ui_queue.h"
@@ -621,4 +623,78 @@ TEST_CASE("view context: the default keymap binds every implemented action; scop
   ui::KeymapFile f;
   f.entries.push_back({"global", "Ctrl+Q", *ui::parseChord("Ctrl+Q"), "nobody.registered", "implemented", ""});
   CHECK_FALSE(ctx.applyKeymap(f).ok());
+}
+
+// ---- OPT H4: what a save wrote is checked beside the UI ---------------------------------------------------------------------
+
+namespace {
+
+// A document its own file would not give back whole (a rule no command keeps is not known, so it is made by hand).
+doc::Snapshot unreadable(const doc::Project& whole) {
+  auto p = std::make_shared<doc::Project>(whole);
+  p->controlMappings = std::make_shared<const doc::ControlMappingList>(doc::ControlMappingList{doc::controlMappingFor(
+      doc::ParamRef::track(doc::ParamKind::TrackVolume, doc::TrackId{999999}), "", "", 0, doc::ControlSourceKind::Cc, 7)});
+  return p;
+}
+bool warned(const ViewContext& ctx) { return ctx.status().find("left out when it is opened again") != std::string::npos; }
+
+}  // namespace
+
+TEST_CASE("OPT H4 view context: a save is over before its file is checked; a fault is still said") {
+  const std::string dir = test::tempDir("save_check");
+  Background b;
+  b.store().reset(unreadable(*b.ctx.doc()));
+  REQUIRE(b.ctx.saveProjectAs(dir).ok());
+  CHECK(b.ctx.status().rfind("Saved ", 0) == 0);
+  CHECK_FALSE(warned(b.ctx));
+  REQUIRE(b.ui.until([&] { return warned(b.ctx); }));
+  CHECK(b.ctx.status().find("$.controlMappings[0]") != std::string::npos);
+  CHECK_FALSE(b.ctx.dirty());
+  // Without a poster it is said at once (tools, tests).
+  FakeTransport port;
+  ViewContext plain(port);
+  plain.store().reset(unreadable(*plain.doc()));
+  REQUIRE(plain.saveProjectAs(test::tempDir("save_check_plain")).ok());
+  CHECK(warned(plain));
+}
+
+TEST_CASE("OPT H4 view context: saved again while the check runs, the last save is the one that counts") {
+  const std::string dir = test::tempDir("save_check_twice");
+  Background b;
+  const doc::Snapshot good = b.ctx.doc();
+  const auto save = [&](const doc::Snapshot& p) {
+    b.store().reset(p);
+    REQUIRE(b.ctx.saveProjectAs(dir).ok());  // (nothing holds the file of the save before)
+  };
+  // Three saves before the UI hears of any check: the first's fault is not said, that file is gone.
+  save(unreadable(*good));
+  save(unreadable(*good));
+  save(good);
+  size_t posted = 0;  // the first's and the last's; the one between was never read
+  for (int k = 0; posted < 2 && k < 30000; ++k) {
+    posted += b.ui.pump();
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  REQUIRE(posted == 2);
+  CHECK_FALSE(warned(b.ctx));
+  std::this_thread::sleep_for(std::chrono::milliseconds(50));
+  CHECK(b.ui.pump() == 0);
+  CHECK(doc::loadProject(dir).ok());
+  save(good);
+  save(unreadable(*good));
+  REQUIRE(b.ui.until([&] { return warned(b.ctx); }));
+}
+
+TEST_CASE("OPT H4 view context: a project closed while its save is checked") {
+  const std::string dir = test::tempDir("save_check_closed");
+  pq::test_support::UiQueue ui;
+  {
+    FakeTransport port;
+    ViewContext ctx(port);
+    ctx.setUiPoster(ui.poster());
+    ctx.store().reset(unreadable(*ctx.doc()));
+    REQUIRE(ctx.saveProjectAs(dir).ok());
+    REQUIRE(ctx.saveProjectAs(dir).ok());  // (one runs, one waits)
+  }
+  CHECK(ui.pump() == 1);  // what was posted finds the context gone; the one that waited was dropped
 }

@@ -917,6 +917,7 @@ TEST_CASE("VS.12 live: a track asleep on its render (AF.2) prints what it printe
   {
     Sums x;
     x.config = [&](LinkConfig& c) { c.freeze = true, c.projectDir = dir.string(); };
+    x.options = [](VisualizerService::Options& o) { o.tailSeconds = 1e9; };  // (OPT C3: every lap is printed, it is what this compares)
     std::vector<std::pair<Ticks, Ticks>> hits;
     for (int k = 0; k < 8; ++k) hits.push_back({k * kPpq, k * kPpq + kPpq / 2});
     const TrackId a = x.notes(hits), b = x.Rig::tone(6, "Beside");

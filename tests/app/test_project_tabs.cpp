@@ -533,6 +533,52 @@ TEST_CASE("TB.7 tabs: Autosave switched on is on for the projects behind too; a 
   CHECK_FALSE(port->testTone());
 }
 
+TEST_CASE("OPT I7 tabs: File > Open reads beside the window: what is done meanwhile stays; New meanwhile") {
+  App a;
+  const std::string one = a.saved("One"), two = a.saved("Two");
+  a.dialogs.openPath = one + "/project.pqd";
+  ui::KeyEvent e;
+  e.key = 'o';
+  e.mods = mod::kCtrl;
+  CHECK(a.shown->dispatchKey(e) != ui::KeyResult::Unhandled);
+  a.untilOpening();
+  CHECK(a.app->tabCount() == 1);
+  CHECK(a.ctx().projectDir().empty());  // not open yet, and nothing has waited for it
+  CHECK(a.ctx().status() == "Opening One\xE2\x80\xA6");
+  SUBCASE("an edit: the project it was made in keeps its tab, unasked") {
+    a.change(a.ctx());
+    a.pump();
+    REQUIRE(a.app->tabCount() == 2);
+    CHECK(a.ctx().projectName() == "One");
+    CHECK(hasTrack(a.ctx(), "One"));
+    CHECK(a.tab(0).context().dirty());
+    CHECK(a.tab(0).context().status().find("Opening") == std::string::npos);
+    CHECK(a.dialogs.asked.empty());
+  }
+  SUBCASE("New: the project still comes") {
+    a.change(a.ctx());
+    a.app->newTab();
+    a.pump();
+    CHECK(a.ctx().projectName() == "One");
+    CHECK(a.app->tabCount() == 2);  // (the new one is untouched: it gives its place)
+  }
+  SUBCASE("more of them, one unreadable, one twice: each in its turn") {
+    a.app->openTab(utf8(a.home / "nothing here"));
+    a.app->openTab(two);
+    a.app->openTab(one);
+    a.pump();
+    REQUIRE(a.app->tabCount() == 2);
+    CHECK(a.app->tabs()[0].name == "One");
+    CHECK(a.app->tabs()[1].name == "Two");
+    CHECK(a.app->tabs()[0].shown);
+    CHECK(a.ctx().status() == "One is open already");
+  }
+  SUBCASE("quitting") {
+    CHECK(a.askQuit());
+    a.app.reset();  // (its read is waited for)
+  }
+}
+
 TEST_CASE("TB.6 tabs: projects dropped on the window open in tabs; a click on the strip switches") {
   App a;
   const std::string one = a.saved("One"), two = a.saved("Two");

@@ -83,7 +83,6 @@ public:
   // User Library's Clips/). The folder set (setSamplesFolder / changeSamplesFolder), else <User Library>\Samples; ""
   // with neither. Outside the User Library and every other place it is a place of its own ("Samples", second).
   std::string samplesFolder() const;
-  const std::string& samplesFolderSetting() const noexcept { return samplesFolder_; }  // "" = the default
   void setSamplesFolder(std::string rootUtf8);  // the app's choice at start ("" = the default; no listener call)
   // Preferences → Library: another Samples folder (re-indexed when it is a place) and the samples folder listener (the
   // app saves the choice). False when it is already the folder.
@@ -112,8 +111,6 @@ public:
   std::shared_ptr<const library::Index> index() const;
   // The indexer published (the app posts its onChange here). Notifies kLibrary.
   void indexChanged();
-  // How many index publishes the views have seen (tests).
-  uint64_t indexGeneration() const noexcept { return generation_; }
 
   // --- tags ---
   library::TagStore& tags() noexcept { return *tags_; }
@@ -205,7 +202,7 @@ public:
   // A clip as `dir`/<name>.pqclip; an audio clip's sample is copied into `dir`/Samples/ (unless it already lies below
   // `dir`) and stored relative to `dir`. `sampleFile`: where the audio clip's sample is on this machine
   // (ViewContext::samplePath). `dir` "" = Clips/ of the User Library; there, with a Samples folder set
-  // (samplesFolderSetting), the sample is copied into that folder instead (unless it already lies below it).
+  // (setSamplesFolder), the sample is copied into that folder instead (unless it already lies below it).
   Result<std::string> saveClip(const doc::Project& p, const doc::ClipSlot& c, std::string_view sampleFile = {},
                                std::string_view dir = {});
   // WT.7: user wavetables, Wavetables/<name>.pqwavetable (doc::WavetableFile): what the Wavetable face's selector lists
@@ -279,7 +276,6 @@ private:
   std::function<void(const std::string&)> samplesFolderListener_;
   library::Indexer* indexer_ = nullptr;
   std::shared_ptr<const library::Index> fixed_;
-  uint64_t generation_ = 0;
   std::shared_ptr<library::TagStore> tags_;  // TB.5: one for every open project (follow)
   std::shared_ptr<const library::EntryTags> entryTags_;
   std::shared_ptr<const library::Index> tagsFor_;  // the index entryTags_ was built for

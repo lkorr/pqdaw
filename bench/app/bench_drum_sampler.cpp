@@ -304,7 +304,9 @@ int main(int argc, char** argv) {
   row(runner, "drums/1 sampler pattern", Kind::OneSampler, Notes::Clip, true);
   row(runner, "drums/1 sampler pattern pitch env 0", Kind::OneSamplerPitch0, Notes::Clip, true);  // DS.1
   row(runner, "drums/1 sampler pattern pitch env", Kind::OneSamplerPitch, Notes::Clip, true);    // DS.1
-  row(runner, "drums/16 pads sequencer", Kind::Kit16, Notes::Sequencer, true);
-  row(runner, "drums/16 pads sequencer flat", Kind::Kit16, Notes::Flattened, true);
+  if (std::getenv("PQ_BENCH_SHELVED") != nullptr) {  // OPT K: the Drum Sequencer is shelved (pq/views/shelved.h)
+    row(runner, "drums/16 pads sequencer", Kind::Kit16, Notes::Sequencer, true);
+    row(runner, "drums/16 pads sequencer flat", Kind::Kit16, Notes::Flattened, true);
+  }
   return runner.main(argc, argv);
 }

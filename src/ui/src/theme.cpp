@@ -44,7 +44,7 @@ const ColorToken kColors[] = {
     PQ_COLOR(selection, fill), PQ_COLOR(selection, text),
     PQ_COLOR(menu, fill), PQ_COLOR(menu, border), PQ_COLOR(menu, separator), PQ_COLOR(menu, shadow),
     PQ_COLOR(tooltip, fill), PQ_COLOR(tooltip, border), PQ_COLOR(tooltip, text),
-    PQ_COLOR(track, header), PQ_COLOR(track, headerSelected), PQ_COLOR(track, lane), PQ_COLOR(track, laneAlt),
+    PQ_COLOR(track, header), PQ_COLOR(track, lane), PQ_COLOR(track, laneAlt),
     PQ_COLOR(track, laneSelected), PQ_COLOR(track, frozen),
     PQ_COLOR(clip, text), PQ_COLOR(clip, textLight), PQ_COLOR(clip, border), PQ_COLOR(clip, selectedBorder),
     PQ_COLOR(grid, bar), PQ_COLOR(grid, beat), PQ_COLOR(grid, sub), PQ_COLOR(grid, shade),
@@ -96,7 +96,7 @@ const ColorToken kColors[] = {
     PQ_COLOR(device, background), PQ_COLOR(device, titleBar), PQ_COLOR(device, titleText), PQ_COLOR(device, titleTextOff), PQ_COLOR(device, border),
     PQ_COLOR(device, jackStrip), PQ_COLOR(device, jack), PQ_COLOR(device, jackRing), PQ_COLOR(device, jackRingHover), PQ_COLOR(device, activatorOn),
     PQ_COLOR(device, activatorOff), PQ_COLOR(device, label), PQ_COLOR(device, value), PQ_COLOR(device, knob), PQ_COLOR(device, display),
-    PQ_COLOR(device, displayGrid), PQ_COLOR(device, displayGridMajor), PQ_COLOR(device, displayText), PQ_COLOR(device, curve), PQ_COLOR(device, curveFill),
+    PQ_COLOR(device, displayGrid), PQ_COLOR(device, displayGridMajor), PQ_COLOR(device, displayText), PQ_COLOR(device, curve),
     PQ_COLOR(device, band), PQ_COLOR(device, bandOff), PQ_COLOR(device, bandText), PQ_COLOR(device, bandSelected), PQ_COLOR(device, response), PQ_COLOR(device, responseGrid),
     PQ_COLOR(face, body), PQ_COLOR(face, frame), PQ_COLOR(face, track), PQ_COLOR(face, tick), PQ_COLOR(face, value),
     PQ_COLOR(face, valueDriven), PQ_COLOR(face, on), PQ_COLOR(face, handle), PQ_COLOR(face, hover), PQ_COLOR(face, hub), PQ_COLOR(face, signal),
@@ -121,7 +121,7 @@ struct MetricToken {
 #define PQ_METRIC(section, field) \
   MetricToken { #section "." #field, [](Theme& t) -> float& { return t.section.field; } }
 const MetricToken kMetrics[] = {
-    PQ_METRIC(spacing, xs), PQ_METRIC(spacing, sm), PQ_METRIC(spacing, md), PQ_METRIC(spacing, lg),
+    PQ_METRIC(spacing, xs), PQ_METRIC(spacing, sm), PQ_METRIC(spacing, md),
     PQ_METRIC(radius, control), PQ_METRIC(radius, panel), PQ_METRIC(radius, menu), PQ_METRIC(radius, clip),
     PQ_METRIC(size, control), PQ_METRIC(size, row), PQ_METRIC(size, menuItem), PQ_METRIC(size, scrollbar),
     PQ_METRIC(size, knob), PQ_METRIC(size, meter), PQ_METRIC(size, gutter),
@@ -459,7 +459,7 @@ Rgba textOn(const Theme& t, Rgba fill) noexcept {
 
 // --- fonts ----------------------------------------------------------------------------------------------
 
-Result<ThemeFonts> resolveThemeFonts(TextSystem& text, FaceId regular, FaceId semiBold, const Theme& theme, UiScale scale) {
+Result<ThemeFonts> resolveThemeFonts(TextSystem& text, FaceId regular, FaceId semiBold, const Theme& theme, UiScale scale, bool warm) {
   struct Want {
     FontId ThemeFonts::*id;
     const ThemeFont* spec;
@@ -475,7 +475,7 @@ Result<ThemeFonts> resolveThemeFonts(TextSystem& text, FaceId regular, FaceId se
     role.face = w.spec->face == ThemeFace::Regular ? regular : semiBold;
     role.logicalPx = w.spec->px;
     role.options.tabularFigures = w.spec->tabular;
-    auto f = text.font(role, scale);
+    auto f = text.font(role, scale, warm);
     if (!f) return std::move(f).error();
     out.*w.id = *f;
   }

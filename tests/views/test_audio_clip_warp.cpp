@@ -844,6 +844,39 @@ TEST_CASE("audio clip warp (audit views-2, real dispatch): a shaken click on a m
   CHECK(f.history() == h);
 }
 
+TEST_CASE("OPT B3: a fader's step does not paint the sample again; an edit of the clip after it does, from the song as it is now") {
+  Fixture f;
+  f.d.step();
+  const IRect w = f.view().sampleRect();
+  REQUIRE(w.w > 0);
+  const auto damaged = [&] {
+    const Damage& d = f.d.tree().damage();
+    if (d.full()) return true;
+    for (const ClipRect& r : d.rects())
+      if (static_cast<int32_t>(r.x0) < w.right() && static_cast<int32_t>(r.x1) > w.x && static_cast<int32_t>(r.y0) < w.bottom() &&
+          static_cast<int32_t>(r.y1) > w.y)
+        return true;
+    return false;
+  };
+  f.d.tree().damage().clear();
+  for (int i = 1; i <= 3; ++i) {
+    REQUIRE(f.ctx.store().dispatch(doc::SetTrackVolume{f.beat.track, -1.0f * static_cast<float>(i)}).ok());
+    CHECK_FALSE(damaged());
+  }
+  doc::AudioTranspose t = f.clip().transpose;
+  t.unit = doc::TransposeUnit::Steps;
+  t.steps = 3;
+  REQUIRE(clip_edits::setTranspose(f.ctx, f.beat, t));
+  CHECK(damaged());
+  f.d.step();
+  REQUIRE(f.ctx.undo());  // (the clip again, then the fader: each from the song shown last)
+  CHECK(damaged());
+  f.d.step();
+  f.d.tree().damage().clear();
+  REQUIRE(f.ctx.undo());
+  CHECK_FALSE(damaged());
+}
+
 TEST_CASE("audio clip view (audit views-4): a zoomed-in paint goes through the transients in view alone, warp Off and warped") {
   Fixture f;
   REQUIRE(f.d.enableGpu().ok());

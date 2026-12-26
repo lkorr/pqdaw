@@ -189,7 +189,7 @@ public:
     }
     body = "Click a pad to select it and hear it (higher on the pad is louder). Drop an audio file on a pad to load it: "
            "the pad takes the file's name and, when the name says one (kick, snare, hat, open, tom …), that role. Notes of "
-           "the pad's key play it; the Drum Sequencer plays pads by role.";
+           "the pad's key play it.";
   }
 
   // Pad k's rect (element-local): four to a row, pad 0 bottom left.
@@ -294,9 +294,8 @@ public:
   }
   void describe(const PanelTarget& /*t*/, std::string& title, std::string& body) const override {
     title = "Role";
-    body = "What the selected pad is to the Drum Sequencer: it plays Kick, Snare, Hat … by role, on whichever pads carry "
-           "them. A tag: the sound does not change, except that Hat and Open Hat join one choke group (the closed hat cuts "
-           "the open one). Click to choose (type to search).";
+    body = "What the selected pad is: Kick, Snare, Hat … A tag: the sound does not change, except that Hat and Open Hat join "
+           "one choke group (the closed hat cuts the open one). Click to choose (type to search).";
   }
 
 private:
@@ -352,7 +351,7 @@ public:
     title = "Pitch from notes";
     body = std::string(on(t) ? "On" : "Off") +
            ": the pads play at the notes' pitch, relative to each pad's key (a note an octave above the pad's key plays it "
-           "an octave up) — what the Drum Sequencer's Pitch, Variation, Fill and Bend need. Off, each pad plays at its "
+           "an octave up). Off, each pad plays at its "
            "recorded pitch whatever the note (a clip in another tuning does not detune the kit). Click to switch.";
   }
 

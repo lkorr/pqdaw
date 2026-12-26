@@ -269,7 +269,15 @@ public:
   };
   void hurry(std::optional<Hand> hand) noexcept { hand_ = hand; }
   // The look that follows is one of the frame at that time: what comes in is rationed by the frame, however often one looks in it.
-  void inFrame(double now) noexcept { again_ = now == frameAt_, frameAt_ = now; }
+  // Long after keepHeights(false) it gives back what that left.
+  void inFrame(double now) noexcept {
+    again_ = now == frameAt_, frameAt_ = now;
+    if (high_) flatAt_ = now;
+    else if (!heights_.empty() && now - flatAt_ > kHeightsKept) dropHeights();
+  }
+  static constexpr double kHeightsKept = 30.0;  // s
+  static constexpr uint32_t kAskAgain = 60;     // looks until a texture that was refused is asked for again: about a second
+  size_t heightBytes() const noexcept { return heights_.capacity() * sizeof(uint16_t) + colours_.size() * sizeof(uint32_t); }  // tests
   static constexpr uint32_t kHurriedCells = 45u << 10;
   static constexpr uint32_t kComingCells = 48u << 10;   // … of a stretch that comes in (comeFrom), a frame: some 190 columns of 16 sources, 1 to 1.5 ms
 
@@ -380,6 +388,7 @@ private:
   // The columns of `texture` in the span, `parts` × `parts` quads each time the ring goes round.
   void quads(ui::DrawList& dl, ui::TextureId texture, const Span& span, double row0, double row1, int parts, float alpha, const std::function<ui::Vec2(double, double)>& at) const;
   void drop() noexcept;
+  void dropHeights() noexcept;
 
   std::vector<Shown> shown_;
   RowGainPtr all_;
@@ -411,6 +420,7 @@ private:
   std::shared_ptr<ui::TexturePool> pool_;
   ui::TextureId texture_ = 0;
   uint32_t textureColumns_ = 0;
+  uint32_t refused_ = 0;       // looks left until kAskAgain is over
   AlignedBuffer<uint32_t> texels_;  // a tile's
   // VS.17: what Flat lays over it for the strokes: as large, there from the first stroke on, empty but where one is.
   ui::TextureId strokes_ = 0;
@@ -426,6 +436,7 @@ private:
   AlignedBuffer<float> beside_;         // per source: SumMixer::Part::beside, while one is panned
   std::vector<PrintLayer> layers_;
   bool high_ = false;
+  double flatAt_ = 0.0;             // the last frame with high_
   std::vector<uint16_t> heights_;   // kRows a column of the ring, from the first keepHeights(true) on
   AlignedBuffer<uint32_t> colours_;  // … of those that go through no mix (else mixColours_)
   Chain chain_;

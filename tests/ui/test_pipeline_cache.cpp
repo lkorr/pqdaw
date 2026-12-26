@@ -49,6 +49,19 @@ struct Own {
 
 }  // namespace
 
+TEST_CASE("OPT D6: the first buffer of a context takes a block of 8 MB from the driver, not 32") {
+  Own own;
+  const GpuContext::MemoryStats before = own.ctx->memoryStats();
+  (void)own.picture();
+  const GpuContext::MemoryStats after = own.ctx->memoryStats();
+  MESSAGE("GPU memory: " << after.bytes << " bytes in blocks of " << after.blockBytes << " (before the picture " << before.bytes << " in "
+                         << before.blockBytes << ")");
+  CHECK(after.bytes > 0);
+  CHECK(after.blockBytes >= after.bytes);
+  // The atlas page, the picture, its readback, its vertices: at most four memory types, each with its first block.
+  CHECK(after.blockBytes <= 4 * (uint64_t(8) << 20));
+}
+
 TEST_CASE("gpu: a test program's contexts share one device and nothing else, and it outlives them: no picture depends on the ones before it") {
   const char* share = std::getenv("PQ_VK_SHARE_DEVICE");
   REQUIRE(share != nullptr);  // (tests/doctest_main.cpp)

@@ -125,6 +125,7 @@ struct CompileStats {
   uint32_t stagesCompiled = 0;  // PX.5 (fresh compiles): stage codes (a stage or pair function, a stage's ramp-mode
                                 // functions) compiled by LLVM …
   uint32_t stagesShared = 0;    // … and taken from live code (an edit's unchanged stages, equal stages of other units)
+  uint32_t stagesLoaded = 0;    // … and loaded from their files (OPT G1: a new build finds the last one's)
   bool stackProbes = false;     // some object calls __chkstk (a frame > 4 KiB; allowed since SW.J8, kMaxStackBytes)
   uint32_t stackBytes = 0;      // SW.J8: the deepest stack one stage function call uses (<= kMaxStackBytes)
   bool refine = false;          // CompileOptions::quickFirst gave a first image: compile without it for the final one
@@ -167,6 +168,8 @@ struct CompilerConfig {
   // counts as running (code released meanwhile waits for it); may block (a simulated slow compile).
   void (*beforeCompile)(void* user) = nullptr;
   void* beforeCompileUser = nullptr;
+  // Test hook (OPT G1): not 0, the cache takes this compiler for one of another build of the executable.
+  uint64_t binarySalt = 0;
 };
 
 class Compiler {

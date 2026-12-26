@@ -648,6 +648,22 @@ Status Renderer::ensureBuffer(Buffer& b, VkDeviceSize need, VkBufferUsageFlags u
   return Ok{};
 }
 
+Status Renderer::frameBuffer(Buffer& b, KeptSize& kept, VkDeviceSize need, VkBufferUsageFlags usage) {
+  if (b.size > KeptSize::kKeepBytes)
+    if (const uint64_t to = kept.use(need, b.size, clock_())) {
+      destroyBuffer(b);
+      need = std::max<VkDeviceSize>(need, to);
+    }
+  return ensureBuffer(b, need, usage);
+}
+
+VkDeviceSize Renderer::drawBufferBytes() const noexcept {
+  VkDeviceSize total = 0;
+  for (const Buffer& b : vertexBuffers_) total += b.size;
+  for (const Buffer& b : indexBuffers_) total += b.size;
+  return total;
+}
+
 void Renderer::destroyBuffer(Buffer& b) noexcept {
   if (b.buffer) vmaDestroyBuffer(gpu_->allocator(), b.buffer, b.alloc);
   b = Buffer{};
@@ -699,8 +715,8 @@ Status Renderer::upload(uint32_t slot, std::span<const DrawLayer> layers) {
       iBytes += l.list->indices().size_bytes();
     }
   if (iBytes) {
-    if (Status s = ensureBuffer(vertexBuffers_[slot], vBytes, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT); !s) return s;
-    if (Status s = ensureBuffer(indexBuffers_[slot], iBytes, VK_BUFFER_USAGE_INDEX_BUFFER_BIT); !s) return s;
+    if (Status s = frameBuffer(vertexBuffers_[slot], vertexKept_[slot], vBytes, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT); !s) return s;
+    if (Status s = frameBuffer(indexBuffers_[slot], indexKept_[slot], iBytes, VK_BUFFER_USAGE_INDEX_BUFFER_BIT); !s) return s;
   }
   uint32_t vtxBase = 0, idxBase = 0;
   for (size_t k = 0; k < layers.size(); ++k) {
@@ -714,6 +730,8 @@ Status Renderer::upload(uint32_t slot, std::span<const DrawLayer> layers) {
         std::memcpy(static_cast<Vertex*>(vertexBuffers_[slot].mapped) + vtxBase, v.data(), v.size_bytes());
         std::memcpy(static_cast<uint32_t*>(indexBuffers_[slot].mapped) + idxBase, i.data(), i.size_bytes());
         stats_.vertexBytesUploaded += v.size_bytes() + i.size_bytes();
+        stats_.vertices += v.size();
+        stats_.indices += i.size();
       }
       vtxBase += static_cast<uint32_t>(v.size());
       idxBase += static_cast<uint32_t>(i.size());
@@ -730,6 +748,8 @@ Status Renderer::upload(uint32_t slot, std::span<const DrawLayer> layers) {
         vmaFlushAllocation(gpu_->allocator(), r.vertices[slot].alloc, 0, v.size_bytes());
         vmaFlushAllocation(gpu_->allocator(), r.indices[slot].alloc, 0, i.size_bytes());
         stats_.vertexBytesUploaded += v.size_bytes() + i.size_bytes();
+        stats_.vertices += v.size();
+        stats_.indices += i.size();
       }
       r.version[slot] = l.version;
       r.valid[slot] = true;
@@ -939,6 +959,12 @@ void Renderer::recordLayers(VkCommandBuffer cb, uint32_t slot, const FrameDesc& 
   VkBuffer boundVb = VK_NULL_HANDLE, boundIb = VK_NULL_HANDLE;
   ClipRect boundClip{-1, -1, -1, -1};
   const VkDeviceSize zero = 0;
+  uint32_t reached = 0;  // OPT D5: the damage rect the last command drawn lay in
+  uint64_t commands = 0, clipTests = 0, draws = 0, scissors = 0, textureBinds = 0;
+  const auto draw = [&](uint32_t count, uint32_t firstIndex, int32_t vertexBase) {
+    vkCmdDrawIndexed(cb, count, 1, firstIndex, vertexBase, 0);
+    ++draws;
+  };
   for (size_t k = 0; k < frame.layers.size(); ++k) {
     const DrawList& dl = *frame.layers[k].list;
     const LayerBinding& b = bindings_[slot][first + k];
@@ -959,14 +985,21 @@ void Renderer::recordLayers(VkCommandBuffer cb, uint32_t slot, const FrameDesc& 
       const ClipRect clip{std::max(c.clip.x0, 0), std::max(c.clip.y0, 0), std::min(c.clip.x1, tw), std::min(c.clip.y1, th)};
       if (clip.x1 <= clip.x0 || clip.y1 <= clip.y0) continue;
       // Full frame: one draw. Partial: one draw per damage rect it reaches (the rects are disjoint, so each
-      // pixel still sees every primitive exactly once).
-      const uint32_t passes = frame.full ? 1 : nDamage;
-      for (uint32_t r = 0; r < passes; ++r) {
+      // pixel still sees every primitive exactly once). The tree paints rect by rect, so a command mostly lies in the rect of
+      // the one before it, whole: that rect first, and none after the one that holds all of it.
+      ++commands;
+      const uint32_t passes = frame.full ? 1 : nDamage, start = reached;
+      bool whole = false;
+      for (uint32_t pass = 0; pass < passes && !whole; ++pass) {
         ClipRect sc = clip;
         if (!frame.full) {
+          const uint32_t r = start + pass < nDamage ? start + pass : start + pass - nDamage;
           const ClipRect& d = damage[r];
+          ++clipTests;
           sc = {std::max(clip.x0, d.x0), std::max(clip.y0, d.y0), std::min(clip.x1, d.x1), std::min(clip.y1, d.y1)};
           if (sc.x1 <= sc.x0 || sc.y1 <= sc.y0) continue;
+          reached = r;
+          whole = sc == clip;
         }
         if (static_cast<uint32_t>(c.blend) != boundBlend) {
           boundBlend = static_cast<uint32_t>(c.blend);
@@ -979,14 +1012,16 @@ void Renderer::recordLayers(VkCommandBuffer cb, uint32_t slot, const FrameDesc& 
         if (set != boundSet) {
           boundSet = set;
           vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, layout_, 0, 1, &set, 0, nullptr);
+          ++textureBinds;
         }
         if (!(sc == boundClip)) {
           boundClip = sc;
           const VkRect2D r2{{sc.x0, sc.y0}, {static_cast<uint32_t>(sc.x1 - sc.x0), static_cast<uint32_t>(sc.y1 - sc.y0)}};
           vkCmdSetScissor(cb, 0, 1, &r2);
+          ++scissors;
         }
         if (frame.full || !b.retained) {
-          vkCmdDrawIndexed(cb, c.idxCount, 1, b.indexBase + c.idxOffset, b.vertexBase, 0);
+          draw(c.idxCount, b.indexBase + c.idxOffset, b.vertexBase);
           continue;
         }
         // Retained layer, partial frame: only the runs whose vertices reach the scissor (a pixel is covered only
@@ -1000,14 +1035,19 @@ void Renderer::recordLayers(VkCommandBuffer cb, uint32_t slot, const FrameDesc& 
             if (count == 0) runFirst = run.first;
             count += run.count;
           } else if (count) {
-            vkCmdDrawIndexed(cb, count, 1, b.indexBase + runFirst, b.vertexBase, 0);
+            draw(count, b.indexBase + runFirst, b.vertexBase);
             count = 0;
           }
         }
-        if (count) vkCmdDrawIndexed(cb, count, 1, b.indexBase + runFirst, b.vertexBase, 0);
+        if (count) draw(count, b.indexBase + runFirst, b.vertexBase);
       }
     }
   }
+  stats_.commands += commands;
+  stats_.clipTests += clipTests;
+  stats_.draws += draws;
+  stats_.scissors += scissors;
+  stats_.textureBinds += textureBinds;
 }
 
 }  // namespace pq::ui

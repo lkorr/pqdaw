@@ -287,6 +287,67 @@ TEST_CASE("meters: a solo-muted track still meters what it plays (BR.K)") {
   CHECK(lv[1].peakDb[0] > -60.0f);  // Mos: soloed
 }
 
+// (That a block with more of them loses no note-off: test_voices "OPT E2".)
+TEST_CASE("OPT E2 playback link: an instrument takes as many events a block as its buffer holds, 512 of them") {
+  playback_fixture::Fixture f;
+  auto link = makeLink(f.snap(), 0.0f);
+  engine::ProjectProgram* program = link->engine().program();
+  REQUIRE(program != nullptr);
+  CHECK(link->engine().projectConfig().eventCapacity == 512);
+  uint32_t instruments = 0;
+  for (uint32_t u = 0; u < static_cast<uint32_t>(program->layout().units.size()); ++u)
+    if (const engine::VoiceEngine* v = program->voices(u); v != nullptr) {
+      ++instruments;
+      CHECK(v->config().maxEventsPerBlock == 512);
+    }
+  CHECK(instruments > 0);
+}
+
+// Every mixer in sight reads its own track, and each read took the meters of the whole song.
+TEST_CASE("OPT A8: the reads of one tick take the program's meters once; a peak nobody has read yet is not lost") {
+  playback_fixture::Fixture f;
+  auto link = makeLink(f.snap(), 0.0f);
+  Driver d{*link};
+  link->play(0);
+  d.run(200);
+  const std::vector<TrackId> lead{f.lead}, mos{f.mos};
+  std::vector<ui::MeterLevels> a(1), b(1), c(1);
+  bool once = false;
+  for (int go = 0; go < 50 && !once; ++go) {  // (a tick: 4 ms; one that this thread did not get through in time says nothing)
+    std::this_thread::sleep_for(std::chrono::milliseconds(6));
+    const uint64_t from = link->stats().meterReads;
+    const auto start = std::chrono::steady_clock::now();
+    link->read(lead, a);
+    link->read(mos, b);
+    link->read(lead, c);
+    if (std::chrono::steady_clock::now() - start > std::chrono::microseconds(3500)) continue;
+    once = true;
+    CHECK(link->stats().meterReads == from + 1);
+  }
+  CHECK(once);
+  CHECK(a[0].peakDb[0] > -60.0f);
+  CHECK(b[0].peakDb[0] > -60.0f);
+  CHECK(c[0].rmsDb[0] == a[0].rmsDb[0]);  // both readers of the lead see the same
+  // Another track's reader takes the meters while the lead sounds, and again when it is silent; then the lead's comes.
+  playback_fixture::Fixture g;
+  auto other = makeLink(g.snap(), 0.0f);
+  Driver e{*other};
+  other->play(0);
+  e.run(200);
+  const std::vector<TrackId> its{g.lead}, beside{g.mos};
+  other->read(beside, b);
+  other->stop();
+  e.run(3000);
+  for (int i = 0; i < 3; ++i) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(6));
+    other->read(beside, b);
+    e.run(16);
+  }
+  CHECK(other->stats().meterReads >= 3);
+  other->read(its, a);
+  CHECK(a[0].peakDb[0] > -60.0f);
+}
+
 // M4 review M5: a latched clip lamp kept live() true, so the views' 30 Hz meter poll never stopped after any 0 dBFS peak
 // (until the lamp was clicked). The lamp now stays latched without keeping the poll alive.
 TEST_CASE("meters: a latched clip lamp does not keep the meter poll alive (M4 review M5)" * doctest::test_suite("slow")) {

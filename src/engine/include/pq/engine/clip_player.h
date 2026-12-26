@@ -125,6 +125,7 @@
 #include <vector>
 
 #include "pq/core/aligned_buffer.h"
+#include "pq/core/grown_buffer.h"
 #include "pq/core/index_stack.h"
 #include "pq/core/time.h"
 #include "pq/dsp/complex_stream.h"
@@ -152,6 +153,9 @@ struct ClipPlayerConfig {
   uint32_t stretchVoices = 0;
   uint32_t stretchMonoVoices = 0;
   uint32_t stretchCapacity = 256;
+  // OPT E1: the slots' buffers and the stream history are made by growFor(), which the owner calls before it hands an image
+  // over. False: all of it is made with the player.
+  bool grown = false;
 };
 
 struct ClipPlayerStats {
@@ -193,6 +197,11 @@ public:
   ~ClipPlayer();  // non-RT, after the audio thread stopped: releases every claimed stream
   ClipPlayer(const ClipPlayer&) = delete;
   ClipPlayer& operator=(const ClipPlayer&) = delete;
+  // OPT E1: not RT-safe, one thread at a time, while the audio thread may be playing another image: the buffers `img` needs,
+  // those of its slots and, once a clip has a sample, the whole stream history. (Any sample may stream: one held whole gives
+  // way to others at any time. And a clip may have several voices at once. So: all or none.)
+  void growFor(const AudioSequenceImage& img);
+  size_t storageBytes() const noexcept { return (out_.size() + history_.size()) * sizeof(float); }  // the growing thread's
 
   // ---- audio thread (all RT-safe) ----
   void beginBlock(uint32_t frames) noexcept;
@@ -493,8 +502,8 @@ private:
   IndexStack freeVoices_;                     // MT.6: lock-free (slots claim in parallel)
   IndexStack freeBuffers_;                    // history buffers
   std::atomic<uint32_t> liveCount_{0};
-  AlignedBuffer<float> history_;        // streamBuffers × 2 × historyFrames
-  AlignedBuffer<float> out_;            // slots × 2 × maxBlockFrames
+  GrownBuffer<float> history_;          // streamBuffers × 2 × historyFrames
+  GrownBuffer<float> out_;              // slots × 2 × maxBlockFrames
   AlignedBuffer<float> zeros_;          // maxBlockFrames
   std::unique_ptr<dsp::StretchPool> stretch_;  // T6.5 (null: stretchCapacity 0); each stretcher's recent output in it
   dsp::StretchPool::Slot* stretchSpill_ = nullptr;  // adopted beyond the capacity: freed with the player

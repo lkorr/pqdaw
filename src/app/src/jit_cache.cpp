@@ -96,7 +96,7 @@ Result<AotSeedStats> seedJitAot(const fs::path& dir, const AotSeedOptions& optio
   fs::create_directories(dir, ec);
   if (!fs::is_directory(dir, ec)) return Error{ErrorCode::Io, "jit-aot: cannot create " + dir.string(), {}};
   for (const auto& e : fs::directory_iterator(dir, ec))  // entries of another build are of no use: replaced
-    if (e.path().extension() == ".pqjit" || e.path().extension() == ".tmp") fs::remove(e.path(), ec);
+    if (e.path().extension() == ".pqjit" || e.path().extension() == ".pqstage" || e.path().extension() == ".tmp") fs::remove(e.path(), ec);
   jit::CompilerConfig cc;
   cc.target = options.target;
   cc.cache.dir = dir;
@@ -133,8 +133,8 @@ Result<AotSeedStats> seedJitAot(const fs::path& dir, const AotSeedOptions& optio
                                     std::to_string(c.uncacheable) + " units are not cacheable", {}};
   st.compiles = c.compiles;
   for (const auto& e : fs::directory_iterator(dir, ec))
-    if (e.path().extension() == ".pqjit") {
-      ++st.entries;
+    if (const bool unit = e.path().extension() == ".pqjit"; unit || e.path().extension() == ".pqstage") {  // OPT G1: a unit's stage codes lie beside it
+      st.entries += unit ? 1 : 0;
       st.bytes += fs::file_size(e.path(), ec);
     }
   st.projects /= static_cast<uint32_t>(std::max<size_t>(1, options.sampleRates.size() * options.blockFrames.size()));

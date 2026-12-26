@@ -70,7 +70,7 @@ public:
 
   void set(State s);
   const State& state() const noexcept { return state_; }
-  void showSwitch(bool on);  // the LayoutSwitch at its end
+  void showSwitch(bool on);  // the LayoutSwitch at its end (never while Classic is shelved: pq/views/shelved.h)
 
   std::function<void()> onZoomOut;
   std::function<void(size_t step)> onGo;  // a step of the path, the last one too (the view shows all of it again)

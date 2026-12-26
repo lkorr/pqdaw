@@ -94,6 +94,7 @@ protected:
     c_.setNodeShift(nodes, layers, offsets);
   }
   void markDirty() noexcept { c_.markDirty(); }
+  ProjectCanvas::Stats& counts() noexcept { return c_.counts(); }
 
   ProjectCanvas& c_;
   ProjectPatchView& view_;

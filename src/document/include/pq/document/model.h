@@ -20,6 +20,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <utility>
 #include <variant>
 #include <vector>
 
@@ -833,18 +834,26 @@ struct DeviceValue {
 // follows). Its class (dsp::curveClass: segment count, shapes, flags) is structural for a driven control (the `curve`
 // atom's specialisation and the wire law: an Add wire adds in units on a linear curve); points, bends and the range are
 // data (SetParamCurve's `structural` flag says which). Stepped and bool params have curves too (their step 1).
+// OPT H6: shared, as nearly all are alike (a big set: 113 different ones in 14,549 blocks, 720 bytes each) and a knob step
+// copies its Device. Never null in a document.
+using CurvePtr = std::shared_ptr<const dsp::Curve>;
 struct ControlCurve {
   std::string param;
-  dsp::Curve curve;
-  friend bool operator==(const ControlCurve&, const ControlCurve&) = default;
+  CurvePtr curve;
+  ControlCurve() = default;
+  ControlCurve(std::string p, const dsp::Curve& c) : param(std::move(p)), curve(std::make_shared<const dsp::Curve>(c)) {}
+  ControlCurve(std::string p, CurvePtr c) noexcept : param(std::move(p)), curve(std::move(c)) {}
+  friend bool operator==(const ControlCurve& a, const ControlCurve& b) noexcept {
+    return a.param == b.param && (a.curve == b.curve || (a.curve && b.curve && *a.curve == *b.curve));
+  }
 };
 
 // ---- Meta modules (TMM.3; docs/plans/MM.md "Architecture"; pq/meta/type.h) -------------------------------------------
 // A meta module's state lives in its device, keyed by its NAME PATH (pq/meta/registry.h validPath): the call binding
 // names from the device's root patch to the instance ("acc1", "opA.acc"; the editor names calls acc1, wt1, …), or ""
 // for a chain-level meta device itself (Device::patch = "meta:<type>": the device IS the module).
-//   type, version  the meta::Type (registered by id) and the state version it was written with (== the type's in a
-//                  snapshot; older files are upgraded on load)
+//   type, version  the meta::Type (registered by id) and the state version it was written with (== the type's: a
+//                  file with another one is refused)
 //   params         a nested instance's param values (runtime params "dev<id>:<path>.<name>": a face drag never
 //                  recompiles); a chain device keeps its params / settings in Device::params / settings instead (so
 //                  automation, macros and wires work as for any device), and its "" instance holds none
@@ -994,6 +1003,16 @@ inline constexpr float kMinEditorSize = 32.0f;    // PB.5: Device::editorW / edi
 inline constexpr float kMaxEditorSize = 4096.0f;
 bool operator==(const Device& a, const Device& b) noexcept;  // deep (racks by content, user texts by text)
 using DevicePtr = std::shared_ptr<const Device>;
+// OPT H6: one curve for all that are alike to the bit, for whoever makes many devices at once (the loader, an import, a
+// module's blocks). It lives as long as that call: nothing keeps a curve but the devices that have it.
+class CurveTable {
+public:
+  CurvePtr shared(const dsp::Curve& c);
+  DevicePtr shared(DevicePtr d);  // `d`, or a copy of it with the table's curves where it holds one of its own
+
+private:
+  std::unordered_map<std::string, CurvePtr> curves_;
+};
 // TMM.3: a chain-level meta device (patch "meta:<type>") and its type id ("" for any other device).
 bool isMetaDevice(const Device& d) noexcept;
 std::string_view metaDeviceType(const Device& d) noexcept;

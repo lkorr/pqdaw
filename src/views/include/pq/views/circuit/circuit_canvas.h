@@ -49,6 +49,7 @@
 //
 // UI thread only.
 
+#include <chrono>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -245,6 +246,9 @@ public:
   void damageFace(uint32_t node, const ui::Rect* local = nullptr);
   // TL.6: whether the face on scene node `node` is on the canvas now (shown, inside its rect).
   bool faceVisible(uint32_t node) const noexcept;
+  // The cables that end on a control follow it now, and are damaged where that moves them (a value changed: a slider's handle). The
+  // paint does it too, for a face it lays out; those are damaged for the next frame.
+  void followControls();
   // A reader may have become live (a note, the transport): poll the faces now and keep animating while one is live.
   void wakeFaces();
   bool animatingFaces() const noexcept;  // the face readout timer is armed
@@ -418,8 +422,17 @@ public:
     // BR.Y (SceneNode::sketch): sketches drawn with their text so far, and texts fitted into their boxes so far (a
     // still view fits none: a paint draws the cached run).
     uint64_t sketchTexts = 0, sketchFits = 0;
+    // What the passes of a frame (`paints`: one a damaged rect) work out before they know what their rect shows, added up over all
+    // paints: a control's place asked of its face, a port's place on its outline, blocks and cables of the host's model
+    // looked through, points of island outlines put on the screen, a face asked whether it is in view, and what is written of the
+    // lights' contour lines. faceSteps: old faces compared with a new scene's (buildFaces).
+    uint64_t anchorLooks = 0, portPlaces = 0, modelWalks = 0, outlinePoints = 0, faceLooks = 0, rippleVertices = 0, rippleIndices = 0;
+    uint64_t faceSteps = 0;
+    // The time in the stages of the paint, added up, while setTimed is on (ground: a part of the underlay).
+    double underlayMs = 0.0, groundMs = 0.0, cablesMs = 0.0, portsMs = 0.0, facesMs = 0.0, overlayMs = 0.0;
   };
   const Stats& stats() const noexcept;
+  void setTimed(bool on) noexcept;  // (off: the stages do not look at the clock)
   bool zooming() const noexcept;
   bool tilesPending() const noexcept;  // a visible body has no tile at this zoom yet (built in onFrame)
   void dropTiles();                    // benchmarks: forget every tile
@@ -451,6 +464,24 @@ public:
   };
 
 protected:
+  // A host's own part of the paint counts into the same Stats, and times what it does the same way: as long as a Stage lives.
+  Stats& counts() noexcept;
+  bool timed() const noexcept;
+  class Stage {
+  public:
+    Stage(CircuitCanvas& c, double Stats::* into) noexcept : into_(c.timed() ? &(c.counts().*into) : nullptr) {
+      if (into_ != nullptr) from_ = std::chrono::steady_clock::now();
+    }
+    ~Stage() {
+      if (into_ != nullptr) *into_ += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - from_).count();
+    }
+    Stage(const Stage&) = delete;
+    Stage& operator=(const Stage&) = delete;
+
+  private:
+    double* into_;
+    std::chrono::steady_clock::time_point from_;
+  };
   // TMM.4: a pointer event for the faces (subclasses call it first in onPointer; the canvas's own onPointer does): a
   // press on a face's control and the drag it starts, the hover of controls, a wheel a face uses. True: consumed.
   bool facePointer(const ui::PointerEvent& e);

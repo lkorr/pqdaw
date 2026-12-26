@@ -45,7 +45,7 @@ protected:
 
 private:
   project_patch::ProjectPatchView& view_;
-  ui::Widget* layouts_ = nullptr;  // IS.5: Classic | Islands, in the title bar
+  ui::Widget* layouts_ = nullptr;  // IS.5: Classic | Islands, in the title bar; null while Classic is shelved
 };
 
 class CircuitWindows {

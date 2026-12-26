@@ -70,7 +70,7 @@ TestTuning ji() {  // 5-limit major
 // A target with a tuning (none: no tuning known) and the instance's data.
 class TuningTarget final : public MetaTarget {
 public:
-  explicit TuningTarget(std::optional<TestTuning> t) : t_(std::move(t)) {}
+  explicit TuningTarget(std::optional<TestTuning> t, meta::DataPtr data) : t_(std::move(t)), data_(std::move(data)) {}
   const meta::Type* targetType() const noexcept override { return &meta::tunerType(); }
   double value(size_t) const override { return 0.0; }
   void begin(const char*) override {}
@@ -88,12 +88,14 @@ public:
       }
   }
   uint64_t guidesKey() const override { return 7; }
+  meta::DataPtr data() const override { return data_ ? data_ : MetaTarget::data(); }
   std::string pitchName(const PitchGuide& g) const override {
     return t_ ? t_->names[static_cast<size_t>(g.degree)] + " " + std::to_string(g.equave) : std::string();
   }
 
 private:
   std::optional<TestTuning> t_;
+  meta::DataPtr data_;
 };
 
 struct Clock {
@@ -105,20 +107,22 @@ struct Clock {
 
 // The tap in the Oscilloscope's layout (beat, note, L, R), a face over it.
 struct Rig {
+  double sr;
   TapRing tap{4, 32768, 4096};
-  SpectrumFeed feed{tap, AnalysisHub::config(kSr), SpectrumFeed::Manual{}};
+  SpectrumFeed feed;
   std::unique_ptr<MetaFace> face = makeFace(meta::tunerType());
   std::unique_ptr<Theme> theme;
   DrawList dl;
   uint64_t at = 0;
   double step = 1.0;
-  explicit Rig(std::optional<TestTuning> t) {
+  explicit Rig(std::optional<TestTuning> t, double rate = kSr, meta::DataPtr data = {})
+      : sr(rate), feed(tap, AnalysisHub::config(rate), SpectrumFeed::Manual{}) {
     auto th = loadTheme(defaultThemePath());
     REQUIRE(th.ok());
     theme = std::make_unique<Theme>(*th);
     MetaFace::setClock(+[]() -> double { return Clock::now(); });
     REQUIRE(face != nullptr);
-    face->bind(std::make_unique<TuningTarget>(std::move(t)), nullptr);
+    face->bind(std::make_unique<TuningTarget>(std::move(t), std::move(data)), nullptr);
     face->setAnalysis([this] { return &feed; }, [] {});
   }
   ~Rig() { MetaFace::setClock(nullptr); }
@@ -132,12 +136,12 @@ struct Rig {
   }
   // `seconds` of a tone at `hz` (a few harmonics: a tuner's usual input; amp 0: silence), polled every 1/60 s.
   TunerShown play(double seconds, double hz, double amp = 0.4) {
-    const auto frames = static_cast<uint32_t>(seconds * kSr);
+    const auto frames = static_cast<uint32_t>(seconds * sr);
     std::vector<float> b(800), note(800, 0.0f), l(800);
     for (uint32_t i = 0; i < frames; i += 800) {
       const uint32_t k = std::min<uint32_t>(800, frames - i);
       for (uint32_t j = 0; j < k; ++j) {
-        const double t = static_cast<double>(at + j) / kSr;
+        const double t = static_cast<double>(at + j) / sr;
         b[j] = static_cast<float>(2.0 * t);
         double v = 0.0;
         for (int h = 1; h <= 4; ++h) v += std::sin(2.0 * kPi * hz * h * t) / h;
@@ -146,8 +150,8 @@ struct Rig {
       const float* ch[4] = {b.data(), note.data(), l.data(), l.data()};
       tap.write(ch, 4, k);
       at += k;
-      feed.step(step += static_cast<double>(k) / kSr);
-      Clock::now() += static_cast<double>(k) / kSr;
+      feed.step(step += static_cast<double>(k) / sr);
+      Clock::now() += static_cast<double>(k) / sr;
       paint();
       (void)face->pollVoices();
     }
@@ -197,6 +201,21 @@ TEST_CASE("FX.3 Tuner: synthetic tones named in 12-EDO, 31-EDO and a JI scale, c
     CHECK(std::fabs(s.cents - c.offCents) < 1.0);
     CHECK(s.halfStep == doctest::Approx(c.half).epsilon(1e-3));
     CHECK(s.referenceHz == doctest::Approx(kRef).epsilon(1e-6));
+  }
+}
+
+TEST_CASE("OPT C1 Tuner: at its lowest pitch it reads the same from its own short history as from the longest, 192 kHz included") {
+  const auto lowest = std::make_shared<const meta::DataValue>(meta::DataValue::record({{"min", meta::DataValue::num(20.0)}}));
+  for (const double rate : {48000.0, 192000.0}) {
+    CAPTURE(rate);
+    Rig own(edo(12), rate, lowest), whole(edo(12), rate, lowest);
+    whole.feed.acquire(kWantScope);
+    const TunerShown a = own.play(0.5, 40.0), b = whole.play(0.5, 40.0);
+    REQUIRE(a.pitched);
+    REQUIRE(b.pitched);
+    CHECK(a.hz == doctest::Approx(b.hz).epsilon(1e-6));
+    CHECK(a.clarity == doctest::Approx(b.clarity).epsilon(1e-6));
+    CHECK(own.feed.historyBytes() == whole.feed.historyBytes() / 4);
   }
 }
 

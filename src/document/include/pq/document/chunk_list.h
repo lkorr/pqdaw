@@ -192,6 +192,26 @@ public:
     }
     return true;
   }
+  // f(x, y) for every id whose element is not the same in both lists (null: the list has none), in the order of the ids; a chunk both
+  // share is stepped over. OPT H3: what an edit of a few of 78,000 cables touched, without reading the others.
+  template <class F>
+  static void changes(const ChunkList& a, const ChunkList& b, F&& f) {
+    const_iterator x = a.begin(), y = b.begin();
+    while (x.at_ != nullptr || y.at_ != nullptr) {
+      if (x.at_ == y.at_) {  // (the rest of one chunk)
+        x.enter(x.chunk_ + 1), y.enter(y.chunk_ + 1);
+      } else if (y.at_ == nullptr || (x.at_ != nullptr && x->id < y->id)) {
+        f(x.at_, static_cast<const T*>(nullptr));
+        ++x;
+      } else if (x.at_ == nullptr || y->id < x->id) {
+        f(static_cast<const T*>(nullptr), y.at_);
+        ++y;
+      } else {
+        if (!(*x == *y)) f(x.at_, y.at_);
+        ++x, ++y;
+      }
+    }
+  }
   friend bool operator==(const ChunkList& a, const ChunkList& b) {
     return equal(a, b, [](const T& x, const T& y) { return x == y; });
   }

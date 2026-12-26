@@ -6,8 +6,8 @@
 //   - A face is a font file in memory (loadFace). A font is a face at an integer pixel size with options
 //     (font()); each font has its own FT_Face + hb_font so sizes never fight over FT_Activate_Size.
 //   - Glyphs are rasterised on first use (grayscale, hinted) into the Atlas (8-bit coverage pages, see
-//     pq/ui/atlas.h); printable ASCII is rasterised when a font is created so a warm UI never touches
-//     FreeType. When every page is full the least recently used page not touched this frame is cleared and
+//     pq/ui/atlas.h); printable ASCII when a font is asked for `warm`, as the window's own roles are, so their
+//     text never touches FreeType in a frame. When every page is full the least recently used page not touched this frame is cleared and
 //     glyphs on it are re-rasterised on their next use. If every page was used this frame the glyph is dropped
 //     (Stats::atlasFull; reported once on stderr) and its run is rebuilt on a later frame.
 //   - Frames: call beginFrame() once per frame before any shape/draw. Runs returned by shape() stay valid until
@@ -151,11 +151,13 @@ public:
   Result<FaceId> loadFaceFromMemory(std::vector<uint8_t> bytes, std::string name);
 
   // The font for (face, pixel size, options), created on first request. pixelSize in 4..256.
-  Result<FontId> font(FaceId face, uint32_t pixelSize, const FontOptions& options = {});
+  // `warm`: rasterise printable ASCII now, outside a frame (the window's own roles: scene_textures.h). Otherwise a glyph is rasterised by
+  // the first shape() that has it, and reaches the GPU with that frame.
+  Result<FontId> font(FaceId face, uint32_t pixelSize, const FontOptions& options = {}, bool warm = false);
   // The font for `role` at `scale` (created on first request, like font(); later requests for the same
   // device size are a lookup, so switching back to a scale seen before costs no rasterisation).
-  Result<FontId> font(const FontRole& role, UiScale scale) {
-    return font(role.face, scale.fontPx(role.logicalPx), role.options);
+  Result<FontId> font(const FontRole& role, UiScale scale, bool warm = false) {
+    return font(role.face, scale.fontPx(role.logicalPx), role.options, warm);
   }
   const FontMetrics& metrics(FontId font) const noexcept;
   FaceId faceOf(FontId font) const noexcept;  // IS.4: … to ask for it at another size (0: no such font)

@@ -255,7 +255,7 @@ void PrintPicture::renewAll(const TickSpan& span) noexcept {
 }
 
 void PrintPicture::keepHeights(bool on) {
-  if (std::exchange(high_, on) == on || !on) return;  // (off: what is there stays for the next time)
+  if (std::exchange(high_, on) == on || !on) return;  // (off: what is there stays for the next time, if that is soon: inFrame)
   if (heights_.size() != ring_.size() * kRows) {
     heights_.assign(ring_.size() * kRows, 0);
     colours_ = AlignedBuffer<uint32_t>(ring_.size() * kRows);
@@ -266,6 +266,12 @@ void PrintPicture::keepHeights(bool on) {
     if (c.mixed) c.lit = false;
     else c.looks = 0;
   }
+}
+
+void PrintPicture::dropHeights() noexcept {
+  std::vector<uint16_t>().swap(heights_);
+  colours_ = {};
+  for (Column& c : ring_) c.high = false;
 }
 
 TickSpan PrintPicture::drawnAt(const TickSpan& s) const noexcept {
@@ -626,12 +632,17 @@ PrintPicture::Change PrintPicture::sync(ui::TexturePool* pool, PrintStore& store
     if (high_) heights_.assign(need * kRows, 0), colours_ = AlignedBuffer<uint32_t>(need * kRows);
   }
   if (pool != nullptr && pool->attached()) {
-    if (pool_.get() != pool || texture_ == 0 || textureColumns_ != ring_.size()) {
+    // (Refused, as the table of textures is full: what is composed stays. It was composed anew at every look, for nothing.)
+    const bool same = pool_.get() == pool && textureColumns_ == ring_.size();
+    if (same && texture_ == 0 && refused_ > 0) {
+      --refused_;
+    } else if (!same || texture_ == 0) {
       drop();
       pool_ = pool->share();
       textureColumns_ = static_cast<uint32_t>(ring_.size());
       if (auto t = pool->create(kRows, textureColumns_ + 2, ui::TextureFilter::Linear); t.ok()) texture_ = *t;
-      reset();
+      else refused_ = kAskAgain;
+      if (!same || texture_ != 0) reset();
     }
   } else if (pool_ != nullptr && !pool_->attached()) {
     texture_ = strokes_ = 0;

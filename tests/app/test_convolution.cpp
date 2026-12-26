@@ -42,6 +42,7 @@
 #include "pq/engine/offline_render.h"
 #include "pq/engine/wav_file.h"
 #include "pq/meta/convolver.h"
+#include "pq/meta/sampler.h"
 
 using namespace pq;
 using namespace pq::doc;
@@ -295,6 +296,49 @@ TEST_CASE("CV.1 convolution: a stereo 44.1 kHz sample as the IR; the panel names
   // Back to the built-in IR (the module's, the Hall): its name again.
   s.run(ops::setConvolutionIr(*s.store.current(), s.conv, SampleId{}));
   CHECK(convolutionIrName(*s.store.current(), data()) == "Hall");
+}
+
+TEST_CASE("OPT F4 convolution: an IR's file has no reduced copies in memory until a Sampler plays it too") {
+  Song s(Source::Impulse);
+  std::vector<std::vector<float>> ch(2, std::vector<float>(4800, 0.0f));
+  ch[0][480] = 1.0f;
+  ch[1][960] = -1.0f;
+  const SampleId id = s.addIr(ch, 48000, "pq_f4_ir");
+  s.run(ops::setConvolutionIr(*s.store.current(), s.conv, id));
+  app::LinkConfig c;
+  c.compileThread = false;
+  c.sleepAfterMs = 0.0f;
+  c.jit = false;
+  c.sampleRate = kRate;
+  auto l = app::ProjectLink::create(c, s.store.current());
+  REQUIRE_MESSAGE(l.ok(), (l.ok() ? std::string() : l.error().message));
+  std::unique_ptr<app::ProjectLink> link = std::move(*l);
+  [[maybe_unused]] const ListenerId sub = s.store.subscribe([&](const StoreEvent& e) { link->onDocumentChange(e); });
+  REQUIRE(link->waitForSamples(30.0));
+  const std::shared_ptr<dsp::SampleSlot> reverb = link->metaSampleSlot(s.roles.convolver, "", 0);
+  REQUIRE(reverb != nullptr);
+  CHECK(reverb->acquire()->level[0].length == 4800);
+  CHECK(reverb->acquire()->levels == 0);
+  CHECK(link->samplePool().stats().residentBytes > 0);
+  CHECK(link->samplePool().stats().mipBytes == 0);
+  // A Sampler on the same file.
+  auto t = ops::createTrack(*s.store.current(), s.store.ids(), TrackKind::Midi);
+  REQUIRE(t.ok());
+  REQUIRE(s.store.dispatch(t->command).ok());
+  auto d = ops::addMetaDevice(*s.store.current(), s.store.ids(), t->tracks.at(0), "sampler");
+  REQUIRE_MESSAGE(d.ok(), (d.ok() ? std::string() : d.error().message));
+  REQUIRE(s.store.dispatch(d->command).ok());
+  const DeviceId sampler = d->devices.at(0);
+  s.run(ops::setMetaData(*s.store.current(), sampler, "", "sampler", meta::samplerData(id.value)));
+  link->flush();
+  REQUIRE(link->waitForSamples(30.0));
+  const std::shared_ptr<dsp::SampleSlot> slot = link->metaSampleSlot(sampler, "", 0);
+  REQUIRE(slot != nullptr);
+  CHECK(slot->acquire()->level[0].length == 4800);
+  CHECK(slot->acquire()->levels == dsp::kMaxMipLevels);
+  CHECK(link->samplePool().stats().mipBytes > 0);
+  CHECK(link->lastError().empty());
+  s.store.unsubscribe(sub);
 }
 
 TEST_CASE("CV.1 convolution: the JIT plays the interpreter's samples") {

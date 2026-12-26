@@ -193,6 +193,7 @@ void PathBar::openOrder() {
 }
 
 void PathBar::showSwitch(bool on) {
+  on = on && !ctx_.shelved().classicLayout;
   if (switch_->visible() == on) return;
   switch_->setVisible(on);
   invalidateArrange();

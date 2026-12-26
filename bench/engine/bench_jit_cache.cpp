@@ -1,10 +1,12 @@
 // T1b.4: the JIT compile cache on the 30-track fixture (tests/engine/project_fixture.h: 32 units, ≈ 21k schedule ops)
 // — QUESTIONS Q108's cold open: the project starts on interpreted units, the background compiler (one below-normal
 // worker, as ProjectLink) builds every unit's JIT image while the "audio thread" plays at real-time pace, and each
-// image is published with an Instant swap as it arrives. Three opens, each with a new jit::Compiler (a new process):
+// image is published with an Instant swap as it arrives. Four opens, each with a new jit::Compiler (a new process):
 //   nocache   no disk cache (T1b.5's situation)
 //   cold      an empty disk cache: every unit compiles and is stored
 //   warm      the same directory again: every unit loads (no LLVM codegen)
+//   build     the same directory, another build of the executable (OPT G1): the units' IR is generated, their stage codes
+//             load (LLVM compiles none)
 // Per open: the time from the want() until every unit runs its JIT image, the blocks meanwhile, and per unit the
 // compile or load time (CompileStats). Plus: equal = the warm open's output vs the cold open's (must be 0).
 // Release / ship build. Usage: pq_bench_jit_cache [--blocks N] [--dir <cache dir>] (default: a temp directory)
@@ -140,8 +142,9 @@ struct Open {
   std::vector<float> out;
 };
 
-Open openProject(const project_fixture::Options& fo, const jit::CacheConfig& cache, uint32_t afterBlocks) {
+Open openProject(const project_fixture::Options& fo, const jit::CacheConfig& cache, uint32_t afterBlocks, uint64_t build = 0) {
   jit::CompilerConfig cc;
+  cc.binarySalt = build;
   cc.cache = cache;
   auto jc = jit::Compiler::create(cc);
   if (!jc) std::exit(5);
@@ -210,6 +213,9 @@ void report(const char* name, const Open& o) {
               name, o.promoteMs, o.blocks, o.workerMs, compileMs.size(), median(compileMs), sum(compileMs), loadMs.size(),
               median(loadMs), sum(loadMs), objectKiB, static_cast<unsigned long long>(o.counters.compiles),
               static_cast<unsigned long long>(o.counters.diskHits), static_cast<unsigned long long>(o.counters.stores));
+  std::printf("BENCH %-8s stage codes: %llu compiled, %llu shared, %llu loaded\n", name,
+              static_cast<unsigned long long>(o.counters.stageCompiles), static_cast<unsigned long long>(o.counters.stageHits),
+              static_cast<unsigned long long>(o.counters.stageLoads));
   std::printf("BENCH %-8s per image: host (memory, state) median %.2f ms, cache (key, lookup, load/link or store) median "
               "%.2f ms\n",
               name, median(hostMs), median(cacheMs));
@@ -243,13 +249,15 @@ int main(int argc, char** argv) {
   const Open nocache = openProject(fo, none, blocks);
   const Open cold = openProject(fo, disk, blocks);
   const Open warm = openProject(fo, disk, blocks);
+  const Open build = openProject(fo, disk, blocks, 1);
   report("nocache", nocache);
   report("cold", cold);
   report("warm", warm);
+  report("build", build);
   uint64_t bytes = 0, files = 0;
   for (const auto& f : fs::directory_iterator(dir, ec))
-    if (f.path().extension() == ".pqjit") bytes += fs::file_size(f.path(), ec), ++files;
-  std::printf("BENCH cache directory: %llu entries, %.1f MiB\n", static_cast<unsigned long long>(files),
+    if (f.path().extension() == ".pqjit" || f.path().extension() == ".pqstage") bytes += fs::file_size(f.path(), ec), ++files;
+  std::printf("BENCH cache directory: %llu files, %.1f MiB\n", static_cast<unsigned long long>(files),
               static_cast<double>(bytes) / (1024.0 * 1024.0));
   std::printf("BENCH first compile's cache overhead (includes hashing the executable once): cold %.1f ms\n",
               cold.stats.empty() ? 0.0 : cold.stats.front().cacheMs);
@@ -257,8 +265,9 @@ int main(int argc, char** argv) {
   const size_t n = std::min(cold.out.size(), warm.out.size());
   for (size_t i = 0; i < n; ++i) diff += std::memcmp(&cold.out[i], &warm.out[i], sizeof(float)) != 0;
   for (size_t i = 0; i < std::min(n, nocache.out.size()); ++i) diff += std::memcmp(&cold.out[i], &nocache.out[i], sizeof(float)) != 0;
-  std::printf("BENCH equal: %zu of %zu samples differ between the opens (cold / warm / no cache)\n", diff, n);
+  for (size_t i = 0; i < std::min(n, build.out.size()); ++i) diff += std::memcmp(&cold.out[i], &build.out[i], sizeof(float)) != 0;
+  std::printf("BENCH equal: %zu of %zu samples differ between the opens (cold / warm / other build / no cache)\n", diff, n);
   std::printf("system load during the run: %.0f %%\n", load.busyPercent());
   if (ownDir) fs::remove_all(dir, ec);
-  return diff == 0 && warm.counters.compiles == 0 ? 0 : 6;
+  return diff == 0 && warm.counters.compiles == 0 && build.counters.stageCompiles == 0 ? 0 : 6;
 }

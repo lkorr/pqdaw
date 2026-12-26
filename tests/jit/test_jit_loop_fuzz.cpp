@@ -167,7 +167,7 @@ std::string patchText(Rng& r) {
   return t + "}\n";
 }
 
-jit::Compiler& compiler(int k) {  // (PQ_JIT_LOOP_SLICES is not in the cache's key: one compiler per setting)
+jit::Compiler& compiler(int k) {  // (one per setting of PQ_JIT_LOOP_SLICES)
   static std::unique_ptr<jit::Compiler> c[2];
   if (!c[k]) {
     auto r = jit::Compiler::create();

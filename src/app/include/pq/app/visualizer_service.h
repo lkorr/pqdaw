@@ -59,6 +59,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <span>
 #include <utility>
 #include <vector>
@@ -94,7 +95,11 @@ public:
     bool thread = true;  // false: the caller runs the worker's turns (work()); tests
     double landSeconds = 3.0;  // an edit that has not landed is asked after at every turn for so long, then twice a second
     dsp::PrintStore::Config store;
-    size_t parkedBytes = size_t{64} << 20;  // what the prints of a project that is not shown are brought down to (park())
+    size_t parkedBytes = size_t{64} << 20;  // what the prints of a project that is not shown are brought down to (park()), and of one
+    double closedSeconds = 60.0;                // that is shown, so long after look(false): what is opened again sooner is as it was
+    // OPT C3: of a loop, a pass that sounds like the one before is not analysed. The first pass that counts begins a whole one, and so many
+    // seconds, after the last edit, jump or start: what rang on from before is over then (a release, an echo; feedback says itself how long).
+    double tailSeconds = 8.0;
   };
   // Not owned; the link outlives this. `p`: what the link plays now.
   VisualizerService(ProjectLink& link, doc::Snapshot p, Options options);
@@ -122,6 +127,7 @@ public:
     uint64_t wakeups = 0;     // turns of the worker
     uint64_t columns = 0;     // printed
     uint64_t transforms = 0;  // FFTs run (of the sources there are now)
+    uint32_t standing = 0;    // sources that are not analysed at the moment: their print of an earlier pass of the loop stands
     uint64_t lost = 0;        // frames the worker came too late for, over all sources (not printed)
     uint64_t compared = 0;    // documents compared for revisions
     double compareMs = 0.0;   // the longest of them
@@ -179,6 +185,7 @@ private:
   void rights(size_t row);          // which of its prints are right now (Row::current, still)
   void ask(uint64_t since);         // the worker compares doc_ (and moved_) for revisions; `since`: Asked::since
   void land();                      // the rows' states, once every edit is known to play
+  void repeats();                   // OPT C3: tells the worker who sounds the same in every pass of the loop
   void schedule();                  // a pump() on the UI thread, one at a time
   uint64_t now() const noexcept;    // the tap frame
 
@@ -215,6 +222,16 @@ private:
     std::vector<doc::DeviceId> plugins;
   } behind_;
   uint64_t latencySerial_ = 0;
+  // What repeats() told last: the sources (their numbers) with the seconds their feedback takes to fade, and the loop.
+  struct Repeat {
+    uint32_t slot = 0;
+    double settle = 0.0;
+    friend bool operator==(const Repeat&, const Repeat&) = default;
+  };
+  std::vector<Repeat> repeats_;
+  Ticks repeatFrom_ = 0, repeatTo_ = 0;
+  std::optional<uint64_t> repeatsAt_;  // the tap frame it asked at; none: at once
+  bool retell_ = false;                // the worker has sources that it was not told of
   std::shared_ptr<engine::SourceClock> clock_;
   std::vector<Row> rows_;                        // the project's order
   std::vector<views::VisualizerSource> list_;    // parallel to rows_; the master last, which sources() leaves out

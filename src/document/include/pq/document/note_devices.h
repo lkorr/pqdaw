@@ -74,8 +74,11 @@ struct NoteDeviceType {
   int32_t paramIndex(std::string_view name) const noexcept;  // −1: none
 };
 
-// Every registered type (registration order: the menus' order) and one by id (null: none).
+// The registered types that are offered (registration order: the menus' order), those that are not (the Drum Sequencer is shelved,
+// pq/views/shelved.h: a song that has one plays it), every one, and one of all by id (null: none).
 std::span<const NoteDeviceType> noteDeviceTypes();
+std::span<const NoteDeviceType> shelvedNoteDeviceTypes();
+std::span<const NoteDeviceType> allNoteDeviceTypes();
 const NoteDeviceType* findNoteDeviceType(std::string_view id) noexcept;
 // The patch of a catalog item "note:<type>" of a registered type.
 bool isNoteDevicePatch(std::string_view patch) noexcept;

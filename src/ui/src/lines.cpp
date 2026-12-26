@@ -11,27 +11,37 @@
 //   - smoothPolyline computes each vertex normal on the fly from its neighbours and carries it to the next
 //     segment, instead of filling a scratch array first, and computes each segment's length once instead of
 //     twice (PQ Meter's ext() lambda re-derives it per end). Divisions by a length become one reciprocal.
-//     Geometry is the same up to float rounding.
+//     The triangles are the same up to float rounding; segments share the vertices they meet in (OPT D3).
 
 namespace pq::ui {
 
 namespace {
 
-inline void writeQuadIdx(uint32_t* ix, uint32_t base, uint32_t i0, uint32_t i1, uint32_t i2, uint32_t i3) noexcept {
-  ix[0] = base + i0;
-  ix[1] = base + i1;
-  ix[2] = base + i2;
-  ix[3] = base + i0;
-  ix[4] = base + i2;
-  ix[5] = base + i3;
+inline void writeQuadIdx(uint32_t* ix, uint32_t i0, uint32_t i1, uint32_t i2, uint32_t i3) noexcept {
+  ix[0] = i0;
+  ix[1] = i1;
+  ix[2] = i2;
+  ix[3] = i0;
+  ix[4] = i2;
+  ix[5] = i3;
 }
 
-// The three quads of a ribbon segment: core, upper feather, lower feather. Vertices 0..3 are the core ring
-// (a+, b+, b−, a−), 4..7 the transparent outer ring in the same order.
-inline void writeRibbonIdx(uint32_t* ix, uint32_t base) noexcept {
-  writeQuadIdx(ix, base, 0, 1, 2, 3);
-  writeQuadIdx(ix + 6, base, 4, 5, 1, 0);
-  writeQuadIdx(ix + 12, base, 3, 2, 6, 7);
+// OPT D3: a ribbon is a row of sections, 4 vertices across it: outer +, core +, core −, outer − (the outer ones transparent). Segments
+// that meet in the same section share it; PQ Meter writes 8 vertices for each segment.
+constexpr uint32_t kSection = 4;
+inline void writeSection(Vertex* v, Vec2 p, Vec2 core, Vec2 outer, Vec2 uv, Rgba col) noexcept {
+  const Rgba clear = col & 0x00FFFFFFu;
+  v[0] = {{p.x + outer.x, p.y + outer.y}, uv, clear};
+  v[1] = {{p.x + core.x, p.y + core.y}, uv, col};
+  v[2] = {{p.x - core.x, p.y - core.y}, uv, col};
+  v[3] = {{p.x - outer.x, p.y - outer.y}, uv, clear};
+}
+// The three quads between the sections that start at vertices a and b: core, upper feather, lower feather (PQ Meter's triangles, in
+// its order).
+inline void writeRibbonIdx(uint32_t* ix, uint32_t a, uint32_t b) noexcept {
+  writeQuadIdx(ix, a + 1, b + 1, b + 2, a + 2);
+  writeQuadIdx(ix + 6, a, b, b + 1, a + 1);
+  writeQuadIdx(ix + 12, a + 2, b + 2, b + 3, a + 3);
 }
 
 // Unit normal (-dy, dx) of the direction b − a, or (0, 1) for a degenerate direction (PQ Meter's fallback
@@ -51,6 +61,15 @@ inline Vec2 unitNormal(Vec2 a, Vec2 b) noexcept {
 }
 
 inline Rgba clearOf(Rgba c) noexcept { return c & 0x00FFFFFFu; }
+
+inline bool samePlace(const Vertex* a, const Vertex* b) noexcept {
+  bool same = true;
+  for (uint32_t k = 0; k < kSection; ++k) {  // (no early way out: the branches would cost more than the compares)
+    same &= a[k].pos.x == b[k].pos.x;
+    same &= a[k].pos.y == b[k].pos.y;
+  }
+  return same;
+}
 
 }  // namespace
 
@@ -93,16 +112,15 @@ void splinePath(std::span<const Vec2> in, std::vector<Vec2>& out, float maxSegPx
 void smoothPolyline(DrawList& dl, const Vec2* pts, uint32_t n, Rgba col, float thickness, float feather) {
   if (n < 2 || thickness <= 0.0f) return;
   const Vec2 uv = dl.whiteUv();
-  const Rgba clear = clearOf(col);
   const float hw = std::max(0.05f, thickness * 0.5f);
   const float fw = std::max(0.05f, feather);
   const float ow = hw + fw;
 
   const uint32_t segs = n - 1;
-  const DrawList::PrimSpan sp = dl.primReserveSpan(segs * 18, segs * 8);
+  const DrawList::PrimSpan sp = dl.primReserveSpan(segs * 18, segs * 2 * kSection);  // (at most: see below)
   Vertex* v = sp.v;
   uint32_t* ix = sp.i;
-  uint32_t base = sp.base;
+  uint32_t next = sp.base;  // the index of v[0]
 
   // Per-vertex normals, averaged across the join (the chord of the two neighbours) so adjacent segments share
   // an edge direction and no seam shows through the fringe.
@@ -122,24 +140,20 @@ void smoothPolyline(DrawList& dl, const Vec2* pts, uint32_t n, Rgba col, float t
       ea = std::clamp(ca > 1e-3f ? 1.0f / ca : 1.0f, 1.0f, kMiterClamp);
       eb = std::clamp(cb > 1e-3f ? 1.0f / cb : 1.0f, 1.0f, kMiterClamp);
     }
-    const float iax = na.x * hw * ea, iay = na.y * hw * ea;
-    const float ibx = nb.x * hw * eb, iby = nb.y * hw * eb;
-    const float oax = na.x * ow * ea, oay = na.y * ow * ea;
-    const float obx = nb.x * ow * eb, oby = nb.y * ow * eb;
-    v[0] = {{a.x + iax, a.y + iay}, uv, col};
-    v[1] = {{b.x + ibx, b.y + iby}, uv, col};
-    v[2] = {{b.x - ibx, b.y - iby}, uv, col};
-    v[3] = {{a.x - iax, a.y - iay}, uv, col};
-    v[4] = {{a.x + oax, a.y + oay}, uv, clear};
-    v[5] = {{b.x + obx, b.y + oby}, uv, clear};
-    v[6] = {{b.x - obx, b.y - oby}, uv, clear};
-    v[7] = {{a.x - oax, a.y - oay}, uv, clear};
-    writeRibbonIdx(ix, base);
-    v += 8;
+    // OPT D3: the mitre is each segment's own, so the two sections at a joint may differ. Where they are the same to the bit (a smooth
+    // curve: mostly; a straight run: always) the segment starts from the one that is there.
+    writeSection(v, a, {na.x * hw * ea, na.y * hw * ea}, {na.x * ow * ea, na.y * ow * ea}, uv, col);
+    const uint32_t own = i != 0 && samePlace(v - kSection, v) ? 0u : kSection;
+    v += own;
+    next += own;
+    writeSection(v, b, {nb.x * hw * eb, nb.y * hw * eb}, {nb.x * ow * eb, nb.y * ow * eb}, uv, col);
+    writeRibbonIdx(ix, next - kSection, next);
+    v += kSection;
+    next += kSection;
     ix += 18;
-    base += 8;
     na = nb;
   }
+  dl.primReturn(segs * 2 * kSection - (next - sp.base));
 }
 
 void smoothPolylineCols(DrawList& dl, const Vec2* pts, const Rgba* cols, uint32_t n, float thickness, float feather) {
@@ -182,31 +196,24 @@ void smoothPolylineCols(DrawList& dl, const Vec2* pts, const Rgba* cols, uint32_
   }
 
   const uint32_t segs = n - 1;
-  // Per segment 8 vertices / 18 indices; per bevel 5 vertices / 9 indices.
-  const DrawList::PrimSpan sp = dl.primReserveSpan(segs * 18 + nBevel * 9, segs * 8 + nBevel * 5);
+  // Per point 4 vertices, per segment 18 indices; per bevel another 4 (each side ends square) and its own 5 vertices / 9 indices.
+  const DrawList::PrimSpan sp = dl.primReserveSpan(segs * 18 + nBevel * 9, (n + nBevel) * kSection + nBevel * 5);
   Vertex* v = sp.v;
   uint32_t* ix = sp.i;
-  uint32_t base = sp.base;
+  uint32_t base = sp.base;  // the index of v[0]
+  const auto section = [&](uint32_t i, Vec2 m) {
+    writeSection(v, pts[i], {m.x * hw, m.y * hw}, {m.x * (hw + fw), m.y * (hw + fw)}, uv, cols[i]);
+    v += kSection;
+    base += kSection;
+  };
+  section(0, off[0]);
   for (uint32_t i = 0; i < segs; ++i) {
-    const Vec2 a = pts[i], b = pts[i + 1];
-    // A bevelled end sits square on this segment's own normal.
-    const Vec2 na = bevel[i] ? segN[i] : off[i];
-    const Vec2 nb = bevel[i + 1] ? segN[i] : off[i + 1];
-    const Rgba ca = cols[i], cb = cols[i + 1];
-    const Vec2 ia{na.x * hw, na.y * hw}, ib{nb.x * hw, nb.y * hw};
-    const Vec2 oa{na.x * (hw + fw), na.y * (hw + fw)}, ob{nb.x * (hw + fw), nb.y * (hw + fw)};
-    v[0] = {{a.x + ia.x, a.y + ia.y}, uv, ca};
-    v[1] = {{b.x + ib.x, b.y + ib.y}, uv, cb};
-    v[2] = {{b.x - ib.x, b.y - ib.y}, uv, cb};
-    v[3] = {{a.x - ia.x, a.y - ia.y}, uv, ca};
-    v[4] = {{a.x + oa.x, a.y + oa.y}, uv, clearOf(ca)};
-    v[5] = {{b.x + ob.x, b.y + ob.y}, uv, clearOf(cb)};
-    v[6] = {{b.x - ob.x, b.y - ob.y}, uv, clearOf(cb)};
-    v[7] = {{a.x - oa.x, a.y - oa.y}, uv, clearOf(ca)};
-    writeRibbonIdx(ix, base);
-    v += 8;
+    // A bevelled end sits square on this segment's own normal, and so does the next segment's start on its own.
+    const uint32_t start = base - kSection;
+    section(i + 1, bevel[i + 1] ? segN[i] : off[i + 1]);
+    writeRibbonIdx(ix, start, start + kSection);
     ix += 18;
-    base += 8;
+    if (bevel[i + 1]) section(i + 1, segN[i + 1]);
   }
   // The bevels: on the outside of each sharp corner, a core triangle from the vertex to the two square
   // segment ends, and a feather strip beyond it.
@@ -235,30 +242,19 @@ void smoothBand(DrawList& dl, const Vec2* up, const Vec2* dn, uint32_t n, Rgba c
   const Vec2 uv = dl.whiteUv();
   const Rgba clear = clearOf(col);
   const float f = std::max(0.05f, feather);
-  const uint32_t segs = n - 1;
   // Body, plus a feather strip above and below. Column quads rather than a stroked outline: the two edges
   // meet and cross wherever the signal goes quiet, and an outline through that self-intersects.
-  const DrawList::PrimSpan sp = dl.primReserveSpan(segs * 18, segs * 8);
+  const DrawList::PrimSpan sp = dl.primReserveSpan((n - 1) * 18, n * kSection);
   Vertex* v = sp.v;
-  uint32_t* ix = sp.i;
-  uint32_t base = sp.base;
-  for (uint32_t i = 0; i < segs; ++i) {
-    const float x0 = up[i].x, x1 = up[i + 1].x;
-    const float t0 = up[i].y, t1 = up[i + 1].y;
-    const float b0 = dn[i].y, b1 = dn[i + 1].y;
-    v[0] = {{x0, t0}, uv, col};
-    v[1] = {{x1, t1}, uv, col};
-    v[2] = {{x1, b1}, uv, col};
-    v[3] = {{x0, b0}, uv, col};
-    v[4] = {{x0, t0 - f}, uv, clear};
-    v[5] = {{x1, t1 - f}, uv, clear};
-    v[6] = {{x1, b1 + f}, uv, clear};
-    v[7] = {{x0, b0 + f}, uv, clear};
-    writeRibbonIdx(ix, base);
-    v += 8;
-    ix += 18;
-    base += 8;
+  for (uint32_t i = 0; i < n; ++i, v += kSection) {
+    const float x = up[i].x, t = up[i].y, b = dn[i].y;
+    v[0] = {{x, t - f}, uv, clear};
+    v[1] = {{x, t}, uv, col};
+    v[2] = {{x, b}, uv, col};
+    v[3] = {{x, b + f}, uv, clear};
   }
+  uint32_t* ix = sp.i;
+  for (uint32_t i = 0; i + 1 < n; ++i, ix += 18) writeRibbonIdx(ix, sp.base + i * kSection, sp.base + (i + 1) * kSection);
 }
 
 void smoothCurve(DrawList& dl, std::span<const Vec2> pts, Rgba col, float thickness, float maxSegPx, float feather) {
@@ -339,28 +335,18 @@ void gradientPolyline(DrawList& dl, const Vec2* pts, const Rgba* cols, uint32_t 
 
 void gradientBand(DrawList& dl, const Vec2* top, const Rgba* topCol, float yBottom, float bottomScale, uint32_t n) {
   if (n < 2) return;
-  const uint32_t segs = n - 1;
-  const DrawList::PrimSpan sp = dl.primReserveSpan(segs * 6, segs * 4);
+  const DrawList::PrimSpan sp = dl.primReserveSpan((n - 1) * 6, n * 2);  // (OPT D3: top and bottom of a column, shared)
   const Vec2 uv = dl.whiteUv();
   // withAlpha in spectrum.cpp SCALES the alpha the colour already has (= mulAlpha): the per-column floor
   // fade is in that alpha, and the bottom edge stays a fraction of it.
   const float bs = std::clamp(bottomScale, 0.0f, 1.0f);
   Vertex* v = sp.v;
-  uint32_t* ix = sp.i;
-  uint32_t base = sp.base;
-  Rgba bottomPrev = mulAlpha(topCol[0], bs);
-  for (uint32_t i = 0; i < segs; ++i) {
-    const Rgba bottomNext = mulAlpha(topCol[i + 1], bs);
+  for (uint32_t i = 0; i < n; ++i, v += 2) {
     v[0] = {top[i], uv, topCol[i]};
-    v[1] = {top[i + 1], uv, topCol[i + 1]};
-    v[2] = {{top[i + 1].x, yBottom}, uv, bottomNext};
-    v[3] = {{top[i].x, yBottom}, uv, bottomPrev};
-    writeQuadIdx(ix, base, 0, 1, 2, 3);
-    bottomPrev = bottomNext;
-    v += 4;
-    ix += 6;
-    base += 4;
+    v[1] = {{top[i].x, yBottom}, uv, mulAlpha(topCol[i], bs)};
   }
+  uint32_t* ix = sp.i;
+  for (uint32_t a = sp.base, end = sp.base + 2 * (n - 1); a != end; a += 2, ix += 6) writeQuadIdx(ix, a, a + 2, a + 3, a + 1);
 }
 
 void splineSmooth(const float* src, float* dst, uint32_t n, int knotStep) {
@@ -466,7 +452,7 @@ void strokeSeries(DrawList& dl, std::span<const Vec2> pts, Rgba col, float thick
     }
     // BR.P: … of which, on a long path (a face zoomed in: a plot a thousand px wide and more), a ribbon needs only those
     // the line between its neighbours misses by a fifth of a px (PxPolyline): a slow curve is a few dozen chords, not
-    // one per px (8 vertices each).
+    // one per px (4 vertices each).
     PxPolyline line(kept);
     for (const Vec2& q : sp) line.add(q);
     line.finish();

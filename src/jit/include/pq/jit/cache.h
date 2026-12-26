@@ -8,30 +8,33 @@
 //      `readOnly` directory (the AOT seed shipped next to pqdaw.exe, `jit-aot/`, compiled for the baseline CPU),
 //   3. otherwise it compiles (Schedule → IR → LLVM passes → machine code) and stores the objects in `dir`. PX.5: LLVM
 //      runs only for the stage codes (a stage or pair function; the ramp-mode functions one calls) that no live or
-//      recently used image (32 MiB of stage objects stay alive after their images) has with the same IR and options;
+//      recently used image (32 MiB of them stay alive after their images) has with the same IR and options;
 //      the others share that object (an edit recompiles the
-//      stages it changed; equal stages of two units compile once).
+//      stages it changed; equal stages of two units compile once). OPT G1: nor for those that have a file in `dir`: their key
+//      leaves the executable out (src/cache.h stageKey says why), so a new build of pqdaw generates each unit's IR
+//      again and finds the machine code of every stage whose IR stayed the same.
 // A disk hit links the stored object into the JIT (no IR, no passes, no instruction selection) and rebuilds the image's
 // memory and pointer table from the current schedule exactly as a compile does, so a cached image computes what a
 // freshly compiled one computes, bit for bit (tests/jit/test_jit_cache.cpp).
 //
 // The key (128-bit xxh3) covers everything code generation reads: the schedule minus identities (state keys, noise
 // seeds, node indices, diagnostics), the image's memory layout, the compile options, the target CPU name and features,
-// the machine-code level, the LLVM version, the entry format and the identity of the executable that compiled it
+// the machine-code level, the LLVM version, the entry format, PQ_JIT_LOOP_SLICES and the identity of the executable that compiled it
 // (a hash of its file: generated code calls kernels at fixed offsets in that binary, and its own code generator is
 // part of the binary). State keys are left out on purpose: two tracks whose units differ only in their track ids share
 // one entry; their images still get their own state keys and seeds (the host is built from each schedule).
 //
 // Disk entries (<32 hex digits>.pqjit): a 64-byte header (magic, format version, key, payload size, xxh3-128 of the
 // payload), then the stage function names, the pointer-table description (host slots, kernel offsets), statistics and
-// the COFF objects (PX.5: one per stage code, with its stage key and the codes it calls; a loaded stage code some
-// live image already has is shared, so an edit after a restart still recompiles only its changed stages). Written to a unique temporary
+// the keys of its stage codes. OPT G3: each stage code is a file of its own (<stage key>.pqstage: the same header, the keys of
+// the codes it calls, the COFF object), written once however many units and edits hold it; one some live image already has is
+// not read. An entry whose stage code is gone is a miss. Written to a unique temporary
 // file and renamed over the entry (MoveFileExW), so readers see an old
 // entry or a new one, never half of one; concurrent writers of one key both succeed (last rename wins, same content).
 // Readers open with FILE_SHARE_DELETE, so an eviction or a replacing rename never waits for them. Anything that does
 // not validate (truncated, flipped bits, another format) is a miss: the entry is deleted (read-write dir only) and
 // recompiled. `dir` is bounded by `maxBytes`: after a store that takes it over the bound, the least recently used
-// entries (a hit refreshes the file's write time) are deleted until it is under 3/4 of it; abandoned temporary files
+// files (a hit refreshes the file's write time) are deleted until it is under 3/4 of it; abandoned temporary files
 // older than an hour go too.
 //
 // The cache never runs on the audio thread: lookups, loads and stores happen inside Compiler::compile (a compiler
@@ -49,7 +52,8 @@ struct CacheConfig {
   uint64_t maxBytes = uint64_t{512} << 20;      // bound of `dir`
   // Tests: every hit (memory or disk) also generates the IR again and compares its hash with the one recorded when
   // the code was compiled (entries record it only when the compiling Compiler had `verify` on). A mismatch means the
-  // key misses something code generation reads: it is counted, and the image is compiled instead.
+  // key misses something code generation reads: it is counted, and the image is compiled instead. OPT G1: a stage code whose
+  // unit is not in the cache is compiled although its file is there, and the two compared byte for byte.
   bool verify = false;
 };
 
@@ -64,8 +68,10 @@ struct CacheCounters {
   uint64_t rejected = 0;      // entries that did not validate (deleted when in `dir`)
   uint64_t uncacheable = 0;   // compiles whose code points at memory outside the executable (not shared, not stored)
   uint64_t evictedFiles = 0, evictedBytes = 0;
-  // PX.5: per stage code of the compiles above: compiled by LLVM, or shared with live / recent code (same IR).
-  uint64_t stageCompiles = 0, stageHits = 0;
+  // PX.5: per stage code of the compiles above: compiled by LLVM, shared with live / recent code (same IR), or (OPT G1)
+  // loaded from its file in `dir`.
+  uint64_t stageCompiles = 0, stageHits = 0, stageLoads = 0;
+  uint64_t retainedBytes = 0;     // OPT G2a: memory the recently used stage codes hold now (objects and linked blocks)
   uint64_t verified = 0;          // hits whose IR hash was compared (verify)
   uint64_t verifyMismatches = 0;  // ... and differed (must stay 0)
   // M1 review L6: machine code is released when its last image goes, without waiting for a compile in progress.

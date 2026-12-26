@@ -103,12 +103,14 @@ private:
   std::atomic<uint64_t> dropped_{0};  // VP.13a (review L3): read on the main thread
 };
 
+// `kPoints` a block; `kNewest`: when they are used up the last one gives way to a newer one, else the newer one is refused.
+template <uint32_t kPoints, bool kNewest>
 class ParamQueueImpl final : public U::ImplementsNonDestroyable<U::Directly<IParamValueQueue>> {
 public:
   ParamID id = 0;
   uint32_t count = 0;
-  int32 offsets[kMaxPointsPerParam] = {};
-  ParamValue values[kMaxPointsPerParam] = {};
+  int32 offsets[kPoints] = {};
+  ParamValue values[kPoints] = {};
 
   ParamID PLUGIN_API getParameterId() override { return id; }
   int32 PLUGIN_API getPointCount() override { return int32(count); }
@@ -130,7 +132,10 @@ public:
       index = int32(count - 1);
       return true;
     }
-    if (count >= kMaxPointsPerParam) return false;
+    if (count >= kPoints) {
+      if constexpr (kNewest) --count;
+      else return false;
+    }
     offsets[count] = offset;
     values[count] = value;
     index = int32(count++);
@@ -138,17 +143,19 @@ public:
   }
 };
 
+template <uint32_t kPoints, bool kNewest>
 class ParamChangesImpl final : public U::ImplementsNonDestroyable<U::Directly<IParameterChanges>> {
 public:
-  void reserve(uint32_t n) { queues_ = std::make_unique<ParamQueueImpl[]>(n); cap_ = n; used_ = 0; }
+  using Queue = ParamQueueImpl<kPoints, kNewest>;
+  void reserve(uint32_t n) { queues_ = std::make_unique<Queue[]>(n); cap_ = n; used_ = 0; }
   void clear() noexcept { used_ = 0; }
   uint32_t used() const noexcept { return used_; }
-  ParamQueueImpl& queue(uint32_t i) noexcept { return queues_[i]; }
+  Queue& queue(uint32_t i) noexcept { return queues_[i]; }
   uint64_t dropped() const noexcept { return dropped_.load(std::memory_order_relaxed); }
 
   bool addPoint(ParamID id, int32 offset, ParamValue v) noexcept {  // RT-safe
     int32 qi = 0, pi = 0;
-    ParamQueueImpl* q = find(id, qi);
+    Queue* q = find(id, qi);
     if (!q || !q->add(offset, v, pi)) {
       dropped_.fetch_add(1, std::memory_order_relaxed);
       return false;
@@ -167,17 +174,17 @@ public:
   }
 
 private:
-  ParamQueueImpl* find(ParamID id, int32& index) noexcept {
+  Queue* find(ParamID id, int32& index) noexcept {
     for (uint32_t i = 0; i < used_; ++i)
       if (queues_[i].id == id) { index = int32(i); return &queues_[i]; }
     if (used_ >= cap_) return nullptr;
-    ParamQueueImpl& q = queues_[used_];
+    Queue& q = queues_[used_];
     q.id = id;
     q.count = 0;
     index = int32(used_++);
     return &q;
   }
-  std::unique_ptr<ParamQueueImpl[]> queues_;
+  std::unique_ptr<Queue[]> queues_;
   uint32_t cap_ = 0, used_ = 0;
   std::atomic<uint64_t> dropped_{0};  // VP.13a (review L3)
 };
@@ -341,10 +348,26 @@ struct Vst3Instance::Impl {
   std::vector<std::vector<float>> scratch;             // output channels we do not deliver
   std::vector<float*> mainOutScratch;                  // the main output bus's scratch channels
   EventListImpl inEvents, outEvents;
-  ParamChangesImpl inParams, outParams;
+  ParamChangesImpl<kMaxPointsPerParam, false> inParams;
+  // OPT I6: of what the plugin reports only each param's last value is taken (process): a few points are enough. At
+  // kMaxPointsPerParam the queues were 200 KB an instance, for nothing.
+  ParamChangesImpl<4, true> outParams;
   ProcessContext context{};
   ProcessData data;
   std::vector<ParamID> midiMap;  // [channel * kMidiSlots + slot]
+  // MIDI controller → parameter map (bend, aftertouch, CC), read once: IMidiMapping is a controller call.
+  void readMidiMap() {
+    midiMap.clear();
+    auto mm = U::cast<IMidiMapping>(controller);
+    if (!mm) return;
+    midiMap.assign(size_t(16) * kMidiSlots, kNoParam);
+    for (int16 ch = 0; ch < 16; ++ch)
+      for (int slot = 0; slot < kMidiSlots; ++slot) {
+        ParamID id = kNoParam;
+        if (mm->getMidiControllerAssignment(0, ch, CtrlNumber(slot), id) == kResultTrue)
+          midiMap[size_t(ch) * kMidiSlots + size_t(slot)] = id;
+      }
+  }
 
   struct PendingParam {
     uint32_t id = 0;
@@ -521,17 +544,7 @@ Status Vst3Instance::activate(double sampleRate, uint32_t maxBlockFrames, bool o
   m.inParams.reserve(kMaxParamQueuesPerBlock);
   m.outParams.reserve(kMaxParamQueuesPerBlock);
 
-  // MIDI controller → parameter map (bend, aftertouch, CC), read once: IMidiMapping is a controller call.
-  m.midiMap.clear();
-  if (auto mm = U::cast<IMidiMapping>(m.controller)) {
-    m.midiMap.assign(size_t(16) * kMidiSlots, kNoParam);
-    for (int16 ch = 0; ch < 16; ++ch)
-      for (int slot = 0; slot < kMidiSlots; ++slot) {
-        ParamID id = kNoParam;
-        if (mm->getMidiControllerAssignment(0, ch, CtrlNumber(slot), id) == kResultTrue)
-          m.midiMap[size_t(ch) * kMidiSlots + size_t(slot)] = id;
-      }
-  }
+  m.readMidiMap();
 
   m.data = ProcessData{};
   m.data.processMode = offline ? kOffline : kRealtime;  // VP.4: an offline render
@@ -695,7 +708,7 @@ ProcessStatus Vst3Instance::process(const ProcessBlock& b) noexcept {  // RT-saf
   }
   // Processor-reported parameter values → the main thread.
   for (uint32_t i = 0; i < m.outParams.used(); ++i) {
-    ParamQueueImpl& q = m.outParams.queue(i);
+    const auto& q = m.outParams.queue(i);
     if (q.count > 0) m.requests.pushEdit({ParamEdit::Kind::Output, q.id, q.values[q.count - 1]});
   }
   // Output channels the plugin does not have: a mono plugin's one in both, else silence.
@@ -766,6 +779,15 @@ Result<ParamInfo> Vst3Instance::paramInfo(uint32_t index) {
   if (pi.flags & ParameterInfo::kIsReadOnly) out.flags |= ParamInfo::ReadOnly;
   if (pi.flags & ParameterInfo::kIsBypass) out.flags |= ParamInfo::Bypass;
   return out;
+}
+
+std::vector<uint32_t> Vst3Instance::midiParams() {
+  impl_->readMidiMap();
+  std::vector<uint32_t> ids(impl_->midiMap.begin(), impl_->midiMap.end());
+  std::sort(ids.begin(), ids.end());
+  ids.erase(std::unique(ids.begin(), ids.end()), ids.end());
+  if (!ids.empty() && ids.back() == kNoParam) ids.pop_back();
+  return ids;
 }
 
 double Vst3Instance::getParam(uint32_t id) {

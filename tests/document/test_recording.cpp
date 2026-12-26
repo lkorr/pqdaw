@@ -23,6 +23,7 @@
 #include "pq/document/serialize.h"
 #include "pq/document/edit_clips.h"
 #include "pq/document/edit_tracks.h"
+#include "../project_text.h"
 
 using namespace pq;
 using namespace pq::doc;
@@ -213,8 +214,6 @@ TEST_CASE("recording: take lanes — audition is a Sequence change of what the t
   commit(r.store, ops::setAuditionTake(r.doc(), r.audio, take));
   CHECK(r.store.lastChanges().sequenceOnly());
   CHECK(*frameAt(r.lowered(r.audio), r.doc().timeline->tempoMap, 0.5) == doctest::Approx(48000.0));
-  // The sample a take plays cannot leave the table.
-  CHECK_FALSE(r.store.dispatch(Batch{"x", {RemoveClip{{r.audio, main.id}}, RemoveSample{r.sample}}}).ok());
   // A tempo edit re-derives the take's Off clip too (it keeps its seconds).
   REQUIRE(r.store.dispatch(SetTempoMap{{TempoPoint{0, 60.0, TempoCurve::Step}}}).ok());
   const AudioClip& tc = *r.track(r.audio).takes[0]->clips[0].audio;
@@ -699,7 +698,7 @@ TEST_CASE("recording: save -> load is deep-equal with every new field set, byte-
   CHECK(comped->audio->warp == AudioWarp::Off);  // a piece of the take's Off clip
   const LaneId auditioned = r.track(r.midi).auditionTake;
   REQUIRE(auditioned.valid());
-  auto text = serializeProject(p);
+  auto text = pq::test::spaced(serializeProject(p));
   REQUIRE_MESSAGE(text.ok(), (text.ok() ? std::string() : text.error().message));
   CHECK(text->find("\"schemaVersion\": 23") != std::string::npos);
   auto back = parseProject(*text);
@@ -711,7 +710,7 @@ TEST_CASE("recording: save -> load is deep-equal with every new field set, byte-
   bool texture = false;
   for (const ClipSlot& s : la.clips) texture = texture || (s.audio->warp == AudioWarp::Texture && s.audio->markers.size() == 2);
   CHECK(texture);
-  auto again = serializeProject(*back->project);
+  auto again = pq::test::spaced(serializeProject(*back->project));
   REQUIRE(again.ok());
   CHECK(*again == *text);
 

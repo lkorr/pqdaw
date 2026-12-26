@@ -329,6 +329,76 @@ TEST_CASE("partial redraw: 100 random damage sequences of a draw-list scene equa
   CHECK(gpu().ctx->validationErrorCount() == 0);
 }
 
+TEST_CASE("OPT D5: a partial frame holds a command against the damage rect of the one before it, and against no more once one has all of it") {
+  constexpr uint32_t W = 160, H = 160;
+  Renderer& renderer = *gpu().renderer;
+  std::vector<ClipRect> rects;
+  for (int32_t y = 0; y < 4; ++y)
+    for (int32_t x = 0; x < 4; ++x) rects.push_back({40 * x + 5, 40 * y + 5, 40 * x + 25, 40 * y + 25});
+  DrawList dl;
+  const auto build = [&](Rgba col) {  // as the tree paints: rect by rect, ten commands in each; one below them that reaches all
+    dl.reset(W, H);
+    dl.addRectFilled({0, 0, 160, 160}, rgba(20, 30, 40));
+    for (const ClipRect& r : rects)
+      for (int32_t k = 0; k < 10; ++k) {
+        const Rect part{static_cast<float>(r.x0 + 2 * k), static_cast<float>(r.y0), static_cast<float>(r.x0 + 2 * k + 1), static_cast<float>(r.y1)};
+        dl.pushClip(part);
+        dl.addRectFilled(part, col);
+        dl.popClip();
+      }
+  };
+  auto partialTarget = makeTarget(W, H);
+  auto fullTarget = makeTarget(W, H);
+  const DrawLayer layer{&dl, kTransientLayer, 0};
+  build(rgba(200, 0, 0));
+  REQUIRE(partialTarget->draw(renderer, fullFrame({&layer, 1})).ok());
+  build(rgba(0, 200, 100));
+  REQUIRE(dl.commands().size() == 161);
+  const Renderer::Stats before = renderer.stats();
+  REQUIRE(partialTarget->draw(renderer, partialFrame({&layer, 1}, rects)).ok());
+  const Renderer::Stats after = renderer.stats();
+  CHECK(after.commands - before.commands == 161);
+  CHECK(after.draws - before.draws == 16 + 160);
+  CHECK(after.clipTests - before.clipTests == 16 + 16 * (10 + 1));  // (it was 161 * 16: the first in a rect looks at the last one's too)
+  CHECK(after.vertices - before.vertices == dl.vertices().size());
+  CHECK(after.indices - before.indices == dl.indices().size());
+  REQUIRE(fullTarget->draw(renderer, fullFrame({&layer, 1})).ok());
+  requireIdentical(readBack(*partialTarget), readBack(*fullTarget), "partial-damage-rect-order");
+}
+
+namespace {
+double gFrameClock = 0.0;
+}  // namespace
+
+TEST_CASE("OPT D7: the frames' GPU buffers start again smaller once they were far too large for seconds, after a rest, and draw on") {
+  auto r = Renderer::create(*gpu().ctx, OffscreenTarget::kFormat, 1);
+  REQUIRE(r.ok());
+  Renderer& renderer = **r;
+  gFrameClock = 100.0;
+  renderer.setClockForTest([]() noexcept { return gFrameClock; });
+  auto target = makeTarget(16, 16);
+  DrawList dl;
+  const auto frame = [&](uint32_t quads, double after) {
+    gFrameClock += after;
+    dl.reset(16, 16);
+    for (uint32_t i = 0; i < quads; ++i) dl.addRectFilled({0, 0, 4, 4}, rgba(10, 200, 30));
+    REQUIRE(target->draw(renderer, dl, rgba(0, 0, 0)).ok());
+  };
+  constexpr VkDeviceSize MB = VkDeviceSize(1) << 20;
+  frame(104'000, 0.0);  // 416k vertices, 624k indices
+  CHECK(renderer.drawBufferBytes() == (8 + 4) * MB);
+  for (int i = 0; i < 600; ++i) frame(3, 1.0 / 60.0);
+  CHECK(renderer.drawBufferBytes() == (8 + 4) * MB);  // ten seconds, but of an animation
+  frame(3, 1.0);
+  CHECK(renderer.drawBufferBytes() == (4 + 4) * MB);
+  const Image img = readBack(*target);
+  CHECK(img.pixel(1, 1)[1] == 200);
+  CHECK(img.pixel(8, 8)[1] == 0);
+  frame(25'000, 1.0);  // an ordinary large frame fits
+  frame(3, 10.0);
+  CHECK(renderer.drawBufferBytes() == (4 + 4) * MB);
+}
+
 TEST_CASE("partial redraw: a playhead over a retained `lines` layer equals the full scene (100 random sequences)") {
   constexpr uint32_t W = kDefaultSceneWidth, H = kDefaultSceneHeight;
   Renderer& renderer = *gpu().renderer;

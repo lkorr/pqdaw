@@ -19,6 +19,7 @@
 #include <functional>
 #include <iterator>
 #include <unordered_map>
+#include <utility>
 
 namespace pq::ui {
 
@@ -47,6 +48,7 @@ struct Font {
   FT_Int32 loadFlags = 0;
   FT_Render_Mode renderMode = FT_RENDER_MODE_NORMAL;
   FontMetrics metrics;
+  bool warm = false;  // printable ASCII is rasterised (font())
 };
 
 struct GlyphSlot {
@@ -269,6 +271,12 @@ struct TextSystem::Impl {
     return true;
   }
 
+  void warmAscii(FontId id) {
+    if (std::exchange(fonts[id].warm, true)) return;
+    for (uint32_t c = 0x20; c < 0x7F; ++c)
+      if (const FT_UInt gid = FT_Get_Char_Index(fonts[id].ft, c); gid != 0) (void)glyph(id, gid);
+  }
+
   // Runs HarfBuzz on `utf8`; the output stays in `buf`.
   uint32_t hbShape(const Font& f, std::string_view utf8) {
     hb_buffer_clear_contents(buf);
@@ -471,12 +479,14 @@ Result<FaceId> TextSystem::loadFaceFromMemory(std::vector<uint8_t> bytes, std::s
   return static_cast<FaceId>(impl_->faces.size() - 1);
 }
 
-Result<FontId> TextSystem::font(FaceId face, uint32_t pixelSize, const FontOptions& options) {
+Result<FontId> TextSystem::font(FaceId face, uint32_t pixelSize, const FontOptions& options, bool warm) {
   if (face >= impl_->faces.size()) return Error{ErrorCode::InvalidArgument, "TextSystem::font: bad face", {}};
   if (pixelSize < 4 || pixelSize > 256) return Error{ErrorCode::InvalidArgument, "TextSystem::font: size out of range", {}};
   for (size_t i = 0; i < impl_->fonts.size(); ++i) {
     const Font& f = impl_->fonts[i];
-    if (f.face == face && f.pixelSize == pixelSize && f.options == options) return static_cast<FontId>(i);
+    if (f.face != face || f.pixelSize != pixelSize || !(f.options == options)) continue;
+    if (warm) impl_->warmAscii(static_cast<FontId>(i));
+    return static_cast<FontId>(i);
   }
   const Face& fc = impl_->faces[face];
   Font f;
@@ -507,9 +517,9 @@ Result<FontId> TextSystem::font(FaceId face, uint32_t pixelSize, const FontOptio
   impl_->fonts.push_back(f);
   const FontId id = static_cast<FontId>(impl_->fonts.size() - 1);
   // Impl's destructor releases the FT_Face and the hb_font.
-  // Warm the printable ASCII range so ordinary UI text never rasterises mid-frame.
-  for (uint32_t c = 0x20; c < 0x7F; ++c)
-    if (const FT_UInt gid = FT_Get_Char_Index(f.ft, c); gid != 0) impl_->glyph(id, gid);
+  // OPT D2: only when asked. A size met while zooming needs the few letters shown, and gets them as they are shaped: 94 of them at once
+  // are 1.5 to 2 ms in the middle of a frame.
+  if (warm) impl_->warmAscii(id);
   return id;
 }
 

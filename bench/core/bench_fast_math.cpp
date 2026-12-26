@@ -11,7 +11,6 @@
 
 #include "pq/core/cpu.h"
 #include "pq/core/fast_math.h"
-#include "pq/core/units.h"
 #include "pq_bench.h"
 
 namespace {
@@ -78,19 +77,5 @@ int main() {
       [](float x) { return pq::fastTan(x); }, [](__m256 x) { return pq::fastTan(x); });
   run("tanh [-5,5]", b, -5.0f, 5.0f, [](float x) { return std::tanh(x); },
       [](float x) { return pq::fastTanh(x); }, [](__m256 x) { return pq::fastTanh(x); });
-
-  // Units: the precise reference path is double; the fast path is float.
-  run("centsToHz [-6000,6000]", b, -6000.0f, 6000.0f,
-      [](float c) { return static_cast<float>(pq::centsToHz(c, 261.626)); },
-      [](float c) { return pq::fastCentsToHz(c, 261.626f); },
-      [](__m256 c) { return pq::fastCentsToHz(c, _mm256_set1_ps(261.626f)); });
-  run("hzToCents [20,20000]", b, 20.0f, 20000.0f,
-      [](float hz) { return static_cast<float>(pq::hzToCents(hz, 261.626)); },
-      [](float hz) { return pq::fastHzToCents(hz, 261.626f); },
-      [](__m256 hz) { return pq::fastHzToCents(hz, _mm256_set1_ps(261.626f)); });
-  run("dbToGain [-100,24]", b, -100.0f, 24.0f, [](float db) { return static_cast<float>(pq::dbToGain(db)); },
-      [](float db) { return pq::fastDbToGain(db); }, [](__m256 db) { return pq::fastDbToGain(db); });
-  run("gainToDb [1e-5,4]", b, 1e-5f, 4.0f, [](float g) { return static_cast<float>(pq::gainToDb(g)); },
-      [](float g) { return pq::fastGainToDb(g); }, [](__m256 g) { return pq::fastGainToDb(g); });
   return 0;
 }

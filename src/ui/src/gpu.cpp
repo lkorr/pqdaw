@@ -271,6 +271,9 @@ Status GpuContext::finish() {
   aci.instance = instance_;
   aci.physicalDevice = physical_;
   aci.device = device_;
+  // OPT D6: memory is taken in blocks of an eighth of this at first, then larger ones. VMA's 256 MB (first blocks of 32 MB in every
+  // memory type) is meant for a game's assets; an image larger than half of it gets its own allocation.
+  aci.preferredLargeHeapBlockSize = VkDeviceSize(64) << 20;
   if (VkResult r = vmaCreateAllocator(&aci, &allocator_); r != VK_SUCCESS) return vkError("vmaCreateAllocator", r);
 
   VkCommandPoolCreateInfo pci{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
@@ -298,7 +301,7 @@ GpuContext::~GpuContext() {
 GpuContext::MemoryStats GpuContext::memoryStats() const noexcept {
   VmaTotalStatistics st{};
   vmaCalculateStatistics(allocator_, &st);
-  return {st.total.statistics.allocationCount, st.total.statistics.allocationBytes};
+  return {st.total.statistics.allocationCount, st.total.statistics.allocationBytes, st.total.statistics.blockBytes};
 }
 
 Status GpuContext::submitAndWaitImpl(void (*fn)(VkCommandBuffer, void*), void* user) {

@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "plugin_test_util.h"
+#include "pq/plugins/instance.h"
 
 using namespace pq::plugins;
 namespace fs = std::filesystem;
@@ -72,7 +73,7 @@ TEST_CASE("scanner: both formats scanned in child processes, then served from th
   CHECK(sv->plugins[0].uid.size() == 32);
   CHECK(sv->plugins[0].category == PluginCategory::Instrument);
   CHECK(sv->plugins[0].noteExpressionTuning);
-  CHECK(sv->plugins[0].params.size() == 3 + 16);  // gain, latency, state + 16 hidden bend params
+  CHECK(sv->plugins[0].params.size() == 3);  // gain, latency, state; OPT I1: not the 16 hidden bend params
   CHECK(sc->plugins[0].format == PluginFormat::Clap);
   CHECK(sc->plugins[0].uid == "dev.pqdaw.tests.synth");
   CHECK(sc->plugins[0].params.size() == 3);
@@ -98,6 +99,43 @@ TEST_CASE("scanner: both formats scanned in child processes, then served from th
   CHECK(changed.stats.childrenLaunched == 1);
   CHECK(changed.stats.failed == 0);
   CHECK(fs::last_write_time(cfg.cacheFile) != written);
+}
+
+TEST_CASE("OPT I1 scanner: the params that stand for a MIDI controller are left out, the others stay") {
+  const PluginDescriptor d = pqt::describeOne(pqt::synthPath(PluginFormat::Vst3));
+  REQUIRE(!d.uid.empty());
+  auto made = PluginInstance::create(d);
+  REQUIRE(made.ok());
+  PluginInstance& p = **made;
+  CHECK(p.paramCount() == 3 + 16);
+  const std::vector<uint32_t> midi = p.midiParams();
+  REQUIRE(midi.size() == 16);
+  for (uint32_t ch = 0; ch < 16; ++ch) CHECK(midi[ch] == 100 + ch);
+  REQUIRE(d.params.size() == 3);
+  for (const ParamInfo& q : d.params) CHECK(q.id < 100);
+  // State is not automatable either, but no controller is mapped to it.
+  CHECK(std::any_of(d.params.begin(), d.params.end(), [](const ParamInfo& q) { return q.id == 3 && (q.flags & ParamInfo::Automatable) == 0; }));
+
+  const PluginDescriptor c = pqt::describeOne(pqt::synthPath(PluginFormat::Clap));
+  auto clap = PluginInstance::create(c);
+  REQUIRE(clap.ok());
+  CHECK((*clap)->midiParams().empty());
+}
+
+TEST_CASE("OPT I2 scanner: the service hands its result over, once") {
+  pqt::TempDir dir("take");
+  copyGoodPlugins(dir.path);
+  ScanConfig cfg;
+  cfg.childExe = pqt::scanExe();
+  cfg.cacheFile = (dir.path / "cache.json").string();
+  cfg.folders = {dir.str()};
+  ScanService service;
+  CHECK(service.takeResult().entries.empty());
+  size_t atFinish = 0;
+  REQUIRE(service.start(cfg, [&] { atFinish = service.takeResult().entries.size(); }));
+  service.wait();
+  CHECK(atFinish == 4);
+  CHECK(service.takeResult().entries.empty());
 }
 
 TEST_CASE("scanner: a plugin that crashes while loading fails its file, not the scanner") {

@@ -4,7 +4,7 @@
 // grain of its granulator — no probe, no recompile. The VoiceTap discipline (pq/core/voice_tap.h):
 //   - Writer (audio thread): the `granular` kernel, once per call and voice group, writes one record of the group's
 //     live grains (where each reads, 0 … 1 of the sample; its window's amplitude now; its pan; its lane) into the
-//     group's ring of `depth` records. With no reader registered write() returns after one relaxed load (wanted()),
+//     group's ring of `depth` records. With no reader registered write() returns after one load (wanted()),
 //     so an unwatched granulator costs nothing more.
 //   - Lossy: the writer never waits; it overwrites the oldest record. A reader checks after copying whether the record
 //     may have been overwritten meanwhile (a seqlock on the group's free-running record count) and drops it.
@@ -12,15 +12,16 @@
 //     crossfade interleave their records for that time (the display is lossy).
 // Reader (any non-RT thread): latest() copies the newest record of a group; GrainTapReader keeps the newest record
 // per group and drops groups that went quiet (staleAfter).
-// Memory per tap: groups × depth × sizeof(GrainTapRecord) (9 × 8 × 4.1 KiB ≈ 295 KiB for 64 voices).
+// Memory per tap: groups × depth × sizeof(GrainTapRecord) (9 × 8 × 4.1 KiB ≈ 295 KiB for 64 voices), made by the first
+// reader before it announces itself (OPT E4).
 
 #include <atomic>
 #include <cstdint>
 #include <memory>
 #include <vector>
 
-#include "pq/core/aligned_buffer.h"
 #include "pq/core/cache_line.h"
+#include "pq/core/late_buffer.h"
 
 namespace pq {
 
@@ -55,10 +56,14 @@ public:
   uint32_t groups() const noexcept { return groups_; }
   uint32_t depth() const noexcept { return depth_; }
 
-  // ---- interest (any thread) ----
-  void addReader() noexcept { readers_.fetch_add(1, std::memory_order_relaxed); }
+  // ---- interest (any thread but the audio thread) ----
+  void addReader() {
+    ring_.make();
+    readers_.fetch_add(1, std::memory_order_release);
+  }
   void removeReader() noexcept { readers_.fetch_sub(1, std::memory_order_relaxed); }
-  bool wanted() const noexcept { return readers_.load(std::memory_order_relaxed) > 0; }  // RT-safe
+  bool wanted() const noexcept { return readers_.load(std::memory_order_acquire) > 0; }  // RT-safe (then ring_ is made)
+  bool allocated() const noexcept { return ring_.made(); }
 
   // ---- writer (audio thread) ----
   // The record to fill for `group` (null when no reader is registered or group ≥ groups()); commit() publishes it with
@@ -79,7 +84,7 @@ private:
   };
   const uint32_t groups_, depth_, mask_;
   std::unique_ptr<GroupHead[]> heads_;
-  AlignedBuffer<GrainTapRecord> ring_;  // [group · depth + slot]
+  LateBuffer<GrainTapRecord> ring_;  // [group · depth + slot]
   alignas(kHotLineSeparation) std::atomic<int32_t> readers_{0};
 };
 

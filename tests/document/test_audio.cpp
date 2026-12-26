@@ -20,6 +20,7 @@
 #include "pq/document/edit_tracks.h"
 #include "pq/document/modules.h"
 #include "pq/document/serialize.h"
+#include "../project_text.h"
 
 using namespace pq;
 using namespace pq::doc;
@@ -392,13 +393,8 @@ TEST_CASE("audio: the crossfade drop rule, and every audio edit is one undo step
   commit(f.store, ops::setAudioClipWarp(f.doc(), one, AudioWarp::RePitch, 100.0));
   CHECK(f.store.lastChanges().sequenceOnly());
   commit(f.store, ops::setAudioClipLoop(f.doc(), b, ClipLoop{true, 0, kPpq}));
-  // Rename, colour, deactivate (generic edits).
-  REQUIRE(f.store.dispatch(RenameClip{b, "renamed"}).ok());
-  CHECK(f.store.lastChanges().metaOnly());
-  REQUIRE(f.store.dispatch(SetClipColour{b, Colour{0x112233}}).ok());
+  // Deactivate (a generic edit).
   REQUIRE(f.store.dispatch(SetClipActive{b, false}).ok());
-  CHECK(f.clip(f.audio, b.clip).name == "renamed");
-  CHECK(f.clip(f.audio, b.clip).colour == Colour{0x112233});
   CHECK_FALSE(f.clip(f.audio, b.clip).active);
   CHECK_FALSE(f.lowered(f.audio).clips.at(1).playable);
 }
@@ -429,8 +425,6 @@ TEST_CASE("audio: generic clip edits — move to another audio track, Alt-copy, 
   CHECK(f.track(f.audio2).clips.empty());
   // Consolidating audio clips is not supported yet (it renders).
   CHECK_FALSE(ops::consolidateClips(f.doc(), ids, std::span<const ClipRef>(&e.clips.at(0), 1)).ok());
-  // Unused samples stay in the table; a used one cannot be removed.
-  CHECK_FALSE(f.store.dispatch(RemoveSample{f.sample}).ok());
 }
 
 TEST_CASE("audio: time edits move and cut audio clips like note clips") {
@@ -511,7 +505,9 @@ struct RichAudio : AudioProject {
     REQUIRE(store.dispatch(AddTuning{TuningSlot{t19, "Tuning B", Colour{0x80A040}, d}}).ok());
     REQUIRE(store.dispatch(SetClipTuning{c, TuningAssignment::mainTuning(t19)}).ok());
     REQUIRE(store.dispatch(SetClipActive{c, false}).ok());
-    REQUIRE(store.dispatch(RenameClip{c, "re-pitched"}).ok());
+    AudioClip named = clip(audio2, c.clip);
+    named.name = "re-pitched";
+    REQUIRE(store.dispatch(SetAudioClip{c, std::make_shared<const AudioClip>(std::move(named))}).ok());
   }
 };
 
@@ -521,7 +517,7 @@ TEST_CASE("audio: fixtures/audio — save → load is deep-equal with every fiel
   RichAudio f;
   Result<std::string> text = serializeProject(f.doc(), f.store.view());
   REQUIRE_MESSAGE(text.ok(), (text.ok() ? std::string() : text.error().message));
-  CHECK(text->rfind("{\n  \"schemaVersion\": " + std::to_string(kSchemaVersion) + ",", 0) == 0);
+  CHECK(text->rfind("{\n \"schemaVersion\": " + std::to_string(kSchemaVersion) + ",", 0) == 0);
   const std::string path = fixturePath("audio/project.pqd");
   if (std::getenv("PQ_UPDATE_FIXTURES")) {
     std::ofstream(path, std::ios::binary) << *text;
@@ -535,7 +531,7 @@ TEST_CASE("audio: fixtures/audio — save → load is deep-equal with every fiel
   REQUIRE_MESSAGE(file.ok(), (file.ok() ? std::string() : file.error().message));
   CHECK(*file->project == f.doc());
   // An Off clip's length in the file is re-derived from the tempo map.
-  std::string edited = *text;
+  std::string edited = pq::test::spaced(*text);
   const std::string key = "\"length\": " + std::to_string(f.track(f.audio).clips[0].length());
   const size_t at = edited.find(key);
   REQUIRE(at != std::string::npos);
@@ -547,7 +543,7 @@ TEST_CASE("audio: fixtures/audio — save → load is deep-equal with every fiel
 
 TEST_CASE("audio: strict reader errors name the path") {
   RichAudio f;
-  const std::string text = *serializeProject(f.doc(), f.store.view());
+  const std::string text = *pq::test::spaced(serializeProject(f.doc(), f.store.view()));
   auto broken = [&](const std::string& from, const std::string& to) {
     std::string t = text;
     const size_t at = t.find(from);
@@ -567,7 +563,7 @@ TEST_CASE("audio: strict reader errors name the path") {
   CHECK_FALSE(broken("\"hash\": \"0123456789abcdef\"", "\"hash\": \"xyz\"").ok());
   // An audio clip on a MIDI track, a note clip's key on an audio clip.
   CHECK_FALSE(broken("\"kind\": \"audio\",\n      \"name\": \"1 Audio\"", "\"kind\": \"midi\",\n      \"name\": \"1 Audio\"").ok());
-  CHECK_FALSE(broken("\"crossfadeIn\": 0,", "\"crossfadeIn\": 0, \"notes\": [],").ok());
+  CHECK_FALSE(broken("\"crossfadeIn\": ", "\"notes\": [], \"crossfadeIn\": ").ok());
 }
 
 TEST_CASE("audio: 10k audio clips round-trip") {
@@ -591,4 +587,54 @@ TEST_CASE("audio: 10k audio clips round-trip") {
   Result<LoadedProject> back = parseProject(*text);
   REQUIRE(back.ok());
   CHECK(*back->project == f.doc());
+}
+
+TEST_CASE("OPT H7 audio: a file saved before is the same project; what a clip has as a new one is not written, -0.0 is") {
+  RichAudio f;
+  Result<LoadedProject> old = loadProject(fixturePath("saved_before_h7/audio"));
+  REQUIRE_MESSAGE(old.ok(), (old.ok() ? std::string() : old.error().message));
+  CHECK(*old->project == f.doc());
+
+  AudioProject p;
+  AudioClip plain;
+  plain.id = p.store.ids().clip();
+  plain.name = "plain";
+  plain.sample = p.sample;
+  AudioClip other = plain;
+  other.id = p.store.ids().clip();
+  other.name = "other";
+  other.start = 4 * kBar;
+  other.contentStartFrame = -0.0;
+  other.gainDb = -0.0f;
+  other.detuneCents = 12.5f;
+  other.transpose = AudioTranspose{TransposeUnit::Cents, 0.0, 0, {1}};
+  other.fadeOut = AudioFade{0, -0.0f};
+  other.reverse = true;
+  other.active = false;
+  for (const AudioClip& c : {plain, other}) REQUIRE(p.store.dispatch(AddClip{p.audio, nullptr, std::make_shared<const AudioClip>(c)}).ok());
+  const std::string text = serializeProject(p.doc()).value();
+  const auto line = [&](const std::string& name) {
+    const size_t at = text.find("\"name\":\"" + name + "\"");
+    REQUIRE(at != std::string::npos);
+    const size_t begin = text.rfind('\n', at) + 1;
+    return text.substr(begin, text.find('\n', at) - begin);
+  };
+  const char* const fields[] = {"contentStartFrame", "contentStart", "loop", "sourceBpm", "gainDb", "transpose", "detuneCents",
+                                "reverse", "fadeIn", "fadeOut", "crossfadeIn", "tuning", "active"};
+  for (const char* field : fields) {
+    CAPTURE(field);
+    CHECK(line("plain").find("\"" + std::string(field) + "\"") == std::string::npos);
+  }
+  for (const char* part : {"\"contentStartFrame\":-0.0", "\"gainDb\":-0.0", "\"detuneCents\":12.5", "\"transpose\":{\"cents\":0.0}",
+                           "\"fadeOut\":{\"length\":0,\"curve\":-0.0}", "\"reverse\":true", "\"active\":false"}) {
+    CAPTURE(part);
+    CHECK(line("other").find(part) != std::string::npos);
+  }
+  Result<LoadedProject> back = parseProject(text);
+  REQUIRE_MESSAGE(back.ok(), (back.ok() ? std::string() : back.error().message));
+  CHECK(*back->project == p.doc());
+  const AudioClip& o = *findTrackPtr(*back->project, p.audio)->clips.at(1).audio;
+  CHECK(std::signbit(o.gainDb));
+  CHECK(std::signbit(o.contentStartFrame));
+  CHECK(std::signbit(o.fadeOut.curve));
 }

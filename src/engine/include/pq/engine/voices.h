@@ -422,7 +422,8 @@ private:
   bool exprActive_ = false;         // some group has exprDirty_ or exprRamp_ set
 
   // Per block scratch.
-  std::vector<LaneOp> ops_, sortedOps_;
+  std::vector<LaneOp> ops_;
+  std::vector<uint32_t> sortedOps_;  // OPT E2: into ops_, by lane (an op is 68 bytes)
   std::vector<LaneOp> carry_;         // ops for frame 0 of the next block (addOp)
   uint32_t numCarry_ = 0;
   uint32_t curFrames_ = 0;            // the block being allocated

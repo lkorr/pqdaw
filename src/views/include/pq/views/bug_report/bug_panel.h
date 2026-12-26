@@ -107,7 +107,6 @@ public:
   void setTagFilter(std::string tag);  // "" = all
   void toggleTag(const std::string& tag);
   bool addTag(std::string_view typed);  // normalised; selected and offered from now on
-  const std::vector<std::string>& knownTagList() const noexcept { return knownTags_; }
   // The draft's shots changed (a shot was added while the panel was hidden): thumbnails and labels follow.
   void shotsChanged();
   void removeShot(size_t index);
@@ -124,7 +123,6 @@ public:
   // At the caret, behind a selection, or in the place of the words that came last (`last`, which the app keeps).
   void insertDictated(std::string_view said, bool replacesLast, Said& last);
   ui::CodeEditor& description() const noexcept { return *description_; }
-  ui::Toggle& attachToggle() const noexcept { return *attach_; }
   ui::Toggle& onlyToggle() const noexcept { return *only_; }  // BR26 (hidden: the draft has nothing to choose)
   std::string attachedText() const;  // "3.0 MB + 5 recordings, 58.0 MB"; "": no project goes with the report
 

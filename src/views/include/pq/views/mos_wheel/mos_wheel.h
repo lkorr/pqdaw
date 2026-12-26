@@ -190,7 +190,6 @@ public:
   // BR21.F: folded to the circle alone (the title bar's "–" / "+").
   bool collapsed() const noexcept { return collapsed_; }
   void setCollapsed(bool on);
-  ui::Button& collapseButton() const noexcept { return *collapse_; }
   // BR21.F: the hardness slider's param (the target tuning's Generator); nullopt: not a MOS tuning.
   std::optional<doc::ParamRef> generatorRef() const;
   void onTimer(uint32_t id) override;  // TU.2: follows the playhead for the circle's lit notes while playing

@@ -493,8 +493,8 @@ struct NoteBlock {
 const std::vector<NoteBlock>& noteBlocks() {
   static const std::vector<NoteBlock> blocks = [] {
     std::vector<NoteBlock> out;
-    out.reserve(noteDeviceTypes().size());  // (patch points into its file: no reallocation)
-    for (const NoteDeviceType& t : noteDeviceTypes()) {
+    out.reserve(allNoteDeviceTypes().size());  // (patch points into its file: no reallocation)
+    for (const NoteDeviceType& t : allNoteDeviceTypes()) {
       NoteBlock& x = out.emplace_back();
       Result<graph::PatchFile> f = graph::parse(noteDevicePatchText(t), t.id);
       if (!f.ok()) continue;  // (tests/document test_note_devices: every type's text parses)
@@ -514,7 +514,7 @@ const std::vector<NoteBlock>& noteBlocks() {
   return blocks;
 }
 const NoteBlock* noteBlock(std::string_view type) {
-  const std::span<const NoteDeviceType> types = noteDeviceTypes();
+  const std::span<const NoteDeviceType> types = allNoteDeviceTypes();
   for (size_t i = 0; i < types.size(); ++i)
     if (types[i].id == type) return noteBlocks()[i].patch != nullptr ? &noteBlocks()[i] : nullptr;
   return nullptr;

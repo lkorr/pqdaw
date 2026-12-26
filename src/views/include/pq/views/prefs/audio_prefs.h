@@ -461,13 +461,10 @@ public:
   ui::Dropdown* inputChooser() const noexcept { return input_; }
   ui::Dropdown* rateChooser() const noexcept { return rate_; }
   ui::Dropdown* bufferChooser() const noexcept { return buffer_; }
-  ui::Dropdown* outputChannelsChooser() const noexcept { return outChannels_; }
-  ui::Dropdown* cueChooser() const noexcept { return cue_; }  // T5.10
   ui::Dropdown* streamCopyChooser() const noexcept { return copy_; }  // DO.1
   ui::Dropdown* threadsChooser() const noexcept { return threads_; }  // MT.1
   ui::Toggle* toneToggle() const noexcept { return tone_; }
   ui::DragBox* toneVolume() const noexcept { return toneDb_; }
-  ui::DragBox* toneFrequency() const noexcept { return toneHz_; }
   ui::Button* hardwareSetup() const noexcept { return panel_; }
   // AF.3: Flatten heavy tracks in the background, its two thresholds, the disk space, what is used, Clear.
   ui::Toggle* flattenToggle() const noexcept { return flatten_; }
@@ -486,7 +483,6 @@ public:
   ui::Button* browseUserLibrary() const noexcept { return browse_; }
   ui::Button* browseSamplesFolder() const noexcept { return browseSamples_; }  // T5.x-samples-folder
   const std::string& samplesFolderText() const;
-  ui::Button* browseSongsFolder() const noexcept { return browseSongs_; }  // SS.1 (null: a context without a SongSpace)
   ui::Button* addFolder() const noexcept { return addFolder_; }
   ui::Button* removeFolder() const noexcept { return removeFolder_; }
   const std::string& userLibraryText() const;
@@ -523,7 +519,6 @@ public:
   // OS.1: the Project tab's Feedback-Loop Oversampling chooser (doc::kLoopOversampleChoices order: Off, ×2 … ×16;
   // null without a context). It shows the open project's setting and dispatches doc::SetLoopOversample.
   ui::Dropdown* loopOversampleChooser() const noexcept { return loopOversample_; }
-  ui::Dropdown* macroPresetChooser() const noexcept { return macroPreset_; }  // T8.1 (the MIDI tab)
   // VP.11 (the MIDI tab): the MTS-ESP master switch (greyed while LibMTS is missing), Reinitialise (shown after a
   // refusal it can fix), the status line, and (with a context) the project's source chooser: "Default tuning", then
   // the MIDI tracks in document order.
@@ -539,7 +534,6 @@ public:
   ui::Widget* pluginFolderList() const noexcept { return pluginFolders_; }
   ui::Widget* pluginFailedList() const noexcept { return pluginFailed_; }
   ui::Widget* pluginList() const noexcept { return pluginList_; }
-  ui::Button* pluginAddFolder() const noexcept { return pluginAdd_; }
   ui::Button* pluginRemoveFolder() const noexcept { return pluginRemove_; }
   ui::Button* pluginRescan() const noexcept { return pluginRescan_; }
   const std::string& pluginScanText() const;

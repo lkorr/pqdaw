@@ -7,10 +7,12 @@
 //   copying whether any frame it read may have been overwritten meanwhile (a seqlock on the free-running frame count)
 //   and drops those. The ring holds `capacity` frames per channel, planar.
 // - Interest: readers announce themselves (addReader / removeReader). With no reader the writer returns after one
-//   relaxed load, so a hidden visualiser costs nothing on the audio side (T4.6 acceptance). AQ.8: or one that only looks
+//   load, so a hidden visualiser costs nothing on the audio side (T4.6 acceptance). AQ.8: or one that only looks
 //   in now and then, while it draws, for the newest values (a knob's modulation ring) ASKS for them (ask()): the ring is
 //   written for kLeaseFrames after each ask, then nobody wants it again. Nothing to register, nothing to forget.
 // - Exactly one writer thread and one reader thread at a time.
+// - OPT E4: the ring's memory is made by the first reader (addReader / ask), before it announces itself, and stays: a tap
+//   nobody ever looks at costs its 256 bytes.
 // - Memory order (TMM.13-fix1 L2): the reader's check is sound when the writer's plain data stores of a chunk become
 //   visible no earlier than the counter store before them (store → store order), and the counter store no earlier than
 //   the data before it. The HARDWARE's half: x86-64 (TSO) never reorders stores; a weakly ordered target would need the
@@ -32,6 +34,7 @@
 
 #include "pq/core/aligned_buffer.h"
 #include "pq/core/cache_line.h"
+#include "pq/core/late_buffer.h"
 #include "pq/core/tap_activity.h"
 
 namespace pq {
@@ -62,7 +65,6 @@ public:
       : channels_(channels), capacity_(capacityPow2), mask_(capacityPow2 - 1), maxWrite_(maxWriteFrames),
         buf_(static_cast<size_t>(channels) * capacityPow2), w_(std::move(activity), channels) {
     assert(channels >= 1 && std::has_single_bit(capacityPow2) && capacityPow2 >= 2 * maxWriteFrames && maxWriteFrames > 0);
-    std::memset(buf_.data(), 0, buf_.size() * sizeof(float));
   }
   TapRing(const TapRing&) = delete;
   TapRing& operator=(const TapRing&) = delete;
@@ -71,19 +73,22 @@ public:
   uint32_t capacity() const noexcept { return capacity_; }
   uint32_t maxWriteFrames() const noexcept { return maxWrite_; }
 
-  // ---- interest (any thread) ----
+  // ---- interest (any thread but the audio thread) ----
   void addReader() {
-    if (readers_.fetch_add(1, std::memory_order_relaxed) == 0) w_.look.arrived();
+    buf_.make();
+    if (readers_.fetch_add(1, std::memory_order_release) == 0) w_.look.arrived();
   }
   void removeReader() noexcept { readers_.fetch_sub(1, std::memory_order_relaxed); }
   bool wanted() const noexcept {
-    return readers_.load(std::memory_order_relaxed) > 0 || lease_.load(std::memory_order_relaxed) > 0;
+    return readers_.load(std::memory_order_acquire) > 0 || lease_.load(std::memory_order_acquire) > 0;  // (then buf_ is made)
   }
+  bool allocated() const noexcept { return buf_.made(); }
   // AQ.8: written for the next kLeaseFrames frames. True: nobody wanted it until now, so what it holds is of an earlier
   // time: the asker reads from written() on, and has its source run once more if that sleeps (TapActivity::refresh).
   static constexpr int32_t kLeaseFrames = 48000;
-  bool ask() noexcept {
-    return lease_.exchange(kLeaseFrames, std::memory_order_relaxed) <= 0 && readers_.load(std::memory_order_relaxed) <= 0;
+  bool ask() {
+    buf_.make();
+    return lease_.exchange(kLeaseFrames, std::memory_order_release) <= 0 && readers_.load(std::memory_order_relaxed) <= 0;
   }
   // The reader's display is drawn (called at each step of the analysis that serves it).
   void look() noexcept { w_.look.look(); }
@@ -238,7 +243,7 @@ private:
   // frame, not read by the analysis thread: its lease, on the first line, is written once per block and per ask.)
   const uint32_t channels_, capacity_, mask_, maxWrite_;
   std::atomic<int32_t> readers_{0}, lease_{0};
-  AlignedBuffer<float> buf_;
+  LateBuffer<float> buf_;
   std::atomic<float> latency_{0.0f};  // (written when the compensation is planned again)
   struct alignas(kHotLineSeparation) Writer {
     Writer(std::shared_ptr<TapActivity> a, uint32_t channels) : look(std::move(a)), at(channels) {}

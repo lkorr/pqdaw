@@ -2441,6 +2441,17 @@ void AudioClipView::quantize(bool settings) {
 namespace {
 constexpr float kKnobH = 84.0f;      // logical px: label, dial, readout
 constexpr float kClipKnobH = 96.0f;  // the Clip card's (the transpose dial the largest)
+
+// Only knobs, faders without their switches, cables' amounts and modules' data (OPT B3). Not a mute or a solo, a tuning's or a
+// groove's param: those a clip may show.
+bool besideClips(const doc::ChangeSet& c) noexcept {
+  if (c.has(doc::kChangeMeta)) return false;
+  if (c.metaDataOnly()) return true;
+  return c.paramOnly() && !c.params.empty() && c.tunings.empty() && std::all_of(c.params.begin(), c.params.end(), [](const doc::ParamRef& r) {
+           return r.kind == doc::ParamKind::DeviceParam || r.kind == doc::ParamKind::WireAmount || r.kind == doc::ParamKind::MetaParam ||
+                  r.kind == doc::ParamKind::TrackVolume || r.kind == doc::ParamKind::TrackPan || r.kind == doc::ParamKind::TrackSend;
+         });
+}
 }  // namespace
 
 AudioClipView::AudioClipView(ViewContext& ctx) : Widget("audio-clip-view"), ctx_(ctx) {
@@ -2682,7 +2693,16 @@ AudioClipView::AudioClipView(ViewContext& ctx) : Widget("audio-clip-view"), ctx_
   display_ = &add<audio_clip::SampleDisplay>(*this);
   groupView_ = &add<GroupDisplay>(*this);
 
-  docSub_ = ctx_.subscribe([this](const doc::StoreEvent&) { refresh(); });
+  docSub_ = ctx_.subscribe([this](const doc::StoreEvent& e) {
+    // OPT B3: a step of a knob, a fader or a cable, or an edit of a module's data changes nothing a clip shows: the song it reads
+    // is the new one, and that is all (each step set every control and painted the sample again). Only from the song shown last:
+    // no snap_ asks for a refresh.
+    if (snap_ != nullptr && snap_ == e.before && e.kind != doc::StoreEventKind::Reset && besideClips(e.changes)) {
+      snap_ = ctx_.doc();
+      return;
+    }
+    refresh();
+  });
   viewSub_ = ctx_.observe([this](uint32_t bits) {
     if (bits & (view_change::kDetailClip | view_change::kSamples)) refresh();
     if (bits & (view_change::kWaveforms | view_change::kSamples | view_change::kSampleAnalysis | view_change::kGrid)) (group_ ? static_cast<Widget*>(groupView_) : display_)->markDirty();

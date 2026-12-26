@@ -357,7 +357,7 @@ std::vector<MenuItem> MenuBar::items(int32_t i) const {
         }
         v.push_back(MenuItem::sub("Circuit Opens", std::move(modes)));
       }
-      {  // IS.5
+      if (!ctx_.shelved().classicLayout) {  // IS.5 (shelved: there is one layout, pq/views/shelved.h)
         std::vector<MenuItem> layouts;
         for (const CircuitLayoutChoice& l : kCircuitLayoutChoices) {
           layouts.push_back(check(MenuItem::item(l.name, [c = &ctx_, to = l.layout] {
@@ -370,7 +370,7 @@ std::vector<MenuItem> MenuBar::items(int32_t i) const {
         }
         v.push_back(MenuItem::sub("Circuit Layout", std::move(layouts)));
       }
-      {  // CI.3: the floating circuit's mixer column
+      if (!ctx_.shelved().classicLayout) {  // CI.3: the floating circuit's mixer column, which only Classic has
         MenuItem pin = check(MenuItem::item("Keep Circuit Mixers in View", [c = &ctx_] {
                                ViewPrefs p = c->viewPrefs();
                                p.circuitPinMixers = !p.circuitPinMixers;

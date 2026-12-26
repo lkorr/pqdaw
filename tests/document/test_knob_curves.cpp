@@ -10,6 +10,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <memory>
@@ -28,6 +29,7 @@
 #include "pq/document/store.h"
 #include "pq/graph/parse.h"
 #include "../support/blocks.h"
+#include "../project_text.h"
 
 using namespace pq::doc;
 using pq::Result;
@@ -247,7 +249,7 @@ TEST_CASE("control curves: the file — curve objects under \"curves\", read bac
   Doc d;
   d.run(ops::setParamCurvePreset(d.doc(), library(), d.env, "attack", dsp::CurvePreset::Linear));
   d.run(ops::setParamCurvePreset(d.doc(), library(), d.env, "sustain", dsp::CurvePreset::Logarithmic));
-  Result<std::string> text = serializeProject(d.doc());
+  Result<std::string> text = pq::test::spaced(serializeProject(d.doc()));
   REQUIRE(text.ok());
   CHECK(text->find("\"attack\": {\"min\": 0.0, \"max\": ") != std::string::npos);
   CHECK(text->find("\"preset\": \"linear\"") != std::string::npos);
@@ -274,7 +276,7 @@ TEST_CASE("control curves: detents (TX.detent) are saved with the curve — writ
   REQUIRE(dsp::setCurveDetent(c, 0.5));
   REQUIRE(dsp::splitCurveAt(c, 0.75));  // a plain point after it
   d.run(ops::setParamCurve(d.doc(), library(), d.env, "sustain", c));
-  Result<std::string> text = serializeProject(d.doc());
+  Result<std::string> text = pq::test::spaced(serializeProject(d.doc()));
   REQUIRE(text.ok());
   CHECK(text->find("\"detents\": [1]") != std::string::npos);
   Result<LoadedProject> back = parseProject(*text);
@@ -468,7 +470,7 @@ TEST_CASE("value blocks: a default knob position (TX.reset-default) — made wit
     CHECK(value(w.id) == doctest::Approx(w.value).epsilon(1e-12).scale(1.0));
   }
   // The file keeps it ("default": a value block's own); a module's blocks read back equal.
-  Result<std::string> text = serializeProject(d.doc());
+  Result<std::string> text = pq::test::spaced(serializeProject(d.doc()));
   REQUIRE(text.ok());
   CHECK(text->find("\"default\": 0.5") != std::string::npos);
   Result<LoadedProject> back = parseProject(*text);
@@ -487,4 +489,93 @@ TEST_CASE("value blocks: a default knob position (TX.reset-default) — made wit
     g->defaultPosition = 0.5;
     CHECK_FALSE(d.store.dispatch(AddDevice{d.keys, g, kAppend}).ok());
   }
+}
+
+// ---- OPT H6: a curve is shared by all that are alike ----------------------------------------------------------------------
+
+namespace {
+
+struct CurveCount {
+  size_t all = 0, held = 0, different = 0;  // the entries, the objects behind them, the values
+};
+template <class Devices>
+void collectCurves(const Devices& devices, std::vector<const dsp::Curve*>& out) {
+  for (const DevicePtr& d : devices)
+    for (const ControlCurve& c : d->curves) {
+      REQUIRE(c.curve != nullptr);
+      out.push_back(c.curve.get());
+    }
+}
+CurveCount counted(const std::vector<const dsp::Curve*>& all) {
+  CurveCount n;
+  n.all = all.size();
+  std::vector<const dsp::Curve*> held, different;
+  for (const dsp::Curve* c : all) {
+    if (std::find(held.begin(), held.end(), c) == held.end()) held.push_back(c);
+    if (std::none_of(different.begin(), different.end(), [&](const dsp::Curve* x) { return *x == *c; })) different.push_back(c);
+  }
+  n.held = held.size();
+  n.different = different.size();
+  return n;
+}
+CurveCount curvesOf(const Project& p) {
+  std::vector<const dsp::Curve*> all;
+  forEachTrack(p, [&](const Track& t, const Track*) { collectCurves(t.devices, all); });
+  return counted(all);
+}
+
+}  // namespace
+
+TEST_CASE("OPT H6: a module's blocks and a loaded project hold each different curve once") {
+  for (const ModuleKind k : {ModuleKind::Eq, ModuleKind::WavetableSynth, ModuleKind::Operator}) {
+    CAPTURE(static_cast<int>(k));
+    std::vector<const dsp::Curve*> all;
+    const BlockSet set = moduleBlocks(k);
+    collectCurves(set.devices, all);
+    const CurveCount n = counted(all);
+    MESSAGE(n.all << " curves, " << n.different << " different");
+    CHECK(n.held == n.different);
+    CHECK(n.different < n.all);
+  }
+  Doc d;
+  for (int i = 0; i < 3; ++i)
+    d.run(ops::addDevice(d.doc(), d.store.ids(), d.keys, "module:eq", DeviceKind::AudioEffect, ops::kOffPath));
+  const auto back = parseProject(serializeProject(d.doc()).value());
+  REQUIRE(back.ok());
+  const CurveCount n = curvesOf(*back->project);
+  MESSAGE("loaded: " << n.all << " curves, " << n.different << " different");
+  CHECK(n.held == n.different);
+  CHECK(n.all > 2 * n.different);
+  CHECK(*back->project == d.doc());  // (by value: they share none with it)
+}
+
+TEST_CASE("OPT H6: a knob keeps its curve, an edited curve is that block's own; -0.0 is another curve than 0.0") {
+  Doc d;
+  const dsp::Curve line = dsp::curvePreset(dsp::CurvePreset::Linear, 0.0, 1.0);
+  CurveTable table;
+  Device one = *findDevice(d.doc(), d.env).device, two = one;
+  one.curves = {ControlCurve{"sustain", line}};
+  two.curves = {ControlCurve{"sustain", line}};
+  CHECK(one.curves == two.curves);
+  CHECK(one.curves[0].curve != two.curves[0].curve);
+  const DevicePtr a = table.shared(std::make_shared<const Device>(one)), b = table.shared(std::make_shared<const Device>(two));
+  CHECK(a->curves[0].curve == b->curves[0].curve);
+  CHECK(*b == two);
+  CHECK(table.shared(a) == a);  // (nothing to change: the same device)
+  dsp::Curve minus = line;
+  minus.points[0].y = -0.0;
+  CHECK(table.shared(minus) != table.shared(line));
+
+  REQUIRE(d.store.dispatch(SetParamCurve{d.env, "sustain", line, true}).ok());
+  const dsp::Curve* own = findDevice(d.doc(), d.env).device->curve("sustain");
+  REQUIRE(own != nullptr);
+  const Snapshot before = d.store.current();
+  REQUIRE(d.store.dispatch(SetDeviceParam{d.env, "sustain", 0.25}).ok());
+  CHECK(findDevice(d.doc(), d.env).device->curve("sustain") == own);  // the step copied the block, not the curve
+  dsp::Curve half = line;
+  half.max = 0.5;
+  REQUIRE(d.store.dispatch(SetParamCurve{d.env, "sustain", half, false}).ok());
+  CHECK(findDevice(d.doc(), d.env).device->curve("sustain")->max == 0.5);
+  CHECK(findDevice(*before, d.env).device->curve("sustain") == own);
+  CHECK(own->max == 1.0);
 }

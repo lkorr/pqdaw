@@ -25,6 +25,7 @@
 #include <numbers>
 #include <span>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "internal.h"
@@ -169,7 +170,13 @@ public:
     if (q == shown_) return false;
     shown_ = q;
     meter_ = l;
+    meterMoved_ = true;
     ++tap_.serial_;
+    return true;
+  }
+  bool movedRects(std::vector<Rect>& out) override {  // the two bars alone: nothing else of it moves by itself
+    if (!std::exchange(meterMoved_, false)) return false;
+    out.push_back({kFx0 - 1.0f, kMeterY0 - 2.0f, faderX1() + 1.0f, kMeterY1 + 2.0f});
     return true;
   }
   FaceShape shape() const noexcept override { return {false, {0.0f, 0.0f}, kR}; }
@@ -227,71 +234,84 @@ public:
     const doc::Track* t = track();
     if (t == nullptr) return;
     const float W = size_.x, H = size_.y;
+    // Each part only where it can show: a meter's step repaints its two bars, sixty times a second on every mixer that sounds.
+    const auto shows = [&, px = 2.0f / p.transform().scale](const Rect& r) { return p.meetsClip(grow(r, px)); };  // (px: its antialiasing, a letter's place)
     const bool on = t->active && !t->mixer.mute;
     const Rgba accent = on ? th.face.value : ui::lerp(th.face.track, th.face.value, 0.45f);
     const Rgba signal = on ? th.face.signal : ui::lerp(th.face.track, th.face.signal, 0.45f);
 
     // ---- header: a sheen, the track's colour, the name, M / S ----
-    const Vec2 sheen[2] = {{kR * 0.5f, 1.2f}, {W - kR * 0.5f, 1.2f}};
-    p.fillUnder(sheen, kHeadH - 1.0f, ui::rgba(255, 255, 255, 18), ui::rgba(255, 255, 255, 0));
-    const Rgba colour = ui::hex(t->colour.rgb);
-    p.roundedRect({7.0f, 5.0f, 10.0f, 13.0f}, 1.5f, colour);
-    p.textAligned({14.0f, 9.0f}, master_ ? "MASTER" : "MIXER", kLabelPx, th.face.ink, 0.0f);
-    if (!master_) {
-      pill(p, th, muteRect(), "M", on, th.mixer.activatorOn, th.mixer.activatorText, kMute);
-      const bool heard = view_.context().soloHeard(*t);  // VS.19: by a solo that is but listened to: an outline; one that waits meanwhile: faint
-      pill(p, th, soloRect(), "S", heard, th.mixer.soloOn, th.mixer.activatorText, kSolo, heard != t->mixer.solo);
+    if (shows({-2.0f, -2.0f, W + 2.0f, kHeadH + 3.0f})) {
+      const Vec2 sheen[2] = {{kR * 0.5f, 1.2f}, {W - kR * 0.5f, 1.2f}};
+      p.fillUnder(sheen, kHeadH - 1.0f, ui::rgba(255, 255, 255, 18), ui::rgba(255, 255, 255, 0));
+      const Rgba colour = ui::hex(t->colour.rgb);
+      p.roundedRect({7.0f, 5.0f, 10.0f, 13.0f}, 1.5f, colour);
+      p.textAligned({14.0f, 9.0f}, master_ ? "MASTER" : "MIXER", kLabelPx, th.face.ink, 0.0f);
+      if (!master_) {
+        pill(p, th, muteRect(), "M", on, th.mixer.activatorOn, th.mixer.activatorText, kMute);
+        const bool heard = view_.context().soloHeard(*t);  // VS.19: by a solo that is but listened to: an outline; one that waits meanwhile: faint
+        pill(p, th, soloRect(), "S", heard, th.mixer.soloOn, th.mixer.activatorText, kSolo, heard != t->mixer.solo);
+      }
     }
 
     // ---- the pan law's tag (TX.pan-laws) ----
-    if (hovered_ == kPanLaw) p.roundedRect(kLawRect, 2.5f, th.face.hover);
-    p.text({(kLawRect.x0 + kLawRect.x1) * 0.5f, (kLawRect.y0 + kLawRect.y1) * 0.5f}, std::string(doc::panModeShort(t->mixer.panMode)),
-           6.0f, th.face.ink);
+    if (shows(grow(kLawRect, 4.0f))) {
+      if (hovered_ == kPanLaw) p.roundedRect(kLawRect, 2.5f, th.face.hover);
+      p.text({(kLawRect.x0 + kLawRect.x1) * 0.5f, (kLawRect.y0 + kLawRect.y1) * 0.5f}, std::string(doc::panModeShort(t->mixer.panMode)),
+             6.0f, th.face.ink);
+    }
 
     // ---- pan ----
-    const float pan = std::clamp(panNow(*t), -1.0f, 1.0f);
-    const float a0 = panAngle(0.0f), a1 = panAngle(pan);
-    const bool panHot = hovered_ == kPan || drag_ == kPan;
-    p.ring(kPanC, kPanR, kPanW + 1.5f, panHot ? th.face.hover : 0);
-    p.arc(kPanC, kPanR, std::min(a0, a1), std::max(a0, a1), kPanW - 0.5f, accent);
-    p.disc(kPanC, kPanR - 3.0f, ui::lerp(th.face.body, th.face.track, 0.55f));
-    p.line(polar(kPanC, 2.0f, a1), polar(kPanC, kPanR - 1.0f, a1), panHot ? 2.0f : 1.6f, th.face.handle);
-    p.disc(polar(kPanC, kPanR, a1), 2.4f, th.face.handle);
-    p.text({kPanC.x, 64.0f}, formatPan(pan), kLabelPx, th.face.ink);
+    if (shows({2.0f, 28.0f, kFx0, 70.0f})) {
+      const float pan = std::clamp(panNow(*t), -1.0f, 1.0f);
+      const float a0 = panAngle(0.0f), a1 = panAngle(pan);
+      const bool panHot = hovered_ == kPan || drag_ == kPan;
+      p.ring(kPanC, kPanR, kPanW + 1.5f, panHot ? th.face.hover : 0);
+      p.arc(kPanC, kPanR, std::min(a0, a1), std::max(a0, a1), kPanW - 0.5f, accent);
+      p.disc(kPanC, kPanR - 3.0f, ui::lerp(th.face.body, th.face.track, 0.55f));
+      p.line(polar(kPanC, 2.0f, a1), polar(kPanC, kPanR - 1.0f, a1), panHot ? 2.0f : 1.6f, th.face.handle);
+      p.disc(polar(kPanC, kPanR, a1), 2.4f, th.face.handle);
+      p.text({kPanC.x, 64.0f}, formatPan(pan), kLabelPx, th.face.ink);
+    }
 
     // ---- the level meter (L over R): the RMS body, the peak's lighter tail, the part over 0 dB in the accent ----
-    const float zero = faderX(0.0);
-    for (int c = 0; c < 2; ++c) {
-      const int ch = meter_.channels > 1 ? c : 0;
-      const float y = c == 0 ? kMeterY0 : kMeterY1;
-      const float rx = meterX(meter_.rmsDb[ch]), px = std::max(rx, meterX(meter_.peakDb[ch]));
-      if (px <= kFx0 + 0.25f) continue;
-      p.roundedRect({kFx0, y - 1.0f, px, y + 1.0f}, 1.0f, ui::mulAlpha(th.face.signal, 0.45f));
-      if (rx > kFx0 + 0.25f) p.roundedRect({kFx0, y - 1.0f, rx, y + 1.0f}, 1.0f, th.face.signal);
-      if (px > zero) p.roundedRect({zero, y - 1.0f, px, y + 1.0f}, 1.0f, th.face.value);
+    if (shows({kFx0 - 2.0f, kMeterY0 - 3.0f, W, kMeterY1 + 3.0f})) {
+      const float zero = faderX(0.0);
+      for (int c = 0; c < 2; ++c) {
+        const int ch = meter_.channels > 1 ? c : 0;
+        const float y = c == 0 ? kMeterY0 : kMeterY1;
+        const float rx = meterX(meter_.rmsDb[ch]), px = std::max(rx, meterX(meter_.peakDb[ch]));
+        if (px <= kFx0 + 0.25f) continue;
+        p.roundedRect({kFx0, y - 1.0f, px, y + 1.0f}, 1.0f, ui::mulAlpha(th.face.signal, 0.45f));
+        if (rx > kFx0 + 0.25f) p.roundedRect({kFx0, y - 1.0f, rx, y + 1.0f}, 1.0f, th.face.signal);
+        if (px > zero) p.roundedRect({zero, y - 1.0f, px, y + 1.0f}, 1.0f, th.face.value);
+      }
     }
 
     // ---- volume ----
     const float db = volNow(*t);
     const float fx = faderX(db);
     const bool volHot = hovered_ == kVolume || drag_ == kVolume;
-    if (fx > kFx0 + 0.5f) {
-      p.roundedRect({kFx0, kFy - 2.0f, fx, kFy + 2.0f}, 2.0f, accent);
-      if (on) {  // the level's light at the fader's cap
-        p.beginGlow();
-        p.glow({fx, kFy}, 9.0f, ui::mulAlpha(th.face.glow, volHot ? 0.55f : 0.35f));
-        p.endGlow();
+    if (shows({kFx0 - 12.0f, kFy - 11.0f, W, kFy + 11.0f})) {
+      if (fx > kFx0 + 0.5f) {
+        p.roundedRect({kFx0, kFy - 2.0f, fx, kFy + 2.0f}, 2.0f, accent);
+        if (on) {  // the level's light at the fader's cap
+          p.beginGlow();
+          p.glow({fx, kFy}, 9.0f, ui::mulAlpha(th.face.glow, volHot ? 0.55f : 0.35f));
+          p.endGlow();
+        }
       }
+      // The cap: a dark rim, a bright face, its grip line.
+      p.roundedRect({fx - 4.5f, kFy - 8.5f, fx + 4.5f, kFy + 8.5f}, 2.5f, ui::mulAlpha(th.face.body, 0.9f));
+      p.roundedRect({fx - 3.5f, kFy - 7.5f, fx + 3.5f, kFy + 7.5f}, 2.0f, volHot ? ui::lerp(th.face.handle, th.face.value, 0.35f) : th.face.handle);
+      p.line({fx, kFy - 4.5f}, {fx, kFy + 4.5f}, 1.2f, th.face.body);
     }
-    // The cap: a dark rim, a bright face, its grip line.
-    p.roundedRect({fx - 4.5f, kFy - 8.5f, fx + 4.5f, kFy + 8.5f}, 2.5f, ui::mulAlpha(th.face.body, 0.9f));
-    p.roundedRect({fx - 3.5f, kFy - 7.5f, fx + 3.5f, kFy + 7.5f}, 2.0f, volHot ? ui::lerp(th.face.handle, th.face.value, 0.35f) : th.face.handle);
-    p.line({fx, kFy - 4.5f}, {fx, kFy + 4.5f}, 1.2f, th.face.body);
-    p.textAligned({W - kFaderInsetR, 63.0f}, formatVolume(db) + " dB", kValuePx, accent, 1.0f);
+    if (shows({0.0f, 55.0f, W, 71.0f})) p.textAligned({W - kFaderInsetR, 63.0f}, formatVolume(db) + " dB", kValuePx, accent, 1.0f);
 
     // ---- sends ----
     for (size_t k = 0; k < sends_.size(); ++k) {
       const float y = sendY(k);
+      if (!shows({0.0f, y - 7.0f, W, y + 7.0f})) continue;
       const float sdb = sendNow(*t, k);
       const float sx = sendX(sdb);
       const bool hot = hovered_ == kSend0 + static_cast<int32_t>(k) || drag_ == kSend0 + static_cast<int32_t>(k);
@@ -453,6 +473,7 @@ private:
   ui::FineValue value_;
   mutable MeterTap tap_;
   ui::MeterLevels meter_{};         // the last level read (silence until the meter source is live)
+  bool meterMoved_ = false;         // since the last movedRects
   std::array<int32_t, 4> shown_{};  // its drawn ends (quarter units): a poll that moves none repaints nothing
   // TL.6: automated controls at the playhead (nullopt: the track's own value).
   std::optional<float> shownPan_, shownVolume_;

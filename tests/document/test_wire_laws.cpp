@@ -28,6 +28,7 @@
 #include "pq/document/wire_depth.h"
 #include "pq/meta/type.h"
 #include "../support/blocks.h"
+#include "../project_text.h"
 
 using namespace pq::doc;
 using pq::Result;
@@ -252,7 +253,7 @@ TEST_CASE("wire laws: the file writes a Depth wire's law, depth and polarity") {
   d.run(ops::connectDepthWire(d.doc(), d.store.ids(), d.lfo, "out", d.env, "attack", 0.4, true));
   d.run(ops::connectDepthNoteWire(d.doc(), d.store.ids(), d.keys, "velocity", d.env, "sustain", -0.25, true));
   const DeviceId util = d.engine("wavetable");
-  Result<std::string> text = serializeProject(d.doc());
+  Result<std::string> text = pq::test::spaced(serializeProject(d.doc()));
   REQUIRE(text.ok());
   CHECK(text->find("\"law\": \"depth\"") != std::string::npos);
   CHECK(text->find("\"bipolar\": true") != std::string::npos);

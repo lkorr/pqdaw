@@ -208,11 +208,8 @@ EditResult quantizeAudioClips(const Project& p, std::span<const AudioQuantizeTar
 EditResult addTakeLane(const Project& p, IdSource& ids, TrackId track, std::span<const ClipSlot> clips,
                        std::string name = {});
 EditResult removeTakeLane(const Project& p, TrackId track, LaneId lane);
-EditResult renameTakeLane(const Project& p, TrackId track, LaneId lane, std::string name);
 // Plays take `lane` instead of the main lane (invalid: the main lane again). A Sequence change: nothing compiles.
 EditResult setAuditionTake(const Project& p, TrackId track, LaneId lane);
-// The take's clips become the main lane, the main lane's clips the take (PromoteTake).
-EditResult promoteTake(const Project& p, TrackId track, LaneId lane);
 // Comping: copies what take `lane` plays in [t0, t1) into the main lane as ordinary clips (fresh ids, ClipSlot::take =
 // `lane`), cutting what the main lane had there (trimmed / split as any overwrite). Every note and every source frame
 // keeps its absolute time; the take is unchanged (non-destructive). On an audio track each region edge where two clips

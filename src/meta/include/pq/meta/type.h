@@ -216,7 +216,7 @@ struct TableJob;
 struct Type {
   std::string_view id;    // "phase_acc": an identifier without "__" (the call is `meta_<id>`)
   std::string_view name;  // "Phase Accumulator"
-  uint32_t version = 1;   // of the state (params, settings, data): a file with a newer one is refused
+  uint32_t version = 1;   // of the state (params, settings, data): a file with another one is refused
   std::span<const InputSpec> inputs;
   std::span<const ParamSpec> params;
   std::span<const SettingSpec> settings;
@@ -231,10 +231,9 @@ struct Type {
   // The expansion's nodes between the ports (Builder: inputs, params, settings, slots → outputs). Required.
   Status (*body)(Builder& b) = nullptr;
   // The data of a new instance (null: none); its problems for this type ("" = valid; null hook: only a null data is
-  // valid); an older version's data upgraded to `version` (null hook: data passes unchanged).
+  // valid).
   DataPtr (*defaultData)() = nullptr;
   std::string (*dataProblem)(const DataValue& data) = nullptr;
-  Result<DataPtr> (*upgradeData)(const DataPtr& data, uint32_t fromVersion) = nullptr;
   // TMM.5: the table a FrameTable request reads, built off the audio thread from the instance's data, params and
   // settings (pq/meta/table_builder.h). Null: the type builds no table (its slot keeps the link's default). An error
   // leaves the slot's table as it is.

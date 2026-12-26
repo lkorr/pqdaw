@@ -88,8 +88,11 @@ struct ModuleInfo {
   std::string_view noteDevice = {};
 };
 inline constexpr std::string_view kModuleItemPrefix = "module:";
+// The modules that are offered, and those that are not (the Drum Machine is shelved, pq/views/shelved.h: a song that has one
+// plays it). findModule, by key or name, knows both.
 std::span<const ModuleInfo> moduleInfos() noexcept;
-const ModuleInfo* findModule(std::string_view key) noexcept;  // by key or name
+std::span<const ModuleInfo> shelvedModuleInfos() noexcept;
+const ModuleInfo* findModule(std::string_view key) noexcept;
 // SW.U2: what control `control` of module `module` (a ModuleInfo::key, Device::module) does, in a line without a full
 // stop, for the info view (the views add the value, its units and range); "": none. `control` is a value block's name
 // (an activator's: the block's name), else the engine's param / setting name (module_help.cpp).

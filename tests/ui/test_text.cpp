@@ -38,7 +38,7 @@ struct Fixture {
     auto s = ts->loadFace(dir + "Inter-SemiBold.ttf");
     REQUIRE(s.ok());
     semi = *s;
-    auto f = ts->font(regular, text_size::kBody);
+    auto f = ts->font(regular, text_size::kBody, {}, true);
     REQUIRE(f.ok());
     body = *f;
   }
@@ -132,9 +132,9 @@ TEST_CASE("text: fonts are deduplicated and metrics are sane") {
   CHECK_FALSE(fx.ts->loadFaceFromMemory(junk, "junk").ok());
 }
 
-TEST_CASE("text: glyphs are rasterised into the atlas once, ASCII up front") {
+TEST_CASE("text: glyphs are rasterised into the atlas once, ASCII up front for a font asked for warm") {
   Fixture fx;
-  // Creating the font warmed printable ASCII (95 code points, minus the space which has no ink).
+  // Creating the font (warm) rasterised printable ASCII (95 code points, minus the space which has no ink).
   const uint64_t warm = fx.ts->stats().glyphsRasterised;
   CHECK(warm >= 90);
   CHECK(fx.atlas->version() > 0);
@@ -437,6 +437,30 @@ TEST_CASE("text: ellipsis truncation fits the width at a cluster boundary") {
   CHECK_FALSE(fx.ts->shapeTruncated(fx.body, "", 10).truncated);
 }
 
+TEST_CASE("OPT D2: a font at a new size rasterises the letters shown, when they are shown; asked for warm it has the rest too") {
+  Fixture fx;
+  const uint64_t before = fx.ts->stats().glyphsRasterised;
+  const auto zoomed = fx.ts->font(fx.regular, 29);  // a size met while zooming
+  REQUIRE(zoomed.ok());
+  CHECK(fx.ts->stats().glyphsRasterised == before);  // (it was 94, in the middle of the frame)
+  fx.atlas->takeDirty(0);
+  // The run has its glyphs in the frame that asks for them, and their texels are waiting for that frame's upload.
+  const TextRun run = fx.ts->shape(*zoomed, "Pedals");
+  CHECK(run.glyphs.size() == 6);
+  CHECK(fx.ts->stats().glyphsRasterised == before + 6);
+  CHECK(fx.ts->stats().atlasFull == 0);
+  CHECK_FALSE(fx.atlas->dirty(0).empty());
+  // The window comes to that size: the same font, the rest of its ASCII now, once.
+  const auto warm = fx.ts->font(fx.regular, 29, {}, true);
+  REQUIRE(warm.ok());
+  CHECK(*warm == *zoomed);
+  const uint64_t all = fx.ts->stats().glyphsRasterised;
+  CHECK(all >= before + 90);
+  CHECK(all <= before + 94);
+  REQUIRE(fx.ts->font(fx.regular, 29, {}, true).ok());
+  CHECK(fx.ts->stats().glyphsRasterised == all);
+}
+
 TEST_CASE("text: atlas eviction is LRU by page and never touches a page the current frame uses") {
   // Two pages at a large size: a few hundred glyphs overflow them, forcing eviction across frames.
   auto atlas = std::make_shared<Atlas>(2);
@@ -445,7 +469,7 @@ TEST_CASE("text: atlas eviction is LRU by page and never touches a page the curr
   TextSystem& ts = **t;
   auto face = ts.loadFace(std::string(PQ_ASSETS_DIR) + "/fonts/Inter-Regular.ttf");
   REQUIRE(face.ok());
-  auto font = ts.font(*face, 128);
+  auto font = ts.font(*face, 128, {}, true);
   REQUIRE(font.ok());
   // Strings of 16 distinct non-ASCII letters each (Latin-1 Supplement, Latin Extended-A/B, Greek, Cyrillic).
   auto block = [](uint32_t first) {
@@ -507,7 +531,7 @@ TEST_CASE("text: a full atlas drops glyphs (counted, not cached) and the run rec
   TextSystem& ts = **t;
   auto face = ts.loadFace(std::string(PQ_ASSETS_DIR) + "/fonts/Inter-Regular.ttf");
   REQUIRE(face.ok());
-  auto font = ts.font(*face, 120);
+  auto font = ts.font(*face, 120, {}, true);  // (its ASCII leaves too little of the page)
   REQUIRE(font.ok());
   // One frame asks for far more ink than one page holds: everything is in use by this frame, nothing can go.
   ts.beginFrame();

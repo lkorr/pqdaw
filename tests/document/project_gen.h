@@ -94,6 +94,18 @@ struct RichProject : Fixture {
     priv.referenceHz = 261.6255653005986;
     const TuningId tPriv = ids.tuning();
     b.commands.push_back(AddTuning{TuningSlot{tPriv, "Tuning F", Colour{0xA04080}, priv}});
+    // A clip's name, colour and signature are what it is added with.
+    auto dressed = [&](ClipId id, auto&& dress) {
+      NoteClip n = clip(lead, id);
+      dress(n);
+      b.commands.push_back(RemoveClip{{lead, id}});
+      b.commands.push_back(AddClip{lead, std::make_shared<const NoteClip>(std::move(n)), nullptr, {}});
+    };
+    dressed(clipA, [](NoteClip& n) { n.signature = pq::TimeSignature{5, 4}; });
+    dressed(clipB, [](NoteClip& n) {
+      n.name = "B \xC3\xA9t\xC3\xA9";
+      n.colour = Colour{0x123456};
+    });
     b.commands.push_back(SetClipTuning{{kick, clipK}, TuningAssignment::mainTuning(tPriv)});
     b.commands.push_back(SetClipTuning{{lead, clipB}, TuningAssignment::mainTuning(tMos)});
     TuningDef equave3;
@@ -101,10 +113,7 @@ struct RichProject : Fixture {
     b.commands.push_back(SetTuningDef{t31, equave3});  // EDO with a ratio equave other than 2/1
     // Clip header fields.
     b.commands.push_back(SetClipLoop{{lead, clipA}, ClipLoop{true, pq::kPpq, 3 * pq::kPpq}});
-    b.commands.push_back(SetClipSignature{{lead, clipA}, pq::TimeSignature{5, 4}});
     b.commands.push_back(SetClipActive{{lead, clipB}, false});
-    b.commands.push_back(SetClipColour{{lead, clipB}, Colour{0x123456}});
-    b.commands.push_back(RenameClip{{lead, clipB}, "B \xC3\xA9t\xC3\xA9"});
     b.commands.push_back(SetClipBounds{{lead, clipB}, 8 * pq::kTicksPerWhole - 7, pq::kTicksPerWhole + 7, -7});
     // Notes of every pitch kind and edge-case numbers.
     std::vector<Note> notes;

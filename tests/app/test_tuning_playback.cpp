@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "../golden/golden_audio.h"
+#include "../support/note_edits.h"
 #include "playback_fixture.h"
 #include "pq/app/project_link.h"
 #include "pq/core/denormal_guard.h"
@@ -655,7 +656,7 @@ TEST_CASE("tuning playback (VP.1): a MIDI clip's keys lower as the degrees they 
   }
   // Up one key: the next degree of the tuning.
   const doc::Note first = *clip.notes.begin();
-  REQUIRE(f.store.dispatch(MoveNote{ref, keyOf(first), first.start, tuning::PitchId::fromKey(first.pitch.key() + 1)}).ok());
+  REQUIRE(f.store.dispatch(pq::test_notes::moveNote(ref, first, first.start, tuning::PitchId::fromKey(first.pitch.key() + 1))).ok());
   const auto moved = byId(lowered(f.snap()), first.id.value);
   CHECK(moved.key == first.pitch.key() + 1);
   CHECK(moved.pitch.degree == (first.pitch.key() + 1 - 60) % 7);

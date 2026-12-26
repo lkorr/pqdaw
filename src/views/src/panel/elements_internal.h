@@ -30,6 +30,10 @@ inline std::function<void()> pollWaker(FaceHost* const& host) {
   };
 }
 
+// How far back an element reads its trace tap (SpectrumFeed::acquire): the trace scopes' window (≥ the tracker's need at
+// 48 kHz), and what a Plot takes per poll (more than a frame's worth at any rate).
+inline constexpr uint32_t kTraceFrames = 1u << 15, kPlotFrames = 4096;
+
 // GU.7 / DY.3: the newest kFrames frames (50 ms at 48 kHz) of a Signal binding's analysis feed (its tap's signal
 // channels), for the meter and the transfer display's live level. The feed is acquired by a paint (acquire) and released
 // when the element is hidden (release: PaintProbe, Element::setShown) or goes: an element that is not painted costs

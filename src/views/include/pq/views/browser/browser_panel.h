@@ -72,7 +72,7 @@ struct BrowserSource {
 enum class BrowserColumn : uint8_t { Name, Type, Duration, Bpm, Rate, Relevance };
 
 struct BrowserRow {
-  uint32_t id = 0;     // an entry, or (dir) a directory of the index, or (device) a catalog device (deviceRows())
+  uint32_t id = 0;     // an entry, or (dir) a directory of the index, or (device) a catalog device (deviceRows_)
   uint16_t depth = 0;  // tree indent
   bool dir = false;
   bool device = false;  // T5.11: a catalog device (Instruments / Audio Effects list its presets under it)
@@ -199,7 +199,6 @@ public:
   bool rowOpen(const BrowserRow& r) const noexcept;
   void setRowOpen(const BrowserRow& r, bool open);
   bool rowFoldable(const BrowserRow& r) const noexcept;  // a folder, a catalog device, a foldable plugin row
-  const std::vector<BrowserDeviceRow>& deviceRows() const noexcept { return deviceRows_; }
   // VP.7: the Plugins category (pq/library/plugins.h): the catalog as listed, the rows of its tree, a plugin row's
   // format tags (PB.2: both columns, VST3 then CLAP; none for another row) and the item path of a plugin in one format
   // (ref: a PluginList ref index; −1 = its default format). Both formats: a tag or the row's menu adds the other one.
@@ -208,8 +207,6 @@ public:
   static constexpr size_t kPluginTagColumns = 2;
   static constexpr float kPluginTagColumn = 34.0f;  // logical px per tag column
   std::array<BrowserPluginTag, kPluginTagColumns> pluginTags(const BrowserRow& r) const;
-  // PB.2: the Couldn't load section's files (the scan port's failed files), as listed.
-  const std::vector<PluginScanFile>& pluginFailures() const noexcept { return pluginFailed_; }
   size_t failedCount() const noexcept { return pluginFailed_.size(); }
   bool showingPlugins() const noexcept { return pluginMode(); }  // VP.13b: the plugin columns / no sample filters
   std::string pluginItemPath(const library::PluginItem& it, int32_t ref = -1) const;

@@ -1534,7 +1534,7 @@ public:
   bool collecting() const noexcept { return collectWorker_ != nullptr; }
   // Posts a function to the UI thread (the app: an SDL user event); null: background work runs synchronously.
   using UiPoster = std::function<void(std::function<void()>)>;
-  void setUiPoster(UiPoster post) { post_ = std::move(post); }
+  void setUiPoster(UiPoster post);  // (the one before is used no more when this returns)
   const UiPoster& uiPoster() const noexcept { return post_; }
 
   // --- waveform overviews (T5.5; pq/views/waveforms.h) ---
@@ -1695,6 +1695,11 @@ private:
   void refreshSamples(bool relocate = true);
   void samplesResolved();  // tells who keeps something by a sample's file
   void finishCollect();   // T5.8: the UI-thread end of a collect (relocate, save, status)
+  // OPT H4: what a save wrote is read back (AQ.4) on a thread of its own; one save at a time, the latest wins. A fault goes
+  // to the status line. Without a UI poster: here and at once.
+  void checkSaved(std::string text);
+  void startSaveCheck();
+  void finishSaveCheck();
   void registerGlobalActions();
   void declareViewActions(std::span<const std::string_view> ids);
   // T6.7 / M6 review C1: an untitled project's recordings into the project it is first saved as. The document is not touched:
@@ -1903,6 +1908,9 @@ private:
   VisualizerPort* visualizer_ = nullptr;
   struct CollectJob;
   std::unique_ptr<CollectJob> collectWorker_;
+  struct SaveCheck;
+  std::unique_ptr<SaveCheck> saveCheck_;      // OPT H4: runs
+  std::unique_ptr<SaveCheck> nextSaveCheck_;  // saved again meanwhile: the one that counts
   std::shared_ptr<char> life_ = std::make_shared<char>();  // posted work checks it (the context may be gone)
 
   ui::ActionRegistry actions_;

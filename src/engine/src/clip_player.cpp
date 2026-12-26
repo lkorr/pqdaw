@@ -289,8 +289,12 @@ ClipPlayer::ClipPlayer(const ClipPlayerConfig& config) : cfg_(config) {
   for (uint32_t i = cfg_.maxVoices; i-- > 0;) freeVoices_.push(i);  // (voice 0 on top)
   freeBuffers_.reset(cfg_.streamBuffers);
   for (uint32_t i = cfg_.streamBuffers; i-- > 0;) freeBuffers_.push(i);
-  history_ = AlignedBuffer<float>(std::max<size_t>(static_cast<size_t>(cfg_.streamBuffers) * 2 * cfg_.historyFrames, 16));
-  out_ = AlignedBuffer<float>(static_cast<size_t>(cfg_.slots) * kClipChannels * cfg_.maxBlockFrames);
+  history_ = GrownBuffer<float>(static_cast<size_t>(cfg_.streamBuffers) * 2 * cfg_.historyFrames);
+  out_ = GrownBuffer<float>(static_cast<size_t>(cfg_.slots) * kClipChannels * cfg_.maxBlockFrames);
+  if (!cfg_.grown) {
+    history_.grow(history_.capacity());
+    out_.grow(out_.capacity());
+  }
   zeros_ = AlignedBuffer<float>(static_cast<size_t>(cfg_.maxBlockFrames) + 16);
   std::memset(zeros_.data(), 0, sizeof(float) * zeros_.size());
   if (cfg_.stretchCapacity + cfg_.stretchVoices + cfg_.stretchMonoVoices > 0) {  // T6.5 (T6.x-fix-warp: grows)
@@ -314,6 +318,15 @@ ClipPlayer::~ClipPlayer() {
       stopReader(voices_[i].reader2);
     }
   dsp::StretchPool::destroy(stretchSpill_);
+}
+
+void ClipPlayer::growFor(const AudioSequenceImage& img) {
+  const uint32_t slots = std::min(img.numSlots(), cfg_.slots);
+  out_.grow(static_cast<size_t>(slots) * kClipChannels * cfg_.maxBlockFrames);
+  if (history_.size() == history_.capacity()) return;
+  for (uint32_t slot = 0; slot < slots; ++slot)
+    for (const AudioSequenceImage::Clip& c : img.clips(slot))
+      if (c.sample != AudioSequenceImage::kNoSample) return history_.grow(history_.capacity());
 }
 
 ClipPlayer::StretchDemand ClipPlayer::stretchDemand(const AudioSequenceImage& img) {

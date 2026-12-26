@@ -314,9 +314,9 @@ private:
   }
   uint32_t pairChainCap(const g::Stage& st) const noexcept {
     const uint32_t cap = stageChecksRamps(st) && !pairCanBail(st) ? kMaxPairChainCostWithRamps : kMaxPairChainCost;
-    // SW.J6: relocated, a pair function holds one base more in its loops (its second-group copies move apart from its
+    // SW.J6: a pair function holds one base more in its loops (its second-group copies move apart from its
     // buffers): a tenth less per chain keeps its frame within 4 KiB (the OP.5 chain test: 4088 → 4168 bytes at 320).
-    return relocOn_ ? cap - cap / 10 : cap;
+    return cap - cap / 10;
   }
   // TX.smooth: a pair function of a stage with checked ramps (TX.smooth-fix1: non-static sources) hands a block in
   // which one moves back to the host (which then runs the two groups one by one) when everything before its ramp check
@@ -362,7 +362,7 @@ private:
       // groups one after the other).
       for (uint32_t i = reg.firstOp; i < reg.firstOp + reg.numOps; ++i)
         if ((!inline_[i] && !sineInline(i, true, 16) && !voiceGainInlineOp(i) &&
-             !(pairFramesOn_ && (curveInlineOp(i, true) || waveLiveInlineOp(i, true)))) ||
+             !curveInlineOp(i, true) && !waveLiveInlineOp(i, true)) ||
             exactOf(s_.ops[i].kernel) >= 0)
           return true;
       for (uint32_t k = reg.firstSolve; k < reg.firstSolve + reg.numSolves; ++k)
@@ -966,7 +966,7 @@ private:
       }
     };
     rampFunctions(0);
-    // PX.7 parts: each with its ramp-mode copies right after it (relocated addressing even when PQ_JIT_RELOCATE=0).
+    // PX.7 parts: each with its ramp-mode copies right after it.
     for (size_t q = 0; q < parts.size(); ++q) {
       const size_t spans0 = rampSpans_.size();
       part_ = true;
@@ -1191,8 +1191,7 @@ private:
   // (an aux pointer, kAuxSlotTag). Fields after kRelFields (dynOff, first-use order): a param, or a buffer another stage
   // uses too, with a field of its own (they move apart from the rest when a device between them goes), and per function
   // it calls the distance (uint32s, signed) from this record to the callee's. State is addressed absolutely: unchanged
-  // nodes keep their state offsets (graph/schedule.h "State layout"). PQ_JIT_RELOCATE=0 (A/B): absolute addresses
-  // except in parts (as before SW.J6).
+  // nodes keep their state offsets (graph/schedule.h "State layout").
   static constexpr uint32_t kRelSleep = 0, kRelMeterFlag = 1, kRelMeter = 2, kRelSolve = 3, kRelCall = 4, kRelMemo = 5,
                             kRelRampBuf = 6, kRelSlots = 7, kRelBuf = 8, kRelAlt = 9, kRelAlias = 10, kRelCone = 11,
                             kRelExt = 12, kRelFields = 13;
@@ -1247,7 +1246,6 @@ private:
   }
   // `root` (buf, aux, ext) + the address `abs` (elements of `elem`), of kind f.
   Value* relGep(llvm::Type* elem, Value* root, uint32_t f, uint64_t abs, llvm::IRBuilderBase& b) {
-    if (!rel_) return b.CreateConstInBoundsGEP1_64(elem, root, abs);
     const int64_t d = relDelta(f, abs);
     return b.CreateInBoundsGEP(elem, b.CreateInBoundsGEP(elem, root, relOff(f, b)), llvm::ConstantInt::getSigned(i64_, d));
   }
@@ -1262,23 +1260,16 @@ private:
   // order code generation first uses it in (a part: from its own range).
   Value* constPtr(uint32_t c, llvm::IRBuilderBase& b) {
     const void* p = reinterpret_cast<const void*>(kAuxSlotTag | (L_.constOff + uint64_t{c} * 8));
-    Value* base = tabArg_;
-    uint32_t slot;
-    if (rel_) {
-      slot = ownSlot(p);
-      base = b.CreateInBoundsGEP(ptr_, tabArg_, relOff(kRelSlots, b));
-    } else {
-      slot = tab_.slot(p);
-    }
+    const uint32_t slot = ownSlot(p);
+    Value* base = b.CreateInBoundsGEP(ptr_, tabArg_, relOff(kRelSlots, b));
     auto* ld = b.CreateAlignedLoad(ptr_, b.CreateConstInBoundsGEP1_64(ptr_, base, slot), llvm::Align(8));
     ld->setMetadata(llvm::LLVMContext::MD_invariant_load, llvm::MDNode::get(C_, {}));
     return ld;
   }
   // A buffer that is not per group (its half h: a pair's second-group copy, HostLayout::altOff): where its address counts
-  // from (buf, or relocated: the buffers', ramp buffers' or second copies' base) and its offset from there.
+  // from (the buffers', ramp buffers' or second copies' base) and its offset from there.
   std::pair<Value*, int64_t> bufRoot(uint32_t b, unsigned h, llvm::IRBuilderBase& bld) {
     const uint64_t off = bufOffset(b, h);
-    if (!rel_) return {buf_, static_cast<int64_t>(off)};
     if (!stageLocal(b))
       return {bld.CreateInBoundsGEP(f32_, buf_, dynOff(kDynBuf | uint64_t{b} << 1 | h, off, bld)), 0};
     const uint32_t f = off != L_.bufOff[b] ? kRelAlt : b >= rampZone_ ? kRelRampBuf : kRelBuf;
@@ -1290,7 +1281,7 @@ private:
     const auto [root, d] = bufRoot(b, h, bld);
     return bld.CreateInBoundsGEP(f32_, root, llvm::ConstantInt::getSigned(i64_, d));
   }
-  // A pointer-table slot of this function's own range (relocated: kRelSlots), its number in the range.
+  // A pointer-table slot of this function's own range (kRelSlots), its number in the range.
   uint32_t ownSlot(const void* p) {
     const auto [it, fresh] = fnSlots_.try_emplace(p, static_cast<uint32_t>(tab_.ptrs().size()) - fnSlotBase_);
     if (fresh) tab_.ptrs().push_back(p);
@@ -1343,8 +1334,7 @@ private:
     F_->addFnAttr(llvm::Attribute::NoUnwind);
     F_->addFnAttr("no-builtins");  // no memset/memcpy calls the JIT would have to resolve
     if (part_) F_->addFnAttr("pq-no-lsr");  // PX.7: a part of a long global stage (compiler.cpp SmallFunctionLsr)
-    // SW.J6: its relocation record and pointer-table range (relocated addressing: every function unless switched off).
-    rel_ = part_ || relocOn_;
+    // SW.J6: its relocation record and pointer-table range.
     curRec_ = static_cast<uint32_t>(recs_.size());
     recs_.push_back(FnRec{name, {}, {}});
     std::fill(std::begin(relSet_), std::end(relSet_), false);
@@ -1471,8 +1461,8 @@ private:
     auto it = bufBase_.find(b * 2 + h);
     if (it != bufBase_.end()) return it->second;
     llvm::IRBuilder<> eb(entryTerm_);
-    Value* p = !rel_ || stageLocal(b) ? relPtr(buf_, kRelBuf, L_.bufOff[b], eb)
-                                      : eb.CreateInBoundsGEP(f32_, buf_, dynOff(kDynBuf | uint64_t{b} << 1, L_.bufOff[b], eb));
+    Value* p = stageLocal(b) ? relPtr(buf_, kRelBuf, L_.bufOff[b], eb)
+                             : eb.CreateInBoundsGEP(f32_, buf_, dynOff(kDynBuf | uint64_t{b} << 1, L_.bufOff[b], eb));
     p = eb.CreateInBoundsGEP(f32_, p, eb.CreateMul(h ? group1_64_ : group64_, c64(L_.bufSize[b])));
     bufBase_.emplace(b * 2 + h, p);
     return p;
@@ -1503,31 +1493,18 @@ private:
     extPtr_.emplace(e * 2 + h, p);
     return p;
   }
-  Value* tabLoad(const void* p) {
-    if (rel_) {  // PX.7 / SW.J6: the function's own slots, numbered from the record's kRelSlots
-      const uint32_t own = ownSlot(p);
-      const uint32_t key = 0x80000000u | own;
-      if (auto c = tabLoad_.find(key); c != tabLoad_.end()) return c->second;
-      llvm::IRBuilder<> eb(entryTerm_);
-      Value* base = eb.CreateInBoundsGEP(ptr_, tabArg_, relOff(kRelSlots, eb));
-      Value* v = eb.CreateLoad(ptr_, eb.CreateConstInBoundsGEP1_64(ptr_, base, own));
-      tabLoad_.emplace(key, v);
-      return v;
-    }
-    const uint32_t slot = tab_.slot(p);
-    return tabSlot(slot);
-  }
-  // A host slot (buildHost's: a record or resource of this image). SW.J6: relocated, a slot of the function's own range
-  // that the image fills with the host slot's pointer (kHostSlotTag).
-  Value* tabSlot(uint32_t slot) {
-    if (rel_) return tabLoad(reinterpret_cast<const void*>(kHostSlotTag | slot));
-    auto it = tabLoad_.find(slot);
-    if (it != tabLoad_.end()) return it->second;
+  Value* tabLoad(const void* p) {  // PX.7 / SW.J6: the function's own slots, numbered from the record's kRelSlots
+    const uint32_t own = ownSlot(p);
+    if (auto c = tabLoad_.find(own); c != tabLoad_.end()) return c->second;
     llvm::IRBuilder<> eb(entryTerm_);
-    Value* v = eb.CreateLoad(ptr_, eb.CreateConstInBoundsGEP1_64(ptr_, tabArg_, slot));
-    tabLoad_.emplace(slot, v);
+    Value* base = eb.CreateInBoundsGEP(ptr_, tabArg_, relOff(kRelSlots, eb));
+    Value* v = eb.CreateLoad(ptr_, eb.CreateConstInBoundsGEP1_64(ptr_, base, own));
+    tabLoad_.emplace(own, v);
     return v;
   }
+  // A host slot (buildHost's: a record or resource of this image). SW.J6: a slot of the function's own range that the
+  // image fills with the host slot's pointer (kHostSlotTag).
+  Value* tabSlot(uint32_t slot) { return tabLoad(reinterpret_cast<const void*>(kHostSlotTag | slot)); }
   Value* statePtr(uint32_t entry, unsigned h = 0) {
     const g::StateEntry& e = s_.state.entries[entry];
     if (e.arena != g::Poly::Voice) h = 0;
@@ -1714,7 +1691,6 @@ private:
       case g::Operand::Kind::Buffer: return bufBase(o.index, at);
       case g::Operand::Kind::Param: {
         const uint64_t abs = L_.paramOff + static_cast<uint64_t>(o.index) * 8;
-        if (!rel_) return b.CreateConstInBoundsGEP1_64(f32_, aux_, abs);
         return b.CreateInBoundsGEP(f32_, aux_, dynOff(kDynParam | o.index, abs, b));
       }
       case g::Operand::Kind::Const: return constPtr(o.index, b);
@@ -2844,7 +2820,7 @@ private:
   // must have a step and agree on having a prepare). The interpreter calls the kernel.
   dsp::KernelFramePair framePairOf(uint32_t i) const {
     const g::Op& op = s_.ops[i];
-    if (!framePairsOn_ || op.kind != g::OpKind::Kernel || body_[i]) return {};
+    if (op.kind != g::OpKind::Kernel || body_[i]) return {};
     const g::Region& reg = s_.regions[regionOf(i)];
     if (reg.kind != g::RegionKind::Loop || bounded(reg) || !perFrame(reg) || isPassOp(i)) return {};
     const dsp::KernelFramePair p = dsp::findKernelFramePair(op.kernel, op.lanes, op.splMask);
@@ -2933,7 +2909,7 @@ private:
   // ... what of it does not depend on the function being generated (SW.J5: frameCalls asks before generating).
   bool curveInlineOp(uint32_t i, bool voice) const {
     const g::Op& op = s_.ops[i];
-    if (!curvesInlineOn_ || op.kind != g::OpKind::Kernel || op.kernel != Atom::Curve || body_[i] || L_.opInfo[i] == g::kNone) return false;
+    if (op.kind != g::OpKind::Kernel || op.kernel != Atom::Curve || body_[i] || L_.opInfo[i] == g::kNone) return false;
     if (op.numIn < 2 || s_.inputs(op)[1].kind != g::Operand::Kind::Const) return false;
     const g::Region& reg = s_.regions[regionOf(i)];
     if (reg.kind != g::RegionKind::Loop || !perFrame(reg)) return false;
@@ -3052,7 +3028,7 @@ private:
   // clearing leaves them). A ramped input (TX.smooth) is what the call would get: while any of the op's ramps moves, every
   // ramped input is a block (audio rate: no ramp from the previous value), else its pattern. Not in a pair function
   // (vw 16) or the scalar-lane baseline;
-  // the warp mode and corrections must be constants. PQ_JIT_INLINE_WAVETABLE=0 calls the step instead (an A/B switch).
+  // the warp mode and corrections must be constants.
   bool waveLiveInline(uint32_t i, const Frame& fr) const {
     if (fr.mask != nullptr || !waveLiveInlineOp(i, voice_)) return false;
     // SW.J5: a pair (vw_ 16) runs the 8-lane frame once per group (emitWaveLiveInline).
@@ -3062,7 +3038,7 @@ private:
   // ... what of it does not depend on the function being generated (SW.J5: frameCalls asks before generating).
   bool waveLiveInlineOp(uint32_t i, bool voice) const {
     const g::Op& op = s_.ops[i];
-    if (!waveLiveInlineOn_ || op.kind != g::OpKind::Kernel || op.kernel != Atom::WavetableLive) return false;
+    if (op.kind != g::OpKind::Kernel || op.kernel != Atom::WavetableLive) return false;
     if (op.state == g::kNone || L_.opInfo[i] == g::kNone || op.numIn != 10 || op.numOut != 1) return false;
     const dsp::KernelFramePair fp = framePairOf(i);
     if (fp.step == nullptr || fp.prepare == nullptr) return false;
@@ -5713,8 +5689,8 @@ private:
         *tabArg_ = nullptr;
   Value* rampArg_ = nullptr;  // i32 argument: the host runs this block in ramp mode (StageFn `ramp`)
   Value* rec_ = nullptr;      // SW.J6: ptr argument: the function's relocation record (StageFn `rec`)
-  // PX.7 parts / SW.J6: the function being emitted: relocated addressing (relPtr, bufRoot, tabLoad); a part's code
-  bool rel_ = false, part_ = false;
+  // PX.7: the function being emitted is a part's code
+  bool part_ = false;
   Value* relVal_[kRelFields] = {};                         // its relocation record's fields (relOff)
   bool relSet_[kRelFields] = {};                           // … which have their base (relDelta)
   std::vector<FnRec> recs_;                                // every function's record, in the order generated
@@ -5724,11 +5700,6 @@ private:
   uint32_t curRec_ = 0;                                    // the function being emitted
   uint32_t fnSlotBase_ = 0;                                // its first pointer-table slot
   std::unordered_map<const void*, uint32_t> fnSlots_;      // its pointers → slot − fnSlotBase_
-  // SW.J6: PQ_JIT_RELOCATE=0 addresses absolutely outside parts, as before SW.J6 (an A/B switch; read once per compile).
-  const bool relocOn_ = [] {
-    const char* e = std::getenv("PQ_JIT_RELOCATE");
-    return e == nullptr || *e != '0';
-  }();
   uint32_t rampZone_ = 0;  // the first ramp buffer when the ramp buffers are the last ones (else the buffer count)
   Value *group32_ = nullptr, *frames64_ = nullptr, *group64_ = nullptr, *group1_64_ = nullptr, *lane64_ = nullptr;
   Value* runT0_ = nullptr;  // MO.2c: the first frame of the fused run being emitted (ring ops address frames from it)
@@ -5743,36 +5714,16 @@ private:
   Value* sideBase_[3] = {nullptr, nullptr, nullptr};  // TX.smooth-fix1: the ramp side table (global, half 0, half 1)
   llvm::Instruction* hoistIP_ = nullptr;
   uint8_t callWhich_ = 0;  // CP.4: 1 / 2: a per-frame pair's prepare / step in the kernel's place (emitFrameOp)
-  // CP.4: PQ_JIT_FRAME_PAIRS=0 compiles the kernels' own calls instead (a benchmark's A/B; read once per compile).
-  const bool framePairsOn_ = [] {
-    const char* e = std::getenv("PQ_JIT_FRAME_PAIRS");
-    return e == nullptr || *e != '0';
-  }();
-  // SW.J1: PQ_JIT_INLINE_CURVES=0 calls the curve kernel in loops instead (a benchmark's A/B; read once per compile).
-  const bool curvesInlineOn_ = [] {
-    const char* e = std::getenv("PQ_JIT_INLINE_CURVES");
-    return e == nullptr || *e != '0';
-  }();
-  // SW.J5: PQ_JIT_PAIR_FRAMES=0 keeps a voice stage with inline curves / Wavetable frames in a per-sample loop from its
-  // pair function, as before SW.J5 (an A/B switch; read once per compile).
-  const bool pairFramesOn_ = [] {
-    const char* e = std::getenv("PQ_JIT_PAIR_FRAMES");
-    return e == nullptr || *e != '0';
-  }();
-  // SW.J2: PQ_JIT_INLINE_WAVETABLE=0 calls the live Wavetable's step in loops instead (an A/B switch; read once per compile).
-  const bool waveLiveInlineOn_ = [] {
-    const char* e = std::getenv("PQ_JIT_INLINE_WAVETABLE");
-    return e == nullptr || *e != '0';
-  }();
-  // PQ_JIT_LOOP_SLICES=0 runs every per-sample loop frame by frame (an A/B switch; read once per compile).
-  const bool loopSlicesOn_ = [] {
-    const char* e = std::getenv("PQ_JIT_LOOP_SLICES");
-    return e == nullptr || *e != '0';
-  }();
+  const bool loopSlicesOn_ = loopSlicesOn();
   std::map<std::tuple<int, uint32_t, unsigned>, Value*> inv_;
 };
 
 }  // namespace
+
+bool loopSlicesOn() {
+  const char* e = std::getenv("PQ_JIT_LOOP_SLICES");
+  return e == nullptr || *e != '0';
+}
 
 Result<GenResult> generate(const g::Schedule& s, const HostLayout& layout, PtrTable& tab, llvm::Module& m,
                            const GenOptions& options) {

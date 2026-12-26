@@ -19,14 +19,14 @@ GrainTap::GrainTap(const GrainTapConfig& c)
 GrainTapRecord* GrainTap::begin(uint32_t group) noexcept {  // RT-safe
   if (!wanted() || group >= groups_) return nullptr;
   const uint64_t w = heads_[group].written.load(std::memory_order_relaxed);
-  return &ring_[static_cast<size_t>(group) * depth_ + (static_cast<uint32_t>(w) & mask_)];
+  return &ring_.data()[static_cast<size_t>(group) * depth_ + (static_cast<uint32_t>(w) & mask_)];
 }
 
 void GrainTap::commit(uint32_t group, uint32_t count) noexcept {  // RT-safe
   if (group >= groups_) return;
   GroupHead& h = heads_[group];
   const uint64_t w = h.written.load(std::memory_order_relaxed);
-  GrainTapRecord& r = ring_[static_cast<size_t>(group) * depth_ + (static_cast<uint32_t>(w) & mask_)];
+  GrainTapRecord& r = ring_.data()[static_cast<size_t>(group) * depth_ + (static_cast<uint32_t>(w) & mask_)];
   r.serial = w + 1;
   r.group = group;
   r.count = std::min(count, kGrainTapGrains);
@@ -38,7 +38,7 @@ bool GrainTap::read(uint32_t group, uint64_t index, GrainTapRecord& out) const n
   if (group >= groups_) return false;
   const uint64_t w0 = written(group);
   if (index >= w0 || index + depth_ <= w0) return false;
-  const GrainTapRecord& r = ring_[static_cast<size_t>(group) * depth_ + (static_cast<uint32_t>(index) & mask_)];
+  const GrainTapRecord& r = ring_.data()[static_cast<size_t>(group) * depth_ + (static_cast<uint32_t>(index) & mask_)];
   const uint32_t count = std::min(r.count, kGrainTapGrains);
   out.serial = r.serial;
   out.group = r.group;

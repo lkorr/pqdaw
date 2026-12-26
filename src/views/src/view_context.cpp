@@ -307,6 +307,15 @@ struct ViewContext::CollectJob {
   }
 };
 
+struct ViewContext::SaveCheck {
+  std::string text, project;  // what was written; its name for the status line
+  Status readable = Ok{};
+  std::thread thread;
+  ~SaveCheck() {
+    if (thread.joinable()) thread.join();  // (a closing tab waits for it: at most what loading the song takes)
+  }
+};
+
 DepthWireIndex& ViewContext::depthWires() const {  // MD.4
   if (!depthWires_) depthWires_ = std::make_unique<DepthWireIndex>();
   return *depthWires_;
@@ -315,6 +324,8 @@ DepthWireIndex& ViewContext::depthWires() const {  // MD.4
 ViewContext::~ViewContext() {
   library_.reset();        // T5.10: unsubscribes from this context first
   collectWorker_.reset();  // cancels a running copy
+  nextSaveCheck_.reset();
+  saveCheck_.reset();      // OPT H4: joins it
   waveforms_.reset();      // joins its workers
   sampleAnalysis_.reset();  // T6.8: joins its worker
   probes_.reset();         // T5.7: joins the probe workers
@@ -1338,7 +1349,8 @@ Status ViewContext::saveProjectAs(std::string_view dirUtf8) {
       if (const auto n = std::find_if(refs.begin(), refs.end(), [&](const doc::SampleRef& x) { return x.id == r.id; }); n != refs.end()) r.path = n->path;
     savedDoc.samples = std::make_shared<const doc::SampleList>(std::move(list));
   }
-  if (Status s = doc::saveProject(dirUtf8, savedDoc, store_.view()); !s) return saveFailed(dirUtf8, s.error(), moved);
+  std::string written;
+  if (Status s = doc::saveProject(dirUtf8, savedDoc, store_.view(), {.written = &written}); !s) return saveFailed(dirUtf8, s.error(), moved);
   if (renamed) projectDir_ = std::string(dirUtf8);  // (before the relocation is announced: its paths are this folder's)
   store_.relocateSamples(refs);
   if (first) {
@@ -1346,7 +1358,6 @@ Status ViewContext::saveProjectAs(std::string_view dirUtf8) {
     std::error_code ec;
     std::filesystem::remove(pathFromUtf8(unsavedRecordingDir_), ec);  // gone when empty (a file left in it keeps it)
   }
-  const Status readable = doc::checkSavedProject(dirUtf8);  // AQ.4: a few ms per MB; a fault shows now, not at the next open
   // AU.2: the states the saved file no longer names go, only now that it is written.
   if (pluginStatePruner_) pluginStatePruner_(std::string(dirUtf8), savedDoc);
   if (!unsaved_.root.empty())  // C1: a saved project still pointing into an unsaved folder pins it
@@ -1362,10 +1373,52 @@ Status ViewContext::saveProjectAs(std::string_view dirUtf8) {
   if (renamed || wasDirty) notify(view_change::kProject);
   if (renamed) refreshSamples();
   releaseRecovery(heldRecovery());  // H1: the saved file holds the recovered document now
-  if (readable) setStatus("Saved " + projectName());
-  else setStatus("Saved " + projectName() + ". One item will be left out when it is opened again (" + readable.error().message +
-                 "): please report it (F12)");
+  setStatus("Saved " + projectName());
+  checkSaved(std::move(written));
   return Ok{};
+}
+
+void ViewContext::setUiPoster(UiPoster post) {
+  post_ = std::move(post);
+  finishSaveCheck();  // (it would post to the old one)
+}
+
+// AQ.4: a few ms per MB; a fault shows now, not at the next open.
+void ViewContext::checkSaved(std::string text) {
+  nextSaveCheck_ = std::make_unique<SaveCheck>();
+  nextSaveCheck_->text = std::move(text);
+  nextSaveCheck_->project = projectName();
+  if (!saveCheck_) startSaveCheck();
+}
+
+void ViewContext::startSaveCheck() {
+  saveCheck_ = std::move(nextSaveCheck_);
+  SaveCheck* raw = saveCheck_.get();
+  const auto read = [raw] {
+    raw->readable = doc::checkProjectText(raw->text);
+    std::string().swap(raw->text);
+  };
+  if (!post_) {
+    read();
+    finishSaveCheck();
+    return;
+  }
+  raw->thread = std::thread([read, life = std::weak_ptr<char>(life_), post = post_, this] {
+    read();
+    post([life, this] {
+      if (!life.expired()) finishSaveCheck();
+    });
+  });
+}
+
+void ViewContext::finishSaveCheck() {
+  if (!saveCheck_) return;
+  const std::unique_ptr<SaveCheck> done = std::move(saveCheck_);
+  if (done->thread.joinable()) done->thread.join();
+  if (nextSaveCheck_) startSaveCheck();  // that file is gone: what was saved since is what counts
+  else if (!done->readable)
+    setStatus("Saved " + done->project + ". One item will be left out when it is opened again (" + done->readable.error().message +
+              "): please report it (F12)");
 }
 
 // --- project samples (T5.8) -------------------------------------------------------------------------------

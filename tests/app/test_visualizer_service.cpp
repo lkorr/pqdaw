@@ -399,6 +399,207 @@ TEST_CASE("VS.1 service: while another project is shown, the prints take less ro
   rights(0.15);
 }
 
+TEST_CASE("OPT C2: long after it was closed the prints take less room, none of the song is lost; opened again before that they are as they were") {
+  static constexpr size_t kParked = 700000;
+  Rig x;
+  const TrackId a = x.tone(0, "A"), b = x.tone(2, "B");
+  double after = 0.0;
+  SUBCASE("at once") { after = 0.0; }
+  SUBCASE("much later") { after = 1e6; }
+  x.options = [after](VisualizerService::Options& o) { o.parkedBytes = kParked, o.closedSeconds = after; };
+  x.start();
+  x.svc->look(true);
+  x.beats(0.5);
+  x.link->play(0);
+  x.beats(16.0);
+  x.link->stop();
+  x.beats(1.0);
+  x.rest();
+  for (int i = 0; i < 4; ++i) (void)x.svc->prints().view();  // (looked at, at nothing: what is there was seen long ago)
+  const size_t was = x.svc->prints().bytes();
+  REQUIRE(was > 2 * kParked);
+  x.svc->look(false);
+  x.svc->look(true);  // (before the worker had a turn)
+  (void)x.svc->work();
+  CHECK(x.svc->prints().bytes() >= was);
+  for (int i = 0; i < 4; ++i) (void)x.svc->prints().view();
+  x.svc->look(false);
+  (void)x.svc->work();
+  (void)x.svc->work();
+  if (after > 0.0) CHECK(x.svc->prints().bytes() >= was);
+  else CHECK(x.svc->prints().bytes() <= kParked);
+  CHECK(x.count(a, 0, 4 * kBar - kPpq / 4) == 16 * 48 - 12);
+  CHECK(x.count(b, 0, 4 * kBar - kPpq / 4) == 16 * 48 - 12);
+  CHECK(x.at(a, 0, kPpq, 15 * kPpq) == doctest::Approx(1.0).epsilon(0.15));
+}
+
+TEST_CASE("OPT C2: the worker's thread wakes by itself once after it was closed, for that, and then waits without a timeout") {
+  static constexpr size_t kParked = 700000;
+  Rig x;
+  const TrackId a = x.tone(0, "A");
+  x.options = [](VisualizerService::Options& o) { o.parkedBytes = kParked, o.closedSeconds = 0.3; };
+  x.start(5.0f, true);
+  auto until = [&](const std::function<bool()>& f) {
+    for (int i = 0; i < 1000 && !f(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    return f();
+  };
+  REQUIRE(until([&] { return x.svc->stats().parked; }));
+  dsp::PrintStore& store = x.svc->prints();  // (nothing plays: the worker writes nothing to it)
+  dsp::SourceColumn c;
+  for (uint32_t r = 0; r < dsp::SourceColumn::kRows; ++r) c.power[r] = 1e-3f / static_cast<float>(1 + r % 7);
+  c.frames = 512.0, c.silent = false;
+  for (double beat = 0.0; beat < 64.0; beat += 1.0) store.write(x.slot(a), beat * kPpq, (beat + 1.0) * kPpq, 1, c);
+  store.flush(x.slot(a));
+  for (int i = 0; i < 4; ++i) (void)store.view();
+  REQUIRE(store.bytes() > 2 * kParked);
+  x.svc->look(true);
+  x.svc->look(false);
+  REQUIRE(until([&] { return store.bytes() <= kParked; }));
+  REQUIRE(until([&] { return x.svc->stats().parked; }));
+  std::this_thread::sleep_for(std::chrono::milliseconds(100));
+  const uint64_t w = x.svc->stats().wakeups;
+  std::this_thread::sleep_for(std::chrono::milliseconds(500));
+  CHECK(x.svc->stats().wakeups == w);
+}
+
+namespace {
+
+// OPT C3: one track of two notes that goes round beats 0 … 4; `tail`: Options::tailSeconds.
+struct Round : Rig {
+  static constexpr Ticks kLoop = 4 * kPpq;
+  TrackId a;
+  uint64_t transforms() const { return svc->stats().transforms; }
+  void begin(double tail, const std::function<void()>& edit = {}) {
+    a = notes({{0, kPpq}, {2 * kPpq, 3 * kPpq}});
+    std::vector<TrackId> others;
+    for (const TrackPtr& t : store.current()->tracks)
+      if (t->id != a) others.push_back(t->id);
+    for (const TrackId t : others) dispatch(RemoveTrack{t});
+    if (edit) edit();
+    options = [tail](VisualizerService::Options& o) { o.tailSeconds = tail; };
+    start();
+    svc->look(true);
+    link->setLoop({0, kLoop, true});
+    beats(0.5);
+    link->play(0);
+  }
+  uint32_t why() {
+    for (const ProjectLink::TrackAwake& t : link->readTrackAwake())
+      if (t.track == a) return t.why;
+    FAIL("the track is not told");
+    return ~0u;
+  }
+};
+
+}  // namespace
+
+TEST_CASE("OPT C3: a loop that is proven to sound the same is analysed twice: passes 3 and 4 analyse nothing, and the picture stays that of pass 2") {
+  Round x;
+  x.begin(0.0);
+  x.beats(4.0 + 3.75);
+  REQUIRE(x.why() == 0u);
+  const double second[] = {x.all(x.a, kPpq / 4, kPpq * 3 / 4), x.all(x.a, 9 * kPpq / 4, 11 * kPpq / 4)};
+  REQUIRE(second[0] > 0.0);
+  REQUIRE(second[1] > 0.0);
+  x.beats(1.25);  // (into pass 3: the last windows of pass 2 are through)
+  CHECK(x.svc->stats().standing >= 1);
+  const uint64_t was = x.transforms(), columns = x.svc->stats().columns;
+  const uint32_t stamp = x.svc->prints().stamp();
+  const std::vector<uint8_t> bytes = x.bytes(x.a);
+  for (int i = 0; i < 24; ++i) {  // pass 3 and 4
+    x.beats(0.25);
+    // Where the song is: what lies behind it counts as heard, as if it were printed.
+    const double at = static_cast<double>(x.svc->prints().view(false).head(x.slot(x.a))) / 48.0, now = std::fmod(1.0 + 0.25 * (i + 1), 4.0);
+    CAPTURE(i);
+    CHECK(std::fabs(std::remainder(now - at, 4.0)) < 0.5);
+  }
+  CHECK(x.transforms() == was);
+  CHECK(x.svc->stats().columns == columns);
+  CHECK(x.svc->prints().stamp() == stamp);  // (a picture has nothing to take over)
+  CHECK(x.bytes(x.a) == bytes);
+  CHECK(x.all(x.a, kPpq / 4, kPpq * 3 / 4) == doctest::Approx(second[0]).epsilon(0.05));
+  CHECK(x.all(x.a, 9 * kPpq / 4, 11 * kPpq / 4) == doctest::Approx(second[1]).epsilon(0.05));
+  // Somebody looks at its newest column: it is analysed again.
+  (void)x.svc->newest(x.slot(x.a));
+  x.beats(1.0);
+  (void)x.svc->newest(x.slot(x.a));
+  x.beats(0.5);  // (in the first note)
+  CHECK(x.transforms() > was);
+  CHECK(x.svc->newest(x.slot(x.a)) != nullptr);
+}
+
+TEST_CASE("OPT C3: what is analysed again when the loop is left, moved, or the song is played from elsewhere") {
+  Round x;
+  x.begin(0.0);
+  x.beats(4.0 + 4.0 + 1.0);
+  REQUIRE(x.svc->stats().standing >= 1);
+  const uint64_t was = x.transforms();
+  SUBCASE("left") { x.link->setLoop({0, Round::kLoop, false}); }
+  SUBCASE("another end") { x.link->setLoop({0, 3 * kPpq, true}); }
+  SUBCASE("a jump in it") { x.link->play(2 * kPpq); }
+  x.beats(2.0);
+  CHECK(x.svc->stats().standing == 0);
+  CHECK(x.transforms() > was);
+}
+
+TEST_CASE("OPT C3: a loop with noise in it is analysed and printed in every pass") {
+  Round x;
+  x.begin(0.0, [&] {
+    const DeviceId noise = x.store.ids().device();
+    x.dispatch(AddDevice{x.a, makeDevice(noise, "atom:noise", DeviceKind::AudioEffect), kAppend});
+    Wire w;
+    w.id = x.store.ids().wire();
+    w.from = noise;
+    w.mixer = x.a;
+    x.dispatch(AddWire{w});
+  });
+  x.beats(4.0 + 4.0 + 1.0);
+  REQUIRE((x.why() & (1u << static_cast<uint32_t>(app::StayLive::Noise))) != 0);
+  uint64_t was = x.transforms();
+  std::vector<uint8_t> bytes = x.bytes(x.a);
+  uint64_t least = UINT64_MAX;
+  for (int pass = 3; pass < 7; ++pass) {
+    CAPTURE(pass);
+    x.beats(4.0);
+    CHECK(x.svc->stats().standing == 0);
+    least = std::min(least, x.transforms() - was);
+    was = x.transforms();
+    std::vector<uint8_t> now = x.bytes(x.a);
+    CHECK(now != bytes);
+    bytes = std::move(now);
+  }
+  CHECK(least > 180);  // (two seconds of it, 94 columns a second)
+}
+
+TEST_CASE("OPT C3: an edit in pass 4 is seen in pass 4, and once two whole passes of it are printed they stand") {
+  Round x;
+  x.begin(0.0);
+  x.beats(3.0 * 4.0 + 0.5);
+  REQUIRE(x.svc->stats().standing >= 1);
+  const double before = x.all(x.a, 9 * kPpq / 4, 11 * kPpq / 4);
+  REQUIRE(before > 0.0);
+  x.dispatch(SetTrackVolume{x.a, -12.0f});
+  x.landed();
+  x.beats(3.0);  // beat 3.75 of pass 4
+  CHECK(x.svc->stats().standing == 0);
+  CHECK(x.printedAt(x.a, 5 * kPpq / 2) >= x.revision(x.a));
+  CHECK(x.all(x.a, 9 * kPpq / 4, 11 * kPpq / 4) / before == doctest::Approx(0.063).epsilon(0.1));
+  x.beats(0.25 + 4.0 + 3.5);  // pass 6
+  CHECK(x.svc->stats().standing == 0);
+  x.beats(0.5 + 1.0);  // pass 7
+  CHECK(x.svc->stats().standing >= 1);
+  CHECK(x.svc->prints().view().printed(x.slot(x.a), 0, Round::kLoop, x.revision(x.a)));
+}
+
+TEST_CASE("OPT C3: no pass stands before what rang on had the time to fade") {
+  Round x;
+  x.begin(5.0);  // a pass is 2 s: the first one that begins later than that is the fourth
+  x.beats(4.0 * 4.0 - 0.25);
+  CHECK(x.svc->stats().standing == 0);
+  x.beats(0.25 + 1.0);
+  CHECK(x.svc->stats().standing >= 1);
+}
+
 TEST_CASE("VS.1 service: closed while it plays, what was printed there before stays whole") {
   Rig x;
   const TrackId a = x.tone(0, "A");
@@ -742,7 +943,6 @@ TEST_CASE("VS.1 revisions: an edit outdates the tracks that sound different at t
   CHECK(after(RenameTrack{a, "Another"}) == "");
   CHECK(after(SetTrackColour{b, Colour{0x112233}}) == "");
   CHECK(after(RenameTrack{g, "Bus"}) == "");
-  CHECK(after(RenameClip{{m, clip->id}, "other"}) == "");
   CHECK(after(SetTrackSolo{a, true}) == "");
   CHECK(after(SetTrackSolo{a, false}) == "");
   CHECK(after(SetLoop{LoopRegion{0, 4 * kPpq, true}}) == "");

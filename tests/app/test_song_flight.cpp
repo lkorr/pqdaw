@@ -413,7 +413,8 @@ TEST_CASE("song flight (AU1225 B5): the link and the circuits of a tab share one
   REQUIRE(a.app->tabCount() == 2);
   REQUIRE(hasTrack(a.ctx(), "Moth"));
   REQUIRE(a.ctx().cablePlan() != nullptr);
-  CHECK(doc::cablePlansMade() - made == 2);  // the song's, and the one of the empty project its link starts with
+  // The one of the empty project its link starts with: the song's is made where it is read (OPT I7; it was 2 here).
+  CHECK(doc::cablePlansMade() - made == 1);
 }
 
 TEST_CASE("song flight (SS.8): the cable plan is made on the way there, none where the song opens") {

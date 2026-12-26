@@ -1135,3 +1135,31 @@ void golden(const char* name) {
 TEST_CASE("render: project-cables matches the golden image") { golden("project-cables"); }
 TEST_CASE("render: project-cables-far matches the golden image") { golden("project-cables-far"); }
 TEST_CASE("render: project-cables-glow matches the golden image") { golden("project-cables-glow"); }
+
+TEST_CASE("OPT A1: where the controls with a cable are is asked once a frame, not once per damaged rect") {
+  Ui u;
+  REQUIRE(u.d.enableGpu().ok());
+  u.view().fitAll(false);
+  circuit::CircuitCanvas::View close = u.canvas().view();
+  close.zoom = 0.6;
+  u.canvas().setView(close);
+  u.settle();
+  REQUIRE(u.canvas().lod() != circuit::CircuitCanvas::Lod::Far);
+  const circuit::CircuitScene& sc = u.scene();
+  uint64_t onControls = 0;
+  for (uint32_t w = 0; w < sc.wires.size(); ++w) onControls += sc.wires[w].control != UINT32_MAX && !u.canvas().cablePoints(w).empty() ? 1 : 0;
+  REQUIRE(onControls > 0);
+  // Away from everything: no face is painted, so nothing can have moved in a pass before.
+  circuit::CircuitCanvas::View cv = u.canvas().view();
+  cv.x += 1e6;
+  u.canvas().setView(cv);
+  u.d.step();
+  const IRect r = u.canvas().rect();
+  std::vector<IRect> rects;
+  for (int i = 0; i < 8; ++i) rects.push_back({r.x + 200 + 20 * i, r.y + 200, 8, 8});
+  const uint64_t before = u.canvas().stats().anchorLooks;
+  DrawList dl;
+  dl.reset(u.d.tree().width(), u.d.tree().height());
+  u.d.tree().paint(dl, u.d.resources(), u.d.now(), rects);
+  CHECK(u.canvas().stats().anchorLooks - before == onControls);
+}

@@ -30,7 +30,7 @@
 //                                     fast_sin is accurate for |x| ≤ 65536 rad; the atom clamps its result to
 //                                     [−1, 1], so any finite x gives a finite value (garbage beyond the domain:
 //                                     use sine(phase) for unbounded phases); NaN and ±inf give NaN
-//   db_to_gain gain_to_db (x)         exact in double; fast_ variants from pq/core/units.h
+//   db_to_gain gain_to_db (x)         exact in double; fast_ variants on pq/core/fast_math.h
 //   clip (x, lo, hi)                  min(max(x, lo), hi) in that order (NaN x → lo)
 //   lerp (a, b, t)                    a + t·(b − a) (one FMA)
 //   select (cond:bool, a, b)          cond ? a : b

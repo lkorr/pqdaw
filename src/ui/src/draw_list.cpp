@@ -2,9 +2,11 @@
 
 #include <algorithm>
 #include <cassert>
+#include <chrono>
 #include <cmath>
 #include <cstdlib>
 #include <numbers>
+#include <utility>
 
 #include "pq/ui/atlas.h"
 
@@ -113,12 +115,48 @@ inline void ringSegmentIdx(uint32_t* ix, uint32_t i, uint32_t j) noexcept {
   quadIdx(ix + 12, i + 2, j + 2, j + 3, i + 3);
 }
 
+// OPT D4: the vertices [first, second) of a recording that its commands with shown(command) use; {0, 0}: none is shown. The indices
+// are only looked through when some command is not.
+template <class Shown>
+std::pair<uint32_t, uint32_t> usedVertices(std::span<const DrawCmd> cmds, const uint32_t* idx, uint32_t vertices, const Shown& shown) {
+  bool any = false, all = true;
+  for (const DrawCmd& c : cmds) {
+    if (c.idxCount == 0) continue;
+    const bool is = shown(c);
+    any = any || is;
+    all = all && is;
+  }
+  if (!any) return {0, 0};
+  if (all) return {0, vertices};
+  uint32_t lo = vertices, hi = 0;
+  for (const DrawCmd& c : cmds) {
+    if (c.idxCount == 0 || !shown(c)) continue;
+    const uint32_t* ix = idx + c.idxOffset;
+    for (uint32_t k = 0; k < c.idxCount; ++k) {
+      lo = std::min(lo, ix[k]);
+      hi = std::max(hi, ix[k] + 1);
+    }
+  }
+  return {lo, hi};
+}
+
 }  // namespace
+
+double keptClock() noexcept { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
 
 DrawList::DrawList(const AtlasUv& atlas) noexcept : atlas_(atlas) { reset(0, 0); }
 DrawList::DrawList() : DrawList(baseAtlasUv()) {}
 
 void DrawList::reset(uint32_t targetWidth, uint32_t targetHeight) noexcept {
+  reset(targetWidth, targetHeight, capacityBytes() > KeptSize::kKeepBytes ? keptClock() : 0.0);  // (nothing to give back: no clock read)
+}
+
+void DrawList::reset(uint32_t targetWidth, uint32_t targetHeight, double now) noexcept {
+  // OPT D7: what the frame just finished needed, of what there is.
+  if (const uint64_t to = vtxKept_.use(uint64_t(vtx_.size()) * sizeof(Vertex), uint64_t(vtx_.capacity()) * sizeof(Vertex), now))
+    vtx_.restart(static_cast<uint32_t>(to / sizeof(Vertex)));
+  if (const uint64_t to = idxKept_.use(uint64_t(idx_.size()) * sizeof(uint32_t), uint64_t(idx_.capacity()) * sizeof(uint32_t), now))
+    idx_.restart(static_cast<uint32_t>(to / sizeof(uint32_t)));
   vtx_.clear();
   idx_.clear();
   cmd_.clear();
@@ -193,10 +231,23 @@ void DrawList::appendTransformed(const DrawList& src, Vec2 offset, float scale) 
          "previous primReserve not fully written");
   const uint32_t nv = src.vtxCurrentIdx();
   if (nv == 0 || src.cmd_.size() == 0) return;
-  const uint32_t base = vtxCurrentIdx();
-  Vertex* v = vtx_.grow(nv);
-  const Vertex* sv = src.vtx_.data();
-  for (uint32_t i = 0; i < nv; ++i) {
+  const auto placed = [&](const ClipRect& c) {
+    return Rect{offset.x + static_cast<float>(c.x0) * scale, offset.y + static_cast<float>(c.y0) * scale,
+                offset.x + static_cast<float>(c.x1) * scale, offset.y + static_cast<float>(c.y1) * scale};
+  };
+  const auto shown = [&](const DrawCmd& sc) {
+    pushClip(placed(sc.clip));
+    const ClipRect cr = clip();
+    popClip();
+    return cr.x1 > cr.x0 && cr.y1 > cr.y0;
+  };
+  const auto [from, to] = usedVertices(src.commands(), src.idx_.data(), nv, shown);
+  if (from == to) return;
+  const uint32_t base = vtxCurrentIdx() - from;  // (may wrap: every index added to it is at least `from`)
+  const uint32_t n = to - from;
+  Vertex* v = vtx_.grow(n);
+  const Vertex* sv = src.vtx_.data() + from;
+  for (uint32_t i = 0; i < n; ++i) {
     v[i] = sv[i];
     v[i].pos = {offset.x + sv[i].pos.x * scale, offset.y + sv[i].pos.y * scale};
   }
@@ -205,21 +256,16 @@ void DrawList::appendTransformed(const DrawList& src, Vec2 offset, float scale) 
   const BlendMode keepBlend = blend_;
   for (uint32_t c = 0; c < src.cmd_.size(); ++c) {
     const DrawCmd& sc = src.cmd_[c];
-    if (sc.idxCount == 0) continue;
-    const Rect clip{offset.x + static_cast<float>(sc.clip.x0) * scale, offset.y + static_cast<float>(sc.clip.y0) * scale,
-                    offset.x + static_cast<float>(sc.clip.x1) * scale, offset.y + static_cast<float>(sc.clip.y1) * scale};
-    pushClip(clip);
-    const ClipRect& cr = clipStack_[clipDepth_];
-    if (cr.x1 > cr.x0 && cr.y1 > cr.y0) {
-      texture_ = sc.texture;
-      blend_ = sc.blend;
-      beginCmd();
-      cmd_.back().idxCount += sc.idxCount;
-      uint32_t* out = idx_.grow(sc.idxCount);
-      const uint32_t* in = src.idx_.data() + sc.idxOffset;
-      for (uint32_t k = 0; k < sc.idxCount; ++k) out[k] = in[k] + base;
-      idxWrite_ = idx_.data() + idx_.size();
-    }
+    if (sc.idxCount == 0 || !shown(sc)) continue;
+    pushClip(placed(sc.clip));
+    texture_ = sc.texture;
+    blend_ = sc.blend;
+    beginCmd();
+    cmd_.back().idxCount += sc.idxCount;
+    uint32_t* out = idx_.grow(sc.idxCount);
+    const uint32_t* in = src.idx_.data() + sc.idxOffset;
+    for (uint32_t k = 0; k < sc.idxCount; ++k) out[k] = in[k] + base;
+    idxWrite_ = idx_.data() + idx_.size();
     popClip();
   }
   texture_ = keepTex;
@@ -231,18 +277,25 @@ void DrawList::appendRecorded(std::span<const Vertex> vtx, std::span<const uint3
          "previous primReserve not fully written");
   const uint32_t nv = static_cast<uint32_t>(vtx.size());
   if (nv == 0 || cmds.empty()) return;
-  const uint32_t base = vtxCurrentIdx();
-  std::memcpy(vtx_.grow(nv), vtx.data(), sizeof(Vertex) * nv);
+  const ClipRect cur = clipStack_[clipDepth_];
+  const auto clipOf = [&](const DrawCmd& sc) {
+    return ClipRect{std::max(cur.x0, sc.clip.x0), std::max(cur.y0, sc.clip.y0), std::min(cur.x1, sc.clip.x1), std::min(cur.y1, sc.clip.y1)};
+  };
+  const auto shown = [&](const DrawCmd& sc) {
+    const ClipRect c = clipOf(sc);
+    return c.x1 > c.x0 && c.y1 > c.y0;
+  };
+  const auto [from, to] = usedVertices(cmds, idx.data(), nv, shown);
+  if (from == to) return;
+  const uint32_t base = vtxCurrentIdx() - from;  // (as in appendTransformed)
+  std::memcpy(vtx_.grow(to - from), vtx.data() + from, sizeof(Vertex) * (to - from));
   vtxWrite_ = vtx_.data() + vtx_.size();
   const TextureId keepTex = texture_;
   const BlendMode keepBlend = blend_;
   const uint32_t keepDepth = clipDepth_;
-  const ClipRect cur = clipStack_[clipDepth_];
   for (const DrawCmd& sc : cmds) {
-    if (sc.idxCount == 0) continue;
-    const ClipRect c{std::max(cur.x0, sc.clip.x0), std::max(cur.y0, sc.clip.y0), std::min(cur.x1, sc.clip.x1), std::min(cur.y1, sc.clip.y1)};
-    if (c.x1 <= c.x0 || c.y1 <= c.y0) continue;
-    clipStack_[keepDepth] = c;  // (beginCmd reads the top of the stack; restored below)
+    if (sc.idxCount == 0 || !shown(sc)) continue;
+    clipStack_[keepDepth] = clipOf(sc);  // (beginCmd reads the top of the stack; restored below)
     texture_ = sc.texture;
     blend_ = sc.blend;
     beginCmd();

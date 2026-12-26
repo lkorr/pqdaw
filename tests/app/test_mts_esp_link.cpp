@@ -13,6 +13,7 @@
 // Every block runs on the test builds' 2-thread chaos pool (pq/core/parallel_test.h).
 #include <doctest/doctest.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <filesystem>
@@ -68,6 +69,7 @@ struct Fake {
   }
   void reset() const { fn<FakeMtsResetFn>("fake_mts_reset")(); }
   void otherMaster(bool on) const { fn<FakeMtsSetFn>("fake_mts_set_other_master")(on ? 1 : 0); }
+  void clients(int32_t n) const { fn<FakeMtsSetFn>("fake_mts_set_clients")(n); }
   void ipc(bool on) const { fn<FakeMtsSetFn>("fake_mts_set_ipc")(on ? 1 : 0); }
   std::unique_ptr<FakeMtsState> state() const {
     auto s = std::make_unique<FakeMtsState>();
@@ -188,6 +190,24 @@ TEST_CASE("VP.11 MTS-ESP: refused while another master is registered; Reinitiali
   }  // the destructor deregisters
   CHECK(fake.state()->registered == 0);
   CHECK(fake.state()->deregistrations == 1);
+}
+
+// At rest the push thread asks for the number of clients at every turn: the fake counts its turns.
+TEST_CASE("OPT I8 MTS-ESP: with no client the push thread rests longer; a change still arrives") {
+  Fake fake;
+  fake.clients(0);
+  auto out = std::make_shared<engine::MtsOutput>();
+  app::MtsEspMaster m(fakePath().wstring());
+  REQUIRE(m.enable(out).registered);
+  REQUIRE(fake.wait([](const FakeMtsState& s) { return s.clientAsks > 0; }));
+  const int32_t before = fake.state()->clientAsks;
+  std::this_thread::sleep_for(std::chrono::milliseconds(500));
+  CHECK(fake.state()->clientAsks - before <= 12);  // 10; every 5 ms it was 100
+  double hz[engine::kMtsKeys];
+  std::fill(std::begin(hz), std::end(hz), 321.0);
+  const uint64_t mapped[2] = {~uint64_t{0}, ~uint64_t{0}};
+  out->write(0, true, hz, mapped);
+  CHECK(fake.wait([](const FakeMtsState& s) { return s.table[60] == 321.0; }));
 }
 
 TEST_CASE("TB.5 MTS-ESP: another project's tables and scale name, the registration kept") {

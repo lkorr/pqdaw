@@ -225,3 +225,35 @@ TEST_CASE("AQ.8 tap ring: asked for, it is written for kLeaseFrames, then nobody
   CHECK(act.arrivals() == 1);
   CHECK(wakes == 0);
 }
+
+TEST_CASE("OPT E4 tap ring: no memory for the ring before a reader or an ask; a writer that runs meanwhile takes it up") {
+  TapRing asked(1, 1024, 64);
+  CHECK_FALSE(asked.allocated());
+  CHECK(asked.ask());
+  CHECK(asked.allocated());
+
+  TapRing tap(2, 1024, 64);
+  std::vector<float> a(64, 0.25f), b(64, -0.5f);
+  const float* ch[2] = {a.data(), b.data()};
+  tap.write(ch, 2, 64);
+  tap.hold(64);
+  float x[64] = {};
+  CHECK(tap.read(0, 0, 64, x) == 0);
+  CHECK_FALSE(tap.allocated());
+  std::atomic<bool> stop{false};
+  std::atomic<uint64_t> violations{0};
+  std::thread writer([&] {
+    while (!stop.load()) violations += countRtViolations([&] { tap.write(ch, 2, 64); });
+  });
+  tap.addReader();
+  while (tap.written() < 640) std::this_thread::yield();
+  stop = true;
+  writer.join();
+  CHECK(violations.load() == 0);
+  CHECK(tap.allocated());
+  REQUIRE(tap.read(1, tap.written() - 64, 64, x) == 64);
+  CHECK(x[0] == -0.5f);
+  CHECK(x[63] == -0.5f);
+  tap.removeReader();
+  CHECK(tap.allocated());  // it stays: the writer may be in the middle of a write
+}

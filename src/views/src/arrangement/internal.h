@@ -1203,12 +1203,9 @@ public:
   // Builds missing previews (and, once the zoom has settled, preview tiles: T3.8-fix1) of the visible clips within
   // one frame's budgets; true when none is missing.
   bool buildAhead();
-  // Preview notes built per paint (0 = unlimited).
-  void setPreviewBudget(uint32_t notes) noexcept { previewBudget_ = notes; }
 
 private:
   ArrangementView& view_;
-  uint32_t previewBudget_ = arrangement_metrics::kPreviewBuildNotesPerPaint;
   bool repaintWhenBuilt_ = false;  // a paint drew a clip approximately: repaint once everything is built
   uint64_t latchBuilds_ = 0;       // previews + tiles built when repaintWhenBuilt_ was set
   int32_t repaintTop_ = 0, repaintBottom_ = 0;  // ... and where they are (Model::approxTop, approxBottom)
@@ -1346,6 +1343,16 @@ private:
   ArrangementView& view_;
 };
 
+// Clip blocks of the song overview, px from the strip's origin.
+struct OverviewBlock {
+  int32_t x0, x1, y0, y1;
+  ui::Rgba col;
+};
+// The runs of one colour in the rows of `cells` (w a row; 0: nothing there) as blocks, into `out`; a run as the one right above
+// it continues that one's block. `above` and `runs`: scratch.
+void overviewBlocks(std::span<const ui::Rgba> cells, int32_t w, std::vector<OverviewBlock>& out, std::vector<size_t>& above,
+                    std::vector<size_t>& runs);
+
 // The whole song in a strip; the visible region framed. Click / drag moves the view.
 class Overview : public ui::Control, private ui::ScrollView::Dependent {
 public:
@@ -1369,11 +1376,8 @@ private:
   bool dragging_ = false;
   double grabOffset_ = 0;  // ticks between the pointer and the view origin at press
   // Cached clip blocks (relative to the strip's origin): rebuilt when the document, rows, width or range change.
-  struct Block {
-    int32_t x0, x1, y0, y1;
-    ui::Rgba col;
-  };
-  std::vector<Block> blocks_;
+  std::vector<OverviewBlock> blocks_;
+  std::vector<size_t> above_, runs_;  // overviewBlocks' scratch
   std::vector<ui::Rgba> cells_;  // rasterisation scratch (strip pixels)
   bool cacheValid_ = false;
   const void* cacheDoc_ = nullptr;

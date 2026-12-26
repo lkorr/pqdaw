@@ -8,7 +8,9 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
+#include <filesystem>
 #include <fstream>
+#include <functional>
 #include <set>
 #include <sstream>
 #include <string>
@@ -20,6 +22,8 @@
 #include "pq/document/devices.h"
 #include "pq/document/serialize.h"
 #include "project_gen.h"
+#include "../project_text.h"
+#include "../user_projects.h"
 
 using namespace pq::doc;
 using pq::Result;
@@ -55,7 +59,7 @@ LoadedProject roundTrip(const Project& p, const ViewState& v, std::string* textO
   REQUIRE_MESSAGE(text.ok(), (text.ok() ? std::string() : text.error().message));
   Result<LoadedProject> back = parseProject(*text);
   REQUIRE_MESSAGE(back.ok(), (back.ok() ? std::string() : back.error().message));
-  if (textOut) *textOut = *text;
+  if (textOut) *textOut = pq::test::spaced(*text);
   return std::move(back).value();
 }
 
@@ -113,7 +117,7 @@ TEST_CASE("serialize: load(save(p)) == p for the rich project, ids preserved, vi
   CHECK(maxEntityId(*back.project) == maxEntityId(f.doc()));
   CHECK(viewEq(back.view, f.store.view()));
   // Stable: writing the loaded project gives the same bytes.
-  Result<std::string> again = serializeProject(*back.project, back.view);
+  Result<std::string> again = pq::test::spaced(serializeProject(*back.project, back.view));
   REQUIRE(again.ok());
   CHECK(*again == text);
   // The built maps work (they are not stored).
@@ -329,7 +333,7 @@ TEST_CASE("serialize: modulation wires round-trip and are validated") {
   CHECK(drawn[0] == a);
   CHECK(drawn[1] == c);
   CHECK(std::signbit(drawn[2].amount));
-  Result<std::string> text = serializeProject(f.doc(), f.store.view());
+  Result<std::string> text = pq::test::spaced(serializeProject(f.doc(), f.store.view()));
   REQUIRE(text.ok());
   CHECK(text->find("\"reducer\": \"loudest\"") != std::string::npos);
   CHECK(text->find("\"reducer\": \"sum\"") == std::string::npos);  // the default is not written
@@ -393,7 +397,7 @@ TEST_CASE("serialize: wires from a note source (schema 12) round-trip and are va
   CHECK(*nb == n);
   CHECK(nb->fromNoteSource());
   CHECK_FALSE(nb->from.valid());
-  Result<std::string> text = serializeProject(f.doc(), f.store.view());
+  Result<std::string> text = pq::test::spaced(serializeProject(f.doc(), f.store.view()));
   REQUIRE(text.ok());
   // (TX.all-free: the note output's wire, not the track's main link from its source.)
   const std::string notes = "\"notes\": " + std::to_string(midi.value) + ", \"port\": \"hz\"";
@@ -435,7 +439,7 @@ TEST_CASE("serialize: device chains round-trip; the reader checks the chain rule
   const LoadedProject back = roundTrip(*f.store.current(), f.store.view(), &text);
   CHECK(*back.project == *f.store.current());
   CHECK(text.find("{\"id\": " + std::to_string(fx.id.value) +
-                  ", \"patch\": \"Value\", \"kind\": \"audioEffect\", \"active\": false, \"params\": {\"value\": "
+                  ", \"patch\": \"Value\", \"active\": false, \"params\": {\"value\": "
                   "0.3981071705534973}}") != std::string::npos);
   CHECK(text.find("{\"id\": " + std::to_string(atom->id.value) + ", \"patch\": \"atom:mul\"") != std::string::npos);
 
@@ -511,4 +515,105 @@ TEST_CASE("serialize: pan laws (schema 18) round-trip on every kind of track") {
   Result<LoadedProject> refused = parseProject(bad);
   REQUIRE_FALSE(refused.ok());
   CHECK(refused.error().message.find("unknown pan law \"wide\"") != std::string::npos);
+}
+
+// ---- OPT H7: no needless blanks, and what is as usual left out ------------------------------------------------------------
+
+namespace {
+
+// Loaded, saved, loaded: the same project, and a second save writes the same bytes. The text that was written; "" for a file
+// that does not load.
+std::string savedAgain(const std::string& dir) {
+  Result<LoadedProject> first = loadProject(dir);
+  if (!first.ok()) return {};
+  Result<std::string> text = serializeProject(*first->project, first->view);
+  REQUIRE_MESSAGE(text.ok(), (text.ok() ? std::string() : text.error().message));
+  Result<LoadedProject> second = parseProject(*text);
+  REQUIRE_MESSAGE(second.ok(), (second.ok() ? std::string() : second.error().message));
+  CHECK(*second->project == *first->project);
+  CHECK(serializeProject(*second->project, second->view).value() == *text);
+  return *text;
+}
+
+}  // namespace
+
+TEST_CASE("OPT H7 serialize: every project under tests/ loads, saves and loads again as the same document") {
+  size_t read = 0;
+  for (const auto& e : std::filesystem::recursive_directory_iterator(PQ_TEST_DATA_DIR)) {
+    if (e.path().filename() != "project.pqd") continue;
+    const std::string dir = e.path().parent_path().generic_string();
+    CAPTURE(dir);
+    if (!savedAgain(dir).empty()) ++read;
+  }
+  MESSAGE(read << " projects");
+  CHECK(read >= 38);
+}
+
+TEST_CASE("OPT H7 serialize: the user's songs load, save and load again as the same documents" * doctest::test_suite("slow")) {
+  for (const std::string& dir : pq::test::userProjectDirs()) {
+    CAPTURE(dir);
+    const std::string text = savedAgain(dir);
+    if (text.empty()) continue;  // (one of an older schema)
+    std::error_code ec;
+    MESSAGE(std::filesystem::file_size(std::filesystem::path(dir) / "project.pqd", ec) << " -> " << text.size() << " bytes");
+  }
+}
+
+TEST_CASE("OPT H7 serialize: a file saved before is the same project, and longer") {
+  RichProject f;
+  const std::string old = readFile(fixturePath("saved_before_h7/full/project.pqd"));
+  Result<LoadedProject> r = parseProject(old);
+  REQUIRE_MESSAGE(r.ok(), (r.ok() ? std::string() : r.error().message));
+  CHECK(*r->project == f.doc());
+  CHECK(viewEq(r->view, f.store.view()));
+  const std::string now = serializeProject(f.doc(), f.store.view()).value();
+  CHECK(now.size() < old.size() * 92 / 100);
+  // As many lines as ever, but for the four that said "kind": a change still shows as the line it is on.
+  CHECK(std::count(old.begin(), old.end(), '\n') - std::count(now.begin(), now.end(), '\n') == 4);
+  // Both layouts, and one line for all of it, read alike.
+  CHECK(*parseProject(pq::test::spaced(now)).value().project == f.doc());
+  CHECK(*parseProject(nlohmann::json::parse(now).dump()).value().project == f.doc());
+}
+
+TEST_CASE("OPT H7 serialize: a block's kind and a cable's ends are written when they are not the usual") {
+  RichProject f;
+  const nlohmann::json j = nlohmann::json::parse(serializeProject(f.doc(), f.store.view()).value());
+  size_t blocks = 0, kinds = 0, cables = 0, names = 0;
+  forEachTrack(f.doc(), [&](const Track& t, const Track*) {
+    for (const DevicePtr& d : t.devices) {
+      ++blocks;
+      if (d->kind != DeviceKind::AudioEffect) ++kinds;
+    }
+  });
+  for (const Wire& w : wiresOf(f.doc())) {
+    ++cables;
+    names += (w.port.empty() ? 0u : 1u) + (w.param.empty() ? 0u : 1u);
+  }
+  size_t wroteBlocks = 0, wroteKinds = 0, wroteNames = 0;
+  const std::function<void(const nlohmann::json&)> devicesOf = [&](const nlohmann::json& track) {
+    if (track.contains("children"))
+      for (const nlohmann::json& t : track["children"]) devicesOf(t);
+    if (!track.contains("devices")) return;
+    for (const nlohmann::json& d : track["devices"]) {
+      ++wroteBlocks;
+      if (!d.contains("kind")) continue;
+      ++wroteKinds;
+      CHECK(d["kind"].get<std::string>() != "audioEffect");
+    }
+  };
+  for (const char* list : {"tracks", "returns"})
+    for (const nlohmann::json& t : j[list]) devicesOf(t);
+  devicesOf(j["master"]);
+  for (const nlohmann::json& w : j["wires"])
+    for (const char* end : {"port", "param"})
+      if (w.contains(end)) {
+        ++wroteNames;
+        CHECK_FALSE(w[end].get<std::string>().empty());
+      }
+  REQUIRE(blocks > 0);
+  REQUIRE(cables > 0);
+  CHECK(wroteBlocks == blocks);
+  CHECK(wroteKinds == kinds);
+  CHECK(j["wires"].size() == cables);
+  CHECK(wroteNames == names);
 }

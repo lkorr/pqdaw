@@ -20,6 +20,7 @@
 #include "pq/document/serialize.h"
 #include "pq/document/store.h"
 #include "../support/blocks.h"
+#include "../project_text.h"
 
 using namespace pq::doc;
 using pq::Result;
@@ -197,7 +198,7 @@ TEST_CASE("DY.2 cable sources: Pre / Post FX per other track (not the master, no
   d.edit(ops::addPanelElements(d.doc(), g, {e}));
   d.edit(ops::setCableSource(d.doc(), d.store.ids(), lib, g, "", src[1].ends, on, std::string(kValueParam)));
   REQUIRE(ops::crossTrackWiresInto(d.doc(), lib, g, "").size() == 1);
-  auto text = serializeProject(d.doc());
+  auto text = pq::test::spaced(serializeProject(d.doc()));
   REQUIRE(text.ok());
   CHECK(text->find("\"kind\": \"input\"") != std::string::npos);
   auto back = parseProject(*text);

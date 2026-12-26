@@ -325,6 +325,22 @@ TEST_CASE("node catalog: every atom, meta module, stock device and rack; project
   CHECK(atoms >= 40);
 }
 
+TEST_CASE("OPT K node catalog: the Drum Machine and the Drum Sequencer are offered only while nothing is shelved") {
+  FakeTransport port;
+  ViewContext ctx{port};
+  for (const bool shelved : {true, false, true}) {
+    ctx.setShelved(shelved ? ShelvedViews{} : kNothingShelved);
+    const auto c = nodeCatalog(NodeCatalog::Scope::Project, ctx);
+    CHECK((c->find("module:drum_machine") == nullptr) == shelved);
+    CHECK((c->find("device:note:drum_sequencer") == nullptr) == shelved);
+    CHECK(c->find("module:drum_sampler") != nullptr);
+    CHECK(c->find("device:note:arpeggiator") != nullptr);
+    bool found = false;  // by its name, as one types it
+    for (const NodeHit& h : searchNodes(*c, "drum machine", NodeTab::All, NodeFilter::None)) found = found || c->entries[h.entry].name == "Drum Machine";
+    CHECK(found != shelved);
+  }
+}
+
 TEST_CASE("node catalog: typed specs — literals, operators with an operand, atoms, params; main ports from the signature") {
   CHECK(nodeSpecValid("tanh", NodeCatalog::Scope::Project));
   CHECK(nodeSpecValid("0.5", NodeCatalog::Scope::Circuit));
@@ -1645,7 +1661,7 @@ TEST_CASE("node menu (BR.AB / BR.AC): a cable dropped on a cable merges into it 
     const doc::Device& vd = *u.device(value);
     REQUIRE(vd.params.size() == 1);
     REQUIRE(vd.curves.size() == 1);
-    CHECK(dsp::evalCurve(vd.curves[0].curve, vd.params[0].value) == doctest::Approx(1.0).epsilon(1e-9));
+    CHECK(dsp::evalCurve(*vd.curves[0].curve, vd.params[0].value) == doctest::Approx(1.0).epsilon(1e-9));
     const std::string in = u.view().mainPorts(vca).in;
     int merged = 0, fromCable = 0, into = 0;
     std::vector<doc::WireId> ins;
@@ -3441,7 +3457,8 @@ TEST_CASE("node menu (BR17.K): Tab places a Send / Return node on the first retu
 
 // SW.U3: the Tab menu's hover help — the pointer on a row shows that entry's name and description in the info view; the
 // arrow keys (real dispatch) move the highlight and the info view follows while the pointer stays on the menu.
-TEST_CASE("node menu (BR22.H): Tab places a Drum Machine whole — the Drum Sequencer before the kit — in one undo step") {
+TEST_CASE("node menu (BR22.H): Tab places a Drum Machine whole — the Drum Sequencer before the kit — in one undo step" *
+          doctest::test_suite("shelved")) {
   Ui u;
   doc::DocumentStore& st = u.ctx.store();
   u.fit();

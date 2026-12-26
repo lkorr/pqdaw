@@ -23,6 +23,7 @@ else()
 endif()
 target_compile_definitions(pq_bench_support PRIVATE PQ_BENCH_PRESET="${PQ_BENCH_PRESET}")
 
+add_custom_target(pq_benches)  # every bench executable
 function(pq_add_bench name)
   cmake_parse_arguments(A "" "" "SOURCES;DEPS" ${ARGN})
   add_executable(${name} ${A_SOURCES})
@@ -37,13 +38,14 @@ function(pq_add_bench name)
   endforeach()
   pq_graph_record(bench ${name} ${_dirs})
   # T0.x-buildsize: in dev, benches are built only on request (`build.ps1 -Target <bench>`), or all of them with
-  # -DPQ_DEV_BENCHES=ON. Recorded numbers come from ship anyway; dev bench binaries cost ~0.5 GB each when they link
-  # LLVM. pq_bench_dsp stays in `all` (the runner smoke test runs it).
-  if(PQ_BENCH_PRESET STREQUAL "dev" AND NOT PQ_DEV_BENCHES AND NOT name STREQUAL "pq_bench_dsp")
+  # `-Target pq_benches`. Recorded numbers come from ship anyway; dev bench binaries cost ~0.5 GB each when they link
+  # LLVM. OPT J4: in check and fast too (~500 s of compile and link steps, and no test runs them). pq_bench_dsp stays in
+  # `all` (the runner smoke test runs it).
+  add_dependencies(pq_benches ${name})
+  if(PQ_BENCH_PRESET MATCHES "^(dev|check|fast)$" AND NOT name STREQUAL "pq_bench_dsp")
     set_target_properties(${name} PROPERTIES EXCLUDE_FROM_ALL TRUE)
   endif()
 endfunction()
-option(PQ_DEV_BENCHES "dev preset: build every bench executable in `all`" OFF)
 
 # Benchmarks are added below as modules appear.
 

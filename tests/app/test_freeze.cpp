@@ -641,7 +641,6 @@ TEST_CASE("AF.0: the render key holds what a frozen track's own contribution is 
   check("the group's tuning, overridden by the track's", false, {SetTrackTuning{box, TuningAssignment::mainTuning(f.tMos)}}, base);
   check("the played tuning's name", false, {RenameTuning{f.t31, "Thirty-one"}}, base);
   check("the played tuning's colour", false, {SetTuningColour{f.t31, Colour{0x010203}}}, base);
-  check("a clip's name", false, {RenameClip{ClipRef{f.lead, f.leadClip}, "Other"}}, base);
   check("a device's name", false, {RenameDevice{group, "Other"}}, base);
   check("a take that does not play", false, {AddTakeLane{f.lead, takeA}}, base);
   // ---- heard ----

@@ -238,6 +238,17 @@ TEST_CASE("chunk_list: random edits against a plain vector; every older version 
       }
       checkSame(l, v);
       REQUIRE(l == WireList(v));
+      {  // OPT H3: what changed between two versions, as by looking every id up in both
+        std::vector<std::pair<const Wire*, const Wire*>> is, due;
+        WireList::changes(was, l, [&](const Wire* x, const Wire* y) { is.emplace_back(x, y); });
+        for (const Wire& w : was)
+          if (const Wire* y = l.find(w.id); y == nullptr || !(*y == w)) due.emplace_back(&w, y);
+        for (const Wire& w : l)
+          if (was.find(w.id) == nullptr) due.emplace_back(nullptr, &w);
+        const auto idOf = [](const std::pair<const Wire*, const Wire*>& p) { return p.first != nullptr ? p.first->id : p.second->id; };
+        std::sort(due.begin(), due.end(), [&](const auto& a, const auto& b) { return idOf(a) < idOf(b); });
+        REQUIRE(is == due);
+      }
       if (touched == 1 && before > 0) REQUIRE(newChunks(was, l) <= 2);
       if (step % 10 == 0) versions.emplace_back(l, v);
     }

@@ -334,8 +334,8 @@ TEST_CASE("render: golden mutation: moving the scope trace by 1 px fails the com
   for (uint32_t i = 0; i < nv; ++i)
     if ((v[i].col & 0x00FFFFFFu) == (signal_theme::kWaveform & 0x00FFFFFFu)) trace.push_back(i);
   MESSAGE("scope trace: " << trace.size() << " vertices");
-  REQUIRE(trace.size() >= 3 * 8 * 300);  // 3 ribbons × 8 vertices × ≥ 300 segments
-  CHECK(trace.size() % 8 == 0);
+  REQUIRE(trace.size() >= 3 * 4 * 300);  // 3 ribbons × 4 vertices (OPT D3; 8 at a joint that is not shared) × ≥ 300 points
+  CHECK(trace.size() % 4 == 0);
   for (const Vec2 shift : {Vec2{1, 0}, Vec2{0, 1}, Vec2{-1, 0}, Vec2{0, -1}}) {
     CAPTURE(shift.x);
     CAPTURE(shift.y);
@@ -469,7 +469,7 @@ TEST_CASE("render: circles, arcs and triangles cover their area") {
 }
 
 TEST_CASE("render: glyphs added after the first frame reach the GPU") {
-  // The atlas page starts with ASCII only; a new glyph must be uploaded by the next draw.
+  // A glyph nobody has drawn yet must be uploaded by the very draw that asks for it.
   auto text = TextSystem::create(gpu().renderer->atlas());
   REQUIRE(text.ok());
   auto face = (*text)->loadFace(assetsDir() + "/fonts/Inter-Regular.ttf");
@@ -479,7 +479,7 @@ TEST_CASE("render: glyphs added after the first frame reach the GPU") {
   for (int frame = 0; frame < 2; ++frame) {
     DrawList dl;
     dl.reset(64, 64);
-    // Frame 0: ASCII 'I' (rasterised when the font was created). Frame 1: '∞', rasterised now.
+    // OPT D2: both rasterised now, 'I' too: this font was not asked for warm.
     (*text)->draw(dl, *font, {8, 48}, frame == 0 ? "I" : "\xE2\x88\x9E", rgba(255, 255, 255));
     const Image img = draw(dl, rgba(0, 0, 0));
     uint32_t lit = 0;
@@ -511,7 +511,7 @@ TEST_CASE("render: glyphs on every atlas page sample their R8 coverage exactly (
   REQUIRE(text.ok());
   auto face = (*text)->loadFace(assetsDir() + "/fonts/Inter-Regular.ttf");
   REQUIRE(face.ok());
-  auto font = (*text)->font(*face, 180);
+  auto font = (*text)->font(*face, 180, {}, true);
   REQUIRE(font.ok());
   REQUIRE(rr.atlas()->pageCount() >= 2);
   // One glyph from page 0 and one from the last page, each drawn white on black: pixel = coverage.

@@ -106,8 +106,8 @@ private:
   std::string keyScratch_;
 };
 
-// Streaming writer with fixed formatting: containers are either multi-line (one member per line, 2-space indent)
-// or inline (`{"a": 1, "b": 2}`). Keys are trusted ASCII constants.
+// Streaming writer with fixed formatting: containers are either multi-line (one member per line, one blank a level) or
+// inline without blanks (`{"a":1,"b":2}`; OPT H7: they were a fifth of a big project). Keys are trusted ASCII constants.
 class Writer {
 public:
   explicit Writer(std::string& out) : out_(out) { stack_.reserve(80); }

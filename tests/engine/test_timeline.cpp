@@ -4,6 +4,8 @@
 #include <doctest/doctest.h>
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstring>
 #include <limits>
@@ -11,6 +13,7 @@
 #include <memory>
 #include <random>
 #include <set>
+#include <thread>
 #include <vector>
 
 #include "pq/core/alloc_trap.h"
@@ -2457,4 +2460,122 @@ TEST_CASE("timeline: a sequence image brings its tuning tables: whole, in its ow
   e::SequenceBuildOptions bad;
   bad.tunings.push_back({nullptr, &slot, nullptr});
   CHECK_FALSE(e::SequenceImage::build({}, bad).ok());
+}
+
+// ---- OPT E1: storage that grows with the images --------------------------------------------------------------------
+
+namespace {
+
+std::vector<e::TrackSequenceDesc> manyTracks(uint32_t n) {
+  std::vector<e::TrackSequenceDesc> tracks(n);
+  uint32_t id = 1;
+  for (uint32_t k = 0; k < n; ++k) {
+    std::vector<e::NoteDesc> notes;
+    for (uint32_t i = 0; i < 8; ++i) notes.push_back(note(id++, static_cast<Ticks>(i) * (kPpq / 2) + k * 7, kPpq));  // overlapping
+    tracks[k] = {1000 + k, {clip(k + 1, 0, 2 * kBar, notes)}};
+  }
+  return tracks;
+}
+
+std::unique_ptr<e::AutomationImage> manyLanes(uint32_t n) {
+  std::vector<e::AutomationLaneDesc> lanes(n);
+  for (uint32_t l = 0; l < n; ++l) {
+    lanes[l].target = l;
+    lanes[l].points = {{0, static_cast<float>(l), 0.0f}, {8 * kBar, static_cast<float>(l) + 1.0f, 0.0f}};
+  }
+  auto r = e::AutomationImage::build(lanes);
+  REQUIRE(r);
+  return std::move(r.value());
+}
+
+}  // namespace
+
+TEST_CASE("OPT E1 timeline: storage for the tracks and lanes there are; grown, it plays what one made with all of them plays") {
+  e::TimelineConfig cfg = config();
+  cfg.maxTracks = 512;
+  cfg.maxAutomationLanes = 4096;
+  e::Timeline grown(cfg), whole(cfg);
+  const size_t none = grown.storageBytes();
+  CHECK(none == 0);
+  REQUIRE(grown.publishSequence(image(manyTracks(3))));
+  REQUIRE(grown.publishAutomation(manyLanes(3)));
+  const size_t few = grown.storageBytes();
+  CHECK(few > 0);
+  REQUIRE(whole.publishSequence(image(manyTracks(100))));
+  REQUIRE(whole.publishAutomation(manyLanes(70)));
+  CHECK(few < whole.storageBytes() / 20);
+  int64_t clock = 0;
+  for (e::Timeline* t : {&grown, &whole}) t->apply(cmd(e::TransportCommandKind::Play, 0));
+  for (int b = 0; b < 10; ++b, clock += 512)  // three tracks' notes sound as the others come
+    for (e::Timeline* t : {&grown, &whole}) t->process(clock, 512);
+  REQUIRE(grown.publishSequence(image(manyTracks(100))));
+  REQUIRE(grown.publishAutomation(manyLanes(70)));
+  CHECK(grown.storageBytes() == whole.storageBytes());
+  REQUIRE(grown.publishSequence(image(manyTracks(5))));  // (never less again)
+  CHECK(grown.storageBytes() == whole.storageBytes());
+  REQUIRE(grown.publishSequence(image(manyTracks(100))));
+  for (e::Timeline* t : {&grown, &whole}) t->apply(cmd(e::TransportCommandKind::Locate, 0));
+  bool same = true;
+  uint32_t notes = 0;
+  for (int b = 0; b < 200; ++b, clock += 512) {
+    for (e::Timeline* t : {&grown, &whole}) t->process(clock, 512);
+    std::vector<float> pa(70, -1.0f), pb(70, -2.0f);
+    grown.writeAutomatedParams(pa);
+    whole.writeAutomatedParams(pb);
+    same = same && pa == pb;
+    if (b == 0) continue;  // (the locate ends the notes that sounded: other ones)
+    for (uint32_t k = 0; k < 100; ++k) {
+      const e::EventList x = grown.events(k), y = whole.events(k);
+      REQUIRE(x.count == y.count);
+      for (uint32_t i = 0; i < x.count; ++i)
+        same = same && x.events[i].kind == y.events[i].kind && x.events[i].frame == y.events[i].frame && x.events[i].hz == y.events[i].hz;
+      notes += x.count;
+    }
+  }
+  CHECK(same);
+  CHECK(notes > 1000);
+}
+
+TEST_CASE("OPT E1 rt: tracks and lanes are added while blocks run: the audio thread allocates nothing and plays them") {
+  e::TimelineConfig cfg = config();
+  cfg.maxBlockFrames = 256;
+  cfg.maxTracks = 512;
+  cfg.maxAutomationLanes = 4096;
+  e::Timeline tl(cfg);
+  REQUIRE(tl.publishSequence(image(manyTracks(2))));
+  REQUIRE(tl.publishAutomation(manyLanes(2)));
+  REQUIRE(tl.post(loopCmd(0, kBar)));
+  REQUIRE(tl.post(cmd(e::TransportCommandKind::Play, 0)));
+  std::atomic<bool> stop{false};
+  std::atomic<uint64_t> violations{0}, blocks{0};
+  std::atomic<uint32_t> highest{0};
+  std::thread audio([&] {
+    std::vector<float> params(400);
+    int64_t clock = 0;
+    while (!stop.load()) {
+      uint32_t top = 0;
+      violations += pq::alloc_trap::countRtViolations([&] {
+        tl.process(clock, 256);
+        tl.writeAutomatedParams(params);
+        for (uint32_t k = 0; k < tl.numTracks(); ++k)
+          if (tl.events(k).count > 0) top = k + 1;
+      });
+      clock += 256;
+      if (top > highest.load()) highest.store(top);
+      blocks.fetch_add(1);
+    }
+  });
+  for (const uint32_t n : {31u, 33u, 65u, 130u, 300u}) {
+    const bool ok = tl.publishSequence(image(manyTracks(n))).ok() && tl.publishAutomation(manyLanes(n)).ok();
+    CHECK(ok);
+    const auto limit = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+    while (highest.load() < n && std::chrono::steady_clock::now() < limit) std::this_thread::yield();  // (a loop's pass plays every track)
+  }
+  const uint64_t done = blocks.load();
+  while (blocks.load() < done + 50) std::this_thread::yield();
+  stop = true;
+  audio.join();
+  CHECK(violations.load() == 0);
+  CHECK(highest.load() == 300);
+  tl.collect();
 }

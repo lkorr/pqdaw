@@ -104,6 +104,7 @@ Status saveProject(std::string_view dirUtf8, const Project& p, const ViewState& 
     DeleteFileW(tmpW->c_str());
     return ioError("cannot replace " + finalUtf8, finalUtf8, code);
   }
+  if (options.written != nullptr) *options.written = std::move(*text);
   return Ok{};
 }
 
@@ -161,6 +162,11 @@ Status openProject(std::string_view dirUtf8, DocumentStore& store, const LoadOpt
 
 Status checkSavedProject(std::string_view dirUtf8) {
   Result<LoadedProject> r = loadProject(dirUtf8);
+  return r ? Status(Ok{}) : Status(std::move(r).error());
+}
+
+Status checkProjectText(std::string_view text) {
+  Result<LoadedProject> r = parseProject(text);
   return r ? Status(Ok{}) : Status(std::move(r).error());
 }
 

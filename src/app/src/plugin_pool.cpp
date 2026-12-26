@@ -470,16 +470,21 @@ std::unique_ptr<plugins::HostedPlugin> PluginPool::make(const doc::Device& d, En
   std::vector<uint8_t> blob = shadow ? stateNow(d.id) : stateFor(d.id.value, who, d.plugin->state, desc.name);
   std::string why;  // BIGSET-1: why it refused its state ("": it did not)
   // VP.4b: state and values before the first activation, so a latency they set is reported from the start.
+  double made = 0.0, stateFrom = 0.0, stateTo = 0.0, prepared = 0.0;  // PQ_EDITOR_TIMING
   auto prepare = [&](plugins::PluginInstance& inst) {
+    made = nowSeconds();
     inst.requests().setWaker(waker_, wakerUser_);  // (VP.13a, review L3: before it is active)
+    stateFrom = nowSeconds();
     if (!blob.empty())
       if (Status s = inst.loadState(splitKept(blob).state); !s.ok()) {
         why = s.error().message.empty() ? std::string("refused") : s.error().message;
         std::fprintf(stderr, "pqdaw: plugin '%s': its state did not load: %s\n", desc.name.c_str(), why.c_str());
       }
+    stateTo = nowSeconds();
     // The document's values (its exposed params) win over the state's.
     for (const doc::DeviceValue& v : d.params)
       if (const auto id = doc::pluginParamId(v.name)) inst.setParam(*id, v.value);
+    prepared = nowSeconds();
   };
   // BR.S (audit finding 3): watched while it loads (a hang can be quit: PluginInstance::LoadWatch).
   const double t0 = nowSeconds();
@@ -487,8 +492,12 @@ std::unique_ptr<plugins::HostedPlugin> PluginPool::make(const doc::Device& d, En
     const plugins::PluginInstance::LoadWatch watch(desc.name);
     return plugins::HostedPlugin::create(desc, cfg_.sampleRate, cfg_.maxBlockFrames, cfg_.offline, prepare);
   }();
-  if (std::getenv("PQ_EDITOR_TIMING") != nullptr)
-    std::fprintf(stderr, "pqdaw: plugin timing: %s created in %.1f ms\n", desc.name.c_str(), (nowSeconds() - t0) * 1e3);
+  if (std::getenv("PQ_EDITOR_TIMING") != nullptr) {  // (its editor's line, when that opens: EditorHost::openDue)
+    const double end = nowSeconds();
+    if (made == 0.0) made = prepared = end;  // it was not created
+    std::fprintf(stderr, "pqdaw: plugin timing: %s: create %.1f ms, load state %.1f ms (%zu bytes), activate %.1f ms, together %.1f ms\n",
+                 desc.name.c_str(), (made - t0) * 1e3, (stateTo - stateFrom) * 1e3, blob.size(), (end - prepared) * 1e3, (end - t0) * 1e3);
+  }
   if (!h) {
     std::fprintf(stderr, "pqdaw: plugin '%s' (%s) is missing: %s\n", desc.name.c_str(), desc.path.c_str(),
                  h.error().message.c_str());

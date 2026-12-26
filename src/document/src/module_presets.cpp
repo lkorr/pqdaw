@@ -282,11 +282,11 @@ uint64_t blockHash(const Device& d, bool root) noexcept {
   if (!root) h = mix(mix(h, d.name), uint64_t{d.active});
   h = values(values(h, d.params), d.settings);
   for (const ControlCurve& c : d.curves) {
-    h = mix(mix(mix(mix(h, c.param), c.curve.min), c.curve.max), c.curve.step);
-    h = mix(h, (static_cast<uint64_t>(c.curve.output) << 32) | (static_cast<uint64_t>(c.curve.mode) << 16) | c.curve.segments);
-    for (size_t i = 0; i <= c.curve.segments && i < c.curve.points.size(); ++i) h = mix(mix(h, c.curve.points[i].t), c.curve.points[i].y);
-    for (size_t i = 0; i < c.curve.segments && i < c.curve.shapes.size(); ++i)
-      h = mix(mix(h, static_cast<uint64_t>(c.curve.shapes[i].shape)), c.curve.shapes[i].bend);
+    const dsp::Curve& v = *c.curve;
+    h = mix(mix(mix(mix(h, c.param), v.min), v.max), v.step);
+    h = mix(h, (static_cast<uint64_t>(v.output) << 32) | (static_cast<uint64_t>(v.mode) << 16) | v.segments);
+    for (size_t i = 0; i <= v.segments && i < v.points.size(); ++i) h = mix(mix(h, v.points[i].t), v.points[i].y);
+    for (size_t i = 0; i < v.segments && i < v.shapes.size(); ++i) h = mix(mix(h, static_cast<uint64_t>(v.shapes[i].shape)), v.shapes[i].bend);
   }
   if (d.meta)
     for (const MetaEntry& e : *d.meta) {

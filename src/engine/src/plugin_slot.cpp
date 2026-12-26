@@ -44,7 +44,7 @@ void PluginSlot::process(const PluginCall& c) noexcept {  // RT-safe
           std::memcpy(c.out[ch], cache_.data() + static_cast<size_t>(ch) * maxFrames_, sizeof(float) * frames);
       reused_.fetch_add(1, std::memory_order_relaxed);
     } else {
-      passThrough(c, passThrough_.load(std::memory_order_relaxed));
+      passThrough(c, passThrough_);
       repeated_.fetch_add(1, std::memory_order_relaxed);
     }
     busy_.store(false, std::memory_order_seq_cst);
@@ -57,7 +57,7 @@ void PluginSlot::process(const PluginCall& c) noexcept {  // RT-safe
   }
   if (ok && c.ctx != nullptr) doneTime_ = c.ctx->sampleTime;
   if (!ok) {
-    passThrough(c, passThrough_.load(std::memory_order_relaxed));
+    passThrough(c, passThrough_);
     passed_.fetch_add(1, std::memory_order_relaxed);
   }
   if (c.ctx != nullptr && c.ctx->pluginCache) {

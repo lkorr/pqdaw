@@ -94,7 +94,7 @@ void PluginScanner::takeResult() {
   for (const auto& [key, on] : flags)  // the scan's cache is written: the flags set meanwhile go in now
     if (Status s = plugins::setWindowEditor(cfg_.cacheFile, key, on); !s)
       std::fprintf(stderr, "pqdaw: %s\n", s.error().message.c_str());
-  plugins::ScanResult r = scan_.result();
+  plugins::ScanResult r = scan_.takeResult();
   for (plugins::ScanEntry& e : r.entries)
     for (plugins::PluginDescriptor& d : e.plugins)
       for (const auto& [key, on] : flags)
@@ -102,15 +102,15 @@ void PluginScanner::takeResult() {
   std::vector<views::PluginScanFile> failed;
   std::vector<views::PluginScanPlugin> shown;
   std::vector<plugins::PluginDescriptor> found;
-  for (const plugins::ScanEntry& e : r.entries) {
+  for (plugins::ScanEntry& e : r.entries) {
     if (e.status == plugins::ScanStatus::Skipped) continue;  // PB.1: not a Windows x64 build: not an error
     if (e.status != plugins::ScanStatus::Ok) {
       failed.push_back({e.path, e.status == plugins::ScanStatus::TimedOut, e.reason});
       continue;
     }
-    for (const plugins::PluginDescriptor& d : e.plugins) {
-      found.push_back(d);
+    for (plugins::PluginDescriptor& d : e.plugins) {
       shown.push_back({d.key(), d.name, d.vendor, std::string(plugins::formatName(d.format)), d.hasEditor, d.windowEditor});
+      found.push_back(std::move(d));  // (its params: the bulk of it)
     }
   }
   std::vector<doc::PluginRef> cat = catalogOf(found);

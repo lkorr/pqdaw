@@ -8,6 +8,7 @@
 #include <string>
 #include <vector>
 
+#include "../support/note_edits.h"
 #include "note_fix.h"
 #include "pq/document/clip_mode.h"
 #include "pq/document/input_map.h"
@@ -99,7 +100,7 @@ TEST_CASE("clip mode (VP.1): the invariant — a MIDI clip holds only keys, an H
   deg.start = kPpq;
   deg.pitch = PitchId::fromDegree(7);
   CHECK_FALSE(f.store.dispatch(AddNotes{f.ref, {deg}}).ok());
-  CHECK_FALSE(f.store.dispatch(MoveNote{f.ref, keyOf(k), 0, PitchId::fromDegree(1)}).ok());
+  CHECK_FALSE(f.store.dispatch(pq::test_notes::moveNote(f.ref, k, 0, PitchId::fromDegree(1))).ok());
   const ops::Edit e = *ops::addNotes(f.doc(), f.store.ids(), f.ref, std::vector<Note>{deg});
   commit(f.store, e);
   REQUIRE(e.notes.size() == 1);
@@ -187,9 +188,9 @@ TEST_CASE("clip mode (VP.1): a note edited while MIDI comes back as its key's id
   f.convert(NoteClipMode::Midi);
   // Move the anchor up a key, detune x, leave y alone.
   const Note& ak = f.byId(a.id);
-  REQUIRE(f.store.dispatch(MoveNote{f.ref, keyOf(ak), ak.start, PitchId::fromKey(ak.pitch.key() + 1)}).ok());
+  REQUIRE(f.store.dispatch(pq::test_notes::moveNote(f.ref, ak, ak.start, PitchId::fromKey(ak.pitch.key() + 1))).ok());
   const Note& xk = f.byId(x.id);
-  REQUIRE(f.store.dispatch(MoveNote{f.ref, keyOf(xk), xk.start, PitchId::fromKey(xk.pitch.key(), 25.0f)}).ok());
+  REQUIRE(f.store.dispatch(pq::test_notes::moveNote(f.ref, xk, xk.start, PitchId::fromKey(xk.pitch.key(), 25.0f))).ok());
   // A new key note drawn while MIDI.
   Note fresh;
   fresh.id = f.store.ids().note();
@@ -210,7 +211,7 @@ TEST_CASE("clip mode (VP.1): a note edited while MIDI comes back as its key's id
   f.input(NoteInputMode::Hz, InputKeyMap::Tuning);
   f.convert(NoteClipMode::Midi);
   const Note& yk = f.byId(y.id);
-  REQUIRE(f.store.dispatch(MoveNote{f.ref, keyOf(yk), yk.start, PitchId::fromKey(yk.pitch.key() - 12)}).ok());
+  REQUIRE(f.store.dispatch(pq::test_notes::moveNote(f.ref, yk, yk.start, PitchId::fromKey(yk.pitch.key() - 12))).ok());
   f.convert(NoteClipMode::Hz);
   const Note& yb = f.byId(y.id);
   REQUIRE(yb.pitch.kind() == PitchKind::Cents);
@@ -263,7 +264,7 @@ TEST_CASE("clip mode (VP.1): a Keys-input key follows the tuning signal as a Deg
   f.convert(NoteClipMode::Midi);
   // Detune the second key: it still follows as its key's degree (the offset rides on the static ratio).
   const Note second = f.noteAt(f.clip(), kPpq);
-  REQUIRE(f.store.dispatch(MoveNote{f.ref, keyOf(second), kPpq, PitchId::fromKey(second.pitch.key(), 30.0f)}).ok());
+  REQUIRE(f.store.dispatch(pq::test_notes::moveNote(f.ref, second, kPpq, PitchId::fromKey(second.pitch.key(), 30.0f))).ok());
   const InputPitchMapPtr map = f.map();
   auto tp = resolveTrackPitches(f.doc(), f.bass);
   REQUIRE(tp.ok());

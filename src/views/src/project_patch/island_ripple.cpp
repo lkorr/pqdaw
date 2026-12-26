@@ -61,14 +61,18 @@ void RippleBuilder::build(std::span<const Point2> line, float reach, float cell,
     }
   }
   index_.assign(nx * ny, UINT32_MAX);
+  at_.clear(), away_.clear(), triangles_.clear();
   const auto point = [&](size_t c, size_t r) {
     uint32_t& at = index_[r * nx + c];
     if (at == UINT32_MAX) {
-      at = static_cast<uint32_t>(out.at.size());
-      out.at.push_back({x0 + static_cast<float>(c) * cell, y0 + static_cast<float>(r) * cell});
-      out.away.push_back(near_[r * nx + c]);
+      at = static_cast<uint32_t>(at_.size());
+      at_.push_back({x0 + static_cast<float>(c) * cell, y0 + static_cast<float>(r) * cell});
+      away_.push_back(near_[r * nx + c]);
     }
     return at;
+  };
+  const auto triangle = [&](uint32_t a, uint32_t b, uint32_t c) {
+    triangles_.push_back({std::min({away_[a], away_[b], away_[c]}), {a, b, c}});
   };
   for (size_t r = 0; r + 1 < ny; ++r)
     for (size_t c = 0; c + 1 < nx; ++c) {
@@ -77,10 +81,30 @@ void RippleBuilder::build(std::span<const Point2> line, float reach, float cell,
       if (most >= kFar || most <= 0.0f || std::min({a, b, d, e}) >= reach) continue;
       const uint32_t p = point(c, r), q = point(c + 1, r), s = point(c, r + 1), t = point(c + 1, r + 1);
       // Cut along the more even of the two diagonals: the lines cross the cell with the smaller step.
-      if (std::fabs(a - e) <= std::fabs(b - d)) out.indices.insert(out.indices.end(), {p, q, t, p, t, s});
-      else out.indices.insert(out.indices.end(), {p, q, s, q, t, s});
+      if (std::fabs(a - e) <= std::fabs(b - d)) triangle(p, q, t), triangle(p, t, s);
+      else triangle(p, q, s), triangle(q, t, s);
     }
+  // The nearest first, and the points in the order they come in: a paint takes as many of both as its lines reach (within).
+  std::sort(triangles_.begin(), triangles_.end(), [](const Triangle& a, const Triangle& b) { return a.from != b.from ? a.from < b.from : a.p < b.p; });
+  index_.assign(at_.size(), UINT32_MAX);
+  for (const Triangle& t : triangles_) {
+    for (const uint32_t i : t.p) {
+      if (index_[i] == UINT32_MAX) {
+        index_[i] = static_cast<uint32_t>(out.at.size());
+        out.at.push_back(at_[i]);
+        out.away.push_back(away_[i]);
+      }
+      out.indices.push_back(index_[i]);
+    }
+    out.from.push_back(t.from);
+    out.upTo.push_back(static_cast<uint32_t>(out.at.size()));
+  }
   out.reach = reach;
+}
+
+RippleField::Part RippleField::within(float dist) const noexcept {
+  const auto n = static_cast<uint32_t>(std::lower_bound(from.begin(), from.end(), dist) - from.begin());
+  return n > 0 ? Part{upTo[n - 1], 3 * n} : Part{};
 }
 
 void rippleRow(std::span<uint8_t> rgba, std::span<const float> light, float spaces, float moved, float share) {

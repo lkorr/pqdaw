@@ -107,13 +107,9 @@ struct RemoveControlMapping { ParamRef target; };
 struct AddTakeLane { TrackId track; TakeLanePtr lane; uint32_t index = kAppend; };
 // Removes a take lane (with its clips). Meta; Sequence too when it was the audition take (the main lane plays again).
 struct RemoveTakeLane { TrackId track; LaneId lane; };
-struct RenameTakeLane { TrackId track; LaneId lane; std::string name; };  // Meta
 // Sequence: which lane the track plays (invalid: the main lane). A take's clips replace the main lane's in the
 // sequences (playedClips); nothing compiles.
 struct SetAuditionTake { TrackId track; LaneId lane; };
-// Sequence: take `lane`'s clips become the main lane and the main lane's clips take its place in the take lane (the
-// lane keeps its id, name and position; the audition take is reset to the main lane).
-struct PromoteTake { TrackId track; LaneId lane; };
 
 // Structural: changes which tuning node feeds the track's voices.
 struct SetTrackTuning { TrackId track; TuningAssignment tuning; };
@@ -137,9 +133,6 @@ struct SetClipBounds { ClipRef clip; Ticks start = 0; Ticks length = 1; Ticks co
 struct SetClipLoop { ClipRef clip; ClipLoop loop; };              // Sequence (note clips)
 // Structural for a note clip (see SetTrackTuning); T5.3: Sequence for an audio clip (its Steps transpose's tuning).
 struct SetClipTuning { ClipRef clip; TuningAssignment tuning; };
-struct RenameClip { ClipRef clip; std::string name; };            // Meta (either kind)
-struct SetClipColour { ClipRef clip; Colour colour; };            // Meta (either kind)
-struct SetClipSignature { ClipRef clip; TimeSignature signature; };  // Meta (display only; note clips)
 struct SetClipActive { ClipRef clip; bool active = true; };       // Sequence (either kind)
 // T5.3: Sequence. Replaces an audio clip with `audio` (same id; any other field may change: bounds, gain, transpose,
 // detune, reverse, warp, source BPM, fades, crossfade, sample). The audio-specific edits (edit_ops.h) are built from it;
@@ -150,11 +143,8 @@ struct SetAudioClip { ClipRef clip; AudioClipPtr audio; };
 // Meta. Adds an entry to the sample table (id pre-allocated, unique; samples.h). Dropping a file adds its sample and
 // its clip in one Batch.
 struct AddSample { SampleRef sample; };
-// Meta. Removes an entry no clip uses (refused while one does).
-struct RemoveSample { SampleId sample; };
-// Replaces an entry (matched by id): Meta; Sequence too when its rate changed (the Off clips playing it are re-derived).
-// Path updates after Collect All / relink are not undo steps: DocumentStore::relocateSamples.
-struct SetSample { SampleRef sample; };
+// (An entry is never edited or removed: one nothing plays stays. Path updates after Collect All / relink are not undo
+// steps: DocumentStore::relocateSamples.)
 // Meta (not audible). The steps the clip's virtual fundamental is derived from (T3.6-fix1); written by the
 // Up/Down and drag builders (ops::transposeNotes / moveNotes) builders.
 struct SetClipFundamental { ClipRef clip; ClipFundamental fundamental; };
@@ -185,8 +175,6 @@ struct RemoveNotes { ClipRef clip; std::vector<NoteKey> notes; };
 // Replaces whole notes (matched by id; the new value may change any field but the id). Drags of many notes.
 struct NoteUpdate { NoteKey key; Note note; };
 struct UpdateNotes { ClipRef clip; std::vector<NoteUpdate> updates; };
-struct MoveNote { ClipRef clip; NoteKey note; Ticks start = 0; tuning::PitchId pitch; };
-struct ResizeNote { ClipRef clip; NoteKey note; Ticks length = 1; };
 enum class NoteProperty : uint8_t { Velocity, ReleaseVelocity, Chance, VelocityRange, Enabled /* value ≠ 0 */ };
 struct SetNoteProperty { ClipRef clip; std::vector<NoteKey> notes; NoteProperty property = NoteProperty::Velocity; float value = 0.0f; };
 // VP.1 (model.h "MIDI clip mode"; Sequence): sets the clip's mode, replaces the listed notes (UpdateNotes' rules: matched
@@ -337,11 +325,6 @@ struct SetWireRoute {
 // type, without params / settings). Structural when it sets a setting; else Param (the params it sets, as MetaParams)
 // and MetaData (when it has data): a call's default state plays already, so adding it alone compiles nothing.
 struct AddMetaInstance { DeviceId device; std::string path; MetaInstance instance; };
-// The inverse (the instance plays its default state again): classified as AddMetaInstance of what it removes.
-struct RemoveMetaInstance { DeviceId device; std::string path; };
-// Structural. Moves the state at `from` and every entry below it ("from.…") to `to` (the call was renamed: the state
-// key follows the name). `to` and the entries below it must be free; neither may be "".
-struct RenameMetaInstance { DeviceId device; std::string from; std::string to; };
 // Param. A param of the instance (nullopt: back to the type's default). Path "": the chain device's own param (a
 // SetDeviceParam: ParamRef::device); else ParamRef::metaParam. The nested instance must exist (ops::setMetaParam adds it).
 struct SetMetaParam { DeviceId device; std::string path; std::string param; std::optional<double> value; };
@@ -394,12 +377,10 @@ struct Batch {
     X(SetTrackMonitor) X(SetTrackAudioInput) X(SetTrackMidiInput) X(SetTrackDelay) X(SetNoteInput) X(SetPunch) \
     X(SetRecordSettings) \
     X(SetControlMapping) X(RemoveControlMapping) \
-    X(AddTakeLane) X(RemoveTakeLane) X(RenameTakeLane) X(SetAuditionTake) X(PromoteTake) \
-    X(AddClip) X(RemoveClip) X(MoveClip) X(SetClipBounds) X(SetClipLoop) X(SetClipTuning) X(RenameClip) \
-    X(SetClipColour) \
-    X(SetClipSignature) X(SetClipActive) X(SetClipFundamental) X(SetAudioClip) X(AddSample) X(RemoveSample) \
-    X(SetSample) \
-    X(AddNotes) X(RemoveNotes) X(UpdateNotes) X(MoveNote) X(ResizeNote) X(SetNoteProperty) \
+    X(AddTakeLane) X(RemoveTakeLane) X(SetAuditionTake) \
+    X(AddClip) X(RemoveClip) X(MoveClip) X(SetClipBounds) X(SetClipLoop) X(SetClipTuning) \
+    X(SetClipActive) X(SetClipFundamental) X(SetAudioClip) X(AddSample) \
+    X(AddNotes) X(RemoveNotes) X(UpdateNotes) X(SetNoteProperty) \
     X(SetJiGroups) X(SetNotesWritten) X(SetNoteCurve) X(SetNoteCurves) X(SetClipMode) \
     X(AddAutomationLane) X(RemoveAutomationLane) X(AddBreakpoints) X(RemoveBreakpoints) X(UpdateBreakpoints) \
     X(SetTempoMap) X(SetTimeSignatures) X(SetLoop) X(AddLocator) X(RemoveLocator) X(UpdateLocator) X(AddGroove) \
@@ -412,7 +393,7 @@ struct Batch {
     X(SetPluginParamConfigured) \
     X(SetDeviceGroup) X(SetParamCurve) X(SetGroupPanel) X(AddWire) X(RemoveWire) X(SetWireAmount) X(SetWirePolarity) \
     X(SetWireLaw) X(SetWireReducer) X(SetWireSignal) X(SetWireTap) X(SetWireRoute) \
-    X(AddMetaInstance) X(RemoveMetaInstance) X(RenameMetaInstance) X(SetMetaParam) X(SetMetaSetting) X(SetMetaData) \
+    X(AddMetaInstance) X(SetMetaParam) X(SetMetaSetting) X(SetMetaData) \
     X(SetMetaLanes) \
     X(SetCircuitPlaces)
 
@@ -439,7 +420,7 @@ struct Command {
   ~Command();
   template <class T>
     requires kIsAlternative<T, CommandVariant>
-  Command(T c);  // NOLINT: implicit by design (dispatch(MoveNote{…}))
+  Command(T c);  // NOLINT: implicit by design (dispatch(UpdateNotes{…}))
 };
 
 // Human-readable label for the undo panel ("Move Note", "Set Volume", a Batch's own label).

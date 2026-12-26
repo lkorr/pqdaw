@@ -247,6 +247,34 @@ TEST_CASE("DR.1 Drum Sampler preset: 16 pads (chains), each a one-shot Sampler o
   CHECK(*back->project == d.doc());
 }
 
+// OPT K: shelved (pq/views/shelved.h) is not offered; a song that has one is read, written and lowered as before.
+TEST_CASE("OPT K: the Drum Machine is offered nowhere, and a song with one saves, loads and lowers with its Drum Sequencer") {
+  for (const ModuleInfo& m : moduleInfos()) CHECK(m.key != "drum_machine");
+  for (const NoteDeviceType& t : noteDeviceTypes()) CHECK(t.id != "drum_sequencer");
+  REQUIRE(shelvedModuleInfos().size() == 1);
+  const ModuleInfo* m = findModule("drum_machine");
+  REQUIRE(m == &shelvedModuleInfos().front());
+  REQUIRE(findNoteDeviceType("drum_sequencer") != nullptr);
+
+  Doc d;
+  const TrackId t = d.edit(ops::createTrack(d.doc(), d.store.ids(), TrackKind::Midi, {}, "Machine")).tracks.at(0);
+  std::vector<DeviceId> synth;
+  for (const Device* x : mainPath(d.doc(), *findTrackPtr(d.doc(), t)).blocks) synth.push_back(x->id);
+  if (!synth.empty()) d.edit(ops::deleteDevices(d.doc(), synth));
+  (void)test_blocks::addModule(d.store, t, "drum_machine", 0);
+  const auto text = serializeProject(d.doc());
+  REQUIRE_MESSAGE(text.ok(), (text.ok() ? std::string() : text.error().message));
+  const auto back = parseProject(*text);
+  REQUIRE_MESSAGE(back.ok(), (back.ok() ? std::string() : back.error().message));
+  CHECK(*back->project == d.doc());
+  (void)d.lowered();
+  const std::vector<LoweredNoteChain> chains = lowerNoteChains(*back->project);
+  REQUIRE(chains.size() == 1);
+  CHECK(chains[0].track == t);
+  REQUIRE(chains[0].stages.size() == 1);
+  CHECK(chains[0].stages[0].kind == NoteStageKind::DrumSequencer);
+}
+
 TEST_CASE("DR.1 pad roles, choke groups, keys: one undo step each; Hat / OpenHat choke by default; refusals; save / load") {
   Doc d;
   const DrumKit kit0 = d.kit();

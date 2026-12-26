@@ -12,7 +12,7 @@
 // position and increment the writer reported with the sample that completed the record, the group's lane mask (which
 // lanes hold a voice: set by the engine's image host each block, setLaneMask) and a serial number. With stride =
 // blockFrames / 8 a record is one block.
-//   - Interest: with no reader registered, write() returns after one relaxed load (wanted()), so an unwatched module
+//   - Interest: with no reader registered, write() returns after one load (wanted()), so an unwatched module
 //     costs nothing on the audio side. Readers count themselves in (addReader / removeReader).
 //   - Lossy: the writer never waits; it overwrites the oldest record. A reader checks after copying whether the
 //     record may have been overwritten meanwhile (a seqlock on the group's free-running record count) and drops it.
@@ -26,7 +26,8 @@
 // `staleAfter` seconds), the newest sampled value, position and increment, and the last `history` sampled values
 // (the face's glow density: ~100 per voice per 60 Hz frame at 48 kHz). Any number of readers may read one tap.
 //
-// Memory per tap: groups × depth × sizeof(VoiceTapRecord) (8 × 64 × 352 B ≈ 176 KiB for 64 voices).
+// Memory per tap: groups × depth × sizeof(VoiceTapRecord) (8 × 64 × 352 B ≈ 176 KiB for 64 voices), made by the first
+// reader before it announces itself (OPT E4).
 
 #include <atomic>
 #include <cstdint>
@@ -35,8 +36,8 @@
 #include <span>
 #include <vector>
 
-#include "pq/core/aligned_buffer.h"
 #include "pq/core/cache_line.h"
+#include "pq/core/late_buffer.h"
 #include "pq/core/tap_activity.h"
 
 namespace pq {
@@ -72,10 +73,14 @@ public:
   uint32_t depth() const noexcept { return depth_; }
   uint32_t stride() const noexcept { return stride_; }
 
-  // ---- interest (any thread) ----
-  void addReader() noexcept { readers_.fetch_add(1, std::memory_order_relaxed); }
+  // ---- interest (any thread but the audio thread) ----
+  void addReader() {
+    ring_.make();
+    readers_.fetch_add(1, std::memory_order_release);
+  }
   void removeReader() noexcept { readers_.fetch_sub(1, std::memory_order_relaxed); }
-  bool wanted() const noexcept { return readers_.load(std::memory_order_relaxed) > 0; }  // RT-safe
+  bool wanted() const noexcept { return readers_.load(std::memory_order_acquire) > 0; }  // RT-safe (then ring_ is made)
+  bool allocated() const noexcept { return ring_.made(); }
 
   // BR22.F: a display of it is drawn (look), or begins to be (arrived).
   void look() noexcept { look_.look(); }
@@ -115,7 +120,7 @@ private:
 
   const uint32_t groups_, depth_, mask_, stride_;
   std::unique_ptr<GroupHead[]> heads_;
-  AlignedBuffer<VoiceTapRecord> ring_;  // [group · depth + slot]
+  LateBuffer<VoiceTapRecord> ring_;  // [group · depth + slot]
   struct Writer {
     std::unique_ptr<std::atomic<uint32_t>[]> laneMask;
     std::unique_ptr<Pending[]> pending;

@@ -291,6 +291,9 @@ size_t hitsOf(const doc::DrumPattern& p, std::string_view row) {
 
 // ---- the bar (doc::drumPattern) ----------------------------------------------------------------------------------------
 
+// OPT K: the Drum Sequencer is shelved (pq/views/shelved.h): in no tier, by hand with --test-suite=shelved.
+TEST_SUITE_BEGIN("shelved");
+
 TEST_CASE("drum seq panel (DR.4): the pattern is the stage's bar — rows = the roles with a pad, steps at their played "
           "places, the fill in the phrase's last bar") {
   FakeTransport port;
@@ -950,3 +953,5 @@ TEST_CASE("drum seq panel (DS.4, real dispatch): a pitch column switches the kit
   u.d.step();
   CHECK(pitchOn());
 }
+
+TEST_SUITE_END();

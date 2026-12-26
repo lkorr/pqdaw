@@ -168,7 +168,6 @@ std::shared_ptr<const library::Index> Library::index() const {
 }
 
 void Library::indexChanged() {
-  ++generation_;
   if (const auto idx = index(); idx && tags_->reconcile(*idx) && !tags_->file().empty()) (void)tags_->save();
   ctx_.libraryChanged();
 }

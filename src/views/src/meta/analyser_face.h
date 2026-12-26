@@ -407,6 +407,8 @@ protected:
 
   // ---- what a face defines ----
   virtual uint32_t wantFlags() const noexcept = 0;                  // what it acquires (devices::kWant*)
+  // With kWantScope: how far back it reads at any of its settings, at that rate (they may change while it holds the feed).
+  virtual uint32_t wantFrames(double /*sampleRate*/) const noexcept { return devices::SpectrumFeed::kScopeFrames; }
   virtual void sendRequest(devices::SpectrumFeed& f) const = 0;     // its analysis options to the feed
   virtual bool readFeed(devices::SpectrumFeed& f, bool& settled) = 0;  // reads what is new; true: it changed
   virtual void feedChanged() {}                                     // another feed: drop what was read
@@ -652,7 +654,7 @@ private:
     if (acquired_ || feed_ == nullptr) return;
     sendRequest(*feed_);
     held_ = wantFlags();  // (released by these flags: letGo runs from the destructor, where wantFlags is gone)
-    feed_->acquire(held_);
+    feed_->acquire(held_, wantFrames(feed_->config().sampleRate));
     feed_->addWaker(this, [this] {
       frames_.live_ = true;
       if (wakeHost_) wakeHost_();

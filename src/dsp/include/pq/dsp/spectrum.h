@@ -94,10 +94,10 @@ public:
   }
 
   // Per point, after tilt and ballistics (dB). Valid until the next push().
-  std::span<const float> levelsDb() const noexcept { return levels_; }
-  std::span<const float> peaksDb() const noexcept { return peaks_; }
+  std::span<const float> levelsDb() const noexcept { return shown(levels_); }
+  std::span<const float> peaksDb() const noexcept { return shown(peaks_); }
   // The raw reading of the last hop (before ballistics; tests).
-  std::span<const float> lastReadingDb() const noexcept { return reading_; }
+  std::span<const float> lastReadingDb() const noexcept { return shown(reading_); }
   uint64_t hops() const noexcept { return hops_; }
   // The average (dB per point, the floor before anything counted) into out (points values). Allocation-free.
   void averageDb(float* out) const noexcept;
@@ -111,7 +111,8 @@ public:
   float pointHz(uint32_t p) const noexcept { return pointHz_[p]; }
 
 private:
-  struct Window;  // one FFT size: window, transform, power, prefix sums
+  struct Window;  // one FFT size: window, transform, power, prefix sums, the points' readings
+  std::span<const float> shown(const std::vector<float>& v) const noexcept { return {v.data(), cfg_.points}; }
   void analyse() noexcept;
   void applyLive() noexcept;
 
@@ -127,9 +128,9 @@ private:
   uint32_t sinceHop_ = 0;   // samples since the last analysis
   std::vector<float> pointHz_, spanLo_, spanHi_;  // per point: Hz and the span in Hz
   std::vector<float> tilt_, lowWeight_;           // per point: tilt dB, long-window weight
-  std::vector<float> levels_, peaks_, peakAge_, reading_, avgPow_;
+  uint32_t mainFrom_ = 0;                         // the points before it read the long window alone
+  std::vector<float> levels_, peaks_, peakAge_, reading_, avgPow_;  // (these and the two above: 8 longer than the points)
   float avgWeight_ = 0.0f, avgA_ = 1.0f;
-  std::vector<float> scratch_;
   float attackA_ = 1.0f, releaseA_ = 1.0f, hopSec_ = 0.0f;
   FreqAxis axis_;
   uint64_t hops_ = 0;

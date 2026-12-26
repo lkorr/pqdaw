@@ -6,6 +6,9 @@
 //                        window and again on a third of it, two padded lengths per frame. Each used to rebuild the
 //                        tracker's single cached FFT (its sin / cos tables); it keeps one per length now.
 //   scope/frame detect … / align tone   SW.P8: the detector alone (its window) and the shape search alone
+//   spectrum/hop …       OPT F1, F2: one hop of the spectrum analyser (SpectrumAnalyzer::push of 512 samples, ns per hop, the
+//                        mean of the hops with and without the long window) as the displays run it, music-like input;
+//                        `smooth`: with 1/6 octave smoothing; `average`: with the long-term average; `long lows off`
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -13,6 +16,7 @@
 #include <vector>
 
 #include "pq/dsp/scope.h"
+#include "pq/dsp/spectrum.h"
 #include "pq_bench.h"
 
 namespace {
@@ -63,6 +67,36 @@ void addScopeBenches(pq::bench::Runner& runner) {
           if (end > kLen) end = kLen / 2;
         }, 1, "ns/run", "align tone");
       }
+    }
+  });
+  runner.add("spectrum/hop", [](pq::bench::Context& ctx) {
+    std::vector<float> x(kLen);
+    uint64_t s = 0x9E3779B97F4A7C15ull;
+    for (size_t i = 0; i < kLen; ++i) {
+      s ^= s << 13;
+      s ^= s >> 7;
+      s ^= s << 17;
+      const double t = 6.283185307179586 * static_cast<double>(i) / kSr;
+      x[i] = 0.1f * (static_cast<float>(s >> 40) / static_cast<float>(1u << 23) - 1.0f) +
+             static_cast<float>(0.3 * std::sin(55.0 * t) + 0.2 * std::sin(440.0 * t) + 0.1 * std::sin(3150.0 * t));
+    }
+    for (const char* what : {"plain", "smooth", "average", "long lows off"}) {
+      const char kind = what[0];
+      pq::dsp::SpectrumConfig cfg;
+      cfg.peakHold = true;
+      cfg.smoothingOct = kind == 's' ? 1.0f / 6.0f : 0.0f;
+      cfg.average = kind == 'a';
+      cfg.sharpLows = kind != 'l';
+      pq::dsp::SpectrumAnalyzer a(cfg);
+      a.push(x.data(), 1u << 15);  // (past the first long window)
+      size_t at = 0;
+      ctx.measure([&] {
+        for (int hop = 0; hop < 2; ++hop) {
+          a.push(x.data() + at, cfg.hop);
+          at = (at + cfg.hop) % kLen;
+        }
+        pq::bench::doNotOptimize(a.levelsDb()[0]);
+      }, 2, "ns/hop", what);
     }
   });
 }

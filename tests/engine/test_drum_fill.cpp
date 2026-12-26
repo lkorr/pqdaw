@@ -182,6 +182,9 @@ struct Metre {
 
 }  // namespace
 
+// OPT K: the Drum Sequencer is shelved (pq/views/shelved.h): in no tier, by hand with --test-suite=shelved.
+TEST_SUITE_BEGIN("shelved");
+
 TEST_CASE("drum fill (DF.3): generated fills match Addictive Drums 2's statistics per family") {
   const json stats = loadStats();
   REQUIRE(stats["fills"].get<int>() > 300);
@@ -487,3 +490,5 @@ TEST_CASE("drum fill (DF.3): the fill path allocates nothing (RtScope)") {
   CHECK(violations == 0);
   CHECK(fillEvents > 500);
 }
+
+TEST_SUITE_END();

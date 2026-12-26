@@ -26,6 +26,10 @@ bool& ipc() {
   static bool b = false;
   return b;
 }
+int32_t& clients() {
+  static int32_t n = 2;
+  return n;
+}
 
 }  // namespace
 
@@ -57,7 +61,11 @@ PQ_FAKE_EXPORT bool MTS_HasIPC() {
   return ipc();
 }
 PQ_FAKE_EXPORT int MTS_GetVersionNumber() { return 0x00010003; }
-PQ_FAKE_EXPORT int MTS_GetNumClients() { return 2; }
+PQ_FAKE_EXPORT int MTS_GetNumClients() {
+  std::lock_guard g(lock());
+  ++state().clientAsks;
+  return clients();
+}
 PQ_FAKE_EXPORT void MTS_SetNoteTunings(const double* freqs) {
   std::lock_guard g(lock());
   std::memcpy(state().table, freqs, sizeof state().table);
@@ -112,6 +120,7 @@ PQ_FAKE_EXPORT void fake_mts_reset() {
   state() = FakeMtsState{};
   otherMaster() = false;
   ipc() = false;
+  clients() = 2;
 }
 PQ_FAKE_EXPORT void fake_mts_set_other_master(int32_t on) {
   std::lock_guard g(lock());
@@ -120,6 +129,10 @@ PQ_FAKE_EXPORT void fake_mts_set_other_master(int32_t on) {
 PQ_FAKE_EXPORT void fake_mts_set_ipc(int32_t on) {
   std::lock_guard g(lock());
   ipc() = on != 0;
+}
+PQ_FAKE_EXPORT void fake_mts_set_clients(int32_t n) {
+  std::lock_guard g(lock());
+  clients() = n;
 }
 PQ_FAKE_EXPORT void fake_mts_state(FakeMtsState* out) {
   std::lock_guard g(lock());

@@ -6,7 +6,7 @@
 // (pq_test_fx_lifecycle, tests/plugins/pq_test_plugin_api.h): which thread created, activated (at which rate, offline or
 // not), deactivated and destroyed an instance, and which ran its first process call after each activation. VP.13a: its
 // state starts with "PQFX" (another plugin's state is refused and logged: kPqFxForeignState); VST3 param 4 "Peak", the
-// output's block peak reported by the processor as an output parameter change.
+// output's block peak reported by the processor as an output parameter change (a point every 16 frames up to it).
 
 #include <windows.h>  // (WIN32_LEAN_AND_MEAN, NOMINMAX: the build's)
 
@@ -161,7 +161,10 @@ public:
     const ParamValue pk = std::min(1.0, double(core_.peak));
     if (IParameterChanges* oc = d.outputParameterChanges; oc != nullptr && pk != reportedPeak_) {
       int32 qi = 0, pi = 0;
-      if (IParamValueQueue* q = oc->addParameterData(4, qi)) q->addPoint(0, pk, pi);
+      if (IParamValueQueue* q = oc->addParameterData(4, qi)) {  // OPT I6: a ramp of many points, the peak its last
+        for (int32 off = 0; off < d.numSamples - 1; off += 16) q->addPoint(off, pk * off / d.numSamples, pi);
+        q->addPoint(std::max<int32>(d.numSamples - 1, 0), pk, pi);
+      }
       reportedPeak_ = pk;
     }
     return kResultOk;

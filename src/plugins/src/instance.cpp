@@ -146,6 +146,9 @@ Status PluginInstance::loadState(std::span<const uint8_t> blob) {
 }
 uint32_t PluginInstance::paramCount() { return PQ_PLUGIN_DISPATCH(paramCount()); }
 Result<ParamInfo> PluginInstance::paramInfo(uint32_t index) { return PQ_PLUGIN_DISPATCH(paramInfo(index)); }
+std::vector<uint32_t> PluginInstance::midiParams() {
+  return format_ == PluginFormat::Vst3 ? vst3_->midiParams() : std::vector<uint32_t>{};
+}
 double PluginInstance::getParam(uint32_t id) { return PQ_PLUGIN_DISPATCH(getParam(id)); }
 void PluginInstance::setParam(uint32_t id, double v) { PQ_PLUGIN_DISPATCH(setParam(id, v)); }
 uint32_t PluginInstance::latency() { return PQ_PLUGIN_DISPATCH(latency()); }

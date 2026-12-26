@@ -109,6 +109,9 @@ ProjectConfig Engine::projectConfig() noexcept {
   pc.numProjectParams = cfg_.numProjectParams;
   pc.views = cfg_.views.get();  // BR22.F
   pc.idleUnits = cfg_.idleUnits;
+  // OPT E2: what the timeline can give a unit in one block, and as much again for played notes and note stages (60 bytes an
+  // event, × 4 again in a compensated unit's delay).
+  pc.eventCapacity = std::clamp(2 * cfg_.timeline.maxEventsPerTrack, 512u, 1024u);
   pc.clipIn = timeline_->clipPlayer().channels();  // T5.4
   pc.clipActive = timeline_->clipPlayer().active();
   pc.numClipSlots = timeline_->clipPlayer().numSlots();

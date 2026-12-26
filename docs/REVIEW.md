@@ -5544,3 +5544,8 @@ stripes), and the Display tab golden with the new rows. Not checked live.
 - `Shift+F` on the circuit window: it now meets the edges of the app with square corners. Right?
 - The song map with very many songs: every one has its picture now, the far ones coarser. Change the theme: the pictures follow, one after the other.
 - Open a large song from the map: "Opening…" stands about half as long.
+
+## OPT 👁 Less memory, less drawn (2026-12-26)
+- The first start scans all plugins once more and compiles each song's code once more. After that both are kept.
+- The circuit window has no Classic | Islands switch any more: always Islands. The Drum Machine and the Drum Sequencer are out of the menus; songs that have them still play.
+- Turn knobs in the circuit and play a large song in the visualizer: does anything stay behind, or flicker?

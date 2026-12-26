@@ -15,7 +15,6 @@
 #include <vector>
 
 #include "pq/core/fast_math.h"
-#include "pq/core/units.h"
 
 namespace {
 
@@ -365,100 +364,6 @@ TEST_CASE("fast_math: fastAtan2 special values: signed zeros and infinities as s
     CHECK(std::isfinite(pq::fastAtan2(v, kNaN)));
     CHECK(std::abs(pq::fastAtan2(v, kNaN)) <= 3.14159274f);
   }
-}
-
-// ---- units ------------------------------------------------------------------------------------------------------
-
-TEST_CASE("units: precise conversions") {
-  CHECK(pq::centsToHz(0.0) == pq::kDefaultReferenceHz);
-  CHECK(pq::centsToHz(1200.0, 440.0) == 880.0);
-  CHECK(pq::centsToHz(-2400.0, 440.0) == 110.0);
-  CHECK(pq::hzToCents(880.0, 440.0) == 1200.0);
-  CHECK(pq::hzToCents(pq::kDefaultReferenceHz) == 0.0);
-  for (double c = -10000.0; c <= 10000.0; c += 0.37) REQUIRE(std::abs(pq::hzToCents(pq::centsToHz(c)) - c) < 1e-9);
-  // 3/2 = 701.955 cents
-  CHECK(pq::hzToCents(3.0, 2.0) == doctest::Approx(701.9550008653874).epsilon(1e-14));
-
-  CHECK(pq::dbToGain(0.0) == 1.0);
-  CHECK(pq::dbToGain(20.0) == doctest::Approx(10.0).epsilon(1e-15));
-  CHECK(pq::dbToGain(-std::numeric_limits<double>::infinity()) == 0.0);
-  CHECK(pq::gainToDb(1.0) == 0.0);
-  CHECK(pq::gainToDb(10.0) == doctest::Approx(20.0).epsilon(1e-15));
-  CHECK(pq::gainToDb(0.0) == -std::numeric_limits<double>::infinity());
-  CHECK(std::isnan(pq::gainToDb(-1.0)));
-  for (double db = -200.0; db <= 200.0; db += 0.13) REQUIRE(std::abs(pq::gainToDb(pq::dbToGain(db)) - db) < 1e-11);
-}
-
-TEST_CASE("units: fastCentsToHz error in cents over +-10 octaves" * doctest::test_suite("slow")) {
-  const float refs[] = {261.626f, 440.0f, 1.0f, 8.1757989f};
-  double worst = 0;
-  std::size_t mismatches = 0;
-  for (const float ref : refs) {
-    const auto xs = linspace(-12000.0f, 12000.0f, 1'000'000);
-    for (std::size_t i = 0; i < xs.size(); ++i) {
-      const float c = xs[i];
-      const float hz = pq::fastCentsToHz(c, ref);
-      const float hz8 = _mm256_cvtss_f32(pq::fastCentsToHz(_mm256_set1_ps(c), _mm256_set1_ps(ref)));
-      if (std::bit_cast<uint32_t>(hz) != std::bit_cast<uint32_t>(hz8)) ++mismatches;
-      const double exact = pq::centsToHz(c, ref);
-      worst = std::max(worst, std::abs(1200.0 * std::log2(hz / exact)));
-    }
-  }
-  MESSAGE("fastCentsToHz max error: " << worst << " cents");
-  CHECK(mismatches == 0);
-  CHECK(worst <= pq::kFastCentsToHzMaxErrCents);
-  CHECK(pq::fastCentsToHz(1200.0f, 440.0f) == 880.0f);
-  CHECK(pq::fastCentsToHz(0.0f, 261.626f) == 261.626f);
-}
-
-TEST_CASE("units: fastHzToCents absolute error over hz/ref in [2^-20, 2^20]" * doctest::test_suite("slow")) {
-  const float refs[] = {261.626f, 440.0f, 1.0f};
-  double worst = 0;
-  std::size_t mismatches = 0;
-  for (const float ref : refs) {
-    const auto ratios = bitSweep(std::ldexp(1.0f, -20), std::ldexp(1.0f, 20), 211);
-    for (const float r : ratios) {
-      const float hz = r * ref;
-      const float c = pq::fastHzToCents(hz, ref);
-      const float c8 = _mm256_cvtss_f32(pq::fastHzToCents(_mm256_set1_ps(hz), _mm256_set1_ps(ref)));
-      if (std::bit_cast<uint32_t>(c) != std::bit_cast<uint32_t>(c8)) ++mismatches;
-      worst = std::max(worst, std::abs(c - pq::hzToCents(hz, ref)));
-    }
-  }
-  MESSAGE("fastHzToCents max error: " << worst << " cents");
-  CHECK(mismatches == 0);
-  CHECK(worst <= pq::kFastHzToCentsMaxErrCents);
-  CHECK(std::abs(pq::fastHzToCents(880.0f, 440.0f) - 1200.0f) <= pq::kFastHzToCentsMaxErrCents);
-  CHECK(pq::fastHzToCents(0.0f, 440.0f) == -kInf);
-}
-
-TEST_CASE("units: fastDbToGain and fastGainToDb" * doctest::test_suite("slow")) {
-  double worstRel = 0;
-  for (const float db : linspace(-300.0f, 300.0f, 2'000'000)) {
-    const float g = pq::fastDbToGain(db);
-    REQUIRE(std::bit_cast<uint32_t>(g) ==
-            std::bit_cast<uint32_t>(_mm256_cvtss_f32(pq::fastDbToGain(_mm256_set1_ps(db)))));
-    worstRel = std::max(worstRel, absRel(g, pq::dbToGain(db)).rel);
-  }
-  MESSAGE("fastDbToGain max rel error: " << worstRel);
-  CHECK(worstRel <= pq::kFastDbToGainMaxRelErr);
-
-  double worstDb = 0;
-  for (const float g : bitSweep(1e-15f, 1e15f, 173)) {
-    const float db = pq::fastGainToDb(g);
-    REQUIRE(std::bit_cast<uint32_t>(db) ==
-            std::bit_cast<uint32_t>(_mm256_cvtss_f32(pq::fastGainToDb(_mm256_set1_ps(g)))));
-    worstDb = std::max(worstDb, std::abs(db - pq::gainToDb(g)));
-  }
-  MESSAGE("fastGainToDb max abs error: " << worstDb << " dB");
-  CHECK(worstDb <= pq::kFastGainToDbMaxAbsErrDb);
-
-  CHECK(pq::fastDbToGain(0.0f) == 1.0f);
-  CHECK(pq::fastDbToGain(-kInf) == 0.0f);
-  CHECK(pq::fastDbToGain(-1000.0f) == 0.0f);
-  CHECK(pq::fastGainToDb(1.0f) == 0.0f);
-  CHECK(pq::fastGainToDb(0.0f) == -kInf);
-  CHECK(std::isnan(pq::fastGainToDb(-1.0f)));
 }
 
 // JF.2 (graph/optimise.h "Transcendental tiers"): what the optimiser's audio-rate tier costs in sound, measured as a

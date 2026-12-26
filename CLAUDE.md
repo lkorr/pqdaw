@@ -45,6 +45,9 @@ the arrangement) are switched off: `src/views/include/pq/views/shelved.h` says w
 - What they share with the rest (panels, racks, groups, faces, wires, mixer strips) counts as before. A test that needs one of them to reach
   it: `ctx.setShelved(kNothingShelved)` before `Shell::create`. The scene goldens (`renderViewScene`) are made that way too.
 - Tests of the views themselves are in the suite `shelved`, which no tier runs (by hand: `pq_tests_views --test-suite=shelved`).
+- Also shelved (user, 2026-12-26): the module Drum Machine with the note device Drum Sequencer (NOT the Drum Sampler), and the circuit view's
+  Classic layout (it always shows Islands). Songs that have them still open and play; their own tests are in `shelved` too (also in
+  `pq_tests_note_stage` and `pq_tests_playback`).
 
 ## Verification by risk: use judgement
 Verify in proportion to what the change can break. Ask: what could this change affect, and which single test would

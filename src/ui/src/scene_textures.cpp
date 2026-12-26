@@ -96,7 +96,7 @@ Result<SceneTextures> createSceneText(std::shared_ptr<Atlas> atlas, UiScale scal
 Status setSceneTheme(SceneTextures& t, std::shared_ptr<const Theme> theme) {
   if (!theme) return Error{ErrorCode::InvalidArgument, "setSceneTheme: null theme", {}};
   if (t.text) {
-    auto f = resolveThemeFonts(*t.text, t.regular, t.semiBold, *theme, t.scale);
+    auto f = resolveThemeFonts(*t.text, t.regular, t.semiBold, *theme, t.scale, true);
     if (!f) return std::move(f).error();
     t.uiFonts = *f;
   }
@@ -137,13 +137,13 @@ Status setSceneScale(SceneTextures& t, UiScale scale) {
   };
   SceneFonts resolved;
   for (const Want& w : wants) {
-    auto f = t.text->font(w.role, scale);
+    auto f = t.text->font(w.role, scale, true);
     if (!f) return std::move(f).error();
     resolved.*w.id = *f;
   }
   ThemeFonts ui = t.uiFonts;
   if (t.theme) {
-    auto f = resolveThemeFonts(*t.text, t.regular, t.semiBold, *t.theme, scale);
+    auto f = resolveThemeFonts(*t.text, t.regular, t.semiBold, *t.theme, scale, true);
     if (!f) return std::move(f).error();
     ui = *f;
   }

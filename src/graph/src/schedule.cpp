@@ -2952,14 +2952,11 @@ private:
     // so a stage's buffers are its own, numbered in its op order: an edit of one stage leaves every other stage's
     // buffers as they were, shifted together (the JIT then keeps their machine code, jit/codegen.cpp "Relocation
     // record"). Stages run one after another, so this costs memory only where two stages each had dead buffers of one
-    // class, not cache traffic within a stage. PQ_STAGE_BUFFERS=0: shared across stages, as before (an A/B switch).
+    // class, not cache traffic within a stage.
     // Op position → its stage (in Schedule::stages); the positions after the last op: the last stage.
     std::vector<uint32_t> stageAt(numOps + 2, s.stages.empty() ? 0u : static_cast<uint32_t>(s.stages.size() - 1));
-    if (const char* e = std::getenv("PQ_STAGE_BUFFERS"); e == nullptr || *e != '0')
-      for (uint32_t k = 0; k < s.stages.size(); ++k)
-        for (uint32_t q = s.stages[k].firstOp; q < s.stages[k].firstOp + s.stages[k].numOps && q < numOps; ++q) stageAt[q] = k;
-    else
-      std::fill(stageAt.begin(), stageAt.end(), 0u);
+    for (uint32_t k = 0; k < s.stages.size(); ++k)
+      for (uint32_t q = s.stages[k].firstOp; q < s.stages[k].firstOp + s.stages[k].numOps && q < numOps; ++q) stageAt[q] = k;
     std::vector<uint32_t> bufStage;  // per buffer: the stage that allocated it
     uint32_t curStage = 0;
     auto fresh = [&](const Val& v) {

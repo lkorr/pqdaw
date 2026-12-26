@@ -18,6 +18,7 @@
 #include "pq/document/edit_tracks.h"
 #include "pq/document/region_groove.h"
 #include "pq/document/serialize.h"
+#include "../project_text.h"
 
 using namespace pq;
 using namespace pq::doc;
@@ -280,12 +281,12 @@ TEST_CASE("GR.2 / GL.5 files: grooves and assignments round-trip; bad ones are r
   must(f.store, ops::assignGroove(f.doc(), std::vector<TrackId>{f.kick}, GrooveAssignment::mainGroove(a)));
   must(f.store, ops::assignGroove(f.doc(), std::vector<TrackId>{f.bass}, GrooveAssignment::off()));
   must(f.store, ops::setGrooveEnabled(f.doc(), f.doc().masterGroove, true));
-  auto text = serializeProject(f.doc());
+  auto text = pq::test::spaced(serializeProject(f.doc()));
   REQUIRE(text.ok());
   auto back = parseProject(*text);
   REQUIRE_MESSAGE(back.ok(), (back.ok() ? std::string() : back.error().message));
   CHECK(*back->project == f.doc());
-  CHECK(serializeProject(*back->project).value() == *text);
+  CHECK(pq::test::spaced(serializeProject(*back->project)).value() == *text);
   {  // GR.15: only the section that moves automation says so; a file without the key: off
     const size_t at = text->find("\"warpsAutomation\": true");
     REQUIRE(at != std::string::npos);

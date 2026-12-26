@@ -34,6 +34,7 @@ public:
 
   uint32_t paramCount();
   Result<ParamInfo> paramInfo(uint32_t index);
+  std::vector<uint32_t> midiParams();  // deactivated
   double getParam(uint32_t id);
   void setParam(uint32_t id, double v);
   void setControllerParam(uint32_t id, double v);  // VP.13a (review M3): the edit controller only

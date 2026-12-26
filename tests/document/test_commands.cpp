@@ -10,6 +10,7 @@
 #include <string>
 
 #include "../meta/meta_test_type.h"
+#include "../support/note_edits.h"
 #include "doc_fixture.h"
 #include "pq/document/edit_devices.h"
 #include "pq/document/meta.h"
@@ -17,6 +18,7 @@
 #include "pq/document/pitch_resolve.h"
 #include "pq/document/serialize.h"
 #include "pq/meta/envelope.h"
+#include "../project_text.h"
 
 using namespace pq::doc;
 using doctest_fixture::Fixture;
@@ -155,14 +157,14 @@ std::vector<Case> cases() {
   c.push_back({"SetLockEnvelopes (LK.1, Meta)", [](Fixture&) -> Command { return SetLockEnvelopes{true}; }, M,
                [](Fixture& f, const ChangeSet&) {
                  CHECK(f.doc().lockEnvelopes);
-                 const auto text = serializeProject(f.doc());
+                 const auto text = pq::test::spaced(serializeProject(f.doc()));
                  REQUIRE(text.ok());
                  CHECK(text->find("\"lockEnvelopes\": true") != std::string::npos);  // saved
                }});
   c.push_back({"SetLoopOversample (OS.1, Structural)", [](Fixture&) -> Command { return SetLoopOversample{16}; }, S,
                [](Fixture& f, const ChangeSet&) {
                  CHECK(f.doc().loopOversample == 16);
-                 const auto text = serializeProject(f.doc());
+                 const auto text = pq::test::spaced(serializeProject(f.doc()));
                  REQUIRE(text.ok());
                  CHECK(text->find("\"loopOversample\": 16") != std::string::npos);  // saved
                  const auto back = parseProject(*text);
@@ -172,7 +174,7 @@ std::vector<Case> cases() {
   c.push_back({"SetMtsEspSource (VP.11, Meta)", [](Fixture& f) -> Command { return SetMtsEspSource{f.bass}; }, M,
                [](Fixture& f, const ChangeSet&) {
                  CHECK(f.doc().mtsEspSource == f.bass);
-                 const auto text = serializeProject(f.doc());
+                 const auto text = pq::test::spaced(serializeProject(f.doc()));
                  REQUIRE(text.ok());
                  CHECK(text->find("\"mtsEspSource\": " + std::to_string(f.bass.value)) != std::string::npos);  // saved
                }});
@@ -197,10 +199,6 @@ std::vector<Case> cases() {
                  REQUIRE(f.track(f.lead).takes.size() == 1);
                  CHECK(f.track(f.lead).takes[0]->id == takeL);
                }});
-  c.push_back({"RenameTakeLane (Meta)", [withTake](Fixture& f) -> Command {
-                 withTake(f);
-                 return RenameTakeLane{f.lead, takeL, "Best"};
-               }, M, [](Fixture& f, const ChangeSet&) { CHECK(f.track(f.lead).takes[0]->name == "Best"); }});
   c.push_back({"SetAuditionTake (Sequence: the take plays instead of the main lane)", [withTake](Fixture& f) -> Command {
                  withTake(f);
                  return SetAuditionTake{f.lead, takeL};
@@ -217,18 +215,6 @@ std::vector<Case> cases() {
                }, M, [](Fixture& f, const ChangeSet& cs) {
                  CHECK(cs.clips == std::vector<ClipId>{takeClip});
                  CHECK(f.track(f.lead).takes.empty());
-               }});
-  c.push_back({"PromoteTake (Sequence: the take becomes the main lane)", [withTake](Fixture& f) -> Command {
-                 withTake(f);
-                 return PromoteTake{f.lead, takeL};
-               }, Q, [](Fixture& f, const ChangeSet& cs) {
-                 CHECK(contains(cs.clips, takeClip));
-                 const Track& t = f.track(f.lead);
-                 REQUIRE(t.clips.size() == 1);
-                 CHECK(t.clips[0].id == takeClip);
-                 REQUIRE(t.takes.size() == 1);
-                 CHECK(t.takes[0]->id == takeL);
-                 CHECK(t.takes[0]->clips.size() == 2);  // A and B
                }});
   c.push_back({"SetSendLevel", [](Fixture& f) -> Command { return SetSendLevel{f.bass, f.reverb, -6.0f}; }, P,
                [](Fixture& f, const ChangeSet& cs) {
@@ -312,13 +298,6 @@ std::vector<Case> cases() {
                  CHECK(contains(cs.tunings, f.tMos));
                  CHECK(cs.clips == std::vector<ClipId>{f.clipB});
                }});
-  c.push_back({"RenameClip", [](Fixture& f) -> Command { return RenameClip{{f.lead, f.clipA}, "Intro"}; }, M,
-               noCheck});
-  c.push_back({"SetClipColour", [](Fixture& f) -> Command { return SetClipColour{{f.lead, f.clipA}, Colour{1}}; }, M,
-               noCheck});
-  c.push_back({"SetClipSignature", [](Fixture& f) -> Command {
-                 return SetClipSignature{{f.lead, f.clipA}, pq::TimeSignature{7, 8}};
-               }, M, noCheck});
   c.push_back({"SetClipActive", [](Fixture& f) -> Command { return SetClipActive{{f.lead, f.clipA}, false}; }, Q,
                noCheck});
   c.push_back({"SetClipFundamental", [](Fixture& f) -> Command {
@@ -342,23 +321,6 @@ std::vector<Case> cases() {
                [](Fixture& f, const ChangeSet& cs) {
                  REQUIRE(cs.samples.size() == 1);
                  CHECK(findSample(f.doc(), cs.samples[0]));
-               }});
-  c.push_back({"RemoveSample", [sampleOf](Fixture& f) -> Command {
-                 const SampleRef r = sampleOf(f);
-                 REQUIRE(f.store.dispatch(AddSample{r}).ok());
-                 return RemoveSample{r.id};
-               }, M, [](Fixture& f, const ChangeSet& cs) {
-                 REQUIRE(cs.samples.size() == 1);
-                 CHECK(samplesOf(f.doc()).empty());
-               }});
-  c.push_back({"SetSample", [sampleOf](Fixture& f) -> Command {
-                 SampleRef r = sampleOf(f);
-                 REQUIRE(f.store.dispatch(AddSample{r}).ok());
-                 r.path = "D:/moved.wav";
-                 return SetSample{r};
-               }, M, [](Fixture& f, const ChangeSet& cs) {
-                 REQUIRE(cs.samples.size() == 1);
-                 CHECK(findSample(f.doc(), cs.samples[0])->path == "D:/moved.wav");
                }});
   c.push_back({"SetAudioClip", [sampleOf](Fixture& f) -> Command {
                  IdSource& ids = f.store.ids();
@@ -399,21 +361,14 @@ std::vector<Case> cases() {
                  n.velocity = 20.0f;
                  return UpdateNotes{{f.lead, f.clipA}, {NoteUpdate{f.keyA(5), n}}};
                }, Q, [](Fixture& f, const ChangeSet& cs) {
-                 CHECK(cs.notes == std::vector<NoteId>{f.notesA[5].id});
-               }});
-  c.push_back({"MoveNote", [](Fixture& f) -> Command {
-                 return MoveNote{{f.lead, f.clipA}, f.keyA(150), 12345, pq::tuning::PitchId::fromDegree(3, 1)};
-               }, Q, [](Fixture& f, const ChangeSet& cs) {
                  CHECK(cs.sequenceOnly());
                  CHECK(cs.tracks == std::vector<TrackId>{f.lead});
                  CHECK(cs.clips == std::vector<ClipId>{f.clipA});
-                 CHECK(cs.notes == std::vector<NoteId>{f.notesA[150].id});
-                 const Note* n = f.clip(f.lead, f.clipA).notes.find({12345, f.notesA[150].id});
+                 CHECK(cs.notes == std::vector<NoteId>{f.notesA[5].id});
+                 const Note* n = f.clip(f.lead, f.clipA).notes.find({f.notesA[5].start + 7, f.notesA[5].id});
                  REQUIRE(n);
-                 CHECK(n->pitch == pq::tuning::PitchId::fromDegree(3, 1));
+                 CHECK(n->velocity == 20.0f);
                }});
-  c.push_back({"ResizeNote", [](Fixture& f) -> Command { return ResizeNote{{f.lead, f.clipA}, f.keyA(0), 99}; }, Q,
-               noCheck});
   c.push_back({"SetNoteProperty velocity", [](Fixture& f) -> Command {
                  return SetNoteProperty{{f.lead, f.clipA}, {f.keyA(1), f.keyA(2)}, NoteProperty::Velocity, 64.0f};
                }, Q, [](Fixture&, const ChangeSet& cs) { CHECK(cs.notes.size() == 2); }});
@@ -893,7 +848,7 @@ std::vector<Case> cases() {
   // ---- meta modules (TMM.3): withMeta adds a native engine mt.dev (the test type) holding its own state (path "",
   // with data) after chain.fx (one of the same type without a state). GU.11: a native engine keeps only its own state
   // (path ""), and nothing else holds meta-module state (no patch calls meta modules: a group's modules are blocks), so
-  // the nested cases (a nested instance's params / settings, RenameMetaInstance) cannot be built any more.
+  // the nested cases (a nested instance's params / settings) cannot be built any more.
   constexpr uint8_t D = kChangeMetaData;
   static struct {
     DeviceId dev;
@@ -914,13 +869,6 @@ std::vector<Case> cases() {
                  CHECK(cs.metaData == std::vector<MetaRef>{MetaRef{chain.fx, ""}});
                  CHECK(cs.devices == std::vector<DeviceId>{chain.fx});
                  REQUIRE(metaAt(f, chain.fx, "") != nullptr);
-               }});
-  c.push_back({"RemoveMetaInstance (an engine's own state)", [withMeta](Fixture& f) -> Command {
-                 withMeta(f);
-                 return RemoveMetaInstance{mt.dev, ""};
-               }, static_cast<uint8_t>(M | D), [metaAt](Fixture& f, const ChangeSet& cs) {
-                 CHECK(cs.metaData == std::vector<MetaRef>{MetaRef{mt.dev, ""}});
-                 CHECK(metaAt(f, mt.dev, "") == nullptr);
                }});
   c.push_back({"SetMetaParam (a chain meta device's own)", [withMeta](Fixture& f) -> Command {
                  withMeta(f);
@@ -1019,7 +967,7 @@ std::vector<Case> cases() {
   // ---- compound
   c.push_back({"Batch (param + sequence)", [](Fixture& f) -> Command {
                  return Batch{"Mixed", {SetTrackVolume{f.lead, -1.0f},
-                                        MoveNote{{f.lead, f.clipA}, f.keyA(3), 1, pq::tuning::PitchId::fromDegree(1)}}};
+                                        pq::test_notes::moveNote({f.lead, f.clipA}, f.notesA[3], 1, pq::tuning::PitchId::fromDegree(1))}};
                }, static_cast<uint8_t>(P | Q), [](Fixture&, const ChangeSet& cs) {
                  CHECK_FALSE(cs.paramOnly());
                  CHECK_FALSE(cs.sequenceOnly());
@@ -1071,10 +1019,7 @@ TEST_CASE("commands: classification, touched ids and identical-pointer undo/redo
     REQUIRE(r.ok());
     CHECK(**r == *after);
   }
-  // Every command kind is covered except RenameMetaInstance (GU.11: no block holds nested meta-module state, so no
-  // rename can succeed; see the meta modules' cases).
-  CHECK(kinds.size() == std::variant_size_v<CommandVariant> - 1);
-  CHECK(kinds.count(CommandVariant{RenameMetaInstance{}}.index()) == 0);
+  CHECK(kinds.size() == std::variant_size_v<CommandVariant>);  // every command kind is covered
 }
 
 template <size_t... I>
@@ -1099,12 +1044,11 @@ TEST_CASE("commands: no-op commands keep the snapshot and record nothing") {
       SetSendLevel{f.lead, f.reverb, -10.0f},
       SetSendLevel{f.bass, f.reverb, kMinVolumeDb},
       MoveTrack{f.lead, {}, 0},
-      MoveNote{{f.lead, f.clipA}, f.keyA(4), f.notesA[4].start, f.notesA[4].pitch},
+      UpdateNotes{{f.lead, f.clipA}, {NoteUpdate{f.keyA(4), f.notesA[4]}}},
       SetNoteProperty{{f.lead, f.clipA}, {f.keyA(4)}, NoteProperty::Velocity, 100.0f},
       AddNotes{{f.lead, f.clipA}, {}},
       SetLoop{f.doc().loop},
       SetTuningParam{f.t31, ParamKind::TuningReference, pq::tuning::kDefaultReferenceHz},
-      RenameClip{{f.lead, f.clipA}, "A"},
       Batch{"nothing", {SetTrackPan{f.lead, 0.0f}}},
       SetTrackPanMode{f.lead, PanMode::Balance},  // TX.pan-laws: the default
       SetTrackMonitor{f.lead, MonitorMode::Auto},  // T6.1: the defaults
@@ -1116,7 +1060,7 @@ TEST_CASE("commands: no-op commands keep the snapshot and record nothing") {
       SetMtsEspSource{TrackId{}},  // VP.11: the default tuning
       SetLockEnvelopes{false},     // LK.1: unlocked by default
       SetLoopOversample{kDefaultLoopOversample},  // OS.1
-      SetCircuitPlaces{CircuitLayout::Cards, {{{f.lead.value, PlacePart::Island}, std::nullopt}}, {}},  // IS.7: not moved
+      SetCircuitPlaces{CircuitLayout::Islands, {{{f.lead.value, PlacePart::Island}, std::nullopt}}, {}},  // IS.7: not moved
   };
   for (const Command& c : noops) {
     CAPTURE(std::string(label(c)));
@@ -1150,7 +1094,6 @@ TEST_CASE("commands: invalid commands fail and leave the document untouched") {
       SetMtsEspSource{TrackId{9999}},                                 //        unknown track
       RemoveTakeLane{f.lead, LaneId{4242}},
       SetAuditionTake{f.lead, LaneId{4242}},
-      PromoteTake{f.lead, LaneId{4242}},
       AddTakeLane{f.lead, std::make_shared<const TakeLane>(TakeLane{LaneId{}, "no id", {}})},
       AddTakeLane{f.lead, std::make_shared<const TakeLane>(TakeLane{f.leadVolLane, "automation lane's id", {}})},
       AddTakeLane{f.lead, std::make_shared<const TakeLane>(TakeLane{ids.lane(), "clip id in use",
@@ -1167,12 +1110,16 @@ TEST_CASE("commands: invalid commands fail and leave the document untouched") {
       AddClip{f.drums, makeClip(ids, 0, 10, {})},                     // clips only on MIDI tracks
       AddClip{f.lead, makeClip(ids, 0, 0, {})},                       // zero length
       MoveClip{{f.lead, f.clipA}, f.drums, 0},
-      MoveNote{{f.lead, f.clipA}, {0, NoteId{424242}}, 0, {}},        // unknown note
-      ResizeNote{{f.lead, f.clipA}, f.keyA(0), 0},
+      UpdateNotes{{f.lead, f.clipA}, {NoteUpdate{{0, NoteId{424242}}, f.notesA[0]}}},  // unknown note
+      pq::test_notes::resizeNote({f.lead, f.clipA}, f.notesA[0], 0),
       SetNoteProperty{{f.lead, f.clipA}, {f.keyA(0)}, NoteProperty::Chance, 2.0f},
       AddNotes{{f.lead, f.clipA}, {f.notesA[0]}},                     // already present
       SetClipLoop{{f.lead, f.clipA}, ClipLoop{true, 10, 10}},
-      SetClipSignature{{f.lead, f.clipA}, pq::TimeSignature{4, 512}},
+      AddClip{f.lead, [&] {
+                NoteClip n = *makeClip(ids, 0, 10, {});
+                n.signature = pq::TimeSignature{4, 512};
+                return std::make_shared<const NoteClip>(std::move(n));
+              }()},
       SetTempoMap{{{0, 0.5, pq::TempoCurve::Step}}},
       SetTimeSignatures{{{1, {4, 4}}}},                               // must start at bar 0
       SetLoop{{10, 10, true}},
@@ -1183,7 +1130,7 @@ TEST_CASE("commands: invalid commands fail and leave the document untouched") {
       SetTrackOutput{f.drums, Output{OutputKind::Track, f.drums}},
       UpdateBreakpoints{f.lead, f.leadVolLane, {{0, 0.0f, 0.0f, BreakpointId{5555}}}},
       AddBreakpoints{f.lead, f.leadVolLane, {{0, 100.0f, 0.0f, ids.breakpoint()}}},  // above the volume range
-      SetCircuitPlaces{CircuitLayout::Cards, {{{f.lead.value, PlacePart::Row}, SetCircuitPlaces::At{}}}, {}},  // IS.7: a MIDI track has no sum
+      SetCircuitPlaces{CircuitLayout::Islands, {{{f.lead.value, PlacePart::Row}, SetCircuitPlaces::At{}}}, {}},  // IS.7: a MIDI track has no sum
       Batch{"half bad", {SetTrackVolume{f.lead, -1.0f}, SetTrackVolume{f.lead, 99.0f}}},
   };
   {

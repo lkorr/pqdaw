@@ -1,8 +1,8 @@
-// T0.2 benchmarks: queue push+pop cost, pool/arena/epoch RT-side operations; T0.2-fix1: pinned
+// T0.2 benchmarks: queue push+pop cost, epoch RT-side operations; T0.2-fix1: pinned
 // cross-thread throughput and round-trip latency, 64 vs 128-byte index separation.
 // Run from the release build: build/release/bench/pq_bench_core.exe [cross [runs]]  (runs >= 5, default 11)
 // T1.11: the same benchmarks as runner entries (pq_bench.h): pq_bench_core [--filter REGEX] [--csv FILE] [--runs N]
-// (`spsc/...`, `mpsc/...`, `rtlog/...`, `baseline/...`, `cross/...` with N runs per variant, `pool/...`, `arena/...`,
+// (`spsc/...`, `mpsc/...`, `rtlog/...`, `baseline/...`, `cross/...` with N runs per variant,
 // `epoch/...`). The SMT-sibling / unpinned placement comparisons stay in the `cross` command line only.
 
 #include <algorithm>
@@ -25,9 +25,7 @@
 #include <utility>
 #include <vector>
 
-#include "pq/core/arena.h"
 #include "pq/core/epoch_reclaimer.h"
-#include "pq/core/fixed_pool.h"
 #include "pq/core/mpsc_queue.h"
 #include "pq/core/rt_log.h"
 #include "pq/core/spsc_ring.h"
@@ -461,28 +459,7 @@ int main(int argc, char** argv) {
     std::printf("SKIP   cross-thread benchmarks need 6 physical cores\n");
   }
 
-  // --- Pool, arena, epoch: RT-side operations.
-  r.add("pool/fixed pool create+destroy (batch 64)", [](pq::bench::Context& c) {
-    struct Voice {
-      float state[16];
-    };
-    pq::FixedPool<Voice> pool(256);
-    Voice* vs[kBatch];
-    c.measure([&] {
-      for (int i = 0; i < kBatch; ++i) vs[i] = pool.create();
-      for (int i = kBatch - 1; i >= 0; --i) pool.destroy(vs[i]);
-      doNotOptimize(vs[0]);
-    }, kBatch, "ns/create+destroy");
-  });
-  r.add("arena/allocate 64B-aligned (batch 64, reset)", [](pq::bench::Context& c) {
-    pq::Arena arena(1 << 20);
-    c.measure([&] {
-      void* p = nullptr;
-      for (int i = 0; i < kBatch; ++i) p = arena.allocate(48);
-      doNotOptimize(p);
-      arena.reset();
-    }, kBatch, "ns/alloc");
-  });
+  // --- Epoch: RT-side operations.
   r.add("epoch/quiescent (reader side)", [](pq::bench::Context& c) {
     pq::EpochReclaimer rec(1);
     const auto reader = rec.registerReader();

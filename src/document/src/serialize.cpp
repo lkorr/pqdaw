@@ -21,8 +21,6 @@
 #include <utility>
 #include <vector>
 
-#include <nlohmann/json.hpp>
-
 #include "checks.h"
 #include "pq/document/audio_clip.h"
 #include "pq/document/circuit_places.h"
@@ -341,6 +339,7 @@ public:
 
   // ---- T5.11: user-library files (library_files.h) ----
   void libraryHead(const PathSeg& root, std::string_view format, std::string_view name) {
+    library_ = true;
     w_.beginObject(true);
     w_.key("format");
     w_.string(root, format);
@@ -864,8 +863,10 @@ private:
         w_.key("from");
         w_.integer(wr.from.value);
       }
-      w_.key("port");
-      w_.string(PathSeg(&el, "port"), wr.port);
+      if (!wr.port.empty()) {  // OPT H7 (absent: the main port, "")
+        w_.key("port");
+        w_.string(PathSeg(&el, "port"), wr.port);
+      }
       if (wr.toRecordInput()) {  // RT.1 (schema 23): onto an audio track's Audio In ("param" is "")
         w_.key("audioIn");
         w_.integer(wr.recordInput.value);
@@ -876,8 +877,10 @@ private:
         w_.key("to");
         w_.integer(wr.to.value);
       }
-      w_.key("param");
-      w_.string(PathSeg(&el, "param"), wr.param);
+      if (!wr.param.empty()) {
+        w_.key("param");
+        w_.string(PathSeg(&el, "param"), wr.param);
+      }
       if (wr.depth()) {  // MD.1: a Depth cable says so, with its depth and polarity (a Raw one: neither)
         w_.key("law");
         w_.string(el, kWireLawNames[static_cast<size_t>(wr.law)]);
@@ -1006,8 +1009,10 @@ private:
     w_.integer(d.id.value);
     w_.key("patch");
     w_.string(PathSeg(&at, "patch"), d.patch);
-    w_.key("kind");
-    w_.string(at, kDeviceKindNames[static_cast<size_t>(d.kind)]);
+    if (d.kind != DeviceKind::AudioEffect || library_) {  // OPT H7: nearly every block is one
+      w_.key("kind");
+      w_.string(at, kDeviceKindNames[static_cast<size_t>(d.kind)]);
+    }
     if (!d.name.empty()) {  // T4.17 (schema 8): the device's own name
       w_.key("name");
       w_.string(PathSeg(&at, "name"), d.name);
@@ -1043,7 +1048,7 @@ private:
       w_.beginObject(true);
       for (const ControlCurve& c : d.curves) {
         w_.key(c.param);
-        curveObject(PathSeg(&cat, c.param), c.curve);
+        curveObject(PathSeg(&cat, c.param), *c.curve);
       }
       w_.endObject();
     }
@@ -1426,8 +1431,8 @@ private:
     w_.endObject();
   }
 
-  // T5.3: an audio clip, tagged "kind": "audio", one line; every field written (the derived Off length too, which the
-  // reader re-derives from the tempo map).
+  // T5.3: an audio clip, tagged "kind": "audio", one line; the derived Off length too, which the reader re-derives from
+  // the tempo map. OPT H7: what is as a new clip has it (contentStartFrame … active) is not written.
   void audioClip(const PathSeg& at, const AudioClip& c, LaneId take = {}) {
     w_.beginObject(false);
     w_.key("kind");
@@ -1450,48 +1455,60 @@ private:
     w_.integer(c.sample.value);
     w_.key("warp");
     w_.string(at, kWarpNames[static_cast<size_t>(c.warp)]);
-    w_.key("contentStartFrame");
-    w_.number(PathSeg(&at, "contentStartFrame"), c.contentStartFrame);
+    static const AudioClip kNew{};
+    // (-0.0 is not the default: it is written, and keeps its sign.)
+    const auto number = [&](const char* key, auto v, auto usual) {
+      if (v == usual && std::signbit(v) == std::signbit(usual)) return;
+      w_.key(key);
+      w_.number(PathSeg(&at, key), v);
+    };
+    number("contentStartFrame", c.contentStartFrame, kNew.contentStartFrame);
     w_.key("seconds");
     w_.number(PathSeg(&at, "seconds"), c.seconds);
-    w_.key("contentStart");
-    w_.integer(c.contentStart);
-    w_.key("loop");
-    w_.beginObject(false);
-    w_.key("enabled");
-    w_.boolean(c.loop.enabled);
-    w_.key("start");
-    w_.integer(c.loop.start);
-    w_.key("end");
-    w_.integer(c.loop.end);
-    w_.endObject();
-    w_.key("sourceBpm");
-    w_.number(PathSeg(&at, "sourceBpm"), c.sourceBpm);
-    w_.key("gainDb");
-    w_.number(PathSeg(&at, "gainDb"), c.gainDb);
-    const PathSeg tp(&at, "transpose");
-    w_.key("transpose");
-    w_.beginObject(false);
-    switch (c.transpose.unit) {
-      case TransposeUnit::Cents:
-        w_.key("cents");
-        w_.number(tp, c.transpose.cents);
-        break;
-      case TransposeUnit::Steps:
-        w_.key("steps");
-        w_.integer(c.transpose.steps);
-        break;
-      case TransposeUnit::Ratio:
-        w_.key("ratio");
-        w_.string(tp, ratioText(c.transpose.ratio.num(), c.transpose.ratio.den()));
-        break;
+    if (c.contentStart != kNew.contentStart) {
+      w_.key("contentStart");
+      w_.integer(c.contentStart);
     }
-    w_.endObject();
-    w_.key("detuneCents");
-    w_.number(PathSeg(&at, "detuneCents"), c.detuneCents);
-    w_.key("reverse");
-    w_.boolean(c.reverse);
+    if (c.loop != kNew.loop) {
+      w_.key("loop");
+      w_.beginObject(false);
+      w_.key("enabled");
+      w_.boolean(c.loop.enabled);
+      w_.key("start");
+      w_.integer(c.loop.start);
+      w_.key("end");
+      w_.integer(c.loop.end);
+      w_.endObject();
+    }
+    number("sourceBpm", c.sourceBpm, kNew.sourceBpm);
+    number("gainDb", c.gainDb, kNew.gainDb);
+    if (c.transpose.unit != kNew.transpose.unit || c.transpose.steps != kNew.transpose.steps) {
+      const PathSeg tp(&at, "transpose");
+      w_.key("transpose");
+      w_.beginObject(false);
+      switch (c.transpose.unit) {
+        case TransposeUnit::Cents:
+          w_.key("cents");
+          w_.number(tp, c.transpose.cents);
+          break;
+        case TransposeUnit::Steps:
+          w_.key("steps");
+          w_.integer(c.transpose.steps);
+          break;
+        case TransposeUnit::Ratio:
+          w_.key("ratio");
+          w_.string(tp, ratioText(c.transpose.ratio.num(), c.transpose.ratio.den()));
+          break;
+      }
+      w_.endObject();
+    }
+    number("detuneCents", c.detuneCents, kNew.detuneCents);
+    if (c.reverse) {
+      w_.key("reverse");
+      w_.boolean(true);
+    }
     for (const auto& [key, f] : {std::pair<const char*, const AudioFade*>{"fadeIn", &c.fadeIn}, {"fadeOut", &c.fadeOut}}) {
+      if (*f == AudioFade{} && !std::signbit(f->curve)) continue;
       w_.key(key);
       w_.beginObject(false);
       w_.key("length");
@@ -1500,12 +1517,18 @@ private:
       w_.number(PathSeg(&at, key), f->curve);
       w_.endObject();
     }
-    w_.key("crossfadeIn");
-    w_.integer(c.crossfadeIn);
-    w_.key("tuning");
-    assignment(PathSeg(&at, "tuning"), c.tuning);
-    w_.key("active");
-    w_.boolean(c.active);
+    if (c.crossfadeIn != kNew.crossfadeIn) {
+      w_.key("crossfadeIn");
+      w_.integer(c.crossfadeIn);
+    }
+    if (c.tuning != kNew.tuning) {
+      w_.key("tuning");
+      assignment(PathSeg(&at, "tuning"), c.tuning);
+    }
+    if (!c.active) {
+      w_.key("active");
+      w_.boolean(false);
+    }
     if (c.noEdgeFade) {  // FZ.x-fix: written only when set (no schema change)
       w_.key("noEdgeFade");
       w_.boolean(true);
@@ -2043,6 +2066,7 @@ private:
 
   std::string& out_;
   Writer w_;
+  bool library_ = false;  // a library file: its blocks say their kind (the browser sorts by it: library/index.h sniffDeviceCategory)
 };
 
 // ==== Decoder =====================================================================================================
@@ -3071,25 +3095,10 @@ private:
     const meta::Type* t = meta::findType(inst.type);
     if (t == nullptr) r_.failValue(tat, "unknown meta module type '" + inst.type + "'", ErrorCode::Unsupported);
     if (inst.version == 0) r_.failValue(vat, "must be at least 1");
-    if (inst.version > t->version)
-      r_.failValue(vat, "the state was saved by a newer pqdaw (" + inst.type + " version " + std::to_string(inst.version) +
-                            "; this build reads up to " + std::to_string(t->version) + ")",
+    if (inst.version != t->version)
+      r_.failValue(vat, std::string(inst.version > t->version ? "the state was saved by a newer pqdaw (" : "the state is too old (") + inst.type +
+                            " version " + std::to_string(inst.version) + "; this build reads " + std::to_string(t->version) + ")",
                    ErrorCode::Unsupported);
-    if (inst.version < t->version) {  // the type upgrades older state
-      if (t->upgradeData != nullptr) {
-        Result<meta::DataPtr> up = t->upgradeData(inst.data, inst.version);
-        if (!up) r_.failValue(vat, "cannot upgrade " + inst.type + " version " + std::to_string(inst.version) + ": " +
-                                       up.error().message);
-        inst.data = std::move(up.value());
-        for (MetaLaneData& x : inst.laneData) {  // SL.5: its lanes' own records too
-          Result<meta::DataPtr> lane = t->upgradeData(x.data, inst.version);
-          if (!lane) r_.failValue(vat, "cannot upgrade " + inst.type + " version " + std::to_string(inst.version) + ": " +
-                                           lane.error().message);
-          x.data = std::move(lane.value());
-        }
-      }
-      inst.version = t->version;
-    }
     return inst;
   }
 
@@ -3147,7 +3156,7 @@ private:
   }
 
   void finishDevice(const PathSeg& el, const Members& m, Device& d) {
-    m.require({0, 1, 2});
+    m.require({0, 1});  // (OPT H7: no "kind": an audio effect)
     // TMM.3: meta state checked as the commands check it (type, version, names, data; a chain meta device's kind).
     if (d.meta || isMetaDevice(d)) {
       const PathSeg mat(&el, d.meta ? "meta" : "patch");
@@ -3249,7 +3258,7 @@ private:
         json::fail(el, "a wire has one of \"from\" (a device), \"notes\" (a note source), \"mixerOut\" (a mixer's output)");
       if (int{m.has(3)} + int{m.has(10)} + int{m.has(13)} > 1)
         json::fail(el, "a wire has one of \"to\" (a device), \"mixer\" (a track's mixer), \"audioIn\" (an Audio In)");
-      m.require({0, 2, 4});
+      m.require({0});  // (OPT H7: no "port" / "param": the main ones)
       if (!m.has(10) && !m.has(13)) m.require({3});
       if (w.depth()) m.require({5});
       else if (m.has(5) || m.has(15)) json::fail(el, "a Raw wire has no \"amount\" or \"bipolar\"");
@@ -3271,7 +3280,7 @@ private:
       c.param = std::string(key);
       const PathSeg f(&at, c.param);
       check(f, detail::checkDeviceValue(c.param, std::nullopt));
-      c.curve = curveObject(f);
+      c.curve = curves_.shared(curveObject(f));
       v.push_back(std::move(c));
     }
     std::sort(v.begin(), v.end(), [](const ControlCurve& a, const ControlCurve& b) { return a.param < b.param; });
@@ -4013,8 +4022,7 @@ private:
     for (int k : {7, 10, 11, static_cast<int>(kGroups), static_cast<int>(kWritten), static_cast<int>(kCurves),
                   static_cast<int>(kMode), static_cast<int>(kConverted)})
       if (m.has(k)) json::fail(PathSeg(&at, K[static_cast<size_t>(k)]), "only note clips have this key");
-    m.require({0, 1, 2, 3, 4, 5, 6, 9, kKind, kSample, kWarp, kFrame, kSeconds, kBpm, kGain, kTranspose, kDetune,
-               kReverse, kFadeIn, kFadeOut, kXfade});
+    m.require({0, 1, 2, 3, 4, kKind, kSample, kWarp, kSeconds});  // (OPT H7: the others are a new clip's when absent)
     a.id = c->id;
     a.name = std::move(c->name);
     a.colour = c->colour;
@@ -4925,6 +4933,7 @@ private:
 
   Reader r_;
   std::vector<uint32_t> ids_;
+  CurveTable curves_;  // OPT H6
 };
 
 // ---- Errors ------------------------------------------------------------------------------------------------------
@@ -4986,6 +4995,10 @@ bool isTrack(const json::Path& item) {
 bool joinsItems(const json::Path& item) {
   const std::string& list = item[item.size() - 2].key;
   return list == "wires" || list == "sends" || list == "controlMappings" || list == "lanes";
+}
+// ... and a cable does not without the name of an end: absent (OPT H7) it is the main port, another cable.
+bool namesAnEnd(const json::Path& member) {
+  return member.size() == 3 && member.front().key == "wires" && (member.back().key == "port" || member.back().key == "param");
 }
 bool isListOfItems(std::string_view text, const json::Path& member) {
   if (member.back().element) return false;
@@ -5050,7 +5063,7 @@ std::optional<LoadedProject> readRepaired(std::string text, json::JsonFail f, st
       return true;
     };
     bool done = false;
-    if (f.steps.size() > item.size()) {  // the member it names; one the item cannot be without stays
+    if (f.steps.size() > item.size() && !namesAnEnd(f.steps)) {  // the member it names; one the item cannot be without stays
       const std::span<const json::PathStep> owner(f.steps.data(), f.steps.size() - 1);
       done = take(f.steps, [&](const json::JsonFail& n) {
         if (!item.empty() && joinsItems(item)) return !within(n.steps, item);
@@ -5078,14 +5091,19 @@ static_assert(kPpq == 221760, "changing PPQ changes every stored tick");
 
 Result<std::string> serializeProject(const Project& p, const ViewState& view) {
   std::string out;
-  size_t notes = 0, audio = 0;
+  size_t notes = 0, audio = 0, blocks = 0, curves = 0, points = 0;
   forEachTrack(p, [&](const Track& t, const Track*) {
+    blocks += t.devices.size();
+    for (const DevicePtr& d : t.devices) curves += d->curves.size();
+    for (const LanePtr& l : t.lanes) points += l->points.size();
     for (const ClipSlot& c : t.clips) {
       notes += c.clip ? c.clip->notes.size() : 0;
       audio += c.audio ? 1 : 0;
     }
   });
-  out.reserve(4096 + notes * 112 + audio * 560);  // T5.x-perf-audio: an audio clip line is ~520 bytes
+  // OPT H4: what each is in the text of two real songs (a block with its share of panels and meta state), a little over: the
+  // text of 21 MB is written in place instead of growing, and copying itself, four or five times.
+  out.reserve(4096 + notes * 124 + audio * 380 + blocks * 190 + curves * 150 + points * 76 + wiresOf(p).size() * 72);
   try {
     Encoder e(out);
     e.project(p, view);
@@ -5119,7 +5137,6 @@ Result<LoadedProject> parseProject(std::string_view text, const LoadOptions& opt
       *options.repairs = std::move(notes);
       out = std::move(*rest);
     }
-    if (out.project) out.project = mathTextsRefreshed(out.project);  // MX.16: circuits that print as programs now
     if (out.project) out.project = eqStripsRefreshed(out.project);   // EQ.7: EQs that show one band until they are opened
     return out;
   } catch (const json::JsonFail& f) {

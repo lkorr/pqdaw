@@ -3,7 +3,8 @@
 //
 // Cost: what is drawn of an island is made once per octave of the zoom (its lines thinned out to a quarter of a pixel, its fill
 // as triangles), for the islands in sight only, and kept until the scene changes. A paint writes the stretches and triangles
-// inside its clip; an area wholly inside an island (a meter on a mixer) is one rect per island around it. Nothing runs by itself.
+// inside its clip; an area wholly inside an island (a meter on a mixer) is one rect per island around it, found by the boxes of the
+// line's runs (Shown::runs): its points are put on the screen only where a line crosses the clip. Nothing runs by itself.
 // IS.7b: while something is held on its own ground the islands around it are made anew each frame, as they will be (island_live.h).
 
 #include <algorithm>
@@ -11,6 +12,8 @@
 #include <bit>
 #include <cmath>
 #include <memory>
+#include <optional>
+#include <span>
 #include <string>
 #include <utility>
 
@@ -94,6 +97,12 @@ void thin(std::span<const Point2> in, float off, std::vector<Point2>& out, std::
   for (uint32_t i = 0; i < n; ++i)
     if (keep[i] != 0) out.push_back(in[i]);
 }
+
+struct Box {
+  float x0 = 1e30f, y0 = 1e30f, x1 = -1e30f, y1 = -1e30f;
+  void add(Point2 p) noexcept { x0 = std::min(x0, p.x), y0 = std::min(y0, p.y), x1 = std::max(x1, p.x), y1 = std::max(y1, p.y); }
+};
+constexpr size_t kRun = 16;  // stretches of a line, triangles of a fill, under one box
 
 class IslandsGround final : public Ground {
 public:
@@ -228,6 +237,7 @@ private:
     std::array<float, IslandOutline::kMaxLines> apart{};  // from each line to the one inside it, about (world units)
     std::vector<Point2> points;
     std::array<IslandMesh, IslandOutline::kMaxLines> fill;
+    std::array<std::vector<Box>, IslandOutline::kMaxLines> runs, fillRuns;  // of each line, of each fill: a box for kRun of it (world units)
     RippleField ripple;  // PL.3: made when it first sounds
   };
 
@@ -278,7 +288,18 @@ private:
       thin(o.line(i), off, s.points, todo_, keep_);
       s.starts[i + 1] = static_cast<uint32_t>(s.points.size());
       s.fill[i].clear();
-      build_.fill(std::span(s.points).subspan(s.starts[i], s.starts[i + 1] - s.starts[i]), s.fill[i]);
+      const std::span<const Point2> line = std::span<const Point2>(s.points).subspan(s.starts[i], s.starts[i + 1] - s.starts[i]);
+      build_.fill(line, s.fill[i]);
+      s.runs[i].clear(), s.fillRuns[i].clear();
+      for (size_t a = 0; a + 1 < line.size(); a += kRun) {
+        Box& b = s.runs[i].emplace_back();
+        for (const Point2 p : line.subspan(a, std::min(kRun + 1, line.size() - a))) b.add(p);
+      }
+      const IslandMesh& m = s.fill[i];
+      for (size_t a = 0; a < m.indices.size(); a += 3 * kRun) {
+        Box& b = s.fillRuns[i].emplace_back();
+        for (const uint32_t k : std::span<const uint32_t>(m.indices).subspan(a, std::min(3 * kRun, m.indices.size() - a))) b.add(m.points[k]);
+      }
     }
     return s;
   }
@@ -372,24 +393,28 @@ private:
     const float high = std::min(bounds.x1 - bounds.x0, bounds.y1 - bounds.y0) / us;
     const float drawn = std::clamp((high - 4.0f) / 12.0f, 0.0f, 1.0f);
     const float thinnest = std::max(1.0f, 0.6f * us);
-    const Rect hole = holeOf(ctx, is);
-    pts_.resize(sh.points.size());
-    for (size_t i = 0; i < pts_.size(); ++i) pts_[i] = {origin.x0 + sh.points[i].x * s, origin.y0 + sh.points[i].y * s};
+    std::optional<Rect> hole;
     for (uint32_t i = sh.lines; i-- > 0;) {  // from the outermost in
-      const std::span<const Vec2> line = std::span<const Vec2>(pts_).subspan(sh.starts[i], sh.starts[i + 1] - sh.starts[i]);
-      if (line.size() < 4) continue;
+      const std::span<const Point2> world = std::span<const Point2>(sh.points).subspan(sh.starts[i], sh.starts[i + 1] - sh.starts[i]);
+      if (world.size() < 4) continue;
       const float apart = apartOf(sh, i, high, s / us);
       if (apart <= 0.0f) continue;
       const Rgba fill = fillOf(is, look, i, apart);
-      const bool crossed = touches(line, clip, room);
-      if (crossed) paintFill(ctx.dl, sh.fill[i], {origin.x0, origin.y0}, s, clip, fill);
-      else if (inside(line, {0.5f * (clip.x0 + clip.x1), 0.5f * (clip.y0 + clip.y1)})) ctx.dl.addRectFilled(clip, fill);
-      else continue;
-      if (!crossed) continue;
+      const Vec2 o{origin.x0, origin.y0};
+      if (!crosses(world, sh.runs[i], o, s, clip, room)) {
+        if (inside(world, sh.runs[i], o, s, {0.5f * (clip.x0 + clip.x1), 0.5f * (clip.y0 + clip.y1)})) ctx.dl.addRectFilled(clip, fill);
+        continue;
+      }
+      paintFill(ctx.dl, sh.fill[i], sh.fillRuns[i], o, s, clip, fill);
+      counts().outlinePoints += world.size();
+      pts_.resize(world.size());
+      for (size_t k = 0; k < pts_.size(); ++k) pts_[k] = {o.x + world[k].x * s, o.y + world[k].y * s};
+      const std::span<const Vec2> line = pts_;
       const float w = std::min((i == 0 ? st.width : kOuterWidth) * is.grow * s, (i == 0 ? 3.0f : 1.3f) * us);
       const float pale = std::min(1.0f, std::sqrt(w / thinnest)) * (i == 0 ? drawn : 1.0f);
       if (pale <= 0.02f) continue;
-      paintLine(ctx.dl, line, clip, room, hole, ui::mulAlpha(look.line, st.line[i] * apart * fade * pale), std::max(w, thinnest) * (i > 0 ? 1.0f : look.lit ? 2.2f : look.picked ? 1.5f : 1.0f));
+      if (!hole) hole = holeOf(ctx, is);
+      paintLine(ctx.dl, line, clip, room, *hole, ui::mulAlpha(look.line, st.line[i] * apart * fade * pale), std::max(w, thinnest) * (i > 0 ? 1.0f : look.lit ? 2.2f : look.picked ? 1.5f : 1.0f));
     }
   }
 
@@ -416,17 +441,21 @@ private:
     const Rect o = deviceRect(0.0f, 0.0f, 0.0f, 0.0f), hole = holeOf(ctx, is);
     if (reach > 1.2f * space) paintRipples(ctx, r, line, {o.x0, o.y0}, s, hole, reach, space, col);
     if (l <= 0.0f) return;
+    if (const float fill = holds ? 0.0f : 0.16f * l * std::clamp(1.0f - (high - 30.0f) / 120.0f, 0.0f, 1.0f); fill > 0.004f)
+      paintFill(ctx.dl, sh.fill[0], sh.fillRuns[0], {o.x0, o.y0}, s, clip, ui::mulAlpha(col, fill));
+    if (!crosses(line, sh.runs[0], {o.x0, o.y0}, s, clip, room)) return;
+    counts().outlinePoints += line.size();
     pts_.resize(line.size());
     for (size_t i = 0; i < pts_.size(); ++i) pts_[i] = {o.x0 + line[i].x * s, o.y0 + line[i].y * s};
-    if (const float fill = holds ? 0.0f : 0.16f * l * std::clamp(1.0f - (high - 30.0f) / 120.0f, 0.0f, 1.0f); fill > 0.004f)
-      paintFill(ctx.dl, sh.fill[0], {o.x0, o.y0}, s, clip, ui::mulAlpha(col, fill));
-    if (touches(pts_, clip, room)) paintLine(ctx.dl, pts_, clip, room, hole, ui::mulAlpha(col, (r == pp.master ? 0.25f : 0.45f) * l), std::max(1.0f, 0.6f * us) * (1.0f + 0.5f * l));
+    paintLine(ctx.dl, pts_, clip, room, hole, ui::mulAlpha(col, (r == pp.master ? 0.25f : 0.45f) * l), std::max(1.0f, 0.6f * us) * (1.0f + 0.5f * l));
   }
   void paintRipples(ui::PaintContext& ctx, uint32_t r, std::span<const Point2> line, Vec2 o, float s, const Rect& hole, float reach, float space, Rgba col) {
     if (c_.tree() == nullptr || !rows(ctx)) return;
     RippleField& f = shown_[r].ripple;
     if (const float need = reach / s; f.reach < need || f.reach > 3.0f * need) ripples_.build(line, 1.4f * need, 0.26f * need, f);
-    if (f.indices.empty()) return;
+    // The field reaches further than the lines do at this zoom: what lies past them is dark, and left out.
+    const auto [points, corners] = f.within(reach / s);
+    if (corners == 0) return;
     const double now = c_.tree()->now();
     const float spaces = reach / space;
     if (rowAt_[r] != now) {  // (the canvas may be in several parts, under windows)
@@ -442,13 +471,14 @@ private:
     const float by = s / reach, v = (static_cast<float>(r) + 0.5f) / static_cast<float>(rowAt_.size()), edge = 0.2f * reach;
     const ui::TextureId was = ctx.dl.texture();
     ctx.dl.setTexture(rows_);
-    const ui::DrawList::PrimSpan p = ctx.dl.primReserveSpan(static_cast<uint32_t>(f.indices.size()), static_cast<uint32_t>(f.at.size()));
-    for (size_t i = 0; i < f.at.size(); ++i) {
+    counts().rippleVertices += points, counts().rippleIndices += corners;
+    const ui::DrawList::PrimSpan p = ctx.dl.primReserveSpan(corners, points);
+    for (size_t i = 0; i < points; ++i) {
       const Vec2 at{o.x + f.at[i].x * s, o.y + f.at[i].y * s};
       const bool name = at.x > hole.x0 - edge && at.x < hole.x1 + edge && at.y > hole.y0 - edge && at.y < hole.y1 + edge;
       p.v[i] = {at, {f.away[i] * by, v}, name ? off : on};
     }
-    for (size_t i = 0; i < f.indices.size(); ++i) p.i[i] = p.base + f.indices[i];
+    for (size_t i = 0; i < corners; ++i) p.i[i] = p.base + f.indices[i];
     ctx.dl.setTexture(was);
   }
   // The texture the lines' light is in: a row for each track and group.
@@ -478,11 +508,25 @@ private:
       if (near(l[i], l[i + 1], c, room)) return true;
     return false;
   }
-  static bool inside(std::span<const Vec2> l, Vec2 p) noexcept {
+  // The same of a line in world units, `o` its origin and `s` its scale on the screen: only the runs whose boxes come near.
+  static bool crosses(std::span<const Point2> l, std::span<const Box> runs, Vec2 o, float s, const Rect& c, float room) noexcept {
+    const auto at = [&](Point2 p) { return Vec2{o.x + p.x * s, o.y + p.y * s}; };
+    for (size_t r = 0; r < runs.size(); ++r) {
+      if (!near(at({runs[r].x0, runs[r].y0}), at({runs[r].x1, runs[r].y1}), c, room)) continue;
+      for (size_t i = r * kRun; i + 1 < l.size() && i < (r + 1) * kRun; ++i)
+        if (near(at(l[i]), at(l[i + 1]), c, room)) return true;
+    }
+    return false;
+  }
+  // Whether `p` is inside it: only the runs at its height.
+  static bool inside(std::span<const Point2> l, std::span<const Box> runs, Vec2 o, float s, Vec2 p) noexcept {
     bool in = false;
-    for (size_t i = 0; i + 1 < l.size(); ++i) {
-      const Vec2 a = l[i], b = l[i + 1];
-      if ((a.y > p.y) != (b.y > p.y) && p.x < a.x + (b.x - a.x) * ((p.y - a.y) / (b.y - a.y))) in = !in;
+    for (size_t r = 0; r < runs.size(); ++r) {
+      if (o.y + runs[r].y0 * s > p.y || o.y + runs[r].y1 * s <= p.y) continue;
+      for (size_t i = r * kRun; i + 1 < l.size() && i < (r + 1) * kRun; ++i) {
+        const Vec2 a{o.x + l[i].x * s, o.y + l[i].y * s}, b{o.x + l[i + 1].x * s, o.y + l[i + 1].y * s};
+        if ((a.y > p.y) != (b.y > p.y) && p.x < a.x + (b.x - a.x) * ((p.y - a.y) / (b.y - a.y))) in = !in;
+      }
     }
     return in;
   }
@@ -531,12 +575,17 @@ private:
       i = to + 1;
     }
   }
-  static void paintFill(ui::DrawList& dl, const IslandMesh& m, Vec2 o, float s, const Rect& clip, Rgba col) {
+  static void paintFill(ui::DrawList& dl, const IslandMesh& m, std::span<const Box> runs, Vec2 o, float s, const Rect& clip, Rgba col) {
     if (m.indices.empty()) return;
     const Vec2 uv = dl.whiteUv();
     thread_local std::vector<uint32_t> seen;
     seen.clear();
     for (size_t i = 0; i + 2 < m.indices.size(); i += 3) {
+      if (const Box& r = runs[i / (3 * kRun)]; i % (3 * kRun) == 0 && (o.x + s * r.x1 < clip.x0 || o.x + s * r.x0 > clip.x1 ||
+                                                                      o.y + s * r.y1 < clip.y0 || o.y + s * r.y0 > clip.y1)) {
+        i += 3 * (kRun - 1);  // (none of these)
+        continue;
+      }
       const Point2 a = m.points[m.indices[i]], b = m.points[m.indices[i + 1]], c = m.points[m.indices[i + 2]];
       if (o.x + s * std::max({a.x, b.x, c.x}) < clip.x0 || o.x + s * std::min({a.x, b.x, c.x}) > clip.x1 ||
           o.y + s * std::max({a.y, b.y, c.y}) < clip.y0 || o.y + s * std::min({a.y, b.y, c.y}) > clip.y1)

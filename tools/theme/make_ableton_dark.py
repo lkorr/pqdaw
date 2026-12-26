@@ -47,7 +47,6 @@ colors = [
  ("tooltip.border", "#000A0F"),
  ("tooltip.text", "#EEE8D0"),         # own: a lighter text.primary
  ("track.header", "#26383F"),         # S: track-header area (= arrangement.header)
- ("track.headerSelected", "#3D4F55"), # S: selected track's header row
  ("track.lane", "#26383F"),           # S: arrangement lane (= arrangement.lane)
  ("track.laneAlt", "#223339"),        # S: alternate beat shading (= arrangement.laneShade)
  ("track.laneSelected", "#3D4F55"),   # S: selected track lane (= arrangement.laneSelected)
@@ -253,7 +252,6 @@ colors = [
  ("device.displayGridMajor", "#FFFFFF29"),
  ("device.displayText", "#FFFFFF70"),  # PQ Meter's grid-label alpha
  ("device.curve", "#FFC658"),  # transfer curve, EQ response
- ("device.curveFill", "#FFC65833"),  # the selected EQ band's own response
  ("device.band", "#FFC658"),  # EQ band dots
  ("device.bandOff", "#5E7176"),
  ("device.bandText", "#0F2026"),
@@ -269,7 +267,7 @@ colors = [
 # 7-px capitals; track names SemiBold 11 (bodyStrong), titles SemiBold 12. The glyph atlas then needs a second R8
 # page for the 5-scale font set (measured in tests/ui/test_render.cpp: 2 MiB of GPU memory, half the old RGBA page).
 fonts = [("small","regular",11,False),("body","regular",11,False),("bodyStrong","semibold",11,False),("title","semibold",12,False),("numeric","regular",11,False)]
-metrics = [("spacing.xs",2),("spacing.sm",4),("spacing.md",8),("spacing.lg",12),
+metrics = [("spacing.xs",2),("spacing.sm",4),("spacing.md",8),
  ("radius.control",0),("radius.panel",3),("radius.menu",3),("radius.clip",2),
  ("size.control",17),("size.row",19),("size.menuItem",20),("size.scrollbar",10),("size.knob",34),("size.meter",14),
  ("size.gutter",6)]  # T3.x-fix-look: S: the window-colour gaps between Live's panels (browser / arrangement / detail)

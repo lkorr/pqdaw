@@ -401,7 +401,8 @@ TEST_CASE("settings: the view prefs section (T4.15) round-trips next to the audi
   REQUIRE(saveAudioSettings(path, s).ok());
   CHECK(loadViewPrefs(path) == v);  // and the views section the audio save
   { std::ofstream(path) << R"({"views": {"circuitLayout": "classic"}})"; }
-  CHECK_FALSE(loadViewPrefs(path).circuitLayout.has_value());  // IS.14: Classic chosen stays
+  CHECK(loadViewPrefs(path).circuitLayout == doc::CircuitLayout::Islands);  // OPT K: Classic is shelved (pq/views/shelved.h)
+  CHECK_FALSE(loadViewPrefs(path, views::kNothingShelved).circuitLayout.has_value());  // IS.14: else, chosen, it stays
   { std::ofstream(path) << R"({"views": {"circuitLayout": "columns"}})"; }
   CHECK(loadViewPrefs(path).circuitLayout == doc::CircuitLayout::Islands);  // not a choice: the default
   { std::ofstream(path) << R"({"views": {"islandOrder": "mood"}})"; }
@@ -438,6 +439,7 @@ TEST_CASE("settings: ViewPrefsSaver writes the newest preferences once they rest
   const fs::path dir = tempDir("viewprefs-saver");
   const std::string path = (dir / "settings.json").string();
   views::ViewPrefs v;
+  v.circuitLayout = doc::CircuitLayout::Islands;  // (the one the app has: a file that says another is read as this)
   {
     ViewPrefsSaver saver(path, std::chrono::milliseconds(50));
     for (int i = 0; i < 200; ++i) {

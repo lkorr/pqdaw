@@ -19,6 +19,7 @@
 
 #include "pq/core/aligned_buffer.h"
 #include "pq/core/automation_curve.h"
+#include "pq/core/grown_buffer.h"
 #include "pq/core/result.h"
 #include "pq/core/time.h"
 
@@ -136,7 +137,11 @@ struct TickSpan {
 class AutomationRenderer {
 public:
   // Off the audio thread: buffers for up to maxLanes lanes of maxBlockFrames frames.
-  void prepare(uint32_t maxLanes, uint32_t maxBlockFrames);
+  // OPT E1: `lanesNow` of them have their buffer at once; the owner then calls growLanes before it hands an image over.
+  void prepare(uint32_t maxLanes, uint32_t maxBlockFrames, uint32_t lanesNow = 0xFFFFFFFFu);
+  // Off the audio thread, which may be rendering: buffers for images of up to `lanes` lanes (≤ maxLanes()).
+  void growLanes(uint32_t lanes) { buf_.grow(stride_ * std::min(lanes, maxLanes_)); }
+  size_t bufferBytes() const noexcept { return buf_.size() * sizeof(float); }  // the growing thread's
 
   // Audio thread: render `image` from now on (null: no lanes). Cursors re-seek, constant caches reset. RT-safe.
   void attach(const AutomationImage* image) noexcept;
@@ -185,7 +190,7 @@ private:
   const AutomationImage* image_ = nullptr;
   uint32_t maxLanes_ = 0, maxBlock_ = 0;
   size_t stride_ = 0;
-  AlignedBuffer<float> buf_;
+  GrownBuffer<float> buf_;       // maxLanes × stride (OPT E1: as many as the largest image so far)
   AlignedBuffer<double> exact_;  // TickSpan::exact's ticks for the current run
   bool allConst_ = false;        // the last render() found every lane constant over a whole block …
   double holdUntil_ = 0.0;       // … until this tick (the earliest next point of those lanes)

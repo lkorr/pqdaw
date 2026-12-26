@@ -127,6 +127,8 @@ public:
   // VS.31: what is written is being played now, and is heard as far as it was written last (View::head). A print that is there as a whole
   // never says so.
   void follow(uint32_t source) noexcept;
+  // OPT C3: the same where nothing is written, as what is printed there is what is played: heard up to the grid column of `tick`.
+  void followTo(uint32_t source, double tick) noexcept;
   // VS.31: something (a clip) that sounded in the columns [c0, c1) of the song is not there any more. What was printed of it is as if it
   // never was; so is what is still to come of it, and what it smeared into the silence before it and rings on into after it. It is kept out
   // of every reader's sight until show() or until room is needed: it goes before anything else does.

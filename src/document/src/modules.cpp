@@ -215,15 +215,9 @@ constexpr std::array<ModuleInfo, 51> kModules = {{
     // DR.1 (docs/plans/DR.md; pq/document/drum_kit.h).
     {ModuleKind::DrumSampler, "drum_sampler", "Drum Sampler",
      "Sixteen pads, each a one-shot Sampler on its own key (C1 up) with volume and pan: drop a sample on a pad, click it "
-     "to hear it. A pad has a role (Kick, Snare, Hat …) for the Drum Sequencer, guessed from the file name, and a choke "
+     "to hear it. A pad has a role (Kick, Snare, Hat …), guessed from the file name, and a choke "
      "group (a closed hat cuts the open hat). Open it: every pad is a rack chain you can rewire.",
      true},
-    // DR.4 (docs/plans/DR.md "DR.4").
-    {ModuleKind::DrumMachine, "drum_machine", "Drum Machine",
-     "A Drum Sequencer in front of a Drum Sampler whose pads already have roles (Kick, Snare, Hat, Open Hat, three "
-     "Toms, Crash, Ride, Bell, two Percs, Shaker): drop samples on the pads and hold a note: the sequencer plays the "
-     "kit in the rhythm of the track's groove.",
-     true, "drum_sequencer"},
     // FX.1 (docs/plans/LX.md "FX.1"): Live's modulation effects, each with the LFO inside.
     {ModuleKind::AutoPan, "auto_pan", "Auto Pan",
      "Pans or tremolos the sound with an LFO inside (every LFO control: shape, rate in Hz or note values, phase, jitter, "
@@ -245,7 +239,15 @@ constexpr std::array<ModuleInfo, 51> kModules = {{
     {ModuleKind::Tuner, "tuner", "Tuner",
      "Names the pitch passing through it as the nearest note of the track's tuning, with the cents off it, the Hz and "
      "a short pitch history; changes nothing."},
+    // From here on: not offered (kShelvedModules of them).
+    // DR.4 (docs/plans/DR.md "DR.4").
+    {ModuleKind::DrumMachine, "drum_machine", "Drum Machine",
+     "A Drum Sequencer in front of a Drum Sampler whose pads already have roles (Kick, Snare, Hat, Open Hat, three "
+     "Toms, Crash, Ride, Bell, two Percs, Shaker): drop samples on the pads and hold a note: the sequencer plays the "
+     "kit in the rhythm of the track's groove.",
+     true, "drum_sequencer"},
 }};
+constexpr size_t kShelvedModules = 1;  // the table's last ones (pq/views/shelved.h drumMachine)
 
 struct Builder {
   IdSource& ids;
@@ -341,7 +343,8 @@ dsp::Curve withUnit(dsp::Curve c, dsp::CurveUnit u) {
 
 }  // namespace
 
-std::span<const ModuleInfo> moduleInfos() noexcept { return kModules; }
+std::span<const ModuleInfo> moduleInfos() noexcept { return std::span<const ModuleInfo>(kModules).first(kModules.size() - kShelvedModules); }
+std::span<const ModuleInfo> shelvedModuleInfos() noexcept { return std::span<const ModuleInfo>(kModules).last(kShelvedModules); }
 
 const ModuleInfo* findModule(std::string_view key) noexcept {
   for (const ModuleInfo& m : kModules)
@@ -983,7 +986,7 @@ BlockSet wavetableSynthBlocks(IdSource& ids, DeviceId inGroup, WavetableSynthRol
   return stamped(std::move(out), ModuleKind::WavetableSynth);
 }
 
-BlockSet moduleBlocks(ModuleKind k) {
+static BlockSet blocksOf(ModuleKind k) {
   IdSource ids;
   if (k == ModuleKind::PhaseAccumulator) return phaseAccumulatorBlocks(ids);
   if (k == ModuleKind::Vca) return vcaBlocks(ids);
@@ -1024,6 +1027,13 @@ BlockSet moduleBlocks(ModuleKind k) {
     return drumSamplerBlocks(ids, o);
   }
   return engineModuleBlocks(ids, k);
+}
+
+BlockSet moduleBlocks(ModuleKind k) {
+  BlockSet set = blocksOf(k);
+  CurveTable curves;  // OPT H6: its bands, its LFOs, its constants have the same ones
+  for (DevicePtr& d : set.devices) d = curves.shared(std::move(d));
+  return set;
 }
 
 bool hasModuleDefinition(std::string_view key) noexcept {

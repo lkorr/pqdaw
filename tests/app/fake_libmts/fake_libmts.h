@@ -18,9 +18,10 @@ struct FakeMtsState {
   double multiTable[16][128] = {};
   int32_t multiFiltered[16][128] = {};
   char scaleName[128] = {};
+  int32_t clientAsks = 0;  // MTS_GetNumClients calls
 };
 
 // The test controls (GetProcAddress by these names).
 using FakeMtsResetFn = void (*)();
-using FakeMtsSetFn = void (*)(int32_t on);  // fake_mts_set_other_master, fake_mts_set_ipc
+using FakeMtsSetFn = void (*)(int32_t on);  // fake_mts_set_other_master, fake_mts_set_ipc, fake_mts_set_clients (how many)
 using FakeMtsStateFn = void (*)(FakeMtsState* out);

@@ -29,6 +29,7 @@
 #include "pq/meta/registry.h"
 #include "playback_fixture.h"
 #include "../support/module_batch.h"
+#include "../project_text.h"
 
 using namespace pq;
 using namespace pq::doc;
@@ -282,7 +283,7 @@ TEST_CASE("groups: a series of effect modules grouped sounds the same, ungrouped
   CHECK((w[1].from == util && w[1].port == "y" && w[1].to == sat && w[1].param == "x"));
   CHECK((w[2].from == sat && w[2].port == "y" && w[2].to == g && w[2].param == kGroupOutPort));
   // Save / load keeps it (schema 14; TX.groups-fix1: 15, its series wires chain links).
-  auto text = serializeProject(*store.current(), store.view());
+  auto text = pq::test::spaced(serializeProject(*store.current(), store.view()));
   REQUIRE(text.ok());
   CHECK(text->find("\"group\": " + std::to_string(g.value)) != std::string::npos);
   auto back = parseProject(*text);
@@ -422,7 +423,7 @@ TEST_CASE("groups: the file reader refuses a broken group; duplicating a group c
   REQUIRE(e.ok());
   REQUIRE(store.dispatch(e->command).ok());
   const DeviceId g = e->devices.front();
-  auto text = serializeProject(*store.current(), store.view());
+  auto text = pq::test::spaced(serializeProject(*store.current(), store.view()));
   REQUIRE(text.ok());
   // A member naming a block that is not a group (the Utility's Gain value block): refused with the reason.
   std::string bad = *text;
@@ -738,7 +739,7 @@ TEST_CASE("groups-fix1: a group whose series is plain wires (no chain links: sch
   auto e = group(store, {util, sat});
   REQUIRE(e.ok());
   REQUIRE(store.dispatch(e->command).ok());
-  auto text = serializeProject(*store.current(), store.view());
+  auto text = pq::test::spaced(serializeProject(*store.current(), store.view()));
   REQUIRE(text.ok());
   // Its chain links written as plain wires.
   std::string old = *text;

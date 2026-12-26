@@ -101,7 +101,11 @@ public:
   size_t tracePoints() const noexcept { return trL_.size(); }
 
 protected:
+  static constexpr uint32_t kTraceMost = 1u << 16;
   uint32_t wantFlags() const noexcept override { return devices::kWantScope; }
+  uint32_t wantFrames(double sampleRate) const noexcept override {  // (readFeed: a second of what is new, or the longest trace)
+    return std::max(static_cast<uint32_t>(sampleRate), kTraceMost);
+  }
   void sendRequest(devices::SpectrumFeed&) const override {}  // raw history: nothing to ask
   bool hasClear() const noexcept override { return false; }
   void rows(int tab, std::vector<uint32_t>& out) const override {
@@ -158,7 +162,7 @@ protected:
     }
     end_ = end;
     // The trace: the newest traceMs (strided to ≤ 4096 points).
-    const auto want = static_cast<uint32_t>(std::clamp(opts_[fTrace] * 0.001 * sr, 64.0, 65536.0));
+    const auto want = static_cast<uint32_t>(std::clamp(opts_[fTrace] * 0.001 * sr, 64.0, double{kTraceMost}));
     const uint32_t stride = std::max<uint32_t>(1, want / 4096);
     const uint64_t t0 = end > want ? end - want : 0;
     const auto have = static_cast<uint32_t>(end - t0);

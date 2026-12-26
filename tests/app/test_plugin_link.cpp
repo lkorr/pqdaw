@@ -204,6 +204,28 @@ TEST_CASE("VP.4 plugins: pq_test_fx in a chain and in a rack (unity, a gain para
   }
 }
 
+// A song from before: its plugin still lists the params that stand for a MIDI controller.
+TEST_CASE("OPT I1 plugins: a song saved with a plugin's MIDI params opens, keeps them and sounds the same") {
+  const PluginRef now = refOf(pqt::synthPath(PluginFormat::Vst3));
+  REQUIRE(now.params.size() == 3);
+  PluginRef before = now;
+  for (uint32_t ch = 0; ch < 16; ++ch) before.params.push_back({.id = 100 + ch, .name = "Bend", .defaultValue = 0.5});
+  Doc a, b;
+  (void)a.plugin(a.midi("Synth"), now, true);
+  const DeviceId syn = b.plugin(b.midi("Synth"), before, true);
+  pqt::TempDir dir("opt_i1");
+  REQUIRE(saveProject(dir.str(), *b.store.current()).ok());
+  auto loaded = loadProject(dir.str());
+  REQUIRE_MESSAGE(loaded.ok(), (loaded.ok() ? std::string() : loaded.error().message));
+  const Device* d = findDevice(*loaded->project, syn).device;
+  REQUIRE(d != nullptr);
+  REQUIRE(d->plugin != nullptr);
+  CHECK(d->plugin->params.size() == 3 + 16);
+  const auto ref = render(a.store.current());
+  CHECK(peak(ref) > 0.01f);
+  CHECK(diff(render(loaded->project), ref) < 1e-6f);
+}
+
 TEST_CASE("VP.4 plugins: a 64-frame latency is compensated against a parallel dry track, sample exact") {
   // Kick: the note → pq_test_fx (VST3, latency 64, unity); Bass: the same note, negated. Compensated, Bass plays 64
   // frames late and the master is silent; the total latency is 64.

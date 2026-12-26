@@ -15,7 +15,7 @@
 //   Scope      TX.scope: the tap's history, kept as it arrives (no analysis: an oscilloscope face reads windows of it
 //              with scopeRead and runs its own trigger, pq/dsp/scope.h). Channels as the tap's: a 4-channel tap's four
 //              (the Oscilloscope module taps the transport's beat, the lowest voice's pitch, its L and R; pq/meta/
-//              oscilloscope.h), a 2-channel tap's two. kScopeFrames frames (5.5 s at 48 kHz). A consumer that wants
+//              oscilloscope.h), a 2-channel tap's two. At most kScopeFrames frames (5.5 s at 48 kHz). A consumer that wants
 //              only the scope costs no spectrum analysis. MX.7a: a wide tap (> 4 channels: a trace_tap's, the beat and
 //              one signal per channel) keeps all of them, kWideScopeFrames each.
 //   Spectrogram TX.spectrogram: finished columns of PQ Meter's reassigned spectrogram (pq/dsp/spectrogram.h: three
@@ -239,10 +239,12 @@ public:
   const TapRing& tap() const noexcept { return tap_; }
 
   // Visible consumers (UI thread). The first acquire registers as the tap's reader and wakes the worker; the last
-  // release unregisters and lets it block. `wants`: kWant* flags (what this consumer draws).
-  void acquire(uint32_t wants = kWantOutput);
+  // release unregisters and lets it block. `wants`: kWant* flags (what this consumer draws). `frames`: with kWantScope, how
+  // far back from scopeEnd() it ever reads. The history is as long as the longest reader so far asked for (scopeFrames() at
+  // most); one that grows keeps what it holds.
+  void acquire(uint32_t wants = kWantOutput, uint32_t frames = kScopeFrames);
   void release(uint32_t wants = kWantOutput);
-  // UI thread: nobody has shown it for `seconds`: gives back the scope's history (historyBytes: 1 MB a channel), which the
+  // UI thread: nobody has shown it for `seconds`: gives back the scope's history (historyBytes: up to 1 MB a channel), which the
   // next scope consumer allocates again, empty. The feed stays: what asked for it may hold its address.
   bool trim(double now, double seconds);
   size_t historyBytes() const;  // (tests: the scope's history)
@@ -291,8 +293,8 @@ public:
   // reads; 27 signals at kScopeFrames would be 29 MB a tap). Its only analysis is this history.
   static constexpr uint32_t kScopeFrames = 1u << 18, kWideScopeFrames = 1u << 16, kMaxScopeChannels = 32;
   uint32_t scopeChannels() const noexcept { return std::min<uint32_t>(kMaxScopeChannels, tap_.channels()); }
-  uint32_t scopeFrames() const noexcept { return wide() ? kWideScopeFrames : kScopeFrames; }  // the history's length
-  // UI thread: frames appended so far (free-running; the history holds the last kScopeFrames of them) and whether the
+  uint32_t scopeFrames() const noexcept { return wide() ? kWideScopeFrames : kScopeFrames; }  // the history's length at most
+  // UI thread: frames appended so far (free-running; the history holds the newest of them: acquire) and whether the
   // worker has nothing new to show (settled: the last 2.2 s appended were silent, or nothing is wanted).
   uint64_t scopeEnd(bool& settled) const;
   // Copies frames [from, from + n) of the history into out[c] (c < scopeChannels(): `out` has that many entries; a null
@@ -435,7 +437,7 @@ private:
   uint64_t streamed_ = 0;
   void keepHop(uint32_t want);  // the worker, after an analysis (takes mutex_)
   std::atomic<bool> settled_{true};  // (written under mutex_, the worker's wait looks at it there; live() reads it anywhere)
-  // TX.scope: the history (scopeMutex_; allocated by the first scope consumer).
+  // TX.scope: the history (scopeMutex_; allocated by the first scope consumer, a power of two, all channels alike).
   mutable std::mutex scopeMutex_;
   std::array<std::vector<float>, kMaxScopeChannels> scope_;
   bool wide() const noexcept { return tap_.channels() > 4; }

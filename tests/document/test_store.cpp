@@ -6,6 +6,7 @@
 #include <string>
 #include <vector>
 
+#include "../support/note_edits.h"
 #include "doc_fixture.h"
 
 using namespace pq::doc;
@@ -77,11 +78,11 @@ TEST_CASE("store: a note drag gesture is one sequence-only step") {
   Fixture f;
   const Snapshot base = f.store.current();
   REQUIRE(f.store.beginGesture("Drag Note").ok());
-  NoteKey key = f.keyA(42);
+  Note n = f.notesA[42];
   for (int i = 1; i <= 30; ++i) {
-    const pq::Ticks start = key.start + 100;
-    REQUIRE(f.store.dispatch(MoveNote{{f.lead, f.clipA}, key, start, pq::tuning::PitchId::fromDegree(i % 7)}).ok());
-    key.start = start;
+    const UpdateNotes drag = pq::test_notes::moveNote({f.lead, f.clipA}, n, n.start + 100, pq::tuning::PitchId::fromDegree(i % 7));
+    REQUIRE(f.store.dispatch(drag).ok());
+    n = drag.updates[0].note;
   }
   REQUIRE(f.store.commitGesture().ok());
   CHECK(f.store.history().undoLabel() == "Drag Note");
@@ -321,8 +322,8 @@ TEST_CASE("store: reset loads a document, clears history and continues ids after
 TEST_CASE("sharing: a one-note edit leaves every other subtree pointer-equal") {
   Fixture f;
   const Snapshot a = f.store.current();
-  REQUIRE(f.store.dispatch(MoveNote{{f.lead, f.clipA}, f.keyA(200), f.notesA[200].start + 1,
-                                    pq::tuning::PitchId::fromDegree(9)}).ok());
+  REQUIRE(f.store.dispatch(pq::test_notes::moveNote({f.lead, f.clipA}, f.notesA[200], f.notesA[200].start + 1,
+                                                    pq::tuning::PitchId::fromDegree(9))).ok());
   const Snapshot b = f.store.current();
   REQUIRE(a != b);
   CHECK(a->timeline == b->timeline);

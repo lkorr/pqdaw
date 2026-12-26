@@ -53,11 +53,11 @@ struct TempDir {
     std::error_code ec;
     fs::remove_all(path, ec);
   }
-  // name → bytes of every entry
-  std::vector<std::pair<std::string, std::string>> entries() const {
+  // name → bytes of every entry (".pqstage": of every stage code, OPT G3)
+  std::vector<std::pair<std::string, std::string>> entries(const char* ext = ".pqjit") const {
     std::vector<std::pair<std::string, std::string>> out;
     for (const auto& e : fs::directory_iterator(path))
-      if (e.path().extension() == ".pqjit") {
+      if (e.path().extension() == ext) {
         std::ifstream f(e.path(), std::ios::binary);
         out.emplace_back(e.path().filename().string(), std::string(std::istreambuf_iterator<char>(f), {}));
       }
@@ -238,6 +238,14 @@ TEST_CASE("PF.4: the same machine code with 1 and 6 compile threads (disk entrie
     CHECK(ea[k].second == eb[k].second);  // … and the same bytes
   }
   CHECK(a->counters().compiles == b->counters().compiles);
+  const auto sa = one.entries(".pqstage"), sb = six.entries(".pqstage");  // the machine code itself
+  REQUIRE(!sa.empty());
+  REQUIRE(sa.size() == sb.size());
+  for (size_t k = 0; k < sa.size(); ++k) {
+    CAPTURE(sa[k].first);
+    CHECK(sa[k].first == sb[k].first);
+    CHECK(sa[k].second == sb[k].second);
+  }
 }
 
 TEST_CASE("PF.4: images of several objects, also from the disk cache, play exactly what the interpreter plays; no stack probes") {

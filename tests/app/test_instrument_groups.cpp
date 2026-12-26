@@ -36,6 +36,7 @@
 #include "pq/engine/project_program.h"
 #include "pq/graph/infer.h"
 #include "pq/meta/registry.h"
+#include "../project_text.h"
 
 using namespace pq;
 using namespace pq::doc;
@@ -376,7 +377,7 @@ TEST_CASE("instrument groups: a new MIDI track holds an instrument group (16 voi
   run(s, ops::setWireSignal(*s.current(), w, true, WireReducer::Highest));
   CHECK(findWire(*s.current(), w)->single);
   CHECK(findWire(*s.current(), w)->reducer == WireReducer::Highest);
-  auto text = serializeProject(*s.current());
+  auto text = pq::test::spaced(serializeProject(*s.current()));
   REQUIRE(text.ok());
   CHECK(text->find("\"single\": true") != std::string::npos);
   auto back = parseProject(*text);

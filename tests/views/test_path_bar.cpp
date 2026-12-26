@@ -36,6 +36,7 @@ struct Bar {
   std::vector<std::string> picked;
 
   explicit Bar(uint32_t w = 900, float scale = 1.0f) : d(w, 400, scale) {
+    ctx.setShelved(views::kNothingShelved);  // OPT K: the bar with its switch, which only the Classic layout needs
     Widget& root = d.setRoot<Widget>("root");
     root.setLayout(LayoutKind::Stack);
     Widget& column = root.add<Widget>("column");
@@ -200,6 +201,15 @@ TEST_CASE("path bar (IS.5): the layout switch sets the setting and shows it, who
   b.bar->showSwitch(false);  // (the window has it in its title bar)
   b.d.tree().layoutNow();
   CHECK(!b.part("layout-switch").visible());
+}
+
+TEST_CASE("OPT K path bar: no layout switch while Classic is shelved, whoever asks for it") {
+  Bar b;
+  b.bar->showSwitch(false);
+  b.ctx.setShelved({});
+  b.bar->showSwitch(true);
+  b.d.tree().layoutNow();
+  CHECK_FALSE(b.part("layout-switch").visible());
 }
 
 TEST_CASE("path bar (IS.16): Order says in which order the tracks lie and sets it, whoever changes it; Shuffle asks for another arrangement") {

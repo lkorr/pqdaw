@@ -506,7 +506,7 @@ bool LaneCanvas::buildAhead() {
     }
     return true;
   };
-  m.beginPaint(previewBudget_);
+  m.beginPaint(am::kPreviewBuildNotesPerPaint);
   // Pass 1: the visible clips' current tiles are in use this frame, so the allocations below never evict them.
   if (tiles)
     (void)forVisible([&](const ArrangementRow& row, const doc::ClipPtr& clip, int32_t bodyH) {
@@ -1194,7 +1194,7 @@ void LaneCanvas::paint(PaintContext& ctx) {
   m.overlay.reset(ctx.dl.targetWidth(), ctx.dl.targetHeight());  // T5.6: audio overlays of this paint
   if (c.empty()) return;
   if (newFrame) {
-    m.beginPaint(previewBudget_);
+    m.beginPaint(am::kPreviewBuildNotesPerPaint);
     m.stats.wavesDirect = 0;
     m.stats.waveColumns = 0;
     m.stats.waveSampleDraws = m.stats.waveCurveDraws = m.stats.waveApprox = m.stats.waveDots = 0;

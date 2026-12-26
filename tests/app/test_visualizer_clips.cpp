@@ -329,8 +329,7 @@ TEST_CASE("visualizer clips: the steps of a drag, and back") {
   REQUIRE(back.size() >= 2);
   CHECK_FALSE(back[back.size() - 2].left);
   CHECK(back[back.size() - 2].id == was);
-  // Names, colours, notes and other tracks' names: nothing.
-  CHECK(changed(RenameClip{c, "other"}).empty());
+  // Track names and notes: nothing.
   CHECK(changed(RenameTrack{a, "other"}).empty());
   CHECK(changed(AddNotes{c, {playback_fixture::note(s.store.ids(), kBar, kBar / 4, 7)}}).empty());
   // Up to the next clip of another track in the master, and beyond it in the track.

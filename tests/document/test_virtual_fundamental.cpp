@@ -10,9 +10,11 @@
 #include <string>
 #include <vector>
 
+#include "../support/note_edits.h"
 #include "edit_helpers.h"
 #include "pq/document/serialize.h"
 #include "pq/document/edit_notes.h"
+#include "../project_text.h"
 
 using namespace pq::doc;
 using namespace edit_test;
@@ -143,12 +145,12 @@ TEST_CASE("virtual fundamental: Up/Down step on the shared fundamental; a step k
   // A pitch set by other means (a move to another ratio) drops the memory: the fundamental follows the entry.
   {
     const Note n = *r.note(a);
-    REQUIRE(r.store.dispatch(MoveNote{r.ref, keyOf(n), n.start + 1, ratio(5, 4)}).ok());  // same pitch: kept
+    REQUIRE(r.store.dispatch(pq::test_notes::moveNote(r.ref, n, n.start + 1, ratio(5, 4))).ok());  // same pitch: kept
   }
   CHECK(r.fundamental() == Rational(1, 12));
   {
     const Note n = *r.note(a);
-    REQUIRE(r.store.dispatch(MoveNote{r.ref, keyOf(n), n.start, ratio(9, 8)}).ok());
+    REQUIRE(r.store.dispatch(pq::test_notes::moveNote(r.ref, n, n.start, ratio(9, 8))).ok());
   }
   CHECK(r.fundamental() == Rational(1, 8));
   // Shift+Up (× 2/1) also stays on the fundamental; a drag with steps (moveNotes) records like Up/Down.
@@ -223,14 +225,14 @@ TEST_CASE("virtual fundamental: serialization round-trips (schema 2, the field w
   CHECK(plain.value().find("\"fundamental\"") == std::string::npos);  // older files and goldens are unchanged
   r.step(a, 2);  // 10/8 → 12/8: 3/2 remembers 1/8
   REQUIRE(r.clip().fundamental.steps.size() == 1);
-  const auto text = serializeProject(*r.store.current());
+  const auto text = pq::test::spaced(serializeProject(*r.store.current()));
   REQUIRE(text.ok());
   CHECK(text.value().find("\"fundamental\": {\"steps\": [{\"note\": " + std::to_string(a.value) +
                           ", \"denominator\": 8, \"ratio\": \"3/2\"}]}") != std::string::npos);
   auto back = parseProject(text.value());
   REQUIRE_MESSAGE(back.ok(), (back.ok() ? std::string() : back.error().message));
   CHECK(*back->project == *r.store.current());
-  const auto again = serializeProject(*back->project);
+  const auto again = pq::test::spaced(serializeProject(*back->project));
   REQUIRE(again.ok());
   CHECK(again.value() == text.value());
   // Malformed fields are refused with a path.

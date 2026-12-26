@@ -23,6 +23,7 @@
 #include "pq/document/serialize.h"
 #include "pq/document/store.h"
 #include "../support/blocks.h"
+#include "../project_text.h"
 
 using namespace pq::doc;
 using pq::Result;
@@ -148,7 +149,7 @@ TEST_CASE("RT.1 AudioFrom: every kind is set in one step, read back by audioFrom
   }
   // The file's words: "audioIn" onto the Audio In, "mixerOut" from a mixer's output (the master's: Resampling).
   d.set(AudioFrom::resampling());
-  const auto text = serializeProject(d.doc());
+  const auto text = pq::test::spaced(serializeProject(d.doc()));
   REQUIRE(text.ok());
   CHECK(text->find("\"audioIn\": " + std::to_string(d.rec.value)) != std::string::npos);
   CHECK(text->find("\"mixerOut\": " + std::to_string(d.master().value)) != std::string::npos);
@@ -296,7 +297,7 @@ TEST_CASE("RT.1 cables drawn from a device's audio output, a track's mixer out, 
 TEST_CASE("RT.1 the loader checks the Audio In rules; a mixer's output goes only onto an Audio In") {
   Doc d;
   d.set(AudioFrom::output(mixerOut(d.src)));
-  const auto text = serializeProject(d.doc());
+  const auto text = pq::test::spaced(serializeProject(d.doc()));
   REQUIRE(text.ok());
   // Ext. In beside the cable: two sources.
   std::string two = *text;
@@ -458,7 +459,7 @@ TEST_CASE("BR22.M Resampling on two tracks: both monitoring In is a loop and ref
   REQUIRE(d.store.dispatch(SetTrackMonitor{two, MonitorMode::Off}).ok());
   d.edit(ops::setAudioFrom(d.doc(), d.store.ids(), two, AudioFrom::resampling()));
   Project both = d.doc();
-  auto text = serializeProject(both);
+  auto text = pq::test::spaced(serializeProject(both));
   REQUIRE(text.ok());
   const size_t at = text->find("\"monitor\"", text->find("\"name\": \"Rec 2\""));
   REQUIRE(at != std::string::npos);

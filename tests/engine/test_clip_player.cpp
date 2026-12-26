@@ -1217,3 +1217,44 @@ TEST_CASE("rt: the clip player across boundaries, crossfades, loop wraps, swaps 
   std::error_code ec;
   fs::remove_all(wav.parent_path(), ec);
 }
+
+TEST_CASE("OPT E1 clip player: buffers for the slots there are; grown while it plays, a new slot sounds as in one made whole") {
+  auto fn = [](uint32_t c, int64_t i) { return static_cast<float>(std::sin(0.01 * static_cast<double>(i) + c)); };
+  const e::ClipSample s = makeSample(100000, 2, fn);
+  auto slots = [&](uint32_t n) {
+    std::vector<e::AudioTrackDesc> d(n);
+    for (uint32_t k = 0; k < n; ++k) d[k] = {k + 1, {offClip(k + 1, 0, kPpq * 4, kSr, 100.0 * k)}};
+    return d;
+  };
+  auto make = [] {
+    Rig r(64);
+    r.cfg.maxTracks = 512;
+    r.tl = std::make_unique<e::Timeline>(r.cfg);
+    r.tempo({{0, 120.0, pq::TempoCurve::Step}});
+    r.command(e::TransportCommandKind::Play, 0);
+    return r;
+  };
+  Rig grown = make(), whole = make();
+  CHECK(grown.tl->clipPlayer().storageBytes() == 0);
+  grown.audio(slots(2), {});
+  CHECK(grown.tl->clipPlayer().storageBytes() == 2u * e::kClipChannels * 64 * sizeof(float));  // no sample: no stream history
+  grown.audio(slots(2), {s});
+  whole.audio(slots(90), {s});
+  (void)grown.render(6400);
+  (void)whole.render(6400);
+  grown.audio(slots(90), {s});  // off the RtScope, before the block that takes it
+  CHECK(grown.tl->clipPlayer().storageBytes() == whole.tl->clipPlayer().storageBytes());
+  grown.command(e::TransportCommandKind::Locate, 0);
+  whole.command(e::TransportCommandKind::Locate, 0);
+  CHECK(pq::alloc_trap::countRtViolations([&] {
+          for (int k = 0; k < 50; ++k) {
+            grown.tl->process(grown.time, 64);
+            grown.time += 64;
+          }
+        }) == 0);
+  (void)whole.render(50 * 64);
+  const std::vector<float> a = grown.render(6400, 89, 1);
+  const std::vector<float> b = whole.render(6400, 89, 1);
+  CHECK(a == b);
+  CHECK(*std::max_element(a.begin(), a.end()) > 0.5f);
+}

@@ -229,6 +229,9 @@ app::TrackNoteRender offline(const Rig& r) {
 
 }  // namespace
 
+// OPT K: the Drum Sequencer is shelved (pq/views/shelved.h): in no tier, by hand with --test-suite=shelved.
+TEST_SUITE_BEGIN("shelved");
+
 TEST_CASE("DR.3 drum sequencer: the lowering — a DrumSequencer stage with the kit's keys and the groove's figure") {
   Rig r("pq_dr3_lower");
   r.groove();
@@ -539,3 +542,5 @@ TEST_CASE("AF.4 drum sequencer: a track that slept, woken in the middle of its g
   CHECK(woken == doctest::Approx(live).epsilon(0.05));
   r.store.unsubscribe(sub);
 }
+
+TEST_SUITE_END();

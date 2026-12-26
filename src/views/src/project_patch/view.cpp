@@ -38,6 +38,7 @@
 #include "pq/document/edit_panels.h"
 #include "pq/document/edit_tracks.h"
 #include "pq/document/modules.h"
+#include "pq/document/racks.h"
 #include "pq/document/modules_imager.h"
 #include "pq/document/modules_lanes.h"
 #include "pq/document/modules_math.h"
@@ -52,6 +53,7 @@
 #include "pq/views/mixer/mixer.h"
 #include "pq/views/mixer/audio_from.h"
 #include "pq/views/mos_wheel/mos_wheel.h"
+#include "pq/views/panel/group_panel_face.h"
 #include "pq/views/panel/math_equation.h"
 #include "pq/views/panel/panel_window.h"
 #include "pq/views/project_patch/project_patch_view.h"
@@ -1192,8 +1194,11 @@ void ProjectPatchView::onDocument(const doc::StoreEvent& e) {
   } else {
     ++stats_.repaints;
     if (relabelled) ++stats_.relabels;
+    // A knob's step repaints the knob, not the window (sixty a second while it is dragged).
+    const bool some = !relabelled && e.before == built_ && damageValues(e);
     built_ = ctx_.doc();  // same graph; the overlay reads the values
-    canvas_->markDirty();
+    if (some) ++stats_.valueRepaints;
+    else canvas_->markDirty();
     refreshAutomation();  // TL.6: a lane edited, an automated control set by hand
   }
   if (c.structural()) {  // (MD.3, above: after the rebuild, with the new scene's selection)
@@ -1202,6 +1207,91 @@ void ProjectPatchView::onDocument(const doc::StoreEvent& e) {
   }
   for (panel::PanelWindow* w : windows_)  // GU.5: the panels follow the document (values, elements)
     if (w->visible()) w->documentChanged();
+}
+
+bool ProjectPatchView::damageValues(const doc::StoreEvent& e) {
+  const doc::ChangeSet& c = e.changes;
+  if (c.flags != doc::kChangeParam || c.params.empty() || !c.wires.empty() || !e.after || !canvas_->scene()) return false;
+  // What is drawn from values beside the faces: the lanes under a track (Strips) and an opened group's preset name there, the MIDI marks,
+  // the lines to the panel windows' controls.
+  if (!subLanes_.empty() || !canvas_->presetSlots_.empty() || ctx_.midiMapMode() || !panelLinks().empty()) return false;
+  std::vector<doc::DeviceId> devices = c.devices;
+  std::vector<uint32_t> tracks;
+  for (const doc::ParamRef& p : c.params) {
+    switch (p.kind) {
+      case doc::ParamKind::DeviceParam:
+      case doc::ParamKind::MetaParam: devices.push_back(doc::DeviceId{p.owner}); break;
+      case doc::ParamKind::TrackVolume:
+      case doc::ParamKind::TrackPan:
+      case doc::ParamKind::TrackSend: tracks.push_back(p.owner); break;
+      default: return false;  // (a mute, a solo: the ground, the veils; a cable's amount; a tuning; an arm)
+    }
+  }
+  const auto has = [](const auto& v, const auto& x) { return std::find(v.begin(), v.end(), x) != v.end(); };
+  const auto outermost = [&](doc::DeviceId id) {
+    for (uint32_t depth = 0; depth <= doc::kMaxGroupDepth; ++depth) {
+      const doc::Device* d = ctx_.findDevice(id).device;
+      if (d == nullptr || !d->group.valid()) break;
+      id = d->group;
+    }
+    return id;
+  };
+  std::vector<doc::DeviceId> tops;  // the outermost groups of what changed: a panel shows what is in its group (BR.V)
+  bool macro = false;               // a rack's: it moves the controls mapped to it, wherever they are
+  for (const doc::DeviceId id : devices) {
+    const doc::Device* d = ctx_.findDevice(id).device;
+    if (d == nullptr) return false;
+    macro = macro || doc::rackRole(*d) != doc::RackRole::None;
+    if (const doc::DeviceId top = outermost(id); !has(tops, top)) tops.push_back(top);
+    for (const uint32_t i : patch_.chains)  // (a silent chain's veil, its M and S)
+      if (patch_.nodes[i].chainGate == id) return false;
+    // (the spread columns and the lanes' dots beside a module on a lane cable)
+    for (uint32_t depth = 0; d != nullptr && !canvas_->laneNodes_.empty() && depth <= doc::kMaxGroupDepth; ++depth) {
+      for (const uint32_t i : canvas_->laneNodes_)
+        if (patch_.nodes[i].device == d->id) return false;
+      d = d->group.valid() ? ctx_.findDevice(d->group).device : nullptr;
+    }
+  }
+  for (const doc::ControlMapping& m : doc::controlMappingsOf(*e.after))  // (the mark on a mapped control goes with its handle)
+    if (doc::isDeviceParamKind(m.target.kind) ? has(tops, outermost(doc::DeviceId{m.target.owner})) : has(tracks, m.target.owner)) return false;
+  for (size_t i = 0; i < canvas_->panelCount(); ++i)
+    if (const Face* f = canvas_->madePanelAt(i); f != nullptr && f->popupRect()) return false;
+  for (size_t i = 0; i < canvas_->faceCount(); ++i)
+    if (const Face* f = canvas_->madeFaceAt(i); f != nullptr && f->popupRect()) return false;
+
+  const auto nodeOf = [&](uint32_t sceneNode) -> const Node* {
+    const uint32_t mn = sceneNode < scene_.modelNode.size() ? scene_.modelNode[sceneNode] : kNone;
+    return mn < patch_.nodes.size() ? &patch_.nodes[mn] : nullptr;
+  };
+  for (size_t i = 0; i < canvas_->panelCount(); ++i) {
+    Face* const f = canvas_->madePanelAt(i);
+    if (f == nullptr) continue;
+    const uint32_t node = canvas_->panelNode(i);
+    if (auto* g = dynamic_cast<panel::GroupPanelFace*>(f)) {
+      if (g->sync()) return false;  // laid out anew
+      // (One out of view is asked too, damageFace leaves it out: what it says next time is measured from now.)
+      const bool any = macro || !g->owner().valid() || has(tops, outermost(g->owner()));
+      autoRects_.clear();
+      if (g->changedRects(autoRects_, any ? panel::GroupPanelFace::Change::Any : panel::GroupPanelFace::Change::Elsewhere))
+        for (const ui::Rect& r : autoRects_) canvas_->damageFace(node, &r);
+      else
+        canvas_->damageFace(node);
+      continue;
+    }
+    const Node* n = nodeOf(node);
+    const doc::TrackId mixer = mixerFaceTrack(*f);
+    const doc::Track* t = n != nullptr && n->band < patch_.bands.size() ? bandTrack(n->band) : nullptr;
+    if (n == nullptr || (mixer.valid() && has(tracks, mixer.value)) || (t != nullptr && has(tracks, t->id.value)) ||
+        (n->device.valid() && has(tops, outermost(n->device))))
+      canvas_->damageFace(node);
+  }
+  for (size_t i = 0; i < canvas_->faceCount(); ++i) {
+    if (canvas_->madeFaceAt(i) == nullptr) continue;
+    const Node* n = nodeOf(canvas_->faceNode(i));
+    if (macro || n == nullptr || !n->device.valid() || has(tops, outermost(n->device))) canvas_->damageFace(canvas_->faceNode(i));
+  }
+  canvas_->followControls();
+  return true;
 }
 
 bool ProjectPatchView::relabel(const doc::Project& before, const doc::Project& after) {

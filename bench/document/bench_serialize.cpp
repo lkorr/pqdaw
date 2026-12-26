@@ -143,6 +143,7 @@ void timeIt(const char* name, int reps, F&& f) {
 }  // namespace
 
 int main() {
+  std::setvbuf(stdout, nullptr, _IONBF, 0);
   IdSource ids;
   size_t notes = 0;
   const Snapshot p = buildProject(ids, notes);
@@ -150,7 +151,12 @@ int main() {
   const std::string dir = (std::filesystem::temp_directory_path() / "pqdaw-bench-serialize").string();
   std::printf("project: %zu notes\n", notes);
 
-  std::string text = serializeProject(*p, view).value();
+  Result<std::string> first = serializeProject(*p, view);
+  if (!first.ok()) {
+    std::printf("bench_serialize: %s\n", first.error().message.c_str());
+    return 1;
+  }
+  std::string text = std::move(first).value();
   std::printf("project.pqd: %.2f MB\n", static_cast<double>(text.size()) / 1e6);
   constexpr int kReps = 9;
 

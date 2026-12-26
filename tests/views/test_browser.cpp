@@ -114,7 +114,7 @@ TEST_CASE("browser: categories, search (best first), collections, sorting") {
   // T5.11: Instruments lists the devices (GU.11: the instrument modules, then the rack); presets whose device is not one
   // of the rows (the demo's index has no files to read a patch from) follow them, loose.
   f.b->setSource({BrowserSource::Kind::Category, static_cast<uint32_t>(library::Category::Instruments)});
-  CHECK(f.names() == std::vector<std::string>{"Wavetable Synth", "Operator", "Sampler", "Drum Sampler", "Drum Machine", "Instrument Rack",
+  CHECK(f.names() == std::vector<std::string>{"Wavetable Synth", "Operator", "Sampler", "Drum Sampler", "Instrument Rack",
                                               "Bright Pad.pqpreset", "Glass Bell.pqpreset", "Sub Pluck.pqpreset",
                                               "Warm Keys.pqpreset"});
   // A search text lists matching files flat, as before.
@@ -526,8 +526,10 @@ TEST_CASE("browser: nested folders show before the probes finish; the indexing l
 
 // DR.4: the Drum Machine preset from the browser (real dispatch: a double-click on its Instruments row) — the selected
 // MIDI track gets a Drum Sequencer before a Drum Sampler, in one undo step.
-TEST_CASE("browser (DR.4): a double-click on Drum Machine puts a Drum Sequencer and a Drum Sampler on the selected MIDI track") {
+TEST_CASE("browser (DR.4): a double-click on Drum Machine puts a Drum Sequencer and a Drum Sampler on the selected MIDI track" *
+          doctest::test_suite("shelved")) {
   Fixture f;
+  f.ctx.setShelved(kNothingShelved);  // OPT K (before the list is made)
   auto t = doc::ops::createTrack(*f.ctx.doc(), f.ctx.store().ids(), doc::TrackKind::Midi, {}, "Drums");
   REQUIRE(t.ok());
   REQUIRE(f.ctx.store().dispatch(t->command).ok());
@@ -550,6 +552,16 @@ TEST_CASE("browser (DR.4): a double-click on Drum Machine puts a Drum Sequencer 
   REQUIRE(kit.has_value());
   CHECK(kit->tagged());
   CHECK(kit->pads.at(0).role == doc::DrumRole::Kick);
+}
+
+TEST_CASE("OPT K browser: the Drum Machine and the Drum Sequencer are in no list; the Drum Sampler is") {
+  Fixture f;
+  f.b->setSource({BrowserSource::Kind::Category, static_cast<uint32_t>(library::Category::Instruments)});
+  CHECK(f.rowOf("Drum Sampler") >= 0);
+  CHECK(f.rowOf("Drum Machine") < 0);
+  f.b->setSource({BrowserSource::Kind::Category, static_cast<uint32_t>(library::Category::NoteEffects)});
+  CHECK(f.rowOf("Arpeggiator") >= 0);
+  CHECK(f.rowOf("Drum Sequencer") < 0);
 }
 
 // SP.4: a place searched keeps its folders (as the Tab sample picker's); All is the flat list over every place.

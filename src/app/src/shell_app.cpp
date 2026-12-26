@@ -245,11 +245,22 @@ Result<std::unique_ptr<ShellApp>> ShellApp::create(WindowHost host, SDL_Window* 
     if (const Status s = saveSongsFolderSetting(userSettingsPath(), dir); !s.ok()) std::fprintf(stderr, "pqdaw: %s\n", s.error().message.c_str());
   };
   // SS.3
+  const auto isOpen = [raw](const std::string& dir) {
+    return std::any_of(raw->tabs_.begin(), raw->tabs_.end(), [&](const auto& t) { return views::sameFolder(t->context().projectDir(), dir); });
+  };
+  app->reader_ = std::make_unique<SongFlight>(SongFlight::Host{  // OPT I7
+      [raw](std::function<void()> fn) { raw->post(std::move(fn)); },
+      isOpen,
+      [] {},  // (a take that runs goes on until the project is there: openNow puts this one away then, as ever)
+      [raw](const Flight& f, ReadProject* read) {
+        (void)raw->openNow(f.path, read);
+        raw->opened();
+        return std::string();
+      },
+      sv.devices});
   app->flight_ = std::make_unique<SongFlight>(SongFlight::Host{
       [raw](std::function<void()> fn) { raw->post(std::move(fn)); },
-      [raw](const std::string& dir) {
-        return std::any_of(raw->tabs_.begin(), raw->tabs_.end(), [&](const auto& t) { return views::sameFolder(t->context().projectDir(), dir); });
-      },
+      isOpen,
       [raw] { raw->endTake(raw->front()); },
       [raw](const Flight& f, ReadProject* read) {
         const uint32_t from = raw->front().id();
@@ -411,6 +422,7 @@ void ShellApp::startIndexer(const views::Library& lib) {
 
 ShellApp::~ShellApp() {
   flight_.reset();  // SS.3: its thread has ended
+  reader_.reset();
   if (services_.songSpace) services_.songSpace->pictures().setMaker(nullptr);
   pictureMaker_.reset();  // SS.2: … and the helper
   if (host_.showTree) host_.showTree(nullptr);
@@ -483,7 +495,29 @@ void ShellApp::newTab() {
   post([this] { openNow({}); });
 }
 void ShellApp::openTab(std::string dir) {
-  post([this, dir = std::move(dir)] { openNow(dir); });
+  post([this, dir = std::move(dir)] {
+    flight_->end();
+    opening_.push_back(dir);
+    if (opening_.size() == 1) openNext();
+  });
+}
+void ShellApp::openNext() {
+  Flight f;
+  f.path = opening_.front();
+  f.stopped = [this](const std::string&) {  // it cannot be read: openNow says so where it always did
+    (void)openNow(opening_.front());
+    opened();
+  };
+  openingText_ = "Opening " + views::projectNameOf(f.path) + "\xE2\x80\xA6";
+  front().context().setStatus(openingText_);
+  reader_->start(std::move(f));
+  reader_->land();
+}
+void ShellApp::opened() {
+  for (const auto& t : tabs_)
+    if (t->context().status() == openingText_) t->context().setStatus({});
+  opening_.erase(opening_.begin());
+  if (!opening_.empty()) post([this] { openNext(); });
 }
 void ShellApp::recoverTabs(Sessions sessions, Sessions rest) {
   post([this, s = std::move(sessions), r = std::move(rest)]() mutable { recoverNow(std::move(s), std::move(r)); });

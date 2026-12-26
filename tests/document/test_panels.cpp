@@ -19,6 +19,7 @@
 #include "pq/document/panel.h"
 #include "pq/document/serialize.h"
 #include "pq/document/store.h"
+#include "../project_text.h"
 
 using namespace pq::doc;
 using pq::Result;
@@ -261,7 +262,7 @@ TEST_CASE("panels: save / load round trip (schema 21); the reader refuses a pane
   styled.bindings.push_back(Binding{BindingKind::Signal, d.v, {}, "y"});
   styled.bindings.push_back(Binding{});  // an unbound slot keeps its place
   d.edit(ops::setPanelElement(d.doc(), d.g, styled));
-  auto text = serializeProject(d.doc());
+  auto text = pq::test::spaced(serializeProject(d.doc()));
   REQUIRE(text.ok());
   CHECK(text->rfind("{\n  \"schemaVersion\": " + std::to_string(kSchemaVersion) + ",", 0) == 0);
   CHECK(text->find("\"panel\": {") != std::string::npos);
@@ -275,7 +276,7 @@ TEST_CASE("panels: save / load round trip (schema 21); the reader refuses a pane
   // Refused: a binding to a block outside the group.
   {
     const DeviceId out = d.block("atom:tanh");
-    std::string bad = *serializeProject(d.doc());
+    std::string bad = *pq::test::spaced(serializeProject(d.doc()));
     const std::string from = "\"device\": " + std::to_string(d.v.value), to = "\"device\": " + std::to_string(out.value);
     const size_t at = bad.find(from, bad.find("\"panel\""));
     REQUIRE(at != std::string::npos);
@@ -286,7 +287,7 @@ TEST_CASE("panels: save / load round trip (schema 21); the reader refuses a pane
   }
   // Refused: a panel on a value block.
   {
-    std::string bad = *serializeProject(d.doc());
+    std::string bad = *pq::test::spaced(serializeProject(d.doc()));
     const std::string key = "\"patch\": \"Value\"";
     const size_t at = bad.find(key);
     REQUIRE(at != std::string::npos);
@@ -365,7 +366,7 @@ TEST_CASE("panels (GU.5): a group's panel window is view state — saved as the 
   m.w = 200.0f, m.h = 120.0f;
   view.panelWindows[d.n.value] = m;
   view.panelWindows[999999u] = w;  // no such group: dropped at the write
-  auto text = serializeProject(d.doc(), view);
+  auto text = pq::test::spaced(serializeProject(d.doc(), view));
   REQUIRE(text.ok());
   CHECK(text->find("\"panels\"") != std::string::npos);
   auto back = parseProject(*text);

@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "../golden/golden_audio.h"
+#include "../support/note_edits.h"
 #include "playback_fixture.h"
 #include "pq/app/project_link.h"
 #include "pq/core/alloc_trap.h"
@@ -283,7 +284,7 @@ TEST_CASE("moving a note or changing a velocity or a volume compiles nothing and
   const uint64_t swaps0 = tl.stats().sequenceSwaps;
   const ClipRef lc{f.lead, f.leadClip};
   const Note first = *findTrackPtr(*f.snap(), f.lead)->clips[0].clip->notes.begin();
-  REQUIRE(f.store.dispatch(MoveNote{lc, keyOf(first), first.start + pq::kPpq / 4, first.pitch}).ok());
+  REQUIRE(f.store.dispatch(pq::test_notes::moveNote(lc, first, first.start + pq::kPpq / 4, first.pitch)).ok());
   link->flush();
   CHECK(link->stats().compiles == s0.compiles);
   CHECK(link->stats().unitCompiles == s0.unitCompiles);

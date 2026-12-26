@@ -169,6 +169,7 @@ TEST_CASE("export service: the window's choices round-trip through the settings 
   const fs::path dir = freshDir("settings");
   const std::string path = utf8(dir / "settings.json");
   views::ViewPrefs p;
+  p.circuitLayout = doc::CircuitLayout::Islands;  // (the one the app has: a file that says another is read as this)
   p.exportAudio.tracks = views::ExportTracks::Selected;
   p.exportAudio.range = views::ExportRange::TimeSelection;
   p.exportAudio.includeReturnsMaster = true;

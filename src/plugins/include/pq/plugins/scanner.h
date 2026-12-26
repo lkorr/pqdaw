@@ -107,14 +107,15 @@ public:
   ScanService(const ScanService&) = delete;
   ScanService& operator=(const ScanService&) = delete;
 
-  // No-op while one runs (false). VP.7: `finished` (optional) is called on the scan's thread once result() holds it.
+  // No-op while one runs (false). VP.7: `finished` (optional) is called on the scan's thread once takeResult() has it.
   bool start(ScanConfig cfg, std::function<void()> finished = {});
   bool running() const noexcept { return running_.load(std::memory_order_acquire); }
   void wait();
   // AU.2: ends the running scan early (ScanConfig::cancel); `finished` is still called. Any thread.
   void cancel() noexcept { cancel_.store(true, std::memory_order_release); }
-  // The last finished result (empty before the first).
-  ScanResult result() const;
+  // The last finished result, handed over: with some hundred plugins it is tens of MB, wanted once. Empty before the
+  // first and once taken.
+  ScanResult takeResult();
   uint32_t done() const noexcept { return done_.load(std::memory_order_relaxed); }
   uint32_t total() const noexcept { return total_.load(std::memory_order_relaxed); }
 
@@ -123,7 +124,7 @@ private:
   std::atomic<bool> running_{false};
   std::atomic<bool> cancel_{false};
   std::atomic<uint32_t> done_{0}, total_{0};
-  mutable std::mutex mutex_;
+  std::mutex mutex_;
   ScanResult result_;
 };
 

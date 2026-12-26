@@ -62,6 +62,7 @@
 #include "../../src/views/src/meta/faces.h"
 #include "pq/tuning/edo.h"
 #include "pq/views/tone_port.h"
+#include "../project_text.h"
 
 using namespace pq;
 using namespace pq::ui;
@@ -761,7 +762,7 @@ TEST_CASE("project patch: nudges are view state — not undoable, saved with the
   CHECK(n.at(keys.id.value).dy == 20.0f);
   CHECK(n.at(pathAt(*u.ctx.doc(), keys, 1).value).dx == 48.0f);
   // A nudge naming no entity is a load error (strict reader).
-  auto text = doc::serializeProject(*u.ctx.doc(), u.ctx.store().view());
+  auto text = pq::test::spaced(doc::serializeProject(*u.ctx.doc(), u.ctx.store().view()));
   REQUIRE(text.ok());
   std::string bad = *text;
   const size_t at = bad.find("\"patch\": [");  // the view state's nudges (not a device's "patch")
@@ -3244,7 +3245,7 @@ TEST_CASE("project patch (TX.resize): a block's scale is saved view state — no
   CHECK(v.blockScale(r.filter) == doctest::Approx(0.5f));
   CHECK(u.pp().nodes[u.deviceNode(wt)].scale == doctest::Approx(1.75f));
   // Saved and loaded with the project ("scale" on the entry; a scale-only entry keeps dx / dy 0).
-  auto text = doc::serializeProject(*u.ctx.doc(), u.ctx.store().view());
+  auto text = pq::test::spaced(doc::serializeProject(*u.ctx.doc(), u.ctx.store().view()));
   REQUIRE(text.ok());
   CHECK(text->find("\"scale\": 1.75") != std::string::npos);
   const std::string dir = pq::views::test::tempDir("project_patch_resize");
@@ -5729,4 +5730,159 @@ TEST_CASE("BR17.G project patch: what reports latency is found in one walk, a lo
   for (const Node& n : pp.nodes)
     if (n.kind == NodeKind::Device && n.group)
       CHECK(n.latencyMs == static_cast<float>(doc::reportedLatencySeconds(*store.current(), n.device) * 1000.0));
+}
+
+// The passes leave out what their rect does not show (island lines, mixer parts, ports, faces whose value stayed): what they leave
+// is the picture a full paint makes.
+TEST_CASE("OPT A2 A3 A5 A6 render: the islands' partial paints equal a full one: meters, faders, knobs, a rect on a line and one inside") {
+  GpuOptions go;
+  go.validation = true;
+  auto gpu = GpuContext::create(go);
+  REQUIRE_MESSAGE(gpu.ok(), (gpu.ok() ? "" : gpu.error().message));
+  auto renderer = Renderer::create(**gpu, OffscreenTarget::kFormat, 3);
+  REQUIRE(renderer.ok());
+  auto tex = createSceneTextures(**renderer);
+  REQUIRE(tex.ok());
+  const PaintResources res = paintResources(*tex);
+  constexpr uint32_t W = 1280, H = 800;
+
+  FakeTransport port;
+  ViewContext ctx(port);
+  ctx.setDeviceLibrary(&library());
+  REQUIRE(buildSketchProject(ctx.store()).ok());
+  UiTree tree;
+  tree.setViewport(W, H);
+  tree.setResources(&res);
+  auto shell = Shell::create(tree, ctx);
+  REQUIRE(shell.ok());
+  tree.layoutNow();
+  ProjectPatchView* v = findProjectPatch(**shell);
+  REQUIRE(v != nullptr);
+  FixedMeterSource meters;
+  v->setMeterSource(&meters);
+  v->setShown(true, false);
+  v->setCircuitLayout(doc::CircuitLayout::Islands);
+  tree.layoutNow();
+  REQUIRE_FALSE(v->patch().islands.empty());
+  const doc::TrackId pad = named(*ctx.doc(), "Pad")->id;
+
+  auto partial = OffscreenTarget::create(**gpu, W, H, 1);
+  auto full = OffscreenTarget::create(**gpu, W, H, 1);
+  REQUIRE((partial.ok() && full.ok()));
+  DrawList dl;
+  const DrawLayer layer{&dl, kTransientLayer, 0};
+  FrameDesc ff;
+  ff.layers = {&layer, 1};
+  ff.clear = kSceneClearColor;
+  double now = 0.0;
+  uint32_t partials = 0;
+  const auto run = [&](double seconds) {
+    for (const double end = now + seconds; now < end;) {
+      now += 1.0 / 60.0;
+      tree.update(now);
+      const Damage& d = tree.damage();
+      if (!d.needsFrame()) continue;
+      tex->text->beginFrame();
+      dl.reset(W, H);
+      if (d.full()) {
+        tree.paint(dl, res, now);
+        REQUIRE((*partial)->draw(**renderer, ff).ok());
+        continue;
+      }
+      ClipRect rects[Damage::kMaxRects];
+      const uint32_t n = views::test::paintDamage(tree, dl, res, now, rects);
+      FrameDesc pf = ff;
+      pf.full = false;
+      pf.damage = {rects, n};
+      REQUIRE((*partial)->draw(**renderer, pf).ok());
+      ++partials;
+    }
+  };
+  const auto compare = [&](const std::string& what) {
+    tex->text->beginFrame();
+    dl.reset(W, H);
+    tree.paint(dl, res, now);
+    REQUIRE((*full)->draw(**renderer, ff).ok());
+    auto a = (*partial)->read();
+    auto b = (*full)->read();
+    REQUIRE((a.ok() && b.ok()));
+    const ImageDiff diff = compareImages(*a, *b, 0);
+    if (diff.pixelsOverTolerance != 0) {
+      (void)writePng(what + ".partial.png", *a);
+      (void)writePng(what + ".full.png", *b);
+    }
+    CHECK_MESSAGE(diff.pixelsOverTolerance == 0, what << ": " << diff.pixelsOverTolerance << " px differ");
+  };
+  tree.update(now);
+  tex->text->beginFrame();
+  dl.reset(W, H);
+  tree.paint(dl, res, now);
+  REQUIRE((*partial)->draw(**renderer, ff).ok());
+  v->canvas().fitAll();
+  run(2.0);
+  compare("islands-settled");
+
+  // The levels move, then stop (a lit cable's light flows with the clock: compared once it is out).
+  meters.setLive(true);
+  v->wakeFaces();
+  for (int i = 0; i < 6; ++i) {
+    ui::MeterLevels l;
+    for (int c = 0; c < 2; ++c) l.peakDb[c] = -3.0f - 5.0f * static_cast<float>(i % 3), l.rmsDb[c] = l.peakDb[c] - 6.0f;
+    meters.set(pad, l);
+    run(0.1);
+  }
+  meters.set(pad, ui::MeterLevels{});
+  run(0.5);
+  meters.setLive(false);
+  run(4.0);
+  compare("islands-meters");
+  CHECK(partials > 0);
+
+  // Values.
+  doc::DocumentStore& st = ctx.store();
+  for (int i = 1; i <= 4; ++i) {
+    REQUIRE(st.dispatch(doc::SetTrackVolume{pad, -4.0f * static_cast<float>(i)}).ok());
+    REQUIRE(st.dispatch(doc::SetTrackPan{pad, -0.2f * static_cast<float>(i)}).ok());
+    run(1.0 / 60.0);
+  }
+  run(1.0);
+  compare("islands-fader");
+  const circuit::CircuitCanvas& canvas = v->canvas();
+  doc::Binding knob;
+  for (size_t i = 0; i < canvas.panelCount() && !knob.device.valid(); ++i)
+    if (auto* g = dynamic_cast<panel::GroupPanelFace*>(canvas.madePanelAt(i)); g != nullptr && canvas.faceVisible(canvas.panelNode(i)))
+      g->visitControls([&](const doc::Binding& b, const ui::Rect&) {
+        if (b.kind == doc::BindingKind::Control && b.meta.empty() && b.device.valid() && b.name == doc::kValueParam) knob = b;
+      });
+  REQUIRE(knob.device.valid());
+  for (const double x : {0.1, 0.5, 0.9}) {
+    REQUIRE(st.dispatch(doc::SetDeviceParam{knob.device, knob.name, x}).ok());
+    run(1.0 / 60.0);
+  }
+  run(1.0);
+  compare("islands-knob");
+  for (const Edge& e : v->patch().edges)
+    if (e.kind == EdgeKind::Modulation && e.wire.valid()) {
+      const uint64_t before = v->stats().valueRepaints;
+      auto amount = doc::ops::setWireAmount(*st.current(), e.wire, 0.37);
+      if (!amount.ok() || !st.dispatch(amount->command).ok()) continue;
+      run(1.0);
+      CHECK(v->stats().valueRepaints == before);  // (the rings, the cable: everything)
+      compare("islands-amount");
+      break;
+    }
+
+  // Small rects along a track's line, over its name, and inside it.
+  const Island& is = v->patch().islands[v->patch().bandOf(pad)];
+  const std::span<const graph::Point2> line = is.outline.line(0);
+  std::vector<graph::Point2> at{{is.nameX, is.nameY}, {0.5f * (is.outline.bounds.x0 + is.outline.bounds.x1), 0.5f * (is.outline.bounds.y0 + is.outline.bounds.y1)}};
+  for (size_t i = 0; i < line.size(); i += std::max<size_t>(1, line.size() / 9)) at.push_back(line[i]);
+  for (const graph::Point2 w : at) {
+    const ui::Vec2 p = canvas.toDevice(w);
+    if (!canvas.rect().contains(p)) continue;
+    tree.damage().add({p.x - 9.0f, p.y - 7.0f, p.x + 8.0f, p.y + 11.0f});
+    run(1.0 / 60.0);
+  }
+  compare("islands-spots");
+  v->setMeterSource(nullptr);
 }

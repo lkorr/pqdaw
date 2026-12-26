@@ -253,25 +253,30 @@ void ProjectLink::loaderMain() {
       std::unique_lock lock(loadMutex_);
       loadCv_.wait(lock, [&] { return loaderQuit_ || !loadQueue_.empty() || !mipQueue_.empty() || !pinQueue_.empty(); });
       if (loaderQuit_) return;
-      if (!pinQueue_.empty()) {  // SM.2: a Sampler's sample, fully resident with its mips
-        std::string pinPath = std::move(pinQueue_.front().first);
-        media::SampleRef pinSample = std::move(pinQueue_.front().second);
+      if (!pinQueue_.empty()) {  // SM.2: a Sampler's sample, fully resident with its mips (OPT F4: a reverb's without)
+        PinJob pj = std::move(pinQueue_.front());
         pinQueue_.pop_front();
         lock.unlock();
-        auto r = loaderCall([&] { return pool_->pin(pinSample); });  // may decode the whole file (a streamed one) and builds the mips
+        auto r = loaderCall([&] { return pool_->pin(pj.sample, pj.levels); });  // may decode the whole file (a streamed one) and builds the mips
         std::function<void(std::function<void()>)> post;
+        media::PinRef before;  // (the one without the copies: outside loadMutex_, unpinning takes the pool's lock)
         {
           std::lock_guard l2(loadMutex_);
-          LoadedSample& e = loaded_[pinPath];
-          if (e.ref == pinSample) {  // (else loaded again meanwhile: refreshMetaSamples asks for a pin on what is there now)
+          const auto it = loaded_.find(pj.path);  // (OPT I9: let go of meanwhile: not made anew)
+          if (it != loaded_.end() && it->second.ref == pj.sample) {  // (else loaded again meanwhile: refreshMetaSamples asks for a pin on what is there now)
+            LoadedSample& e = it->second;
             e.pinDone = true;
+            e.pinLevels = pj.levels;
+            before = std::move(e.pin);
+            e.pin.reset();
             if (r.ok()) e.pin = std::move(r.value());
             else e.pinError = r.error().message;
           }
           --loadsPending_;
           post = post_;
         }
-        pinSample.reset();
+        before.reset();
+        pj.sample.reset();
         samplesArrived_.store(true, std::memory_order_release);
         loadCv_.notify_all();
         if (post) post([alive = std::weak_ptr<int>(alive_), this] {
@@ -355,19 +360,22 @@ void ProjectLink::loaderMain() {
     media::SampleRef old;
     {
       std::lock_guard lock(loadMutex_);
-      LoadedSample& e = loaded_[path];
-      e.done = true;
-      e.again = false;
-      if (r.ok() && e.ref != r.value()) {
-        samplesGone_.push_back(path);
-        unpin = std::move(e.pin);
-        e.pin.reset();
-        e.pinAsked = e.pinDone = false;
-        e.pinError.clear();
-        old = std::exchange(e.ref, std::move(r.value()));
-        e.error.clear();
-      } else if (!r.ok() && e.ref == nullptr) {  // (one that cannot be loaded again plays as it was)
-        e.error = r.error().message;
+      if (const auto it = loaded_.find(path); it != loaded_.end()) {  // (OPT I9: let go of meanwhile, a superseded render: not made anew)
+        LoadedSample& e = it->second;
+        e.done = true;
+        e.again = false;
+        if (r.ok() && e.ref != r.value()) {
+          samplesGone_.push_back(path);
+          unpin = std::move(e.pin);
+          e.pin.reset();
+          e.pinAsked = e.pinDone = false;
+          e.pinLevels = 0;
+          e.pinError.clear();
+          old = std::exchange(e.ref, std::move(r.value()));
+          e.error.clear();
+        } else if (!r.ok() && e.ref == nullptr) {  // (one that cannot be loaded again plays as it was)
+          e.error = r.error().message;
+        }
       }
       loadsDone_.emplace_back(path, r.ok() ? std::string() : r.error().message);
       --loadsPending_;
@@ -464,6 +472,7 @@ void ProjectLink::scheduleSampleRefresh() {
 void ProjectLink::refreshMetaSamples() {
   sampleRefreshDue_.store(false, std::memory_order_release);
   if (!current_) return;
+  ++stats_.sampleRefreshes;
   const doc::Project& p = *current_;
   struct Want {
     uint32_t id = 0;
@@ -481,7 +490,7 @@ void ProjectLink::refreshMetaSamples() {
       const MetaSlot& m = metaSlots_[id];
       if (!m.live || m.kind != meta::ResourceKind::Sample || !m.sample || m.type == nullptr || m.type->sampleBinding == nullptr)
         continue;
-      const doc::Device* d = doc::findDevice(p, m.device).device;
+      const doc::Device* d = deviceAt(p, m.device).device;  // OPT I10: (UI thread)
       if (d == nullptr) continue;  // gone in the newest snapshot; the next compile frees the slot
       // SL.5: a lane instance's own record (doc::metaLaneData) — a data edit of one lane re-prepares that lane only
       // (the others' bindings are unchanged: `same` below).
@@ -508,6 +517,7 @@ void ProjectLink::refreshMetaSamples() {
         dropped.push_back(std::move(e.pin));
         e.pin.reset();
         e.pinAsked = e.pinDone = false;
+        e.pinLevels = 0;
         e.pinError.clear();
       }
   }
@@ -527,6 +537,9 @@ void ProjectLink::refreshMetaSamples() {
       media::SampleRef ref;
       bool known = false, askPin = false;
       std::string err;
+      // OPT F4: a reverb reads the file as it is, the reduced copies (+87.5 %) are for notes played fast. A Sampler that comes to
+      // the reverb's file has it pinned once more, with them.
+      const uint32_t levels = w.convolve ? 0u : dsp::kMaxMipLevels;
       {
         std::lock_guard lock(loadMutex_);
         const auto l = loaded_.find(w.path);
@@ -534,18 +547,19 @@ void ProjectLink::refreshMetaSamples() {
         if (known && l->second.done) {
           if (!l->second.error.empty()) {
             ready = true;  // could not load (the status line says so): silence
-          } else if (l->second.pinDone) {
+          } else if (l->second.pinDone && l->second.pinLevels >= levels) {
             pin = l->second.pin;
             err = l->second.pinError;
             ready = true;
-          } else if (!l->second.pinAsked) {
+          } else if (!l->second.pinAsked || l->second.pinDone) {
             l->second.pinAsked = true;
+            l->second.pinDone = false;  // (the pin there is stays until the new one is in its place)
             ref = l->second.ref;
             askPin = ref != nullptr;
           }
         }
         if (askPin) {
-          pinQueue_.emplace_back(w.path, ref);
+          pinQueue_.push_back(PinJob{w.path, ref, levels});
           ++loadsPending_;
         }
       }
@@ -615,7 +629,19 @@ void ProjectLink::refreshMetaSamples() {
     }
     ensureStretch(*w.slot, lanes);  // SM.5: the stretchers follow the published sample's channels
   }
-  for (const Want& w : wants) w.slot->sweep(sampleReclaimer_);  // replaced samples no note plays any more
+  unswept_.clear();
+  for (Want& w : wants) unswept_.emplace_back(std::move(w.slot), w.convolve);
+  sweepMetaSamples();
+}
+
+// Replaced samples no note plays any more; an engine that waits for the fade before it (SampleSlot::sweep). OPT I10: at every edit, but
+// only where there may be some: a slot that convolves is always asked (its engines come from the IR prep job, whenever that is done).
+void ProjectLink::sweepMetaSamples() {
+  if (unswept_.empty()) return;
+  std::erase_if(unswept_, [&](const auto& s) {
+    s.first->sweep(sampleReclaimer_);
+    return !s.second && s.first->entries() <= 1;
+  });
   sampleReclaimer_.collect();
 }
 
@@ -905,6 +931,77 @@ void ProjectLink::requestCopies(const engine::AudioSequenceImage& image, bool ev
   }
 }
 
+// OPT I9: every file a song ever played stayed decoded until its tab was closed: fifty loops tried in a row, 150 MB and more.
+// Only one that `loaded_` alone still holds is looked at (what plays, or waits to, holds its own reference: an image, a pin, a
+// frozen or sleeping track), so as long as there is none this costs a glance. One that the song names stays, also where
+// nothing plays it now (a frozen or inactive track, a take). The rest go after a minute, or at once beyond
+// LinkConfig::spareSampleBytes, the oldest first; an undo loads the file again.
+void ProjectLink::letGoOfSamples(const doc::Project& p) {  // UI thread, under publishAudio's SamplePool::Reading
+  constexpr double kEverySeconds = 2.0, kKeepSeconds = 60.0;
+  if (ctx_ != nullptr && ctx_->store().inGesture()) return;  // (a drag may come back to where it was)
+  const double now = cfg_.policyClock != nullptr ? cfg_.policyClock() : nowSeconds();
+  if (now - samplesLookedAt_ < kEverySeconds) return;
+  samplesLookedAt_ = now;
+  auto alone = [](const LoadedSample& e) { return e.done && !e.again && e.ref != nullptr && e.ref.use_count() == 1; };
+  bool any = false;
+  {
+    std::lock_guard lock(loadMutex_);
+    for (auto& [path, e] : loaded_) {
+      if (alone(e)) any = true;
+      else e.unnamedSince = -1.0;
+    }
+  }
+  if (!any) return;
+  std::vector<uint32_t> ids;
+  doc::forEachTrack(p, [&](const doc::Track& t, const doc::Track*) {
+    doc::forEachClipSlot(t, [&](const doc::ClipSlot& s) {
+      if (s.audio) ids.push_back(s.audio->sample.value);
+    });
+  });
+  doc::forEachDevice(p, [&](const doc::Device& d, const doc::Track&) { doc::metaSamplesOf(d, ids); });
+  std::sort(ids.begin(), ids.end());
+  ids.erase(std::unique(ids.begin(), ids.end()), ids.end());
+  std::set<std::string> named;
+  for (const uint32_t id : ids) named.insert(samplePathOf(p, doc::SampleId{id}));
+  auto bytesOf = [](const media::PooledSample& s) {
+    auto of = [](const media::SampleView& v) { return static_cast<uint64_t>(v.residentFrames) * v.channels * sizeof(float); };
+    uint64_t bytes = of(s.view());
+    if (const media::SampleMips* m = s.mips(); m != nullptr)
+      for (uint32_t l = 0; l < m->levels; ++l) bytes += of(m->level[l]);
+    if (const media::SampleAtRate* a = s.atRate(); a != nullptr) bytes += of(a->view);
+    return bytes;
+  };
+  struct Spare {
+    double since = 0.0;
+    uint64_t bytes = 0;
+    std::string path;
+  };
+  std::vector<Spare> spare;
+  uint64_t total = 0;
+  std::vector<media::SampleRef> gone;  // (freed outside loadMutex_: it takes the pool's lock)
+  {
+    std::lock_guard lock(loadMutex_);
+    for (auto& [path, e] : loaded_) {
+      if (!alone(e)) continue;
+      if (named.count(path) != 0) {
+        e.unnamedSince = -1.0;
+        continue;
+      }
+      if (e.unnamedSince < 0.0) e.unnamedSince = now;
+      spare.push_back(Spare{e.unnamedSince, bytesOf(*e.ref), path});
+      total += spare.back().bytes;
+    }
+    std::sort(spare.begin(), spare.end(), [](const Spare& a, const Spare& b) { return a.since < b.since; });
+    for (const Spare& s : spare) {
+      if (now - s.since < kKeepSeconds && total <= cfg_.spareSampleBytes) break;  // (nor any after it)
+      const auto it = loaded_.find(s.path);
+      gone.push_back(std::move(it->second.ref));
+      loaded_.erase(it);
+      total -= s.bytes;
+    }
+  }
+}
+
 void ProjectLink::publishAudio(const doc::Project& p, bool force) {
   const media::SamplePool::Reading reading(*pool_);  // TB.8 (the samples' formats and copies are looked at below)
   (void)refreshRegionWarps(p);  // GR.9: the tracks' groove warps
@@ -1132,6 +1229,7 @@ void ProjectLink::publishAudio(const doc::Project& p, bool force) {
   // (A new tempo map always goes with clips built for it: handOverTempo.)
   if (!force && nextTempo_ == nullptr && warpsSame && sameKey(key, audioKey_) && samplesKey == audioSamplesKey_ &&
       fkey == frozenKey_) {
+    letGoOfSamples(p);
     frozenReady();
     return;  // nothing an audio track plays changed
   }
@@ -1167,6 +1265,7 @@ void ProjectLink::publishAudio(const doc::Project& p, bool force) {
   prefetchedAt_ = INT64_MIN;  // the streams the next locate prefetches belong to this image
   ++stats_.audioPublishes;
   engine_->wake();
+  letGoOfSamples(p);
   frozenReady();
 }
 

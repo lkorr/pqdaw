@@ -23,13 +23,14 @@
 #include "pq/document/edit_tracks.h"
 #include "pq/document/note_devices.h"
 #include "pq/document/serialize.h"
+#include "../project_text.h"
 
 using namespace edit_test;
 
 namespace {
 
 using At = SetCircuitPlaces::At;
-constexpr CircuitLayout kIslands = CircuitLayout::Islands, kCards = CircuitLayout::Cards;
+constexpr CircuitLayout kIslands = CircuitLayout::Islands;
 
 const DeviceLibrary& library() {
   static std::unique_ptr<DeviceLibrary> lib = [] {
@@ -110,7 +111,7 @@ LoadedProject reload(const std::string& text) {
   return std::move(*r);
 }
 std::string save(const Doc& d) {
-  auto r = serializeProject(d.p(), d.store.view());
+  auto r = pq::test::spaced(serializeProject(d.p(), d.store.view()));
   REQUIRE(r.ok());
   return std::move(*r);
 }
@@ -143,7 +144,7 @@ TEST_CASE("circuit places: what each thing stands in") {
   CHECK(i.parentOf({987654, PlacePart::Island}) == 0);
 }
 
-TEST_CASE("circuit places: a drag is one step, a view-only one that names nothing, and every layout has its own") {
+TEST_CASE("circuit places: a drag is one step, a view-only one that names nothing") {
   Doc d;
   const Snapshot before = d.store.current();
   const size_t steps = d.store.history().entries().size();
@@ -169,18 +170,17 @@ TEST_CASE("circuit places: a drag is one step, a view-only one that names nothin
   CHECK(stands(d.spot(island(d.pad)), 100.0f, 251.0f, true));
   CHECK(d.spot(island(d.pad))->band == 2);
   CHECK(stands(d.spot(block(d.a)), 0.0f, 8.0f, true));
-  for (const CircuitLayout l : {CircuitLayout::Free, CircuitLayout::Columns, kCards}) CHECK_FALSE(d.spot(island(d.lead), l));
 
-  d.move(island(d.lead), 5.0f, 6.0f, kCards);
-  CHECK(stands(d.spot(island(d.lead), kCards), 5.0f, 6.0f, true));
+  d.move(island(d.bass), 5.0f, 6.0f);
+  CHECK(stands(d.spot(island(d.bass)), 5.0f, 6.0f, true));
   CHECK(stands(d.spot(island(d.lead)), 100.0f, -20.0f, true));
 
   // To where it is already: no step. Home again (no `at`): the last one gone, nothing is left of the store.
   const Snapshot now = d.store.current();
-  d.move(island(d.lead), 5.0f, 6.0f, kCards);
+  d.move(island(d.bass), 5.0f, 6.0f);
   CHECK(d.store.current() == now);
-  REQUIRE(d.set(kCards, {{island(d.lead), std::nullopt}}).ok());
-  CHECK_FALSE(d.moved(island(d.lead), kCards));
+  REQUIRE(d.set(kIslands, {{island(d.bass), std::nullopt}}).ok());
+  CHECK_FALSE(d.moved(island(d.bass)));
   REQUIRE(d.store.undo());
   CHECK(d.store.current() == now);
   REQUIRE(d.store.undo());
@@ -247,7 +247,6 @@ TEST_CASE("circuit homes: no edit; the user's place goes before them; one in ano
   d.home(row(d.band), 0.0f, 300.0f);
   CHECK(stands(d.spot(island(d.lead)), 40.0f, 80.0f, false));
   CHECK(stands(d.spot(row(d.band)), 0.0f, 300.0f, false));
-  CHECK_FALSE(d.spot(island(d.lead), kCards));
   CHECK(events == 0);
   CHECK(d.store.current() == before);
   CHECK(d.store.history().entries().size() == steps);
@@ -327,7 +326,7 @@ TEST_CASE("circuit places: gone with a deleted track, block or group, back with 
   Doc d;
   d.move(island(d.lead), 100.0f, 50.0f);
   d.move(block(d.a), 30.0f, 0.0f);
-  d.move(block(d.b), 31.0f, 0.0f, kCards);
+  d.move(block(d.b), 31.0f, 0.0f);
   d.move(row(d.band), 0.0f, 500.0f);
   d.move(island(d.bass), 9.0f, 9.0f);
   d.home(island(d.pad), 0.0f, 400.0f);
@@ -341,7 +340,7 @@ TEST_CASE("circuit places: gone with a deleted track, block or group, back with 
     d.edit(ops::deleteTracks(d.p(), std::vector{d.lead}));
     CHECK_FALSE(d.moved(island(d.lead)));
     CHECK_FALSE(d.moved(block(d.a)));
-    CHECK_FALSE(d.moved(block(d.b), kCards));
+    CHECK_FALSE(d.moved(block(d.b)));
     CHECK(d.moved(island(d.bass)));
     back();
   }
@@ -359,7 +358,6 @@ TEST_CASE("circuit places: gone with a deleted track, block or group, back with 
   SUBCASE("a group with all in it") {
     d.edit(ops::deleteTracks(d.p(), std::vector{d.band}));
     CHECK(d.p().circuitPlaces->of(kIslands).places.size() == 1);
-    CHECK(d.p().circuitPlaces->of(kCards).empty());
     back();
   }
   SUBCASE("a group dissolved: its tracks stand in what was around it now") {
@@ -391,7 +389,6 @@ TEST_CASE("circuit places: Reset Layout, of one island or of all, is one step") 
   d.move(island(d.band), 70.0f, 0.0f);
   d.move(island(d.bass), 9.0f, 9.0f);
   d.move(block(d.c), 3.0f, 3.0f);
-  d.move(island(d.lead), 4.0f, 4.0f, kCards);
   d.home(island(d.lead), 11.0f, 11.0f);
   d.home(island(d.pad), 0.0f, 400.0f);
   d.home(island(d.band), 12.0f, 0.0f);
@@ -404,7 +401,6 @@ TEST_CASE("circuit places: Reset Layout, of one island or of all, is one step") 
     CHECK(d.store.history().undoLabel() == "Reset Layout");
     CHECK(d.store.lastChanges().metaOnly());
     CHECK(sameButPlaces(*full, d.p()));
-    CHECK(d.moved(island(d.lead), kCards));  // another layout's
   };
   const auto back = [&] {
     REQUIRE(d.store.undo());
@@ -466,7 +462,7 @@ TEST_CASE("circuit places: a copy of a track is laid out inside as its original,
   d.move(island(d.band), 70.0f, 0.0f);
   d.move(island(d.lead), 100.0f, 50.0f);
   d.move(block(d.a), 30.0f, 5.0f, kIslands, 1);
-  d.move(block(d.b), 31.0f, 0.0f, kCards);
+  d.move(block(d.b), 31.0f, 0.0f);
   d.move(row(d.band), 0.0f, 500.0f);
   d.move(island(d.bass), 9.0f, 9.0f);
   d.home(island(d.pad), 0.0f, 400.0f);
@@ -490,7 +486,7 @@ TEST_CASE("circuit places: a copy of a track is laid out inside as its original,
     CHECK(stands(d.spot(island(lead)), 100.0f, 50.0f, true));
     CHECK(stands(d.spot(block(copyOf(*e, d.a))), 30.0f, 5.0f, true));
     CHECK(d.spot(block(copyOf(*e, d.a)))->band == 1);
-    CHECK(stands(d.spot(block(copyOf(*e, d.b)), kCards), 31.0f, 0.0f, true));
+    CHECK(stands(d.spot(block(copyOf(*e, d.b))), 31.0f, 0.0f, true));
     CHECK(stands(d.spot(row(band)), 0.0f, 500.0f, true));
     CHECK(stands(d.spot(island(pad)), 0.0f, 400.0f, false));
     CHECK(stands(d.spot(island(d.band)), 70.0f, 0.0f, true));  // the original
@@ -517,8 +513,7 @@ TEST_CASE("circuit places: a copy of a track is laid out inside as its original,
     commit(other, e);
     const Project& p = *other.current();
     REQUIRE(p.circuitPlaces);
-    CHECK(p.circuitPlaces->of(kIslands).places.size() == 3);  // Lead, its block, the row; not Band
-    CHECK(p.circuitPlaces->of(kCards).places.size() == 1);
+    CHECK(p.circuitPlaces->of(kIslands).places.size() == 4);  // Lead, its two blocks, the row; not Band
     const CircuitPlace* lead = p.circuitPlaces->of(kIslands).find(island(copied(made, d.lead)));
     REQUIRE(lead != nullptr);
     CHECK(lead->x == 100.0f);
@@ -532,17 +527,17 @@ TEST_CASE("circuit places: in the file as they are; none, no word of them") {
   d.move(island(d.lead), 100.0f, -50.0f);
   d.move(block(d.a), 30.0f, 5.0f, kIslands, -1);
   d.move(node(d.bass), 1.0f, 1.0f);
-  d.move(mixer(d.master()), 1.0e7f, 0.0f, CircuitLayout::Free);
+  d.move(mixer(d.master()), 1.0e7f, 0.0f);
   d.home(island(d.pad), 0.0f, 400.0f);
   d.home(island(d.lead), 1.0f, 400.0f);  // under the user's place: where a reset has it go
   d.home(row(d.band), 0.0f, 500.0f);
-  d.home(island(d.master()), 0.0f, 0.0f, CircuitLayout::Columns);
+  d.home(island(d.master()), 0.0f, 0.0f);
   const std::string text = save(d);
   const LoadedProject again = reload(text);
   CHECK(*again.project == d.p());
   REQUIRE(again.view.circuitHomes);
   CHECK(*again.view.circuitHomes == *d.store.view().circuitHomes);
-  const auto twice = serializeProject(*again.project, again.view);
+  const auto twice = pq::test::spaced(serializeProject(*again.project, again.view));
   REQUIRE(twice.ok());
   CHECK(*twice == text);
   const std::string lead = std::to_string(d.lead.value), a = std::to_string(d.a.value);
@@ -553,7 +548,7 @@ TEST_CASE("circuit places: in the file as they are; none, no word of them") {
   d.edit(ops::moveTracks(d.p(), std::vector{d.pad}, {}));
   d.edit(ops::deleteTracks(d.p(), std::vector{d.lead}));
   const LoadedProject later = reload(save(d));
-  CHECK(later.view.circuitHomes->of(kIslands).places.size() == 1);  // Band's row
+  CHECK(later.view.circuitHomes->of(kIslands).places.size() == 2);  // Band's row, the master
 }
 
 TEST_CASE("circuit places: a wrong entry in a file is named, and costs only itself") {
@@ -585,9 +580,9 @@ TEST_CASE("circuit places: a wrong entry in a file is named, and costs only itse
   }
 }
 
-// What the user sees: where every island, row and top-level block is, in each layout.
+// What the user sees: where every island, row and top-level block is.
 namespace {
-using Picture = std::map<std::pair<int, PlaceKey>, CircuitPlace>;
+using Picture = std::map<PlaceKey, CircuitPlace>;
 
 struct World {  // a document with the view's arranger beside it: what has no place gets a home, once
   DocumentStore store;
@@ -607,29 +602,23 @@ struct World {  // a document with the view's arranger beside it: what has no pl
     });
   }
   int arrange() {
-    int made = 0;
-    for (const CircuitLayout l : {kCards, kIslands}) {
-      std::vector<CircuitPlace> homes;
-      each([&](PlaceKey k, uint32_t parent) {
-        if (!circuitSpot(p(), store.view(), l, k, parent)) homes.push_back({k, parent, next += 10.0f, -next, static_cast<int32_t>(draw(3)), 0});
-      });
-      keepCircuitHomes(store.view(), p(), l, homes);
-      made += static_cast<int>(homes.size());
-    }
-    return made;
+    std::vector<CircuitPlace> homes;
+    each([&](PlaceKey k, uint32_t parent) {
+      if (!circuitSpot(p(), store.view(), kIslands, k, parent)) homes.push_back({k, parent, next += 10.0f, -next, static_cast<int32_t>(draw(3)), 0});
+    });
+    keepCircuitHomes(store.view(), p(), kIslands, homes);
+    return static_cast<int>(homes.size());
   }
   Picture picture() const {
     Picture out;
-    for (const CircuitLayout l : {kCards, kIslands}) {
-      each([&](PlaceKey k, uint32_t parent) {
-        const auto s = circuitSpot(p(), store.view(), l, k, parent);
-        REQUIRE(s);
-        out[{static_cast<int>(l), k}] = {k, parent, s->x, s->y, s->band, s->user};
-      });
-      if (p().circuitPlaces)
-        for (const CircuitPlace& c : p().circuitPlaces->of(l).places)
-          if (c.key.part == PlacePart::Block) out[{static_cast<int>(l), c.key}] = c;
-    }
+    each([&](PlaceKey k, uint32_t parent) {
+      const auto s = circuitSpot(p(), store.view(), kIslands, k, parent);
+      REQUIRE(s);
+      out[k] = {k, parent, s->x, s->y, s->band, s->user};
+    });
+    if (p().circuitPlaces)
+      for (const CircuitPlace& c : p().circuitPlaces->of(kIslands).places)
+        if (c.key.part == PlacePart::Block) out[c.key] = c;
     return out;
   }
 };
@@ -657,7 +646,6 @@ TEST_CASE("circuit places: whatever is done, undo and redo show the very picture
           if (!d->group.valid()) blocks.push_back(d->id);
       });
       const auto any = [&](const auto& v) { return v[w.draw(static_cast<uint32_t>(v.size()))]; };
-      const CircuitLayout l = w.draw(2) != 0 ? kIslands : kCards;
       const At at{static_cast<float>(w.draw(2000)), static_cast<float>(w.draw(2000)) - 1000.0f, static_cast<int32_t>(w.draw(2))};
       std::optional<ops::EditResult> e;
       const int kind = main.size() < 3 ? 0 : static_cast<int>(w.draw(11));
@@ -668,7 +656,7 @@ TEST_CASE("circuit places: whatever is done, undo and redo show the very picture
         case 3: e = ops::deleteTracks(p, std::vector{any(main)}); break;
         case 4: e = ops::duplicateTracks(p, ids, std::vector{any(main)}); break;
         case 5: if (!groups.empty()) e = ops::ungroupTracks(p, std::vector{any(groups)}); break;
-        case 6: e = ops::resetCircuitLayout(p, l, w.draw(2) != 0 ? any(main) : TrackId{}); break;
+        case 6: e = ops::resetCircuitLayout(p, kIslands, w.draw(2) != 0 ? any(main) : TrackId{}); break;
         case 7: {
           const TrackId t = any(main);
           if (findTrackPtr(p, t)->kind != TrackKind::Group) e = ops::addDevice(p, ids, t, std::string(kValueDevice), DeviceKind::AudioEffect, ops::kOffPath);
@@ -676,7 +664,7 @@ TEST_CASE("circuit places: whatever is done, undo and redo show the very picture
         }
         default: {
           ops::Edit m;
-          m.command = SetCircuitPlaces{l, {{blocks.empty() || w.draw(2) != 0 ? island(any(main)) : block(any(blocks)), at}}, {}};
+          m.command = SetCircuitPlaces{kIslands, {{blocks.empty() || w.draw(2) != 0 ? island(any(main)) : block(any(blocks)), at}}, {}};
           e = std::move(m);
         }
       }
@@ -747,21 +735,17 @@ TEST_CASE("circuit places: a big set (134 tracks, 4658 blocks) costs its file so
   for (size_t g = 0; g + 5 <= 130; g += 5) edit(ops::groupTracks(*store.current(), store.ids(), std::vector(tracks.begin() + static_cast<std::ptrdiff_t>(g), tracks.begin() + static_cast<std::ptrdiff_t>(g) + 5)));
 
   const std::string none = *serializeProject(*store.current(), store.view());
-  // Opened once in each of the four layouts: a home for every island and row.
+  // Opened once: a home for every island and row.
   const PlaceIndex index(*store.current());
-  size_t homes = 0;
-  for (size_t l = 0; l < kCircuitLayouts; ++l) {
-    std::vector<CircuitPlace> made;
-    float at = -30000.0f;
-    forEachTrack(*store.current(), [&](const Track& t, const Track*) {
-      for (const PlaceKey k : {island(t.id), row(t.id)})
-        if (const uint32_t parent = index.parentOf(k)) made.push_back({k, parent, at += 313.0f, -at, static_cast<int32_t>(made.size() % 4), 0});
-    });
-    keepCircuitHomes(store.view(), *store.current(), static_cast<CircuitLayout>(l), made);
-    homes = made.size();
-  }
+  std::vector<CircuitPlace> homes;
+  float at = -30000.0f;
+  forEachTrack(*store.current(), [&](const Track& t, const Track*) {
+    for (const PlaceKey k : {island(t.id), row(t.id)})
+      if (const uint32_t parent = index.parentOf(k)) homes.push_back({k, parent, at += 313.0f, -at, static_cast<int32_t>(homes.size() % 4), 0});
+  });
+  keepCircuitHomes(store.view(), *store.current(), kIslands, homes);
   const std::string opened = *serializeProject(*store.current(), store.view());
-  // Every tenth block and every fourth island moved by hand, in one of them.
+  // Every tenth block and every fourth island moved by hand.
   SetCircuitPlaces c;
   size_t n = 0;
   forEachTrack(*store.current(), [&](const Track& t, const Track*) {
@@ -770,9 +754,9 @@ TEST_CASE("circuit places: a big set (134 tracks, 4658 blocks) costs its file so
   });
   REQUIRE(store.dispatch(c).ok());
   const std::string moved = *serializeProject(*store.current(), store.view());
-  MESSAGE("the file: ", none.size(), " bytes; ", homes, " homes in each of four layouts: +", opened.size() - none.size(), "; ", c.places.size(),
-          " things moved in one: +", moved.size() - opened.size());
-  CHECK(opened.size() - none.size() < 4 * 5000);  // [12345, -12345, -12345, 1] at most
+  MESSAGE("the file: ", none.size(), " bytes; ", homes.size(), " homes: +", opened.size() - none.size(), "; ", c.places.size(),
+          " things moved: +", moved.size() - opened.size());
+  CHECK(opened.size() - none.size() < 5000);  // [12345, -12345, -12345, 1] at most
   CHECK(moved.size() - opened.size() < 28 * c.places.size());
   CHECK(*reload(moved).project == *store.current());
 }
@@ -791,7 +775,6 @@ TEST_CASE("circuit places (IS.16): a shuffle is one undo step that touches no so
   CHECK_FALSE(d.store.lastChanges().structural());
   CHECK(sameButPlaces(d.p(), *before));
   CHECK(d.p().circuitPlaces->of(kIslands).shuffles == 1);
-  CHECK(d.p().circuitPlaces->of(kCards).shuffles == 0);
   CHECK(stands(d.spot(island(d.lead)), 100.0f, 50.0f, true));
   CHECK_FALSE(d.spot(island(d.pad)));
   d.home(island(d.pad), 700.0f, 0.0f);  // the arranger's, in the other picture
@@ -904,7 +887,7 @@ TEST_CASE("circuit places (IS.16): the shuffles and which arrangement the homes 
   CHECK(*again.view.circuitHomes == *d.store.view().circuitHomes);
   CHECK(stands(circuitSpot(*again.project, again.view, kIslands, island(d.bass), d.master().value, 261), 5.0f, 6.0f, false));
   CHECK_FALSE(circuitSpot(*again.project, again.view, kIslands, island(d.bass), d.master().value));
-  CHECK(*serializeProject(*again.project, again.view) == text);
+  CHECK(*pq::test::spaced(serializeProject(*again.project, again.view)) == text);
   // The homes of before a shuffle are not written.
   d.edit(ops::shuffleCircuitLayout(d.p(), kIslands));
   CHECK(save(d).find("\"homes\"") == std::string::npos);

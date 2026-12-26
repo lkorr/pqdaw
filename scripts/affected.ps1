@@ -30,6 +30,12 @@
   for its metadata, spectrum and resampling code and do not run kernels. A change to a dsp public header still
   BUILDS every dependent (compile errors), it only skips running the ones that cannot observe it.
 
+  OPT J1: a file in a view's folder (src/views/src/<folder>/, include/pq/views/<folder>/) does not change what plays. Of
+  pq_tests_playback only the entry pq_tests_playback_views runs for it (the cases of the files that drive the views,
+  pq_add_test VIEW_ENTRY), and pq_tests_meta_math not at all; a header still builds it. Not so for what the playback side
+  of pq_app includes from a view's folder (the modulation source, the taps, the group responses ...), found by grep, nor
+  for the files beside the folders (view_context, live_modulation, waveforms ...): those run all dependents.
+
   Use from scripts/build.ps1 -Affected; standalone it prints the plan.
 
 .EXAMPLE
@@ -122,10 +128,25 @@ function Get-HeaderUsers([string] $file) {
       Where-Object { @($graph[$_].sources | Where-Object { $sources.Contains($_) }).Count -gt 0 } | Sort-Object)
 }
 
+# OPT J1: whether what plays may depend on this file of a view's folder: pq_app includes it (or the header it belongs to:
+# automation.h, automation_follow.cpp) in other files than those of the window.
+$playedViews = $null
+function Test-PlayedView([string] $file) {
+  if ($null -eq $script:playedViews) {
+    $script:playedViews = @(Get-ChildItem (Join-Path $root 'src/app') -Recurse -File -Include *.cpp, *.h |
+        Where-Object { $_.BaseName -notin 'project_tab', 'shell_app', 'bug_reporter', 'commands' } |
+        Select-String -Pattern '^\s*#\s*include\s*"pq/views/([^/"]+/[^/"]+)\.h"' |
+        ForEach-Object { $_.Matches[0].Groups[1].Value } | Sort-Object -Unique)
+  }
+  $rest = $file -replace '^src/views/(src|include/pq/views)/', ''
+  return @($script:playedViews | Where-Object { $rest -match ('^' + [regex]::Escape($_) + '(_[^/]*)?\.(h|cpp)$') }).Count -gt 0
+}
+
 $all = $false
 $run = [Collections.Generic.SortedSet[string]]::new()      # executables whose tests run
 $build = [Collections.Generic.SortedSet[string]]::new()    # extra targets built without running tests
 $stdlibReaders = $null
+$viewEntry = $false  # OPT J1: the playback tests that drive the views, without the others
 $lint = $false  # MT.5: the static-state lint (scripts/lint_statics.ps1) over the code audio tasks run
 
 foreach ($f in $Files) {
@@ -182,6 +203,12 @@ foreach ($f in $Files) {
         $audio | ForEach-Object { [void]$run.Add($_) }
         if ($lower -match '/include/') { $deps | Where-Object { $audio -notcontains $_ } | ForEach-Object { [void]$build.Add($_) } }
         Say "  $f -> dsp kernels: run $($audio -join ', ')"
+      } elseif ($o -eq 'pq_views' -and $lower -match '^src/views/(src|include/pq/views)/[^/]+/' -and -not (Test-PlayedView $lower)) {
+        $seen = @($deps | Where-Object { $_ -notin 'pq_tests_playback', 'pq_tests_meta_math' })
+        $seen | ForEach-Object { [void]$run.Add($_) }
+        $viewEntry = $true; [void]$build.Add('pq_tests_playback')
+        if ($lower -match '\.h$') { [void]$build.Add('pq_tests_meta_math') }
+        Say "  $f -> a view: run $($seen -join ', '), pq_tests_playback_views"
       } else {
         $deps | ForEach-Object { [void]$run.Add($_) }
         Say "  $f -> dependents of ${o}: $($deps -join ', ')"
@@ -197,6 +224,7 @@ $tests = @($run | Where-Object { $graph.ContainsKey($_) })
 $patterns = @()
 $testExes = @($tests | Where-Object { $graph[$_].kind -eq 'test' })
 if ($testExes) { $patterns += "($($testExes -join '|'))(_.*)?" }
+if ($viewEntry) { $patterns += 'pq_tests_playback_views' }
 if ($tests -contains 'pqdaw') { $patterns += 'pqdaw_.*' }
 if ($build -contains 'pq_tools_append_results') { $patterns += 'pq_tools_append_results' }
 if ($build -contains 'pq_bench_dsp') { $patterns += 'pq_bench_runner_smoke' }

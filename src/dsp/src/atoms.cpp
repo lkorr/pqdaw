@@ -536,7 +536,7 @@ bool fmaRange(ValueRange a, ValueRange b, ValueRange c, ValueRange& o) noexcept 
 ValueRange unite(ValueRange a, ValueRange b) noexcept { return {std::min(a.lo, b.lo), std::max(a.hi, b.hi)}; }
 
 // The dB conversions: exact at ±0 / ±inf (gain_to_db(0) = −inf, db_to_gain(−inf) = 0, both kernels), otherwise the
-// double value widened by far more than either kernel's error (units.h: ≤ 4e-5 dB, ≤ 2e-6 relative).
+// double value widened by far more than either kernel's error (the fast ones': ≤ 4e-5 dB, ≤ 2e-6 relative).
 float toDb(float g, bool up) noexcept {
   if (g < std::numeric_limits<float>::min()) return -kInf;  // 0 and denormals (flushed on audio threads: −inf)
   if (g == kInf) return kInf;

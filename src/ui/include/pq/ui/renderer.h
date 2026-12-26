@@ -225,6 +225,10 @@ public:
     uint64_t pictureFrames = 0;    // LOD.1: frames that recorded picture jobs, the pictures stored and moved in them
     uint64_t pictureStores = 0, pictureMoves = 0;
     uint64_t pictureBytesUploaded = 0;  // masters' vertices + indices copied into GPU buffers
+    // OPT D1: what the frames were made of: vertices and indices copied (all layers), and what record() made of the commands.
+    uint64_t vertices = 0, indices = 0;
+    uint64_t commands = 0, clipTests = 0;  // with something in the target; commands held against a damage rect
+    uint64_t draws = 0, scissors = 0, textureBinds = 0;
   };
   const Stats& stats() const noexcept { return stats_; }
   // GPU memory of the glyph atlas pages (VMA allocation sizes).
@@ -233,6 +237,9 @@ public:
   VkDeviceSize tilesGpuBytes() const noexcept;
   // GPU memory of the picture pages, the scratch and the masters' buffers (VMA allocation sizes; 0 until the first picture).
   VkDeviceSize picturesGpuBytes() const noexcept;
+  // OPT D7: the buffers of the frames' own vertices and indices, all slots.
+  VkDeviceSize drawBufferBytes() const noexcept;
+  void setClockForTest(double (*clock)() noexcept) noexcept { clock_ = clock; }  // (what they have been too large for: KeptSize)
 
 private:
   Renderer() = default;
@@ -282,6 +289,8 @@ private:
 
   Status ensureBuffer(Buffer& b, VkDeviceSize need, VkBufferUsageFlags usage);
   void destroyBuffer(Buffer& b) noexcept;
+  // A slot's buffer for a frame that needs `need` bytes; one far too large for long goes first (OPT D7). The slot's last frame is done.
+  Status frameBuffer(Buffer& b, KeptSize& kept, VkDeviceSize need, VkBufferUsageFlags usage);
   enum class TexKind : uint8_t { Colour, Coverage, Levels, Target };
   Status createImage(Texture& t, uint32_t w, uint32_t h, TexKind kind, TextureFilter filter);
   uint32_t nextId() const noexcept;     // the user id the next texture gets (0: the table is full)
@@ -351,6 +360,8 @@ private:
 
   std::array<Buffer, kMaxFramesInFlight> vertexBuffers_{};  // transient layers, concatenated
   std::array<Buffer, kMaxFramesInFlight> indexBuffers_{};
+  std::array<KeptSize, kMaxFramesInFlight> vertexKept_{}, indexKept_{};
+  double (*clock_)() noexcept = &keptClock;
   // A run of up to kRunIndices consecutive indices of one command and the bounding box of its vertices: partial
   // frames draw only the runs of a retained layer that reach a damage rect (in order, consecutive runs merged
   // into one draw), so a 2 px playhead over a 77k-vertex static scene does not re-process the whole scene.
@@ -378,7 +389,7 @@ private:
   };
   std::array<std::array<LayerBinding, kMaxFrameLayers>, kMaxFramesInFlight> bindings_{};
   std::array<uint32_t, kMaxFramesInFlight> bindingCount_{};
-  Stats stats_;
+  mutable Stats stats_;  // (record() counts)
 };
 
 }  // namespace pq::ui

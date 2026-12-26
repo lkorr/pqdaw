@@ -92,6 +92,7 @@ public:
 
 protected:
   uint32_t wantFlags() const noexcept override { return devices::kWantScope; }
+  uint32_t wantFrames(double) const noexcept override { return uint32_t{dsp::ScopeTracker::kMaxWindow / 2}; }  // (needPitch at most)
   void sendRequest(devices::SpectrumFeed&) const override {}
   bool hasClear() const noexcept override { return false; }
   void feedChanged() override {

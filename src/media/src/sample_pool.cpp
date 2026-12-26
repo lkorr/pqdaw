@@ -856,7 +856,7 @@ void SamplePool::startDiskThread() {
   disk_ = std::make_unique<DiskState>();
   disk_->local.resize(streams_.slotCount());
   for (uint32_t i = 0; i < kMaxInflight; ++i) {
-    disk_->staging.emplace_back(kStagingBytes);
+    disk_->staging.emplace_back();  // OPT F3: made at its first read (32 of them, 8 MiB a project, most of it never used)
     disk_->events[i] = CreateEventW(nullptr, TRUE, FALSE, nullptr);
   }
   disk_->timer = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
@@ -1044,6 +1044,7 @@ bool SamplePool::diskPass() {
     job.ov.hEvent = disk_->events[j];
     ResetEvent(disk_->events[j]);
     const DWORD bytes = static_cast<DWORD>(job.count * src.blockAlign);
+    if (disk_->staging[j].empty()) disk_->staging[j] = AlignedBuffer<uint8_t>(kStagingBytes);
     if (!ReadFile(src.file.handle(), disk_->staging[j].data(), bytes, nullptr, &job.ov) &&
         GetLastError() != ERROR_IO_PENDING)
       job.count = 0;  // read error: the stream stays where it is (underruns show it)

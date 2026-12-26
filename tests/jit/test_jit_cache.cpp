@@ -21,6 +21,7 @@
 #include <thread>
 #include <vector>
 
+#include "../../src/jit/src/cache.h"
 #include "../engine/interp_harness.h"
 #include "pq/jit/compiler.h"
 
@@ -55,14 +56,17 @@ struct TempDir {
   }
   uint64_t bytes() const {
     uint64_t b = 0;
-    for (const fs::path& p : entries()) b += fs::file_size(p);
+    for (const char* ext : {".pqjit", ".pqstage"})  // (OPT G3: the units and their stage codes)
+      for (const fs::path& p : entries(ext)) b += fs::file_size(p);
     return b;
   }
 };
 
 std::unique_ptr<jit::Compiler> makeCompiler(const jit::CacheConfig& cache, jit::Target target = jit::Target::Host,
-                                            uint32_t codeGenLevel = jit::CompilerConfig::kDefaultCodeGenLevel) {
+                                            uint32_t codeGenLevel = jit::CompilerConfig::kDefaultCodeGenLevel,
+                                            uint64_t build = 0) {
   jit::CompilerConfig cfg;
+  cfg.binarySalt = build;  // OPT G1: not 0: another build of the executable, as far as the cache knows
   cfg.cache = cache;
   cfg.target = target;
   cfg.codeGenLevel = codeGenLevel;
@@ -446,7 +450,7 @@ TEST_CASE("jit cache: truncated, corrupted and foreign entries are rejected, rec
     std::ifstream f(entry, std::ios::binary);
     good.assign(std::istreambuf_iterator<char>(f), {});
   }
-  REQUIRE(good.size() > 256);
+  REQUIRE(good.size() > 128);  // (OPT G3: the machine code is in files of its own, "OPT G1: a stage code's file …")
   struct Damage {
     const char* what;
     std::vector<char> (*apply)(std::vector<char>);
@@ -454,8 +458,8 @@ TEST_CASE("jit cache: truncated, corrupted and foreign entries are rejected, rec
   const Damage damages[] = {
       {"empty file", [](std::vector<char>) { return std::vector<char>(); }},
       {"header only", [](std::vector<char> b) { b.resize(64); return b; }},
-      {"truncated object", [](std::vector<char> b) { b.resize(b.size() - 100); return b; }},
-      {"one bit flipped in the object", [](std::vector<char> b) { b[b.size() - 50] ^= 4; return b; }},
+      {"truncated", [](std::vector<char> b) { b.resize(b.size() - 20); return b; }},
+      {"one bit flipped in the stage codes' keys", [](std::vector<char> b) { b[b.size() - 5] ^= 4; return b; }},
       {"one bit flipped in the payload hash", [](std::vector<char> b) { b[41] ^= 1; return b; }},
       {"another key in the header", [](std::vector<char> b) { b[16] ^= 1; return b; }},
       {"another format version", [](std::vector<char> b) { b[8] ^= 1; return b; }},
@@ -485,6 +489,225 @@ TEST_CASE("jit cache: truncated, corrupted and foreign entries are rejected, rec
     CHECK(c2->counters().diskHits == 1);
     CHECK(c2->counters().rejected == 0);
   }
+}
+
+// ---- OPT G1 / G3: stage codes in files of their own, keyed without the executable -----------------------------------------
+
+namespace {
+
+// Another build of the executable on the same directory.
+std::unique_ptr<jit::Compiler> otherBuild(const fs::path& dir, bool verify = false, uint64_t salt = 1) {
+  return makeCompiler(cacheIn(dir, verify), jit::Target::Host, jit::CompilerConfig::kDefaultCodeGenLevel, salt);
+}
+
+jit::detail::Key keyOf(const fs::path& stageFile) {
+  const std::string hex = stageFile.stem().string();
+  REQUIRE(hex.size() == 32);
+  jit::detail::Key k;
+  k.hi = std::stoull(hex.substr(0, 16), nullptr, 16);
+  k.lo = std::stoull(hex.substr(16), nullptr, 16);
+  return k;
+}
+
+}  // namespace
+
+TEST_CASE("OPT G1: another build of the executable compiles no stage code whose IR stayed the same, and plays the same bits") {
+  TempDir dir("build");
+  const std::vector<Compiled> patches = compileAll(sampleFiles());
+  {
+    auto a = makeCompiler(cacheIn(dir.path, false));
+    for (const Compiled& p : patches) checkAgainstInterpreter(p, *a);
+    CHECK(a->counters().stageCompiles > 0);
+  }
+  const size_t units = dir.entries().size(), codes = dir.entries(".pqstage").size();
+  REQUIRE(codes > 0);
+  {
+    auto b = otherBuild(dir.path);
+    for (const Compiled& p : patches) {
+      jit::CompileStats st;
+      checkAgainstInterpreter(p, *b, &st);
+      CHECK(st.stagesCompiled == 0);
+    }
+    const jit::CacheCounters c = b->counters();
+    CHECK(c.diskHits == 0);  // the units' entries are the other build's: the IR was generated …
+    CHECK(c.stageCompiles == 0);  // … and LLVM compiled none of it
+    CHECK(c.stageLoads > 0);
+    CHECK(c.rejected == 0);
+  }
+  // Its units have entries of their own now; the machine code is there once (G3).
+  CHECK(dir.entries().size() == 2 * units);
+  CHECK(dir.entries(".pqstage").size() == codes);
+  // verify: a third build compiles them all the same, and gets every byte the files hold.
+  auto v = otherBuild(dir.path, true, 2);
+  for (const Compiled& p : patches) checkAgainstInterpreter(p, *v);
+  CHECK(v->counters().stageCompiles > 0);
+  CHECK(v->counters().stageLoads == 0);
+  CHECK(v->counters().verifyMismatches == 0);
+}
+
+// A stage code reaches its kernels through the image's pointer table by slot number, so its IR does not say which they are:
+// patches that differ only in a kernel can have one stage code. The table is never a file's when the code is another build's:
+// the build that asks fills it from its own code generation. Each patch must play its own kernel.
+TEST_CASE("OPT G1: a stage code from disk calls the kernels of the patch that loads it, not of the one that stored it") {
+  TempDir dir("kernels");
+  uint32_t loaded = 0;
+  uint64_t build = 0;
+  for (const char* fn : {"exp", "log", "sin", "tan", "db_to_gain", "gain_to_db"}) {
+    const Compiled p = compileText(std::string("patch P { in x : audio\n out y : audio\n y = ") + fn + "(x * 0.5 + 0.75) }");
+    jit::CompileStats st;
+    auto c = otherBuild(dir.path, false, ++build);  // (a new compiler each: nothing shared in memory)
+    checkAgainstInterpreter(p, *c, &st);
+    loaded += st.stagesLoaded;
+  }
+  CHECK(loaded >= 1);  // some of them do share a code
+}
+
+TEST_CASE("OPT G1: a stage code's key has every input of its compile; the image's has the executable and PQ_JIT_LOOP_SLICES (K9)") {
+  namespace d = jit::detail;
+  const d::Key ir{1, 2}, exe{3, 4};
+  const d::KeyOptions base{"cpu", "+a", 3, 1, false, 0, true};
+  const d::Key k = d::stageKey(ir, base);
+  CHECK(k == d::stageKey(ir, base));
+  CHECK_FALSE(k == d::stageKey(d::Key{1, 3}, base));
+  CHECK_FALSE(k == d::stageKey(d::Key{2, 2}, base));
+  const d::KeyOptions others[] = {{"cpv", "+a", 3, 1, false, 0, true}, {"cpu", "+a,+b", 3, 1, false, 0, true},
+                               {"cpu", "+a", 0, 1, false, 0, true}, {"cpu", "+a", 3, 2, false, 0, true},
+                               {"cpu", "+a", 3, 1, true, 0, true},  {"cpu", "+a", 3, 1, false, 1, true}};
+  for (const d::KeyOptions& o : others) {
+    CHECK_FALSE(k == d::stageKey(ir, o));
+    CHECK_FALSE(d::cacheKey(ir, base, exe) == d::cacheKey(ir, o, exe));
+  }
+  CHECK_FALSE(d::cacheKey(ir, base, exe) == d::cacheKey(ir, base, d::Key{3, 5}));
+  d::KeyOptions frames = base;
+  frames.loopSlices = false;
+  CHECK_FALSE(d::cacheKey(ir, base, exe) == d::cacheKey(ir, frames, exe));
+}
+
+TEST_CASE("OPT G1: a stage code's file that is damaged, foreign or gone is compiled again, never run") {
+  TempDir dir("stagefile");
+  const std::vector<Compiled> fm = compileAll({text_util::casesDir() / "fm_voice.pqp"});
+  REQUIRE(!fm.empty());
+  const Compiled& p = fm.front();
+  {
+    auto a = makeCompiler(cacheIn(dir.path, false));
+    REQUIRE(a->compile(p.sched, optionsFor(p)).ok());
+  }
+  REQUIRE(!dir.entries(".pqstage").empty());
+  const fs::path file = dir.entries(".pqstage").front();
+  std::vector<char> good;
+  {
+    std::ifstream f(file, std::ios::binary);
+    good.assign(std::istreambuf_iterator<char>(f), {});
+  }
+  REQUIRE(good.size() > 512);
+  using Bytes = std::vector<char>;
+  struct Damage {
+    const char* what;
+    Bytes (*apply)(Bytes);
+  };
+  const Damage damages[] = {
+      {"empty", [](Bytes) { return Bytes(); }},
+      {"truncated", [](Bytes b) { b.resize(b.size() / 2); return b; }},
+      {"one bit flipped in the object", [](Bytes b) { b[b.size() / 2] ^= 4; return b; }},
+      {"another key in the header", [](Bytes b) { b[16] ^= 1; return b; }},
+      {"another format version", [](Bytes b) { b[8] ^= 1; return b; }},
+      {"a unit's magic", [](Bytes b) { b[5] = 'C'; return b; }},
+      {"a byte appended", [](Bytes b) { b.push_back(0); return b; }},
+  };
+  for (const uint64_t build : {uint64_t{0}, uint64_t{1}}) {  // through the unit's entry; stage by stage
+    for (const Damage& d : damages) {
+      CAPTURE(build);
+      INFO(std::string(d.what));
+      {
+        std::ofstream f(file, std::ios::binary | std::ios::trunc);
+        const Bytes bad = d.apply(good);
+        f.write(bad.data(), static_cast<std::streamsize>(bad.size()));
+      }
+      for (const fs::path& e : dir.entries())  // (the other build's entry, from the round before)
+        if (build != 0) fs::remove(e);
+      auto c = otherBuild(dir.path, false, build);
+      jit::CompileStats st;
+      checkAgainstInterpreter(p, *c, &st);
+      CHECK(c->counters().rejected == 1);
+      CHECK(st.stagesCompiled >= 1);
+      std::ifstream f(file, std::ios::binary);
+      CHECK(Bytes(std::istreambuf_iterator<char>(f), {}) == good);  // written again, byte for byte
+    }
+  }
+  fs::remove(file);
+  auto c = otherBuild(dir.path, false, 1);
+  jit::CompileStats st;
+  checkAgainstInterpreter(p, *c, &st);
+  CHECK(c->counters().rejected == 0);
+  CHECK(st.stagesCompiled >= 1);
+  CHECK(fs::exists(file));
+}
+
+TEST_CASE("OPT G1: verify compiles a stage code that has a file and compares the bytes") {
+  TempDir dir("stageverify");
+  const Compiled p = compileText("patch P { in x : audio\n out y : audio\n y = tanh(x * 3) + z1(x) }");
+  {
+    auto a = makeCompiler(cacheIn(dir.path, false));
+    REQUIRE(a->compile(p.sched, optionsFor(p)).ok());
+  }
+  REQUIRE(!dir.entries(".pqstage").empty());
+  const fs::path file = dir.entries(".pqstage").front();
+  const jit::detail::Key key = keyOf(file);
+  jit::detail::StageFile code;
+  REQUIRE(jit::detail::readStage(dir.path, key, false, code) == jit::detail::ReadResult::Hit);
+  const std::vector<uint8_t> good = code.object;
+  code.object[4] ^= 1;  // the COFF header's time stamp: a whole, valid file that is not what LLVM makes
+  fs::remove(file);
+  REQUIRE(jit::detail::writeStage(dir.path, key, code.irInstructions, code.deps, code.object).ok);
+  auto v = otherBuild(dir.path, true);
+  checkAgainstInterpreter(p, *v);
+  CHECK(v->counters().verifyMismatches == 1);
+  REQUIRE(jit::detail::readStage(dir.path, key, false, code) == jit::detail::ReadResult::Hit);
+  CHECK(code.object == good);  // replaced
+}
+
+TEST_CASE("OPT G1: quickFirst gets the final image at once from another build's stage codes") {
+  TempDir dir("quickbuild");
+  const std::vector<Compiled> fm = compileAll({text_util::casesDir() / "fm_voice.pqp"});
+  REQUIRE(!fm.empty());
+  const Compiled& p = fm.front();
+  {
+    auto a = makeCompiler(cacheIn(dir.path, false));
+    REQUIRE(a->compile(p.sched, optionsFor(p)).ok());
+  }
+  jit::CompileOptions quick = optionsFor(p);
+  quick.quickFirst = true;
+  auto b = otherBuild(dir.path);
+  jit::CompileStats st;
+  checkAgainstInterpreter(p, *b, &st, quick);
+  CHECK_FALSE(st.refine);
+  CHECK(st.pairedStages > 0);
+  CHECK(b->counters().stageCompiles == 0);
+  // Without them it is a first image, as before.
+  TempDir empty("quickbuild_empty");
+  auto c = otherBuild(empty.path);
+  checkAgainstInterpreter(p, *c, &st, quick);
+  CHECK(st.refine);
+  CHECK(st.pairedStages == 0);
+}
+
+// The stage codes kept after their images are gone are bounded by the memory they hold: each is linked into a block of whole
+// 64 KiB, several times its object.
+TEST_CASE("OPT G2a: the kept stage codes are counted with the blocks they are linked into") {
+  auto c = makeCompiler(jit::CacheConfig{});
+  CHECK(c->counters().retainedBytes == 0);
+  uint64_t objects = 0, codes = 0;
+  for (const char* k : {"3", "4", "5"}) {
+    const Compiled p = compileText(std::string("patch P { in x : audio\n out y : audio\n y = tanh(x * ") + k + ") }");
+    jit::CompileStats st;
+    REQUIRE(c->compile(p.sched, optionsFor(p), &st).ok());  // (the image goes at once)
+    REQUIRE(st.stagesCompiled >= 1);
+    REQUIRE(st.stagesShared == 0);
+    codes += st.stagesCompiled;
+    objects += st.objectBytes;
+  }
+  CHECK(c->counters().retainedBytes >= objects + codes * 65536);
+  CHECK((c->counters().retainedBytes - objects) % 65536 == 0);
 }
 
 TEST_CASE("jit cache: concurrent writers and readers of one directory never see half an entry") {

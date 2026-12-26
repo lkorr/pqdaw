@@ -477,7 +477,10 @@ TEST_CASE("note devices (DR.3): the Drum Sequencer's type, params from the engin
   CHECK(t->stage == NoteStageKind::DrumSequencer);
   CHECK(t->in == ChainSignal::Notes);
   CHECK(t->out == ChainSignal::Notes);
-  CHECK(noteDeviceTypes().size() == 2);
+  CHECK(allNoteDeviceTypes().size() == 2);
+  REQUIRE(shelvedNoteDeviceTypes().size() == 1);  // OPT K: not offered (pq/views/shelved.h), and all below goes on
+  CHECK(shelvedNoteDeviceTypes().front().id == t->id);
+  CHECK(noteDeviceTypes().size() == 1);
   REQUIRE(t->params.size() == std::size(pq::engine::kDrumSeqParamInfo));
   for (size_t i = 0; i < t->params.size(); ++i) {
     const pq::engine::DrumSeqParamInfo& r = pq::engine::kDrumSeqParamInfo[i];

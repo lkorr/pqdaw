@@ -507,7 +507,7 @@ void VoiceEngine::clearLanes() {
   // plus one per Pitch / Gain event (≤ maxEventsPerBlock this block and as many carried).
   const size_t opCap = 2 * static_cast<size_t>(cfg_.maxEventsPerBlock) + 8 * static_cast<size_t>(lanes_);
   ops_.assign(opCap, LaneOp{});
-  sortedOps_.assign(opCap, LaneOp{});
+  sortedOps_.assign(opCap, 0u);
   carry_.assign(opCap, LaneOp{});
   numCarry_ = 0;
   syncs_.assign(cfg_.maxEventsPerBlock, PendingSync{});
@@ -1426,11 +1426,11 @@ void VoiceEngine::renderGroup(uint32_t g, uint32_t frames) noexcept {  // RT-saf
       continue;
     }
     // Before its first op a lane without a glide, gain ramp or fade holds its start-of-block values: already written.
-    uint32_t cursor = b < e && still ? sortedOps_[b].frame : 0u;
+    uint32_t cursor = b < e && still ? ops_[sortedOps_[b]].frame : 0u;
     const uint32_t fill[4] = {std::bit_cast<uint32_t>(hv[l]), std::bit_cast<uint32_t>(cv[l]),
                               std::bit_cast<uint32_t>(gv[l]), std::bit_cast<uint32_t>(av[l])};
     for (uint32_t i = b; i < e; ++i) {
-      const LaneOp& op = sortedOps_[i];
+      const LaneOp& op = ops_[sortedOps_[i]];
       renderSegment(lane, cursor, op.frame, fill);
       applyOp(op);
       cursor = op.frame;
@@ -1824,7 +1824,7 @@ void VoiceEngine::process(ProcessContext& ctx, ProcessContext* fadeCtx) noexcept
     std::fill(opBegin_.begin(), opBegin_.end(), 0u);
     for (uint32_t i = 0; i < numOps_; ++i) ++opBegin_[ops_[i].lane + 1u];
     for (uint32_t l = 0; l < lanes_; ++l) opBegin_[l + 1] += opBegin_[l];
-    for (uint32_t i = 0; i < numOps_; ++i) sortedOps_[opBegin_[ops_[i].lane]++] = ops_[i];
+    for (uint32_t i = 0; i < numOps_; ++i) sortedOps_[opBegin_[ops_[i].lane]++] = i;
     for (uint32_t l = lanes_; l > 0; --l) opBegin_[l] = opBegin_[l - 1];
     opBegin_[0] = 0;
     opsLastBlock_ = numOps_ > 0;

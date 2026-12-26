@@ -14,6 +14,9 @@
 #include <sstream>
 #include <string>
 
+#include "../../src/views/src/arrangement/internal.h"
+#include "../support/blocks.h"
+#include "../support/note_edits.h"
 #include "pq/document/serialize.h"
 #include "pq/ui/image.h"
 #include "pq/ui/test_driver.h"
@@ -831,7 +834,7 @@ TEST_CASE("arrangement (AQ.21): an edit of a clip's notes repaints its row alone
   };
   auto rowAt = [&](int32_t rows) { return IRect{lv.x, clip.y + rows * rowH + 4, lv.w, rowH - 8}; };
   f.d.tree().damage().clear();
-  REQUIRE(f.ctx.store().dispatch(doc::ResizeNote{ref, {note.start, note.id}, std::max<Ticks>(1, note.length / 2)}).ok());
+  REQUIRE(f.ctx.store().dispatch(pq::test_notes::resizeNote(ref, note, std::max<Ticks>(1, note.length / 2))).ok());
   CHECK(damaged(rowAt(0)));
   CHECK_FALSE(damaged(rowAt(-1)));
   CHECK_FALSE(damaged(rowAt(1)));
@@ -843,4 +846,129 @@ TEST_CASE("arrangement (AQ.21): an edit of a clip's notes repaints its row alone
   CHECK_FALSE(damaged(rowAt(-1)));
   CHECK(damaged(overview));
   f.d.step();
+}
+
+namespace {
+
+bool lanesDamaged(Fixture& f) {
+  const IRect lv = f.arr->lanesViewport();
+  const Damage& d = f.d.tree().damage();
+  if (d.full()) return true;
+  for (const ClipRect& r : d.rects())
+    if (static_cast<int32_t>(r.x0) < lv.right() && static_cast<int32_t>(r.x1) > lv.x && static_cast<int32_t>(r.y0) < lv.bottom() &&
+        static_cast<int32_t>(r.y1) > lv.y)
+      return true;
+  return false;
+}
+
+}  // namespace
+
+TEST_CASE("OPT B2: a step of a device's knob, its undo and a commit rebuild no rows and paints no lanes; the rows have the new tracks") {
+  Fixture f(false, 1280, 800);
+  views::test::buildLargeArrangement(f.ctx.store(), 6, 4, 8);
+  doc::DocumentStore& st = f.ctx.store();
+  const auto made = doc::ops::createTrack(*st.current(), st.ids(), doc::TrackKind::Audio, {}, "Effects");
+  test_blocks::dispatchEdit(st, made);
+  const doc::TrackId track = made->tracks.at(0);
+  const doc::DeviceId group = test_blocks::addModule(st, track, "utility");
+  const doc::DeviceId gain = test_blocks::member(*st.current(), group, "Gain");
+  REQUIRE(gain.valid());
+  f.d.tree().layoutNow();
+  for (int i = 0; i < 4; ++i) f.d.step();
+  const uint64_t rebuilds = f.arr->stats().rowRebuilds;
+  auto fresh = [&] {
+    for (const ArrangementRow& r : f.arr->rows()) CHECK(r.track == doc::findTrackPtr(*f.ctx.doc(), r.id));
+    CHECK(f.arr->stats().rowRebuilds == rebuilds);
+    CHECK_FALSE(lanesDamaged(f));
+  };
+  f.d.tree().damage().clear();
+  REQUIRE(st.beginGesture("Gain").ok());
+  for (int i = 1; i <= 5; ++i) {
+    REQUIRE(st.dispatch(doc::SetDeviceParam{gain, std::string(doc::kValueParam), 0.1 * i}).ok());
+    fresh();
+  }
+  REQUIRE(st.commitGesture().ok());
+  fresh();
+  REQUIRE(f.ctx.undo());
+  fresh();
+  // As a fader's step always did.
+  REQUIRE(st.dispatch(doc::SetTrackVolume{track, -3.0f}).ok());
+  fresh();
+  // What does show in the lanes still paints them.
+  REQUIRE(st.dispatch(doc::SetTrackMute{track, true}).ok());
+  CHECK(f.arr->stats().rowRebuilds > rebuilds);
+  CHECK(lanesDamaged(f));
+}
+
+TEST_CASE("OPT B1: an edit of a module's data (a drawing, a setting of a scope) rebuilds no rows and paints no lanes") {
+  Fixture f(false, 1280, 800);
+  views::test::buildLargeArrangement(f.ctx.store(), 6, 4, 8);
+  doc::DocumentStore& st = f.ctx.store();
+  const auto made = doc::ops::createTrack(*st.current(), st.ids(), doc::TrackKind::Audio, {}, "Scopes");
+  test_blocks::dispatchEdit(st, made);
+  const auto e = doc::ops::addMetaDevice(*st.current(), st.ids(), made->tracks.at(0), "oscilloscope");
+  test_blocks::dispatchEdit(st, e);
+  const doc::DeviceId scope = e->devices.at(0);
+  const auto data = [](double cycles) {
+    return std::make_shared<const meta::DataValue>(meta::DataValue::record({{"cyc", meta::DataValue::num(cycles)}}));
+  };
+  test_blocks::dispatchEdit(st, doc::ops::setMetaData(*st.current(), scope, "", "oscilloscope", data(2.0)));
+  f.d.tree().layoutNow();
+  for (int i = 0; i < 4; ++i) f.d.step();
+  const uint64_t rebuilds = f.arr->stats().rowRebuilds;
+  bool dataOnly = false;
+  auto sub = f.ctx.subscribe([&](const doc::StoreEvent& ev) { dataOnly = ev.changes.metaDataOnly(); });
+  f.d.tree().damage().clear();
+  for (const double cycles : {3.0, 4.0}) {
+    REQUIRE(st.dispatch(doc::SetMetaData{scope, "", data(cycles)}).ok());
+    CHECK(dataOnly);
+    CHECK(f.arr->stats().rowRebuilds == rebuilds);
+    CHECK_FALSE(lanesDamaged(f));
+    for (const ArrangementRow& r : f.arr->rows()) CHECK(r.track == doc::findTrackPtr(*f.ctx.doc(), r.id));
+  }
+}
+
+// The way it was: each run looked for the one above it among all blocks made so far.
+TEST_CASE("OPT B5: the song overview's blocks draw every pixel once, in its colour; a run as the one above it makes no new block") {
+  using arrangement::OverviewBlock;
+  constexpr int32_t w = 97, h = 15;
+  std::vector<OverviewBlock> blocks;
+  std::vector<size_t> above, runs;
+  uint32_t seed = 7;
+  for (int round = 0; round < 20; ++round) {
+    std::vector<Rgba> cells(static_cast<size_t>(w) * static_cast<size_t>(h), 0);
+    for (int32_t y = 0; y < h; ++y)
+      for (int32_t x = 0; x < w; ++x) {
+        const size_t at = static_cast<size_t>(y) * static_cast<size_t>(w) + static_cast<size_t>(x);
+        seed = seed * 1664525u + 1013904223u;
+        const uint32_t dice = seed >> 24;
+        // Mostly as above or as the left one: tall bands and long runs, with a few edges.
+        if (y > 0 && dice < 200) cells[at] = cells[at - static_cast<size_t>(w)];
+        else if (x > 0 && dice < 235) cells[at] = cells[at - 1];
+        else cells[at] = static_cast<Rgba>(dice % 4);
+      }
+    arrangement::overviewBlocks(cells, w, blocks, above, runs);
+    std::vector<Rgba> drawn(cells.size(), 0);
+    size_t twice = 0, split = 0;
+    for (const OverviewBlock& b : blocks)
+      for (int32_t y = b.y0; y < b.y1; ++y)
+        for (int32_t x = b.x0; x < b.x1; ++x) {
+          Rgba& c = drawn[static_cast<size_t>(y) * static_cast<size_t>(w) + static_cast<size_t>(x)];
+          if (c != 0) ++twice;
+          c = b.col;
+        }
+    for (const OverviewBlock& b : blocks)
+      for (const OverviewBlock& o : blocks)
+        if (o.y1 == b.y0 && o.x0 == b.x0 && o.x1 == b.x1 && o.col == b.col) ++split;  // (could have been one)
+    CHECK(twice == 0);
+    CHECK(split == 0);
+    CHECK(drawn == cells);
+  }
+  // Two bands beside each other, the right one a pixel longer from its second row on: three blocks (the old search gave the
+  // left band a second one, as it ended at the first block that was over).
+  const std::vector<Rgba> two = {1, 1, 0, 2, 0,  //
+                                 1, 1, 0, 2, 2,  //
+                                 1, 1, 0, 2, 2};
+  arrangement::overviewBlocks(two, 5, blocks, above, runs);
+  CHECK(blocks.size() == 3);
 }

@@ -12,6 +12,7 @@
 #include <memory>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "../golden/golden_audio.h"
@@ -21,6 +22,8 @@
 #include "pq/core/rt_scope.h"
 #include "pq/document/edit_devices.h"
 #include "pq/document/edit_modules.h"
+#include "pq/document/edit_tracks.h"
+#include "pq/document/lower.h"
 #include "pq/engine/timeline.h"
 #include "pq/views/view_context.h"
 
@@ -445,6 +448,118 @@ TEST_CASE("VS.27 device automation: a mixer's number and a device's that are tak
     CHECK(value(device) == was);
     CHECK(value(mixer) == loud);
   }
+}
+
+TEST_CASE("OPT H1 device automation: after a note, a knob, a depth or a name a mixer's number is written alone, and the engine has what a full pass gives") {
+  Song s;
+  const DeviceId gain = s.control(s.add("utility"), "Gain");
+  const DeviceId lfo = s.add("lfo", ops::kOffPath);
+  const auto laid = ops::connectDepthWire(*s.store.current(), s.store.ids(), lfo, "y", gain, std::string(kValueParam));
+  REQUIRE_MESSAGE(laid.ok(), (laid.ok() ? std::string() : laid.error().message));
+  REQUIRE(s.store.dispatch(laid->command).ok());
+  WireId cable;
+  for (const Wire& w : wiresOf(*s.store.current()))
+    if (w.to == gain && w.depth()) cable = w.id;
+  REQUIRE(cable.valid());
+  const DeviceId undriven = s.control(s.add("utility"), "Gain");  // (a knob no cable drives)
+  const auto second = ops::createTrack(*s.store.current(), s.store.ids(), TrackKind::Audio);
+  REQUIRE(second.ok());
+  REQUIRE(s.store.dispatch(second->command).ok());
+  const TrackId other = second->tracks.at(0);
+  auto link = makeLink(s.store.current());
+  [[maybe_unused]] const ListenerId sub = s.store.subscribe([&](const StoreEvent& e) { link->onDocumentChange(e); });
+  Driver d{*link};
+  d.run(8);
+  const auto same = [&](const char* after) {
+    CAPTURE(after);
+    d.run(8);
+    const auto have = link->engine().program()->projectParamsView();
+    const std::vector<LoweredParam> due = lowerParams(*s.store.current(), true, link->devices());
+    CHECK(due.size() > 20);
+    for (const LoweredParam& p : due) {
+      CAPTURE(p.key);
+      const uint32_t slot = link->paramSlot(p.key);
+      REQUIRE(slot < have.size());
+      CHECK(have[slot] == p.value);
+    }
+  };
+  same("the start");
+  const Track& t = *findTrackPtr(*s.store.current(), s.t);
+  const ClipRef clip{s.t, t.clips.at(0).clip->id};
+  const Note first = *t.clips.at(0).clip->notes.begin();
+  const std::vector<std::pair<const char*, Command>> edits = {
+      {"a note", SetNoteProperty{clip, {keyOf(first)}, NoteProperty::Velocity, 51.0f}},
+      {"a knob", SetDeviceParam{undriven, std::string(kValueParam), 0.25}},
+      {"a driven knob", SetDeviceParam{gain, std::string(kValueParam), 0.4}},
+      {"a depth", SetWireAmount{cable, -0.3}},
+      {"a name", RenameTrack{s.t, "Another"}},
+  };
+  float db = -3.0f;
+  for (const std::pair<const char*, Command>& edit : edits) {
+    CAPTURE(edit.first);
+    const uint64_t passes = link->stats().fullParamPasses, plans = cablePlansMade();
+    const Status done = s.store.dispatch(edit.second);
+    REQUIRE_MESSAGE(done.ok(), (done.ok() ? std::string() : done.error().message));
+    REQUIRE(s.store.dispatch(SetTrackVolume{s.t, db -= 1.0f}).ok());
+    same("a volume");
+    REQUIRE(s.store.dispatch(SetTrackMute{other, true}).ok());
+    same("a mute");
+    REQUIRE(s.store.dispatch(SetTrackSolo{s.t, true}).ok());
+    same("a solo");
+    CHECK(link->stats().fullParamPasses == passes);
+    CHECK(cablePlansMade() == plans);
+    REQUIRE(s.store.dispatch(SetTrackSolo{s.t, false}).ok());
+    REQUIRE(s.store.dispatch(SetTrackMute{other, false}).ok());
+    same("back");
+  }
+  // All of it taken back and done again, step by step.
+  for (int i = 0; i < 12; ++i) {
+    REQUIRE(s.store.undo());
+    same("undo");
+  }
+  for (int i = 0; i < 12; ++i) {
+    REQUIRE(s.store.redo());
+    same("redo");
+  }
+  // A knob's curve may move the range that the cables out of it are normalised by, a cable that comes the nodes: all are written again.
+  const uint64_t passes = link->stats().fullParamPasses;
+  REQUIRE(s.store.dispatch(SetWirePolarity{cable, !findWire(*s.store.current(), cable)->bipolar}).ok());
+  REQUIRE(s.store.dispatch(SetTrackPan{s.t, 0.5f}).ok());
+  CHECK(link->stats().fullParamPasses > passes);
+  same("a polarity");
+  REQUIRE(s.store.dispatch(RemoveWire{cable}).ok());
+  link->flush();
+  same("a cable taken out");
+  CHECK(link->lastError().empty());
+}
+
+TEST_CASE("OPT H10 device automation: a volume, a pan or a mute does not ask which sends make the graph; a send, a monitor switch and an arm do") {
+  Song s;
+  const auto made = [&](TrackKind kind) {
+    const auto e = ops::createTrack(*s.store.current(), s.store.ids(), kind);
+    REQUIRE(e.ok());
+    REQUIRE(s.store.dispatch(e->command).ok());
+    return e->tracks.at(0);
+  };
+  const TrackId a = made(TrackKind::Return), b = made(TrackKind::Return), audio = made(TrackKind::Audio);
+  auto link = makeLink(s.store.current());
+  [[maybe_unused]] const ListenerId sub = s.store.subscribe([&](const StoreEvent& e) { link->onDocumentChange(e); });
+  const auto asked = [&](Command c) {
+    const uint64_t from = link->stats().sendKeys;
+    const Status done = s.store.dispatch(std::move(c));
+    REQUIRE_MESSAGE(done.ok(), (done.ok() ? std::string() : done.error().message));
+    return link->stats().sendKeys - from;
+  };
+  CHECK(asked(SetTrackVolume{s.t, -6.0f}) == 0);
+  CHECK(asked(SetTrackPan{s.t, 0.25f}) == 0);
+  CHECK(asked(SetTrackMute{s.t, true}) == 0);
+  CHECK(asked(SetTrackSolo{s.t, true}) == 0);
+  CHECK(asked(SetTrackArm{audio, true}) == 1);
+  CHECK(asked(SetTrackMonitor{audio, MonitorMode::In}) == 1);
+  const uint64_t compiles = link->stats().compiles;
+  CHECK(asked(SetSendLevel{a, b, -12.0f}) == 1);  // a return's send to a return is lowered only while it is stored
+  link->flush();
+  CHECK(link->stats().compiles > compiles);
 }
 
 TEST_CASE("CP.8 device automation: a lane taken away while its track is off leaves the document's value when it is on again") {

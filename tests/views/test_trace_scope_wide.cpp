@@ -7,17 +7,21 @@
 #include <doctest/doctest.h>
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <memory>
 #include <numbers>
 #include <string>
 #include <vector>
 
+#include "../../src/views/src/panel/band_gain.h"  // OPT C1: how far back the elements read
+#include "../../src/views/src/panel/elements_internal.h"
 #include "pq/core/tap_ring.h"
 #include "pq/document/devices.h"
 #include "pq/document/edit_devices.h"
 #include "pq/document/edit_tracks.h"
 #include "pq/document/panel.h"
+#include "pq/dsp/scope.h"
 #include "pq/ui/test_driver.h"
 #include "pq/views/devices/analysis.h"
 #include "pq/views/fake_transport.h"
@@ -44,7 +48,7 @@ const doc::DeviceLibrary& devLib() {
 }
 
 // The panel target with the trace scopes' feed (as the app's lowering tap gives one).
-class FeedTarget final : public panel::PanelTarget {
+class FeedTarget : public panel::PanelTarget {
 public:
   FeedTarget(std::unique_ptr<panel::PanelTarget> inner, devices::SpectrumFeed* feed) : in_(std::move(inner)), feed_(feed) {}
   const panel::BoundInfo& info(const doc::Binding& b) const override { return in_->info(b); }
@@ -65,6 +69,15 @@ public:
 private:
   std::unique_ptr<panel::PanelTarget> in_;
   devices::SpectrumFeed* feed_;
+};
+// OPT C1: every Signal is this feed's.
+class SignalTarget final : public FeedTarget {
+public:
+  explicit SignalTarget(devices::SpectrumFeed* feed) : FeedTarget(nullptr, feed), signal_(feed) {}
+  devices::SpectrumFeed* signalFeed(const doc::Binding&) override { return signal_; }
+
+private:
+  devices::SpectrumFeed* signal_;
 };
 
 struct Clock {
@@ -330,4 +343,135 @@ TEST_CASE("SW.P8 trace scopes: no tracker frames while the traced signals hold a
   CHECK(play(1, false) == 1);    // moving again: at once
   d.tree().setRoot(std::make_unique<Widget>());
   MetaFace::setClock(nullptr);
+}
+
+namespace {
+
+// OPT C1: a feed at rate `sr` whose channel 2 holds the number of its frame, channel 3 that of the frame, negative.
+struct Counted {
+  double sr;
+  TapRing tap{4, 1u << 16, 4096};
+  devices::SpectrumFeed feed;
+  uint64_t at = 0;
+  double now = 1.0;
+  explicit Counted(double rate) : sr(rate), feed(tap, devices::AnalysisHub::config(rate), devices::SpectrumFeed::Manual{}) {}
+  void write(uint32_t n) {
+    std::vector<float> x[4];
+    for (auto& v : x) v.assign(4096, 0.0f);
+    while (n > 0) {
+      const uint32_t k = std::min(n, 4096u);
+      for (uint32_t j = 0; j < k; ++j) x[2][j] = static_cast<float>(at + j), x[3][j] = -x[2][j];
+      const float* ch[4] = {x[0].data(), x[1].data(), x[2].data(), x[3].data()};
+      tap.write(ch, 4, k);
+      at += k, n -= k;
+      feed.step(now += k / sr);
+    }
+  }
+  // How many of the frames [from, from + n) read as they were written.
+  uint32_t right(uint64_t from, uint32_t n) const {
+    std::vector<float> l(n), r(n);
+    float* out[4] = {nullptr, nullptr, l.data(), r.data()};
+    (void)feed.scopeRead(from, n, out);
+    uint32_t is = 0;
+    for (uint32_t j = 0; j < n; ++j) is += l[j] == static_cast<float>(from + j) && r[j] == -l[j] ? 1u : 0u;
+    return is;
+  }
+};
+
+constexpr size_t kFullHistory = 4 * size_t{devices::SpectrumFeed::kScopeFrames} * sizeof(float);
+
+}  // namespace
+
+TEST_CASE("OPT C1: a scope history holds all its reader reads, at 48, 96 and 192 kHz, whatever comes in while it reads") {
+  for (const double sr : {48000.0, 96000.0, 192000.0})
+    for (const uint32_t frames : {1u, panel::SignalWindow::kFrames, panel::kPlotFrames, panel::kTraceFrames, static_cast<uint32_t>(dsp::ScopeTracker::kMaxWindow / 2),
+                                  1u << 16, static_cast<uint32_t>(sr), 1u << 17}) {
+      CAPTURE(sr);
+      CAPTURE(frames);
+      Counted x(sr);
+      x.feed.acquire(devices::kWantScope, frames);
+      x.write(frames + 100000);
+      bool settled = true;
+      const uint64_t end = x.feed.scopeEnd(settled);
+      REQUIRE(end == x.at);
+      CHECK(x.right(end - frames, frames) == frames);
+      const auto slack = static_cast<uint32_t>(sr / 8.0);
+      x.write(slack);
+      CHECK(x.right(end - frames, frames) == frames);  // (end: as it was asked before that came)
+      const size_t want = std::min<size_t>(std::bit_ceil(size_t{frames} + slack), devices::SpectrumFeed::kScopeFrames);
+      CHECK(x.feed.historyBytes() == 4 * want * sizeof(float));
+      x.feed.release(devices::kWantScope);
+    }
+}
+
+TEST_CASE("OPT C1: a reader that reads further back makes the history longer, what is held stays; a nearer one leaves it") {
+  Counted x(48000.0);
+  x.feed.acquire(devices::kWantScope, 1);
+  x.write(30001);
+  const size_t few = x.feed.historyBytes();
+  CHECK(few <= kFullHistory / 32);
+  const auto held = static_cast<uint32_t>(few / (4 * sizeof(float)));
+  x.feed.acquire(devices::kWantScope);
+  CHECK(x.feed.historyBytes() == kFullHistory);
+  CHECK(x.right(x.at - held, held) == held);
+  CHECK(x.right(x.at - held - 500, 500) == 0);  // (it was gone)
+  x.write(200000);
+  CHECK(x.right(30001 - held, held + 200000) == held + 200000);
+  x.feed.release(devices::kWantScope);
+  x.feed.acquire(devices::kWantScope, 1);
+  CHECK(x.feed.historyBytes() == kFullHistory);
+  x.feed.release(devices::kWantScope);
+  x.feed.release(devices::kWantScope);
+  CHECK(x.feed.trim(1e12, 0.0));
+  x.feed.acquire(devices::kWantScope, 1);
+  CHECK(x.feed.historyBytes() == few);
+  x.write(5000);
+  CHECK(x.right(x.at - 1, 1) == 1);
+  x.feed.release(devices::kWantScope);
+}
+
+TEST_CASE("OPT C1: the silence after a stream comes in pieces longer than a short history, and it ends in it") {
+  Counted x(48000.0);
+  x.feed.acquire(devices::kWantScope, 1);
+  x.write(20000);
+  const size_t cap = x.feed.historyBytes() / (4 * sizeof(float));
+  x.feed.step(x.now += 0.5);  // nothing came for longer than it waits: silence from here on
+  bool settled = false;
+  const uint64_t before = x.feed.scopeEnd(settled);
+  x.feed.step(x.now += 1.0);
+  const uint64_t end = x.feed.scopeEnd(settled);
+  REQUIRE(end - before > cap);
+  std::vector<float> l(cap, 1.0f);
+  float* out[4] = {nullptr, nullptr, l.data(), nullptr};
+  CHECK(x.feed.scopeRead(end - cap, static_cast<uint32_t>(cap), out) == cap);
+  CHECK(std::ranges::all_of(l, [](float v) { return v == 0.0f; }));
+  x.feed.release(devices::kWantScope);
+}
+
+TEST_CASE("OPT C1: a meter's window and a band's share read what was written, from a history of their own size") {
+  const doc::Binding b = doc::signalBinding(doc::DeviceId{7}, "out");
+  for (const double sr : {48000.0, 192000.0}) {
+    CAPTURE(sr);
+    Counted x(sr);
+    SignalTarget t(&x.feed);
+    {
+      panel::SignalWindow w;
+      w.acquire(t, &b);
+      REQUIRE(w.acquired());
+      x.write(50000);
+      REQUIRE(w.poll(t, &b));
+      REQUIRE(w.channel(0).size() == panel::SignalWindow::kFrames);
+      uint32_t is = 0;
+      for (uint32_t j = 0; j < panel::SignalWindow::kFrames; ++j) is += w.channel(0)[j] == static_cast<float>(x.at - panel::SignalWindow::kFrames + j) ? 1u : 0u;
+      CHECK(is == panel::SignalWindow::kFrames);
+      CHECK(x.feed.historyBytes() <= kFullHistory / 8);
+    }
+    CHECK(x.feed.trim(1e12, 0.0));
+    panel::BandShare share;
+    (void)share.poll(t, b);
+    x.write(3000);
+    CHECK(share.poll(t, b));
+    CHECK(share.now() == static_cast<float>(x.at - 1));
+    CHECK(x.feed.historyBytes() <= kFullHistory / 8);
+  }
 }

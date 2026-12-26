@@ -212,8 +212,6 @@ public:
   explicit PreviewStrip(PreviewSource& source);
   void paint(ui::PaintContext& ctx) override;
   void sync();  // toggles / volume from the panel's state
-  ui::Toggle& previewToggle() const noexcept { return *preview_; }
-  ui::Toggle& syncToggle() const noexcept { return *sync_; }
   ui::DragBox& volume() const noexcept { return *volume_; }
   Waveform& waveform() const noexcept { return *wave_; }
 

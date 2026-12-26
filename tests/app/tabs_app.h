@@ -150,8 +150,16 @@ struct App {
         const bool kept = app->handleEvent(e, false);
         if (!kept && (e.type == SDL_EVENT_QUIT || e.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED)) quit = true;
       }
-    } while (!quit && SDL_HasEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST));
+      if (app->opening()) SDL_Delay(1);  // OPT I7: a project is read on another thread: until it is open
+    } while (!quit && (app->opening() || SDL_HasEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST)));
     if (shown != nullptr) shown->update(static_cast<double>(SDL_GetTicksNS()) * 1e-9 + ahead);
+  }
+  // Its events only until a project is being read.
+  void untilOpening() {
+    SDL_Event e;
+    for (int i = 0; i < 1000 && !app->opening(); ++i)
+      if (SDL_PollEvent(&e)) (void)app->handleEvent(e, false);
+    REQUIRE(app->opening());
   }
   double ahead = 0.0;  // of the tree's clock: what an animation takes is not waited for (pass)
   // The window loop for `seconds` of that clock, 60 frames a second.

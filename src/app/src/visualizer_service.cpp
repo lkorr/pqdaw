@@ -24,6 +24,7 @@
 #include "pq/dsp/chain_fit.h"
 #include "pq/dsp/source_analyzer.h"
 #include "pq/engine/source_taps.h"
+#include "sleep_reasons.h"
 #include "visualizer_clips.h"
 #include "visualizer_revisions.h"
 
@@ -194,17 +195,24 @@ public:
   void open(std::shared_ptr<engine::SourceClock> clock, double rate) {
     post([this, clock = std::move(clock), rate] {
       drop();
+      shrinkAt_.reset();
       clock_ = clock;
       kernel_ = std::make_unique<dsp::SourceKernel>(rate);
       print_ = std::make_unique<dsp::PrintClock>();
       end_ = playedTo_ = 0;
       still_ = true;
       playing_ = false;
+      loopFrom_ = loopTo_ = 0.0;
+      stir(0);
       frame_.store(0, std::memory_order_relaxed);
     });
   }
-  void close() {
-    post([this] { drop(); });
+  // `after` seconds from now, unless it is opened again, the prints are brought down to `bytes`.
+  void close(double after, size_t bytes) {
+    post([this, after, bytes] {
+      drop();
+      shrinkAt_ = seconds() + after, shrinkTo_ = bytes;
+    });
   }
   void add(Add a) {
     post([this, a = std::move(a)] {
@@ -266,10 +274,31 @@ public:
     });
   }
   void shrink(size_t bytes) {
-    post([this, bytes] { store_.shrink(bytes); });
+    post([this, bytes] {
+      shrinkAt_.reset();
+      store_.shrink(bytes);
+    });
+  }
+  // OPT C3: something may sound different from here on: the passes of a loop that were analysed count no more.
+  void stir() {
+    post([this] { stir(end_); });
+  }
+  // The sources that sound the same in every pass of the loop [from, to), ticks (to ≤ from: there is none). All others never do.
+  void repeats(std::vector<Repeat> who, Ticks from, Ticks to, double tail) {
+    post([this, who = std::move(who), from, to, tail] {
+      if (static_cast<double>(from) != loopFrom_ || static_cast<double>(to) != loopTo_) stir(end_);
+      loopFrom_ = static_cast<double>(from), loopTo_ = static_cast<double>(to), tail_ = tail;
+      for (Source& s : sources_) {
+        const auto it = std::find_if(who.begin(), who.end(), [&](const Repeat& r) { return r.slot == s.slot; });
+        s.repeats = it != who.end();
+        s.settle = s.repeats ? it->settle : 0.0;
+        s.stands = s.stands && s.repeats;
+      }
+    });
   }
   void state(uint32_t slot, const State& next) {
     post([this, slot, next] {
+      stir(std::max(end_, static_cast<uint64_t>(std::max(next.from, 0.0))));
       const auto put = [&](Source& s) {
         s.states.push_back(next);
         s.states.back().from = std::max(next.from, s.states[s.states.size() - 2].from);
@@ -367,6 +396,7 @@ public:
     s.wakeups = wakeups_.load(std::memory_order_relaxed);
     s.columns = columns_.load(std::memory_order_relaxed);
     s.transforms = transforms_.load(std::memory_order_relaxed);
+    s.standing = standing_.load(std::memory_order_relaxed);
     s.lost = lost_.load(std::memory_order_relaxed);
     s.compared = comparisons_.load(std::memory_order_relaxed);
     s.compareMs = compareMs_.load(std::memory_order_relaxed);
@@ -384,6 +414,7 @@ public:
     const bool had = !doing_.empty();
     for (const auto& f : doing_) f();
     doing_.clear();
+    if (shrinkAt_ && seconds() >= *shrinkAt_) store_.shrink(shrinkTo_), shrinkAt_.reset();
     const bool moved = clock_ != nullptr && advance();
     const bool found = comparison();
     if (found || (printedStill_.load(std::memory_order_relaxed) && !told_)) {
@@ -422,6 +453,13 @@ private:
     int64_t grid = 0;                      // … and from which they do
     dsp::SpectraQueue* spectra = nullptr;  // they go there too
     std::vector<Kept>* kept = nullptr;     // and its columns
+    // OPT C3
+    bool repeats = false;   // every pass of the loop sounds like the one before, once what was before the loop has faded:
+    double settle = 0.0;    // s, what its feedback takes for that
+    double begun = 0.0;     // the tap frame from which on it was heard without a break
+    bool stands = false;    // a whole pass of it is printed as all that follow will be,
+    uint64_t stood = 0;     // … up to this frame of the song
+    bool passed = false;    // and so it is not analysed now
   };
   // Both ends of a chain, window by window.
   struct Chain {
@@ -454,7 +492,8 @@ private:
     auto due = [&] { return quit_ || !todo_.empty() || compare_ != nullptr; };
     while (!quit_) {
       bool reminding = remind_.load(std::memory_order_relaxed) && seconds() < remindUntil_;
-      // Nothing comes in, nothing to do: no timeout. (The clock is this thread's: set and dropped in turn().)
+      // Nothing comes in, nothing to do: no timeout, but once after it was closed. (The clock is this thread's: set and dropped in
+      // turn(), as shrinkAt_ is.)
       if (!reminding && (clock_ == nullptr || still_)) {
         parked_.store(true, std::memory_order_relaxed);
         auto woken = [&] {
@@ -464,6 +503,8 @@ private:
         if (remind_.load(std::memory_order_relaxed)) {
           cv_.wait_for(lock, std::chrono::duration<double>(landSeconds_ / 6.0), woken);
           reminding = remind_.load(std::memory_order_relaxed);
+        } else if (shrinkAt_) {
+          cv_.wait_for(lock, std::chrono::duration<double>(std::max(0.0, *shrinkAt_ - seconds())), woken);
         } else {
           cv_.wait(lock, woken);
         }
@@ -485,6 +526,7 @@ private:
     engine::SourceClock::Piece piece;
     while (clock_->pieces.tryPop(piece)) {
       print_->push(static_cast<double>(piece.frame), piece.frames, piece.tick, piece.ticksPerFrame, piece.playing);
+      lap(piece);
       playing_ = piece.playing;
       if (playing_) playedTo_ = piece.frame + piece.frames;
     }
@@ -499,6 +541,7 @@ private:
     movedAt_ = now;
     still_ = false;
     uint64_t ffts = 0;
+    uint32_t standing = 0;
     for (Source& s : sources_) {  // (a sum comes after its members, but it reads their rings itself)
       // A bus ahead of the song (a Track Delay) is read that much later: the clock must know where its frames belong.
       const double ahead = std::max(0.0, -s.states.back().latency);
@@ -506,6 +549,13 @@ private:
       const uint64_t to = end > wait ? end - wait : 0;
       if (over(s, to)) {
         rest(s, to);
+      } else if (stands(s, to, now)) {
+        rest(s, to);
+        // (The place it would have been printed up to: a view draws what lies behind it as heard.)
+        const double at = static_cast<double>(to) - s.states.back().latency - kernel_->delayFrames();
+        print_->spans(at - 1.0, at, [&](double, double tick) { store_.followTo(s.slot, tick); });
+        s.passed = true;
+        ++standing;
       } else {
         read(s, to);
         show(s, now);
@@ -514,7 +564,54 @@ private:
     }
     for (const auto& c : chains_) measure(*c);
     transforms_.store(ffts, std::memory_order_relaxed);
+    standing_.store(standing, std::memory_order_relaxed);
     return true;
+  }
+
+  // ---- OPT C3: a loop ----
+  void stir(uint64_t frame) {
+    since_ = frame, lapFrom_.reset();
+    for (Source& s : sources_) s.stands = false;
+  }
+  // Where the song goes: `p` is the next piece of it.
+  void lap(const engine::SourceClock::Piece& p) {
+    const bool loop = loopTo_ > loopFrom_;
+    const double within = 2.0 + 2.0 * p.ticksPerFrame;  // (a jump falls on a whole frame)
+    if (!p.playing || !playing_) {
+      if (p.playing || playing_) stir(p.frame);
+    } else if (std::fabs(p.tick - tick_) > within) {
+      if (!loop || std::fabs(tick_ - loopTo_) > within || std::fabs(p.tick - loopFrom_) > within) stir(p.frame);
+      else turned(p.frame);
+    }
+    tick_ = p.tick + p.frames * p.ticksPerFrame;
+    if (loop && p.playing && tick_ > loopTo_ + within) stir(p.frame);  // (it was left)
+  }
+  // It went back to its start at `frame`. The pass that ends there is the one to keep if it began a whole pass after the last change,
+  // when all from before had faded: the notes that ring on over the loop's end are in it.
+  void turned(uint64_t frame) {
+    if (lapFrom_) {
+      const auto from = static_cast<double>(*lapFrom_), length = static_cast<double>(frame) - from, slack = static_cast<double>(kernel_->hopFrames());
+      for (Source& s : sources_) {
+        const double fades = std::max(length, std::max(tail_, s.settle) * kernel_->sampleRate());
+        if (s.stands || !s.repeats || s.restart || s.spectra != nullptr || from - static_cast<double>(since_) < fades - slack) continue;
+        if (s.begun + 2.0 * kernel_->delayFrames() > from || !s.states.back().print || s.states.back().revision == kLooseRevision) continue;
+        s.stands = true, s.stood = frame;
+      }
+    }
+    lapFrom_ = frame;
+  }
+  // Whether what comes in up to `to` is printed as it sounds, and nobody looks at its newest column. (Until all windows of the pass
+  // that is kept are through, it goes on.)
+  bool stands(const Source& s, uint64_t to, double now) const {
+    return s.stands && s.spectra == nullptr && now - s.fresh->asked.load(std::memory_order_relaxed) > kLookedSeconds &&
+           static_cast<double>(to) >= static_cast<double>(s.stood) + std::max(s.states.back().latency, 0.0) + 2.0 * kernel_->delayFrames();
+  }
+  // It is analysed again: from where something changed, which the ring still holds, with full windows there.
+  void goOn(Source& s) {
+    const uint64_t origin = originOf(s);
+    const double from = static_cast<double>(since_) + std::max(s.states.back().latency, 0.0) - 2.0 * kernel_->delayFrames() - static_cast<double>(origin);
+    if (!s.stands && since_ > s.stood && origin != engine::SourceTap::kNever) s.read = std::min(s.read, static_cast<uint64_t>(std::max(from, 0.0)));
+    s.cut = true;  // (it sounded before that: a window that reaches back over it is not whole)
   }
 
   // Whether the song stands still and all of it that was played is printed.
@@ -557,6 +654,7 @@ private:
     if (const int64_t skip = over > 0 ? hop - over : -over; skip != 0) s.read += static_cast<uint64_t>(skip);
     if (s.read >= to) return false;
     const auto at = static_cast<double>(origin + s.read);
+    s.begun = at;
     if (s.analyzer == nullptr) s.analyzer = std::make_unique<dsp::SourceAnalyzer>(*kernel_, at);
     else s.analyzer->restart(at);
     s.analyzer->keep(s.spectra);
@@ -582,6 +680,7 @@ private:
 
   // Analyses source `s` up to tap frame `end`.
   void read(Source& s, uint64_t end) {
+    if (std::exchange(s.passed, false)) goOn(s);
     if (s.tap == nullptr) {
       readSum(s, end);
       return;
@@ -761,6 +860,7 @@ private:
   // unheard(), for all that is made of `s`.
   void lose(Source& s, double a, double b) {
     unheard(s, a, b);
+    s.stands = false, s.begun = b;
     for (const auto& c : chains_) {
       if (c->before != s.slot && c->after != s.slot) continue;
       const double late = c->before == s.slot ? static_cast<double>(c->shift) : 0.0;
@@ -786,6 +886,7 @@ private:
   // Nothing comes in any more: what is still in the windows is printed as if silence followed.
   void settle() {
     still_ = true;
+    standing_.store(0, std::memory_order_relaxed);
     // Asleep, every fade and glide has ended: a step planned for a moment later holds from the next frame on.
     const auto over = [&](Source& s) {
       if (!playing_)
@@ -930,6 +1031,7 @@ private:
   std::atomic<uint64_t> frame_{0};  // end_, for poke()
   std::atomic<uint64_t> wakeups_{0}, columns_{0}, transforms_{0}, lost_{0}, comparisons_{0};
   std::atomic<double> compareMs_{0.0};
+  std::atomic<uint32_t> standing_{0};
   // The worker's.
   std::vector<std::function<void()>> doing_;
   std::shared_ptr<engine::SourceClock> clock_;
@@ -942,6 +1044,13 @@ private:
   uint64_t end_ = 0;      // the tap frame everything was read up to
   uint64_t playedTo_ = 0; // the tap frame the song last played up to
   double movedAt_ = 0.0;
+  // OPT C3: the loop (ticks; none: to ≤ from), and s until what rang on has faded; where the song is; since when nothing has changed; where
+  // the pass that plays began (none: not at the loop's start, or something changed since).
+  double loopFrom_ = 0.0, loopTo_ = 0.0, tail_ = 0.0, tick_ = 0.0;
+  uint64_t since_ = 0;
+  std::optional<uint64_t> lapFrom_;
+  std::optional<double> shrinkAt_;  // close(); none: open, or done
+  size_t shrinkTo_ = 0;
   bool still_ = true;     // nothing comes in, and what came is printed
   bool playing_ = false;  // the newest piece
   bool told_ = false;
@@ -1540,6 +1649,7 @@ void VisualizerService::sums() {
     s->posted = next.state;
     s->asked = next;
     worker_->add(std::move(next));
+    retell_ = true;
     own->again = true;  // its state once more: the two prints that follow it are new
   }
 }
@@ -1562,6 +1672,7 @@ void VisualizerService::addTap(Row& r) {
   r.ended(std::numeric_limits<double>::infinity(), rate);
   r.posted = {0.0, r.revision, false, link_.sourceLatency(r.slot), r.current};  // nothing is printed until land() says what plays
   worker_->add({r.slot, r.tap, r.fresh, r.posted});
+  retell_ = true;
   landing_ = true;
 }
 
@@ -1584,6 +1695,8 @@ void VisualizerService::publishTaps() {
 void VisualizerService::open() {
   clock_ = std::make_shared<engine::SourceClock>();
   landed_ = 0.0;
+  retell_ = true;
+  repeatsAt_.reset();
   worker_->open(clock_, link_.engine().config().sampleRate);
   sumMaster();
   for (const auto& s : sums_) s->ended(std::numeric_limits<double>::infinity(), link_.engine().config().sampleRate), s->asked = {}, s->posted = {};
@@ -1608,7 +1721,7 @@ void VisualizerService::close() {
   added_ = nullptr;
   publishTaps();
   worker_->remind(false);
-  worker_->close();
+  worker_->close(opt_.closedSeconds, opt_.parkedBytes);
   for (Row& r : rows_) r.tap = nullptr, r.beyond = true;  // (the edits from here on are not read)
   for (const auto& s : sums_) s->ended(std::numeric_limits<double>::infinity(), link_.engine().config().sampleRate), s->asked = {}, s->posted = {};
   clock_ = nullptr;
@@ -1838,6 +1951,8 @@ void VisualizerService::onPluginMade(doc::DeviceId device) {
 void VisualizerService::ask(uint64_t since) {
   std::vector<doc::DeviceId> plugins;
   open_.push_back({++asked_, since});
+  worker_->stir();
+  repeatsAt_.reset();
   for (Moved& m : moved_)
     if (m.asked == 0) m.asked = asked_, plugins.push_back(m.device);
   // The first one is compared with what plays: that says whom the edits on their way are for, but for the tracks they add.
@@ -1974,6 +2089,41 @@ void VisualizerService::clipsMoved(std::vector<ClipStep> clips) {
   if (!all.empty()) worker_->clips(std::move(all));
 }
 
+// Who does is what auto-flatten goes by (ProjectLink::readTrackAwake, graph::songPosition): what is not proven to depend on the song's
+// position alone is analysed in every pass, as before. So is what somebody may play or try notes on (armed, monitored, on screen), what
+// goes through an impulse response (nobody says how long it rings), and what no such proof is made for: groups, returns, the master.
+void VisualizerService::repeats() {
+  const views::TransportLoop loop = link_.loop();
+  const Ticks from = loop.enabled ? loop.start : 0, to = loop.enabled ? loop.end : 0;
+  const bool other = from != repeatFrom_ || to != repeatTo_;
+  const uint64_t frame = now();
+  std::vector<Repeat> who = repeats_;
+  if (to <= from) {
+    who.clear();
+  } else if (other || retell_ || !repeatsAt_ || (frame > *repeatsAt_ && static_cast<double>(frame - *repeatsAt_) >= link_.engine().config().sampleRate)) {
+    constexpr uint32_t kPlayed = kSongReasons | bit(StayLive::Armed) | bit(StayLive::Monitored) | bit(StayLive::Shown);
+    const std::span<const ProjectLink::TrackAwake> awake = link_.readTrackAwake();
+    if (!awake.empty()) {  // (else a compile: at the next turn)
+      repeatsAt_ = frame;
+      who.clear();
+      for (const ProjectLink::TrackAwake& a : awake)
+        if (const Row* const r = rowOf(a.track); r != nullptr && (a.why & kPlayed) == 0 && !a.convolves) who.push_back({r->slot, a.settle});
+      for (const auto& s : sums_) {  // a sum does if all that goes into it does
+        double settle = 0.0;
+        const bool all = std::all_of(s->view.members.begin(), s->view.members.end(), [&](uint32_t slot) {
+          const auto it = std::find_if(who.begin(), who.end(), [&](const Repeat& x) { return x.slot == slot; });
+          if (it != who.end()) settle = std::max(settle, it->settle);
+          return it != who.end();
+        });
+        if (all && !s->view.members.empty()) who.push_back({s->view.before, settle});
+      }
+    }
+  }
+  if (!other && !std::exchange(retell_, false) && who == repeats_) return;
+  repeatFrom_ = from, repeatTo_ = to, repeats_ = who;
+  worker_->repeats(std::move(who), from, to, opt_.tailSeconds);
+}
+
 void VisualizerService::pump() {
   if (looking_) {
     if (const auto held = link_.overriddenAutomation(); !std::equal(held.begin(), held.end(), overridden_.begin(), overridden_.end())) {
@@ -2020,6 +2170,7 @@ void VisualizerService::pump() {
       added_ = nullptr;
       if (!leaveMaster()) publishTaps();
     }
+    repeats();
     worker_->poke(*clock_);
   }
   if (worker_->takePrintedStill()) dirty_ = true;

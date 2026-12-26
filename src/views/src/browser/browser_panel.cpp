@@ -666,8 +666,9 @@ void BrowserPanel::buildDeviceTree() {
   auto stockEffect = [](const doc::ModuleInfo& m) {
     return m.kind == doc::ModuleKind::Utility || m.kind == doc::ModuleKind::Saturator || m.kind == doc::ModuleKind::Lfo;
   };
+  const bool drumMachine = !ctx_.shelved().drumMachine;  // (pq/views/shelved.h)
   if (noteEffects) {  // AP.2: the note devices (note_devices.h: onto a MIDI track's notes link)
-    for (const doc::NoteDeviceType& t : doc::noteDeviceTypes())
+    for (const doc::NoteDeviceType& t : drumMachine ? doc::allNoteDeviceTypes() : doc::noteDeviceTypes())
       deviceRows_.push_back({t.name, doc::noteDevicePatch(t.id), doc::DeviceKind::AudioEffect});
   } else if (metaModules) {  // TMM.10: the meta modules (a chain meta device: the kind follows where it lands)
     for (const meta::Type* t : metaModuleTypes(true))
@@ -679,6 +680,9 @@ void BrowserPanel::buildDeviceTree() {
   } else {
     for (const doc::ModuleInfo& m : doc::moduleInfos())
       if (instruments ? m.instrument : (!m.instrument && stockEffect(m)))
+        deviceRows_.push_back({std::string(m.name), std::string(doc::kModuleItemPrefix) + std::string(m.key), kind});
+    if (drumMachine && instruments)  // (an instrument: beside the others of the table)
+      for (const doc::ModuleInfo& m : doc::shelvedModuleInfos())
         deviceRows_.push_back({std::string(m.name), std::string(doc::kModuleItemPrefix) + std::string(m.key), kind});
   }
   if (!metaModules && !noteEffects)

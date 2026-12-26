@@ -55,7 +55,6 @@ namespace {
 constexpr std::array<std::string_view, 2> kSlots = {"x", "y"};
 constexpr uint32_t kPoints = 128;
 constexpr uint32_t kBins = 128;
-constexpr uint32_t kReadMax = 4096;  // frames read per poll (more than a frame's worth at any rate)
 constexpr float kPad = 3.0f;
 constexpr uint32_t kMaxVoices = 16;  // BR21.D: voice traces drawn at most (the newest kept)
 
@@ -362,7 +361,7 @@ private:
       vy_->shown(this, true);
     }
     if (feed_ != nullptr) {
-      feed_->acquire(devices::kWantScope);
+      feed_->acquire(devices::kWantScope, kPlotFrames);
       feed_->addWaker(this, [this] {
         settled_ = false;
         if (host_ != nullptr) host_->wakePoll();
@@ -439,7 +438,7 @@ private:
     const uint64_t end = feed_->scopeEnd(settled);
     settled_ = settled;
     if (end == end_) return false;
-    const auto n = static_cast<uint32_t>(std::min<uint64_t>({end - std::min(end_, end), end, kReadMax}));
+    const auto n = static_cast<uint32_t>(std::min<uint64_t>({end - std::min(end_, end), end, kPlotFrames}));
     end_ = end;
     if (n == 0) return false;
     x_.resize(n);

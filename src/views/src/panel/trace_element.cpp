@@ -130,7 +130,7 @@ private:
 // The newest frames of one trace tap and the frame every trace scope of it shows.
 class TraceWindow {
 public:
-  static constexpr uint32_t kMaxFrames = 1u << 15;  // the most the window reads (≥ the tracker's need at 48 kHz)
+  static constexpr uint32_t kMaxFrames = kTraceFrames;  // the most the window reads
 
   // The window of `f` (one per feed: made at the first ask, gone with its last scope).
   static std::shared_ptr<TraceWindow> of(devices::SpectrumFeed& f) {
@@ -153,7 +153,7 @@ public:
   bool is(const devices::SpectrumFeed* f) const noexcept { return f == feed_ && f != nullptr && f->serial() == serial_; }
   // `slot`: the one the scope draws (−1: all of them). The window reads it from now on (until its last scope lets go).
   void acquire(int slot) {
-    if (users_++ == 0) feed_->acquire(devices::kWantScope);
+    if (users_++ == 0) feed_->acquire(devices::kWantScope, kMaxFrames);
     const uint32_t want = slot < 0 ? ~0u : slot < 32 ? 1u << slot : 0u;
     if ((wanted_ | want) != wanted_) {
       wanted_ |= want;

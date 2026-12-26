@@ -36,7 +36,7 @@ VoiceTap::VoiceTap(const VoiceTapConfig& c, std::shared_ptr<TapActivity> activit
 void VoiceTap::publish(uint32_t group, uint32_t lanes, const float* position, const float* increment) noexcept {
   GroupHead& h = heads_[group];
   const uint64_t w = h.written.load(std::memory_order_relaxed);
-  VoiceTapRecord& r = ring_[static_cast<size_t>(group) * depth_ + (static_cast<uint32_t>(w) & mask_)];
+  VoiceTapRecord& r = ring_.data()[static_cast<size_t>(group) * depth_ + (static_cast<uint32_t>(w) & mask_)];
   const Pending& p = w_.pending[group];
   r.serial = w + 1;
   r.group = group;
@@ -84,7 +84,7 @@ bool VoiceTap::read(uint32_t group, uint64_t index, VoiceTapRecord& out) const n
   if (group >= groups_) return false;
   const uint64_t w0 = written(group);
   if (index >= w0 || index + depth_ <= w0) return false;
-  std::memcpy(&out, &ring_[static_cast<size_t>(group) * depth_ + (static_cast<uint32_t>(index) & mask_)], sizeof(out));
+  std::memcpy(&out, &ring_.data()[static_cast<size_t>(group) * depth_ + (static_cast<uint32_t>(index) & mask_)], sizeof(out));
   std::atomic_thread_fence(std::memory_order_seq_cst);
   // A write in progress after w1 fills the slot of record w1, which is the slot of record w1 − depth.
   return index + depth_ > written(group);

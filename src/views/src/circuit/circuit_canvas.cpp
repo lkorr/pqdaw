@@ -73,6 +73,7 @@ struct CircuitCanvas::Impl final : FaceHost {
   bool farOff = false;                             // MX.18: setFarLevel(false)
 
   Stats stats;
+  bool timed = false;
 
   Selection selection;
   std::vector<uint8_t> nodeSel, wireSel, wireLit;
@@ -368,6 +369,7 @@ struct CircuitCanvas::Impl final : FaceHost {
     float scale = 1.0f;  // TX.resize: its node's SceneNode::scale (face-local units = world units / scale)
     uint64_t tileSalt = 0;  // TX.resize: a scaled face's tiles are its own (0: shared by its type at scale 1)
     int8_t shown = -1;      // SM.10: what Face::setShown last said (−1: nothing yet)
+    uint64_t lookedAt = 0;  // the frame (ui::PaintContext::frame) whose paint asked whether it is in view
     bool redraw = false;    // AQ.6: a layer of it was drawn without a tile of its scale (redrawFaces)
     bool waits = false;     // its face is not made (sparse: ensureFace makes it)
     double seenAt = 0.0;    // sparse: when it was last on screen, as sweepFaces and showFace saw it (or made)
@@ -481,6 +483,7 @@ struct CircuitCanvas::Impl final : FaceHost {
       if (scene->wires[w].control != UINT32_MAX) controlWires.push_back(w);
     metaIdx.clear();
     panelIdx.clear();
+    size_t next = 0;  // the old face after the last one found
     for (uint32_t e = 0; scene && e < scene->faces.size(); ++e) {
       const SceneFace& f = scene->faces[e];
       if (f.node >= scene->nodes.size() || (f.type == nullptr && !f.panel)) continue;
@@ -490,6 +493,7 @@ struct CircuitCanvas::Impl final : FaceHost {
       std::vector<FaceJack> jacks;
       std::string path;
       auto same = [&](const Hosted& o) {
+        ++stats.faceSteps;
         return (o.face || o.waits) && o.panel == f.panel && (f.panel || o.type == f.type) && o.owner == f.owner && o.path == f.path;
       };
       double seenAt = 0.0;
@@ -504,17 +508,16 @@ struct CircuitCanvas::Impl final : FaceHost {
         jacks = std::move(o.jacks);  // SW.P3: its buffers (refilled below)
         path = std::move(o.path);
       };
-      // SW.P3: a re-layout keeps the faces in their order: the old face at this one's place first (the scan was
-      // faces × old faces, string compares, every S-drag step), then any.
-      const size_t guess = faces.size();
-      if (guess < old.size() && same(old[guess])) {
-        take(old[guess]);
-      } else {
-        for (Hosted& o : old)
-          if (same(o)) {
-            take(o);
-            break;
-          }
+      // SW.P3: a re-layout keeps the faces in their order: the one after the last found first, or the next (one went), then
+      // any (the scan is faces × old faces, string compares, every S-drag step). A new face leaves `next` where it is, so those behind it
+      // are found at once too.
+      size_t at = next;
+      while (at < old.size() && at < next + 2 && !same(old[at])) ++at;
+      if (at >= old.size() || at == next + 2)
+        for (at = 0; at < old.size() && !same(old[at]);) ++at;
+      if (at < old.size()) {
+        take(old[at]);
+        next = at + 1;
       }
       const bool wasThere = face != nullptr;
       if (!face && !sparse) {
@@ -746,11 +749,12 @@ struct CircuitCanvas::Impl final : FaceHost {
 
   bool faceVisible(const Hosted& h) const noexcept {
     if (boxed(h.node)) return false;  // MX.11: drawn as its box (not laid out, no tiles, no polls)
-    SceneNode n = scene->nodes[h.node];
-    n.x += shiftOf(h.node).x, n.y += shiftOf(h.node).y;  // TX.block-drag
+    const SceneNode& n = scene->nodes[h.node];
+    const Point2 o = shiftOf(h.node);  // TX.block-drag
+    const float x = n.x + o.x, y = n.y + o.y;
     const ui::IRect r = self.rect();
-    return !n.hidden && devX(n.x + n.w) >= static_cast<float>(r.x) && devX(n.x) <= static_cast<float>(r.right()) &&
-           devY(n.y + n.h) >= static_cast<float>(r.y) && devY(n.y) <= static_cast<float>(r.bottom());
+    return !n.hidden && devX(x + n.w) >= static_cast<float>(r.x) && devX(x) <= static_cast<float>(r.right()) &&
+           devY(y + n.h) >= static_cast<float>(r.y) && devY(y) <= static_cast<float>(r.bottom());
   }
 
   // SM.10: tells a face whether it is on screen when that changes (Face::setShown) — on it at a size worth it
@@ -852,6 +856,7 @@ struct CircuitCanvas::Impl final : FaceHost {
   // before its faces); −1: all.
   void paintFaces(ui::PaintContext& ctx, const ui::IRect& clip, ui::TileAtlas* atlas, bool& missing, int level = -1) {
     if (!facesShown || faces.empty()) return;
+    const Stage clocked(self, &Stats::facesMs);
     const ui::Theme& th = *ctx.res.theme;
     bool wantTimer = false;
     const uint64_t built = facesBuilt;
@@ -866,12 +871,16 @@ struct CircuitCanvas::Impl final : FaceHost {
         }
         continue;
       }
-      const bool on = faceVisible(h), came = on && h.shown != 1;
-      showFace(h, on);  // SM.10 (a compare when unchanged; every pass: the same answer)
-      if (came) (void)h.face->frameTick();  // CP.13a: (as PanelHost::paint)
-      if (built != facesBuilt) {            // BR.B (see below)
-        facesRebuiltInPaint = true;
-        return;
+      if (ctx.frame == 0 || h.lookedAt != ctx.frame) {  // (every pass of a frame: the same answer)
+        h.lookedAt = ctx.frame;
+        ++stats.faceLooks;
+        const bool on = faceVisible(h), came = on && h.shown != 1;
+        showFace(h, on);                      // SM.10
+        if (came) (void)h.face->frameTick();  // CP.13a: (as PanelHost::paint)
+        if (built != facesBuilt) {            // BR.B (see below)
+          facesRebuiltInPaint = true;
+          return;
+        }
       }
       if (n.hidden || !showNode(h.node)) continue;  // TX.block-drag: a lifted face in the lifted pass
       const float sc = s() * h.scale;  // TX.resize: a scaled node's face at its own px per unit
@@ -1326,6 +1335,8 @@ struct CircuitCanvas::Impl final : FaceHost {
   std::vector<uint32_t> movedScratch;
   // Hit-test grid over the cables' current bounds (rebuilt when the sim moved).
   static constexpr float kCableCell = 128.0f;
+  uint64_t anchorsFrame = 0;          // the frame whose paint looked where all the controls are (followControls)
+  ui::IRect anchorsClip{};            // … and the clip of its last pass
   mutable uint64_t cgVersion = ~0ull;
   mutable const CircuitScene* cgScene = nullptr;
   mutable float cgX0 = 0.0f, cgY0 = 0.0f;
@@ -1377,6 +1388,38 @@ struct CircuitCanvas::Impl final : FaceHost {
     if (anyLift()) {
       if (oa < 0 && lifted(c.fromNode)) a = {a.x + shiftOf(c.fromNode).x, a.y + shiftOf(c.fromNode).y};
       if (ob < 0 && lifted(c.toNode)) b = {b.x + shiftOf(c.toNode).x, b.y + shiftOf(c.toNode).y};
+    }
+  }
+
+  // Every cable onto a control to where that is now (onto its rest shape: a layout is no push, nothing swings); `clip`: only those whose
+  // control is on a face in it.
+  void followControls(const ui::IRect* clip) {
+    bool moved = false;
+    for (const uint32_t w : controlWires) {
+      if (w >= cableOf.size() || cableOf[w] < 0) continue;
+      const auto i = static_cast<uint32_t>(cableOf[w]);
+      const CableRef& c = cables[i];
+      if (clip != nullptr) {
+        if (c.toNode == UINT32_MAX) continue;
+        const SceneNode& n = scene->nodes[c.toNode];
+        const Point2 o = shiftOf(c.toNode);
+        if (devX(n.x + o.x + n.w) < static_cast<float>(clip->x) - 8.0f || devX(n.x + o.x) > static_cast<float>(clip->right()) + 8.0f ||
+            devY(n.y + o.y + n.h) < static_cast<float>(clip->y) - 8.0f || devY(n.y + o.y) > static_cast<float>(clip->bottom()) + 8.0f)
+          continue;
+      }
+      ++stats.anchorLooks;
+      Point2 a, b;
+      cableEnds(c, a, b);
+      if (std::max({std::fabs(a.x - sim.endA(i).x), std::fabs(a.y - sim.endA(i).y), std::fabs(b.x - sim.endB(i).x),
+                    std::fabs(b.y - sim.endB(i).y)}) < 1e-3f)
+        continue;
+      sim.setEnds(i, a, b, false);
+      damageCable(i);
+      moved = true;
+    }
+    if (moved) {
+      cgVersion = ~0ull;
+      self.requestFrame();
     }
   }
 
@@ -2559,6 +2602,9 @@ Point2 CircuitCanvas::toWorld(Vec2 d) const noexcept {
 CircuitCanvas::Lod CircuitCanvas::lod() const noexcept { return impl_->lod(); }
 const CircuitCanvas::Selection& CircuitCanvas::selection() const noexcept { return impl_->selection; }
 const CircuitCanvas::Stats& CircuitCanvas::stats() const noexcept { return impl_->stats; }
+CircuitCanvas::Stats& CircuitCanvas::counts() noexcept { return impl_->stats; }
+bool CircuitCanvas::timed() const noexcept { return impl_->timed; }
+void CircuitCanvas::setTimed(bool on) noexcept { impl_->timed = on; }
 bool CircuitCanvas::zooming() const noexcept { return impl_->zooming; }
 bool CircuitCanvas::tilesPending() const noexcept { return impl_->tilesWanted; }
 void CircuitCanvas::dropTiles() {
@@ -2809,6 +2855,7 @@ void offsetPolyline(const std::vector<Vec2>& in, float d, std::vector<Vec2>& out
 // ---- TX.cables: drawing ---------------------------------------------------------------------------------------------
 
 void CircuitCanvas::Impl::paintCables(ui::PaintContext& ctx, Point2 w0, Point2 w1, int8_t which, CableStage stage, uint8_t level) {
+  const Stage clocked(self, &Stats::cablesMs);
   Stats& st = stats;
   const bool underStage = stage == CableStage::Under;
   // Far: the cables are in the cached chunks; only the loose cable (TX.node-menu-fix1) is drawn here (TX.block-drag: and
@@ -2835,23 +2882,13 @@ void CircuitCanvas::Impl::paintCables(ui::PaintContext& ctx, Point2 w0, Point2 w
   const float w = cableWidth();
   // A control's anchor moves with its face (a slider's handle, a panel laid out again after a zoom): the cable's end
   // follows it at once, onto its rest shape (a layout is no push: nothing swings). Its damage reaches the next frame
-  // (this one is clipped to its own).
-  bool anchorsMoved = false;
-  for (uint32_t i = 0; !farLod && which != 1 && !underStage && i < cables.size(); ++i) {
-    const CableRef& c = cables[i];
-    if (sc.wires[c.wire].control == UINT32_MAX) continue;
-    Point2 a, b;
-    cableEnds(c, a, b);
-    if (std::max({std::fabs(a.x - sim.endA(i).x), std::fabs(a.y - sim.endA(i).y), std::fabs(b.x - sim.endB(i).x),
-                  std::fabs(b.y - sim.endB(i).y)}) < 1e-3f)
-      continue;
-    sim.setEnds(i, a, b, false);
-    damageCable(i);
-    anchorsMoved = true;
-  }
-  if (anchorsMoved) {
-    cgVersion = ~0ull;
-    self.requestFrame();
+  // (this one is clipped to its own). All are looked at once a frame; in its later passes only those on the faces that the pass before
+  // painted: nothing else moves a control between two of them.
+  if (!farLod && which != 1 && !underStage) {
+    const bool all = ctx.frame == 0 || anchorsFrame != ctx.frame;
+    anchorsFrame = ctx.frame;
+    followControls(all ? nullptr : &anchorsClip);
+    anchorsClip = ctx.clip;
   }
   // Cables over the face whose control the pointer is on fade (the control reads; a press there goes to it).
   bool fadeOn = false;
@@ -3346,6 +3383,7 @@ void CircuitCanvas::Impl::paintCurve(ui::PaintContext& ctx, const SceneWire& sw,
 
 void CircuitCanvas::Impl::paintPorts(ui::PaintContext& ctx, Point2 w0, Point2 w1) {
   if ((orbits.empty() && sockets.empty()) || !scene) return;
+  const Stage clocked(self, &Stats::portsMs);
   const ui::Theme& th = *ctx.res.theme;
   ui::DrawList& dl = ctx.dl;
   const float us = ctx.scale.factor;
@@ -3360,7 +3398,16 @@ void CircuitCanvas::Impl::paintPorts(ui::PaintContext& ctx, Point2 w0, Point2 w1
   thread_local std::vector<PortDraw> draws;
   draws.clear();
   for (const OrbitRef& o : orbits) {
+    // By its block first: where it is on the outline takes a sine, a cosine and up to two roots, and nearly all are elsewhere.
+    const Outline& ol = sc.nodes[o.node].outline;
+    const Point2 sh = shiftOf(o.node);
+    const float out = pad + (kOrbitPortR + kOrbitGap) * nodeScale(o.node);
+    const float ry = ol.ry > 0.0f ? ol.ry : ol.r;
+    if ((ol.round ? ol.cx + ol.r : ol.x1) + sh.x < w0.x - out || (ol.round ? ol.cx - ol.r : ol.x0) + sh.x > w1.x + out ||
+        (ol.round ? ol.cy + ry : ol.y1) + sh.y < w0.y - out || (ol.round ? ol.cy - ry : ol.y0) + sh.y > w1.y + out)
+      continue;
     if (!showNode(o.node) || sc.nodes[o.node].hidden || bare(o.node)) continue;
+    ++stats.portPlaces;
     const Point2 p = orbitPos(o, true);
     if (p.x < w0.x - pad || p.x > w1.x + pad || p.y < w0.y - pad || p.y > w1.y + pad) continue;
     const float r = kOrbitPortR * nodeScale(o.node) * s();
@@ -3521,7 +3568,15 @@ void CircuitCanvas::paint(ui::PaintContext& ctx) {
   // their offset), with their cables last; the first pass leaves them out.
   const bool lifting = m.anyLift();
   m.paintPass = lifting ? 0 : -1;
-  paintUnderlay(ctx);
+  auto underlay = [&] {
+    const Stage clocked(*this, &Stats::underlayMs);
+    paintUnderlay(ctx);
+  };
+  auto nodeOverlay = [&] {
+    const Stage clocked(*this, &Stats::overlayMs);
+    paintNodeOverlay(ctx);
+  };
+  underlay();
 
   // Visible world rect (+ the margin of captions and AA).
   const Point2 vis0 = toWorld({static_cast<float>(clip.x), static_cast<float>(clip.y)});
@@ -3990,7 +4045,7 @@ void CircuitCanvas::paint(ui::PaintContext& ctx) {
   // TMM.13-fix2 (MM review "UI and aesthetic" 10): not while the faces are drawn smaller than three pill rows — the
   // names ("note", "y") then outweighed the faces they name; the faces' own sockets and the wires say it there.
   bool facesTiny = false;
-  if (m.facesShown && !m.faces.empty()) {
+  if (lod != Lod::Near && m.facesShown && !m.faces.empty()) {
     float tallest = 0.0f;
     for (const auto& h : m.faces)
       if (!h.panel) tallest = std::max(tallest, h.face ? h.face->worldSize().y * h.scale * s : static_cast<float>(sc.nodes[h.node].h * s));
@@ -4035,7 +4090,7 @@ void CircuitCanvas::paint(ui::PaintContext& ctx) {
   // cables (drawn under the blocks, above) their plugs ----
   m.paintCables(ctx, vis0, vis1, lifting ? 0 : -1, Impl::CableStage::Over);
   m.paintPorts(ctx, vis0, vis1);  // TX.orbit-ports: over the cables' plugs
-  paintNodeOverlay(ctx);
+  nodeOverlay();
 
   // ---- TX.block-drag: the lifted pass (TX.drag-grow: after a pass per shift layer) ----
   if (lifting) {
@@ -4050,7 +4105,7 @@ void CircuitCanvas::paint(ui::PaintContext& ctx) {
     auto underlayPass = [&](uint8_t k) {
       m.paintPass = static_cast<int8_t>(k);
       shift(m.layerOffset(k));
-      paintUnderlay(ctx);
+      underlay();
       m.view = unshifted;
     };
     auto layerPass = [&](uint8_t k) {
@@ -4058,7 +4113,7 @@ void CircuitCanvas::paint(ui::PaintContext& ctx) {
       shift(m.layerOffset(k));
       layers(toWorld({static_cast<float>(clip.x), static_cast<float>(clip.y)}),
              toWorld({static_cast<float>(clip.right()), static_cast<float>(clip.bottom())}));
-      paintNodeOverlay(ctx);
+      nodeOverlay();
       m.view = unshifted;
       for (const uint32_t v : m.visNodes) baseVis.push_back(v);  // what onFrame builds tiles for: every pass's nodes
     };
@@ -4650,6 +4705,9 @@ void CircuitCanvas::damageFace(uint32_t node, const ui::Rect* local) {  // TL.6
                    std::min(m.devX(n.x + local->x1 * k) + 2.0f, static_cast<float>(cr.right())),
                    std::min(m.devY(n.y + local->y1 * k) + 2.0f, static_cast<float>(cr.bottom()))};
   if (d.x1 > d.x0 && d.y1 > d.y0) tr->damage().add(d);
+}
+void CircuitCanvas::followControls() {
+  if (impl_->scene && impl_->lod() != Lod::Far) impl_->followControls(nullptr);
 }
 void CircuitCanvas::wakeFaces() { impl_->pollFaces(); }
 bool CircuitCanvas::animatingFaces() const noexcept { return impl_->faceTimer != 0; }

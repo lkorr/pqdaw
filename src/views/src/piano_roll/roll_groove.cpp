@@ -213,7 +213,7 @@ void RollState::syncGrooveEditor(float uiScale) {
   ed.setScale(uiScale);
   if (!ed.dragging()) ed.setGroove(grooveShown());
   ed.setAxis({static_cast<double>(area().x), scrollTick_, pxPerTick_});
-  // The section's cycles on the roll's axis (the clip's first pass: content = song − regionShift()); the draft's: whole
+  // The section's cycles on the roll's axis (the clip's first pass: content = song − regionShift_); the draft's: whole
   // periods from the clip's start, as ops::addGrooveSection will snap them.
   groove::CycleRange r{};
   size_t n = 0;

@@ -21,6 +21,7 @@
 #include "../../src/views/src/visualizer/print_pane.h"
 #include "../../src/views/src/visualizer/turn_view.h"
 #include "../../src/views/src/visualizer/visualizer_window.h"
+#include "pq/ui/renderer.h"
 #include "visualizer_turned.h"
 
 using namespace pq;
@@ -453,6 +454,101 @@ TEST_CASE("visualizer ease: when the EQ over all tracks goes, every column still
     }
   }
   CHECK(cells > 40 * kColumns);
+  CHECK(other == 0);
+}
+
+namespace {
+// OPT: a tone for 640 columns, all of them in view at a pixel each.
+struct Plain {
+  static constexpr int64_t kColumns = 640;
+  dsp::PrintStore store;
+  std::vector<PrintPicture::Source> shown{1};
+  PrintPicture::Span span{0.0, 1.0 / kColumn, 0.0f, static_cast<float>(kColumns)};
+  Plain() {
+    dsp::SourceColumn x{};
+    x.silent = false;
+    for (uint32_t r = kTone; r < kTone + 24; ++r) x.power[r] = 0.01f;
+    store.write(0, 0.0, static_cast<double>(kColumns) * kColumn, 1, x);
+    store.flush(0);
+    shown[0].colour = Oklch{0.72f, 0.13f, 40.0f};
+  }
+  void look(PrintPicture& of, TexturePool* pool = nullptr) {
+    for (int i = 0; i < 100 && of.sync(pool, store, span, PrintPicture::Look::All).more; ++i) {}
+  }
+};
+}  // namespace
+
+TEST_CASE("OPT C4: without room for its texture the picture is composed once, not at every look, and drawn once there is room") {
+  TestDriver d(64, 64);
+  d.setRoot<Widget>("root");
+  REQUIRE(d.enableGpu().ok());
+  REQUIRE(d.tree().resources() != nullptr);
+  TexturePool& pool = *d.tree().resources()->images;
+  std::vector<TextureId> others;
+  for (auto t = pool.create(1, 1, TextureFilter::Nearest); t.ok(); t = pool.create(1, 1, TextureFilter::Nearest)) others.push_back(*t);
+  REQUIRE_FALSE(others.empty());
+  Plain s;
+  PrintPicture p;
+  p.setSources(s.shown);
+  s.look(p, &pool);
+  CHECK_FALSE(p.hasTexture());
+  const uint64_t columns = p.stats().columns, asked = pool.creates();
+  CHECK(columns >= static_cast<uint64_t>(Plain::kColumns));
+  for (int i = 0; i < 200; ++i) s.look(p, &pool);  // about three seconds
+  CHECK(p.stats().columns == columns);
+  CHECK(pool.creates() - asked <= 200 / PrintPicture::kAskAgain);
+  CHECK(p.stats().uploads == 0);
+  pool.destroy(others.back());
+  for (int i = 0; i < 4; ++i) REQUIRE(d.render().ok());  // (its place is free once no frame in flight has it)
+  for (uint32_t i = 0; i <= PrintPicture::kAskAgain; ++i) s.look(p, &pool);
+  CHECK(p.hasTexture());
+  CHECK(p.stats().columns == 2 * columns);  // … and all of it is in the texture
+  CHECK(p.stats().uploads > 0);
+}
+
+TEST_CASE("OPT C7: long after the land was left its heights are given back, and turned again they are the same") {
+  Plain s;
+  PrintPicture p;
+  p.setSources(s.shown);
+  p.keepHeights(true);
+  p.inFrame(10.0);
+  s.look(p);
+  const size_t bytes = p.heightBytes();
+  REQUIRE(bytes > 0);
+  std::vector<uint16_t> was;
+  std::vector<uint32_t> colours;
+  for (int64_t c = 0; c < Plain::kColumns; ++c) {
+    REQUIRE(p.heights(c) != nullptr);
+    was.insert(was.end(), p.heights(c), p.heights(c) + kRows);
+    colours.insert(colours.end(), p.colours(c), p.colours(c) + kRows);
+  }
+  p.keepHeights(false);
+  p.inFrame(10.0 + PrintPicture::kHeightsKept - 1.0);
+  s.look(p);
+  CHECK(p.heightBytes() == bytes);
+  const uint64_t columns = p.stats().columns;
+  p.keepHeights(true);  // back soon: nothing is made again
+  p.inFrame(40.0);
+  s.look(p);
+  CHECK(p.stats().columns == columns);
+  p.keepHeights(false);
+  p.inFrame(41.0 + PrintPicture::kHeightsKept);
+  s.look(p);
+  CHECK(p.heightBytes() == 0);
+  CHECK(p.heights(5) == nullptr);
+  CHECK(p.stats().columns == columns);  // (the flat picture has nothing to do with it)
+  p.keepHeights(true);
+  p.inFrame(80.0);
+  s.look(p);
+  CHECK(p.heightBytes() == bytes);
+  int other = 0;
+  for (int64_t c = 0; c < Plain::kColumns; ++c) {
+    REQUIRE(p.heights(c) != nullptr);
+    for (uint32_t r = 0; r < kRows; ++r) {
+      const size_t k = static_cast<size_t>(c) * kRows + r;
+      other += p.heights(c)[r] != was[k] || (was[k] != 0 && p.colours(c)[r] != colours[k]) ? 1 : 0;
+    }
+  }
   CHECK(other == 0);
 }
 

@@ -53,7 +53,7 @@ void benchText() {
       auto t2 = TextSystem::create(std::make_shared<Atlas>());
       auto f2 = (*t2)->loadFace(dir + "Inter-Regular.ttf");
       const auto t0 = std::chrono::steady_clock::now();
-      for (uint32_t px = 10; px < 22; ++px) pq::bench::doNotOptimize((*t2)->font(*f2, px).ok());
+      for (uint32_t px = 10; px < 22; ++px) pq::bench::doNotOptimize((*t2)->font(*f2, px, {}, true).ok());
       const double ns = std::chrono::duration<double, std::nano>(std::chrono::steady_clock::now() - t0).count();
       perGlyph.push_back(ns / static_cast<double>((*t2)->stats().glyphsRasterised));
       if ((*t2)->stats().atlasFull != 0) std::printf("  (atlas full during font bench!)\n");

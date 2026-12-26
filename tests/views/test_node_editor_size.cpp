@@ -18,6 +18,7 @@
 #include "pq/views/browser/demo_index.h"
 #include "pq/views/plugin_editors.h"
 #include "pq/document/edit_devices.h"
+#include "../project_text.h"
 
 using namespace lanes_face_fixture;
 namespace m = pq::views::project_patch::metrics;
@@ -217,7 +218,7 @@ TEST_CASE("PB.5 node editor: the corner grip resizes any editor (aspect kept whe
   CHECK(down);
   // Saved with the project.
   {
-    auto text = doc::serializeProject(*r.u.ctx.doc());
+    auto text = pq::test::spaced(doc::serializeProject(*r.u.ctx.doc()));
     REQUIRE(text.ok());
     CHECK(text->find("\"editorSize\": [360.0, 225.0]") != std::string::npos);
     auto back = doc::parseProject(*text);

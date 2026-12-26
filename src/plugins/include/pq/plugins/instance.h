@@ -74,6 +74,8 @@ public:
   // processor at the start of the next block (or at once through CLAP params.flush while inactive).
   uint32_t paramCount();
   Result<ParamInfo> paramInfo(uint32_t index);
+  // The params that stand for a MIDI controller, aftertouch or the bend (VST3 IMidiMapping), ascending; CLAP: none.
+  std::vector<uint32_t> midiParams();
   double getParam(uint32_t id);
   void setParam(uint32_t id, double normalised);
   // BR.S: the plugin's OWN text for a normalised value of param `id` ("-12.0 dB", "Saw"; VST3 getParamStringByValue +

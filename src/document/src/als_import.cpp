@@ -1006,10 +1006,14 @@ EditResult importAls(const Project& p, IdSource& ids, const AlsSet& set, const A
   Edit e = makeEdit("Import Ableton Set");
   AlsImportReport rep;
   Scratch sc(p);
+  CurveTable curves;  // OPT H6: a module that comes a hundred times has its curves once
   auto take = [&](Command c) { return sc.push(std::move(c)); };
   auto takeAll = [&](EditResult& r) -> Status {
     if (!r) return std::move(r).error();
-    return sc.pushAll(std::move(batchOf(*r).commands));
+    std::vector<Command> commands = std::move(batchOf(*r).commands);
+    for (Command& c : commands)
+      if (AddDevice* add = std::get_if<AddDevice>(&c.v)) add->device = curves.shared(std::move(add->device));
+    return sc.pushAll(std::move(commands));
   };
 
   // 0. Replace: the project's own tracks and returns go first.

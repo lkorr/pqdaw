@@ -504,7 +504,10 @@ void ProjectCanvas::paintUnderlay(ui::PaintContext& ctx) {
   // TX.block-drag: the lifted pass draws only the parts of what is dragged (a band by its title, opened frames, capsules).
   const uint8_t layer = paintLayer();
   const bool names = ctx.res.uiFonts != nullptr && ctx.res.text != nullptr;
-  ground_->paint(ctx);  // IS.2: the bands (ground.h)
+  {
+    const Stage clocked(*this, &Stats::groundMs);
+    ground_->paint(ctx);  // IS.2: the bands (ground.h)
+  }
   // TL.1: the bands' lanes (the track's timeline; under the blocks and the cables).
   paintLanes(ctx, *this, view_);
   if (layer == 0) paintLanePorts(ctx);
@@ -513,13 +516,11 @@ void ProjectCanvas::paintUnderlay(ui::PaintContext& ctx) {
   // capsule after it (over its body), below.
   if (lod() != Lod::Far) paintLaneTabs(ctx, kNone);
   // Expanded devices: the frame their atoms are drawn in.
-  for (const Node& n : pp.nodes) {
-    if (n.kind != NodeKind::Device || !n.expanded || n.folded) continue;
-    if (liftLayerOf(static_cast<uint32_t>(&n - pp.nodes.data())) != layer) continue;
-    if (n.band < pp.bands.size() && view_.scene().sceneNode.size() > 0) {
-      const uint32_t mi = static_cast<uint32_t>(&n - pp.nodes.data());
-      if (view_.scene().sceneNode[mi] != kNone) continue;  // not opened (no inner scene)
-    }
+  counts().modelWalks += expandedNodes_.size();
+  for (const uint32_t mi : expandedNodes_) {
+    const Node& n = pp.nodes[mi];
+    if (n.folded || liftLayerOf(mi) != layer) continue;
+    if (n.band < pp.bands.size() && view_.scene().sceneNode.size() > 0 && view_.scene().sceneNode[mi] != kNone) continue;  // not opened (no inner scene)
     const Rect r = snapRect(deviceRect(n.x, n.y, n.w, n.h));
     if (!overlaps(r, clip)) continue;
     // T5.x-circuit-chain: the frame is a labelled boundary with the kind's accent (as in the track circuit view).
@@ -553,6 +554,7 @@ void ProjectCanvas::paintUnderlay(ui::PaintContext& ctx) {
       }
     }
   }
+  const Stage clocked(*this, &Stats::groundMs);
   ground_->paintGroups(ctx);  // IS.2: the opened groups' frames
 }
 
@@ -586,8 +588,10 @@ void ProjectCanvas::paintNodeOverlay(ui::PaintContext& ctx) {
   if (level != Lod::Far) paintSpreadColumns(ctx);
   // TX.groups: a closed group's miniature of its contents (its boxes and wires in the block's body, under the title).
   const bool medallion = th.style.collapsed == ui::Theme::CollapsedStyle::Medallion;  // TH.3 (read once)
-  for (const Node& n : pp.nodes) {
-    if (!n.group || n.groupOpen || n.mini.empty() || !mine(n) || n.folded) continue;
+  counts().modelWalks += miniNodes_.size();
+  for (const uint32_t mi : miniNodes_) {
+    const Node& n = pp.nodes[mi];
+    if (!mine(n) || n.folded) continue;
     const float foot = n.strip != kNone ? doc::kStripH * n.scale : 0.0f;  // BR22.B
     const Rect r = deviceRect(n.x + 8.0f, n.y + 20.0f, n.w - 16.0f, n.h - 26.0f - foot);
     if (!overlaps(r, clip) || r.x1 - r.x0 < 12.0f || r.y1 - r.y0 < 8.0f) continue;
@@ -644,16 +648,14 @@ void ProjectCanvas::paintNodeOverlay(ui::PaintContext& ctx) {
   const bool text = ctx.res.uiFonts != nullptr && ctx.res.text != nullptr && level == Lod::Near;
   paintFocus(ctx, *this, view_);
   if (level != Lod::Far) {
-    for (uint32_t i = 0; i < pp.nodes.size(); ++i) {
+    counts().modelWalks += veiledNodes_.size() + bypassNodes_.size();
+    for (const uint32_t i : veiledNodes_) {
       const Node& n = pp.nodes[i];
       if (i < ps.sceneNode.size() && ps.sceneNode[i] == kNone) continue;  // expanded: its atoms are drawn
       if (!mine(n)) continue;
       const Rect nr = deviceRect(n.x, n.y, n.w, n.h);
       if (!overlaps(nr, clip)) continue;
-      const Band& band = pp.bands[n.band];
-      if (!shownNode(n)) {
-        continue;  // TL.1: a lane (paintUnderlay), a folded band's block
-      } else if (n.kind == NodeKind::Device && ((!n.lowered && !n.noteStage) || !n.active || !band.active || n.frozen)) {
+      if (shownNode(n)) {  // (TL.1: not a folded band's)
         // Bypassed (deactivated, missing, on a deactivated track, a render in its place): veiled; the chain wire passes under it.
         const Rect r = snapRect(nr);
         const bool veiled = ground_->paintVeil(ctx, i);  // IS.4
@@ -684,9 +686,9 @@ void ProjectCanvas::paintNodeOverlay(ui::PaintContext& ctx) {
     paintChains(ctx);  // SV.2: the silent chains' veils, their M and S (chain_buttons.cpp)
     // BP.1: every module's Bypass button, over its face and over its veil (full strength while bypassed): the device
     // chain activator's square, lit while the module is on.
-    for (uint32_t i = 0; i < pp.nodes.size(); ++i) {
+    for (const uint32_t i : bypassNodes_) {
       const Node& n = pp.nodes[i];
-      if (!n.bypassable || !mine(n)) continue;
+      if (!mine(n)) continue;
       if (i < ps.sceneNode.size() && ps.sceneNode[i] == kNone && !(n.group && n.groupOpen)) continue;  // drawn as its atoms
       LaneRect b;
       if (!bypassShown(i, b)) continue;
@@ -755,10 +757,10 @@ void ProjectCanvas::paintNodeOverlay(ui::PaintContext& ctx) {
     // SW-A-31: a delayed cable's scene wire from one pass over the wires, made at the first such cable (not one search
     // of every wire per delayed cable per paint).
     std::vector<uint32_t> wireOfEdge;
+    if (text && !liftPass) counts().modelWalks += delayedEdges_.size() + lateEdges_.size();
     if (text && !liftPass)
-      for (uint32_t k = 0; k < pp.edges.size(); ++k) {
+      for (const uint32_t k : delayedEdges_) {
         const Edge& e = pp.edges[k];
-        if (!e.delayed || e.points.size() < 2) continue;
         graph::Point2 a = e.points[e.points.size() / 2 - (e.points.size() % 2 == 0 ? 1 : 0)];
         if (e.cable) {
           if (wireOfEdge.empty()) {
@@ -779,11 +781,10 @@ void ProjectCanvas::paintNodeOverlay(ui::PaintContext& ctx) {
     // Imager EQ; a group, the largest inside it) — "3.0 ms", a quarter of the way along it from its source, where it is
     // added. Not on a loop's 1-sample delay (its z⁻¹ tag above), nor where nothing reports any.
     if (text && !liftPass)
-      for (uint32_t k = 0; k < pp.edges.size(); ++k) {
+      for (const uint32_t k : lateEdges_) {
         const Edge& e = pp.edges[k];
-        if (e.from >= pp.nodes.size() || e.points.size() < 2) continue;
         const Node& src = pp.nodes[e.from];
-        if (!(src.latencyMs > 0.0f) || !mine(src) || !shownNode(src)) continue;
+        if (!mine(src) || !shownNode(src)) continue;
         const graph::Point2 p0 = e.points[0], p1 = e.points[1];
         const Vec2 c = toDevice({p0.x + (p1.x - p0.x) * 0.25f, p0.y + (p1.y - p0.y) * 0.25f});
         char label[24];
@@ -1038,9 +1039,10 @@ void ProjectCanvas::paintLaneTabs(ui::PaintContext& ctx, uint32_t capsule) {
   const Rgba back = ui::lerp(page, th.circuit.background, 0.55f);  // a tab that sits back
   const std::optional<ViewContext::LaneTab> tab = view_.context().laneTab();
   const bool fonts = ctx.res.uiFonts != nullptr && ctx.res.text != nullptr;
-  for (uint32_t i = 0; i < pp.nodes.size(); ++i) {
+  counts().modelWalks += laneNodes_.size();
+  for (const uint32_t i : laneNodes_) {
     const Node& n = pp.nodes[i];
-    if (n.maskLanes == 0 || liftLayerOf(i) != layer) continue;
+    if (liftLayerOf(i) != layer) continue;
     const uint32_t in = n.capsule != kNone && n.capsule < pp.nodes.size() && liftLayerOf(n.capsule) == layer ? n.capsule : kNone;
     if (in != capsule) continue;
     const float s = laneScale(i);  // BR.W: the block's own unit
@@ -1299,9 +1301,10 @@ void ProjectCanvas::paintSpreadColumns(ui::PaintContext& ctx) {
   const Rgba accent = th.circuit.wireAudio;
   const doc::Project* doc = view_.context().doc().get();
   const std::optional<ViewContext::LaneSpreadTool> tool = view_.context().laneSpreadTool();
-  for (uint32_t i = 0; i < pp.nodes.size(); ++i) {
+  counts().modelWalks += laneNodes_.size();
+  for (const uint32_t i : laneNodes_) {
     const Node& n = pp.nodes[i];
-    if (n.maskLanes == 0 || liftLayerOf(i) != layer) continue;
+    if (liftLayerOf(i) != layer) continue;
     Rect first;
     if (!spreadButtonRect(i, SpreadButton::Tool, first)) continue;
     const float s = laneScale(i);  // FD.13 / BR.W: the column scales with the module (as the tabs): zoom × block scale
@@ -3600,9 +3603,29 @@ bool ProjectCanvas::findSegment() {
   return false;
 }
 
+void ProjectCanvas::readDrawn() {
+  const ProjectPatch& pp = view_.patch();
+  for (std::vector<uint32_t>* v : {&laneNodes_, &expandedNodes_, &miniNodes_, &veiledNodes_, &bypassNodes_, &delayedEdges_, &lateEdges_}) v->clear();
+  for (uint32_t i = 0; i < pp.nodes.size(); ++i) {
+    const Node& n = pp.nodes[i];
+    if (n.maskLanes != 0) laneNodes_.push_back(i);
+    if (n.kind == NodeKind::Device && n.expanded) expandedNodes_.push_back(i);
+    if (n.group && !n.groupOpen && !n.mini.empty()) miniNodes_.push_back(i);
+    if (n.kind == NodeKind::Device && ((!n.lowered && !n.noteStage) || !n.active || (n.band < pp.bands.size() && !pp.bands[n.band].active) || n.frozen)) veiledNodes_.push_back(i);
+    if (n.bypassable) bypassNodes_.push_back(i);
+  }
+  for (uint32_t k = 0; k < pp.edges.size(); ++k) {
+    const Edge& e = pp.edges[k];
+    if (e.points.size() < 2) continue;
+    if (e.delayed) delayedEdges_.push_back(k);
+    if (e.from < pp.nodes.size() && pp.nodes[e.from].latencyMs > 0.0f) lateEdges_.push_back(k);
+  }
+}
+
 void ProjectCanvas::afterRebuild() {
   renameMoved();
   readWarnings();  // IS.8d
+  readDrawn();
   const ProjectPatch& pp = view_.patch();
   if (pp.layout != groundLayout_) ground_ = makeGround(groundLayout_ = pp.layout, *this);  // IS.2
   bypassHover_ = findKey(keepBypass_);  // (the pointer may rest for long)

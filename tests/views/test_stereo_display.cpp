@@ -115,14 +115,14 @@ private:
 
 struct FaceRig {
   TapRing tap{4, 32768, 4096};
-  SpectrumFeed feed{tap, AnalysisHub::config(kSr), SpectrumFeed::Manual{}};
+  SpectrumFeed feed;
   std::unique_ptr<MetaFace> face;
   std::unique_ptr<Theme> theme;
   DrawList dl;
   uint64_t at = 0;
   double clock = 1.0;
   float scale = 2.0f;
-  explicit FaceRig(const meta::Type& t) : face(makeFace(t)) {
+  explicit FaceRig(const meta::Type& t, double rate = kSr) : feed(tap, AnalysisHub::config(rate), SpectrumFeed::Manual{}), face(makeFace(t)) {
     auto th = loadTheme(defaultThemePath());
     REQUIRE(th.ok());
     theme = std::make_unique<Theme>(*th);
@@ -522,3 +522,26 @@ TEST_CASE("SI.6 phase scope: the view option — the analysis each view asks for
 }
 
 TEST_CASE("render: device-meta-stereo matches the golden image") { checkScene("device-meta-stereo"); }
+
+TEST_CASE("OPT C1 Stereo Field: a second that came at once and the longest trace are read whole from its own history, at 48 and 192 kHz") {
+  for (const double rate : {48000.0, 192000.0}) {
+    CAPTURE(rate);
+    FaceRig own(meta::stereoFieldType(), rate), whole(meta::stereoFieldType(), rate);
+    whole.feed.acquire(kWantScope);
+    StereoShown shown[2];
+    for (int i = 0; i < 2; ++i) {
+      FaceRig& rig = i == 0 ? own : whole;
+      rig.boundsChecked = false;
+      REQUIRE(stereoTestControl(*rig.face, "corr", 2000.0));
+      REQUIRE(stereoTestControl(*rig.face, "trace", 200.0));
+      rig.paint();
+      (void)rig.play(0.1);
+      (void)rig.play(0.5 * rate / kSr, {.anti = true});  // (the signals' seconds are those of 48 kHz)
+      shown[i] = rig.play(rate / kSr, {.pan = 0.5});
+    }
+    CHECK(shown[0].correlation < 0.99f);
+    CHECK(shown[0].correlation == doctest::Approx(shown[1].correlation).epsilon(1e-6));
+    CHECK(shown[0].tracePoints == shown[1].tracePoints);
+    CHECK(own.feed.historyBytes() == (rate > 100000.0 ? whole.feed.historyBytes() : whole.feed.historyBytes() / 2));
+  }
+}

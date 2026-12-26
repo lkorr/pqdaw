@@ -198,7 +198,7 @@ const DeviceValue* Device::setting(std::string_view key) const noexcept { return
 const dsp::Curve* Device::curve(std::string_view param) const noexcept {  // GU.1
   const auto it = std::lower_bound(curves.begin(), curves.end(), param,
                                    [](const ControlCurve& a, std::string_view n) { return a.param < n; });
-  return it != curves.end() && it->param == param ? &it->curve : nullptr;
+  return it != curves.end() && it->param == param ? it->curve.get() : nullptr;
 }
 
 // ---- Meta modules (TMM.3) --------------------------------------------------------------------------------------------
@@ -674,6 +674,39 @@ bool shallowDeviceEq(const Device& a, const Device& b) noexcept {
 }  // namespace
 
 bool operator==(const Device& a, const Device& b) noexcept { return shallowDeviceEq(a, b); }
+
+namespace {
+// What a curve says, byte for byte (its padding and the points past `segments` say nothing; -0.0 is not 0.0: a file keeps it).
+std::string curveKey(const dsp::Curve& c) {
+  std::string k;
+  const auto put = [&k](auto v) { k.append(reinterpret_cast<const char*>(&v), sizeof v); };
+  put(c.min), put(c.max), put(c.step), put(c.presetArg);
+  put(c.unit), put(c.digits), put(c.mode), put(c.output), put(c.preset), put(c.segments);
+  const size_t n = std::min<size_t>(c.segments, dsp::kMaxCurveSegments);
+  for (size_t i = 0; i <= n; ++i) put(c.points[i].t), put(c.points[i].y), put(c.points[i].detent);
+  for (size_t i = 0; i < n; ++i) put(c.shapes[i].shape), put(c.shapes[i].bend);
+  return k;
+}
+}  // namespace
+
+CurvePtr CurveTable::shared(const dsp::Curve& c) {
+  CurvePtr& at = curves_[curveKey(c)];
+  if (!at) at = std::make_shared<const dsp::Curve>(c);
+  return at;
+}
+DevicePtr CurveTable::shared(DevicePtr d) {
+  std::shared_ptr<Device> copy;
+  for (size_t i = 0; d && i < d->curves.size(); ++i) {
+    const CurvePtr& own = d->curves[i].curve;
+    if (!own) continue;
+    CurvePtr& at = curves_[curveKey(*own)];
+    if (!at) at = own;
+    if (at == own) continue;
+    if (!copy) copy = std::make_shared<Device>(*d);
+    copy->curves[i].curve = at;
+  }
+  return copy ? DevicePtr(std::move(copy)) : d;
+}
 
 const PluginParamRef* PluginRef::param(uint32_t id) const noexcept {
   detail::countScan(Scan::PluginParams);

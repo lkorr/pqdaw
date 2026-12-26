@@ -296,7 +296,11 @@ TEST_CASE("islands camera (IS.5): the wheel or a drag of the ground on the way t
 }
 
 TEST_CASE("islands camera (IS.5): the layout switch, there and back with the same track in view; a setting; Classic is what it was") {
-  Ui u(false);
+  Ui u(false, false, [](ViewContext& ctx) {
+    ShelvedViews s = ctx.shelved();
+    s.classicLayout = false;  // OPT K: the switch is there only while Classic is not shelved
+    ctx.setShelved(s);
+  });
   u.header(u.pads);
   u.open();
   CHECK(u.pp().islands.empty());

@@ -50,16 +50,10 @@ private:
       walked_ = true;
       from_ = since.wires;
       moved_.clear();
-      const doc::WireList &a = doc::wiresOf(since), &b = doc::wiresOf(*now_);
-      auto x = a.begin(), y = b.begin();
-      while (x != a.end() || y != b.end()) {
-        if (y == b.end() || (x != a.end() && x->id < y->id)) moved_.push_back(&*x), ++x;
-        else if (x == a.end() || y->id < x->id) moved_.push_back(&*y), ++y;
-        else {
-          if (&*x != &*y && !(*x == *y)) moved_.push_back(&*x), moved_.push_back(&*y);
-          ++x, ++y;
-        }
-      }
+      doc::WireList::changes(doc::wiresOf(since), doc::wiresOf(*now_), [&](const doc::Wire* x, const doc::Wire* y) {
+        if (x != nullptr) moved_.push_back(x);
+        if (y != nullptr) moved_.push_back(y);
+      });
     }
     return std::none_of(moved_.begin(), moved_.end(), [&](const doc::Wire* w) { return doc::ownedByFrozen(t, *w); });
   }

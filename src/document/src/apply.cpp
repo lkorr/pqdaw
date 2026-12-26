@@ -698,20 +698,6 @@ Res apply_(const Snapshot& s, const RemoveTakeLane& c, ChangeSet& cs) {
   return Snapshot(std::move(np));
 }
 
-Res apply_(const Snapshot& s, const RenameTakeLane& c, ChangeSet& cs) {
-  Result<TakeLoc> at = locateTake(*s, c.track, c.lane);
-  if (!at) return std::move(at).error();
-  if (at->loc.track->takes[at->index]->name == c.name) return s;
-  auto np = copyOf(s);
-  Track& t = mutableTrack(*np, at->loc.path);
-  auto lane = std::make_shared<TakeLane>(*t.takes[at->index]);
-  lane->name = c.name;
-  t.takes[at->index] = std::move(lane);
-  cs.mark(kChangeMeta);
-  cs.tracks.push_back(c.track);
-  return Snapshot(std::move(np));
-}
-
 Res apply_(const Snapshot& s, const SetAuditionTake& c, ChangeSet& cs) {
   Result<Loc> loc = locateRecordable(*s, c.track);
   if (!loc) return std::move(loc).error();
@@ -722,22 +708,6 @@ Res apply_(const Snapshot& s, const SetAuditionTake& c, ChangeSet& cs) {
   Track& t = mutableTrack(*np, loc->path);
   t.auditionTake = c.lane;
   for (const ClipSlot& sl : playedClips(t)) cs.clips.push_back(sl.id);
-  cs.mark(kChangeSequence);
-  cs.tracks.push_back(c.track);
-  return Snapshot(std::move(np));
-}
-
-Res apply_(const Snapshot& s, const PromoteTake& c, ChangeSet& cs) {
-  Result<TakeLoc> at = locateTake(*s, c.track, c.lane);
-  if (!at) return std::move(at).error();
-  auto np = copyOf(s);
-  Track& t = mutableTrack(*np, at->loc.path);
-  auto lane = std::make_shared<TakeLane>(*t.takes[at->index]);
-  std::swap(lane->clips, t.clips);
-  for (const ClipSlot& sl : t.clips) cs.clips.push_back(sl.id);
-  for (const ClipSlot& sl : lane->clips) cs.clips.push_back(sl.id);
-  t.takes[at->index] = std::move(lane);
-  t.auditionTake = LaneId{};
   cs.mark(kChangeSequence);
   cs.tracks.push_back(c.track);
   return Snapshot(std::move(np));
@@ -1148,18 +1118,6 @@ Res apply_(const Snapshot& s, const SetClipTuning& c, ChangeSet& cs) {
   return r;
 }
 
-Res apply_(const Snapshot& s, const RenameClip& c, ChangeSet& cs) {
-  return editEither(s, c.clip, cs, kChangeMeta, [&](auto& n) { n.name = c.name; });
-}
-
-Res apply_(const Snapshot& s, const SetClipColour& c, ChangeSet& cs) {
-  return editEither(s, c.clip, cs, kChangeMeta, [&](auto& n) { n.colour = c.colour; });
-}
-
-Res apply_(const Snapshot& s, const SetClipSignature& c, ChangeSet& cs) {
-  return editClipHeader(s, c.clip, cs, kChangeMeta, [&](NoteClip& n) { n.signature = c.signature; });
-}
-
 Res apply_(const Snapshot& s, const SetClipFundamental& c, ChangeSet& cs) {
   return editClipHeader(s, c.clip, cs, kChangeMeta, [&](NoteClip& n) { n.fundamental = c.fundamental; });
 }
@@ -1181,18 +1139,6 @@ Res apply_(const Snapshot& s, const SetAudioClip& c, ChangeSet& cs) {
 
 // ---- Samples (T5.3) ----------------------------------------------------------------------------------------------
 
-bool sampleUsed(const Project& p, SampleId id) {
-  bool used = false;
-  forEachTrack(p, [&](const Track& t, const Track*) {
-    forEachClipSlot(t, [&](const ClipSlot& sl) {  // T6.1: take lanes too
-      if (sl.audio && sl.audio->sample == id) used = true;
-    });
-  });
-  std::vector<uint32_t> metas;  // SM.2: a Sampler's sample
-  forEachDevice(p, [&](const Device& d, const Track&) { metaSamplesOf(d, metas); });
-  return used || std::find(metas.begin(), metas.end(), id.value) != metas.end();
-}
-
 Res apply_(const Snapshot& s, const AddSample& c, ChangeSet& cs) {
   PQ_DOC_TRY(checkSampleRef(c.sample));
   if (findSample(*s, c.sample.id)) return invalid("sample id already in use");
@@ -1207,21 +1153,9 @@ Res apply_(const Snapshot& s, const AddSample& c, ChangeSet& cs) {
   return Snapshot(std::move(np));
 }
 
-Res apply_(const Snapshot& s, const RemoveSample& c, ChangeSet& cs) {
-  if (!findSample(*s, c.sample)) return notFound("sample not found");
-  if (sampleUsed(*s, c.sample)) return invalid("the sample is still played by an audio clip or a Sampler");
-  auto np = copyOf(s);
-  SampleList list = samplesOf(*s);
-  std::erase_if(list, [&](const SampleRef& r) { return r.id == c.sample; });
-  np->samples = list.empty() ? nullptr : std::make_shared<const SampleList>(std::move(list));
-  cs.mark(kChangeMeta);
-  cs.samples.push_back(c.sample);
-  return Snapshot(std::move(np));
-}
-
-// Re-derives the Off clips of every audio track (after a tempo map or sample rate change); `only`: just those playing
-// that sample. Touched tracks and clips go to `cs`; returns whether any changed.
-bool resyncAudioClips(Project& np, ChangeSet& cs, SampleId only = {}) {
+// Re-derives the Off clips of every audio track (after a tempo map change). Touched tracks and clips go to `cs`; returns
+// whether any changed.
+bool resyncAudioClips(Project& np, ChangeSet& cs) {
   bool any = false;
   const Timeline& tl = *np.timeline;
   rewriteAll(np, [&](const Track& t) -> std::optional<Track> {
@@ -1229,7 +1163,7 @@ bool resyncAudioClips(Project& np, ChangeSet& cs, SampleId only = {}) {
     std::optional<Track> copy;
     for (size_t i = 0; i < t.clips.size(); ++i) {
       const ClipSlot& sl = t.clips[i];
-      if (!sl.audio || sl.audio->warp != AudioWarp::Off || (only.valid() && sl.audio->sample != only)) continue;
+      if (!sl.audio || sl.audio->warp != AudioWarp::Off) continue;
       AudioClip c = syncedClip(tl, *sl.audio);
       if (c == *sl.audio) continue;
       if (!copy) copy = t;
@@ -1240,7 +1174,7 @@ bool resyncAudioClips(Project& np, ChangeSet& cs, SampleId only = {}) {
       std::shared_ptr<TakeLane> lane;
       for (size_t i = 0; i < t.takes[k]->clips.size(); ++i) {
         const ClipSlot& sl = t.takes[k]->clips[i];
-        if (!sl.audio || sl.audio->warp != AudioWarp::Off || (only.valid() && sl.audio->sample != only)) continue;
+        if (!sl.audio || sl.audio->warp != AudioWarp::Off) continue;
         AudioClip c = syncedClip(tl, *sl.audio);
         if (c == *sl.audio) continue;
         if (!lane) lane = std::make_shared<TakeLane>(*t.takes[k]);
@@ -1256,22 +1190,6 @@ bool resyncAudioClips(Project& np, ChangeSet& cs, SampleId only = {}) {
     return copy;
   }, cs);
   return any;
-}
-
-Res apply_(const Snapshot& s, const SetSample& c, ChangeSet& cs) {
-  const SampleRef* old = findSample(*s, c.sample.id);
-  if (!old) return notFound("sample not found");
-  PQ_DOC_TRY(checkSampleRef(c.sample));
-  if (*old == c.sample) return s;
-  auto np = copyOf(s);
-  SampleList list = samplesOf(*s);
-  for (SampleRef& r : list)
-    if (r.id == c.sample.id) r = c.sample;
-  np->samples = std::make_shared<const SampleList>(std::move(list));
-  cs.mark(kChangeMeta);
-  cs.samples.push_back(c.sample.id);
-  if (old->rate != c.sample.rate && resyncAudioClips(*np, cs, c.sample.id)) cs.mark(kChangeSequence);
-  return Snapshot(std::move(np));
 }
 
 // ---- Notes ---------------------------------------------------------------------------------------------------------
@@ -1405,23 +1323,6 @@ Res apply_(const Snapshot& s, const UpdateNotes& c, ChangeSet& cs) {
   for (const NoteUpdate& u : c.updates) keys.push_back(u.key);
   size_t i = 0;
   return editNotes(s, c.clip, keys, cs, [&](const Note&) -> Result<Note> { return c.updates[i++].note; });
-}
-
-Res apply_(const Snapshot& s, const MoveNote& c, ChangeSet& cs) {
-  return editNotes(s, c.clip, {&c.note, 1}, cs, [&](const Note& n) -> Result<Note> {
-    Note m = n;
-    m.start = c.start;
-    m.pitch = c.pitch;
-    return m;
-  });
-}
-
-Res apply_(const Snapshot& s, const ResizeNote& c, ChangeSet& cs) {
-  return editNotes(s, c.clip, {&c.note, 1}, cs, [&](const Note& n) -> Result<Note> {
-    Note m = n;
-    m.length = c.length;
-    return m;
-  });
 }
 
 Res apply_(const Snapshot& s, const SetNoteProperty& c, ChangeSet& cs) {
@@ -2569,7 +2470,7 @@ Res apply_(const Snapshot& s, const SetParamCurve& c, ChangeSet& cs) {  // GU.1
     if (!c.curve) {
       if (it != d.curves.end() && it->param == c.param) d.curves.erase(it);
     } else if (it != d.curves.end() && it->param == c.param) {
-      it->curve = *c.curve;
+      it->curve = std::make_shared<const dsp::Curve>(*c.curve);
     } else {
       d.curves.insert(it, ControlCurve{c.param, *c.curve});
     }
@@ -2787,7 +2688,7 @@ MetaMap::iterator metaEntry(MetaMap& m, std::string_view path) {
   return it != m.end() && it->path == path ? it : m.end();
 }
 
-// What adding / removing `inst` at `path` changes (AddMetaInstance's classification): settings → Structural; params →
+// What adding `inst` at `path` changes (AddMetaInstance's classification): settings → Structural; params →
 // Param (their refs); data → MetaData. Meta always (a view may show the state).
 ChangeFlag classifyInstance(const DeviceId dev, std::string_view path, const MetaInstance& inst, ChangeSet& cs) {
   cs.mark(kChangeMeta);
@@ -2815,46 +2716,6 @@ Res apply_(const Snapshot& s, const AddMetaInstance& c, ChangeSet& cs) {
   });
   if (r) cs.merge(local);
   return r;
-}
-
-Res apply_(const Snapshot& s, const RemoveMetaInstance& c, ChangeSet& cs) {
-  const DeviceLoc loc = findDevice(*s, c.device);
-  if (!loc.track) return notFound("device not found");
-  const MetaInstance* old = loc.device->metaAt(c.path);
-  if (old == nullptr) return notFound("meta module '" + c.path + "' has no state");
-  ChangeSet local;
-  const ChangeFlag flag = classifyInstance(c.device, c.path, *old, local);
-  Res r = editMeta(s, c.device, cs, flag, [&](MetaMap& m) -> Status {
-    m.erase(metaEntry(m, c.path));
-    return ok();
-  });
-  if (r) cs.merge(local);
-  return r;
-}
-
-Res apply_(const Snapshot& s, const RenameMetaInstance& c, ChangeSet& cs) {
-  const DeviceLoc loc = findDevice(*s, c.device);
-  if (!loc.track) return notFound("device not found");
-  if (c.from.empty() || c.to.empty() || !meta::validPath(c.from) || !meta::validPath(c.to))
-    return invalid("a nested meta module path is a call name (or names joined by '.')");
-  if (c.from == c.to) return s;
-  auto under = [](std::string_view path, std::string_view root) {
-    return path == root || (path.size() > root.size() && path.starts_with(root) && path[root.size()] == '.');
-  };
-  if (under(c.to, c.from)) return invalid("a meta module cannot be renamed into itself");
-  bool any = false;
-  if (loc.device->meta)
-    for (const MetaEntry& e : *loc.device->meta) {
-      if (under(e.path, c.to)) return invalid("meta module '" + c.to + "' already has a state");
-      any = any || under(e.path, c.from);
-    }
-  if (!any) return notFound("meta module '" + c.from + "' has no state");
-  return editMeta(s, c.device, cs, kChangeStructural, [&](MetaMap& m) -> Status {
-    for (MetaEntry& e : m)
-      if (under(e.path, c.from)) e.path = c.to + e.path.substr(c.from.size());
-    std::sort(m.begin(), m.end(), [](const MetaEntry& a, const MetaEntry& b) { return a.path < b.path; });
-    return ok();
-  });
 }
 
 // The nested instance at `path` and its type, or an error.
@@ -3216,11 +3077,10 @@ constexpr std::array<std::string_view, std::variant_size_v<CommandVariant>> kLab
     "Group Tracks", "Ungroup Tracks", "Freeze Track", "Track Kind",
     "Monitor", "Audio Input", "MIDI Input", "Track Delay", "Note Input", "Punch", "Record Settings",
     "MIDI Mapping", "Remove MIDI Mapping",
-    "Add Take Lane", "Delete Take Lane", "Rename Take Lane", "Audition Take", "Promote Take",
-    "Add Clip", "Delete Clip", "Move Clip", "Resize Clip", "Clip Loop", "Clip Tuning", "Rename Clip",
-    "Clip Colour", "Clip Signature", "Activate Clip", "Clip Fundamental", "Edit Audio Clip", "Add Sample",
-    "Delete Sample", "Edit Sample",
-    "Add Notes", "Delete Notes", "Edit Notes", "Move Note", "Resize Note", "Note Property",
+    "Add Take Lane", "Delete Take Lane", "Audition Take",
+    "Add Clip", "Delete Clip", "Move Clip", "Resize Clip", "Clip Loop", "Clip Tuning",
+    "Activate Clip", "Clip Fundamental", "Edit Audio Clip", "Add Sample",
+    "Add Notes", "Delete Notes", "Edit Notes", "Note Property",
     "JI Groups", "Written Pitches", "Note Curve", "Note Curves", "Clip Mode",
     "Add Automation Lane", "Delete Automation Lane", "Add Breakpoints", "Delete Breakpoints", "Edit Breakpoints",
     "Tempo", "Time Signature", "Loop", "Add Locator", "Delete Locator", "Edit Locator", "Add Groove", "Delete Groove", "Edit Groove", "Track Groove",
@@ -3230,7 +3090,7 @@ constexpr std::array<std::string_view, std::variant_size_v<CommandVariant>> kLab
     "Rename Device", "Device Preset", "Resize Editor", "Configure Plugin Param", "Device Group", "Knob Curve", "Edit Panel",
     "Add Wire", "Delete Wire", "Wire Amount", "Modulation Polarity", "Modulation Law", "Wire Reducer", "Cable Signal",
     "Move Cable", "Route Cable",
-    "Add Meta Module", "Delete Meta Module", "Rename Meta Module", "Meta Module Parameter", "Meta Module Setting",
+    "Add Meta Module", "Meta Module Parameter", "Meta Module Setting",
     "Edit Meta Module Data", "Lane Data",
     "Move in Circuit",
     "Batch"};
@@ -3698,15 +3558,19 @@ Snapshot finishCrossfades(const Snapshot& s, ChangeSet& cs) {
   }
   return np ? Snapshot(std::move(np)) : s;
 }
-// FZ.1: a frozen track's own wires (ownedByFrozen), in id order, without their view-only tap.
-WireVec ownWires(const Project& p, const Track& t) {
-  WireVec out;
-  for (const Wire& w : wiresOf(p))
-    if (ownedByFrozen(t, w)) {
-      out.push_back(w);
-      out.back().tap.reset();
-      out.back().route.clear();  // CB.1
+// OPT H3: the wires that are not the same in both projects, as they were and as they are, but for their view-only tap and route (CB.1).
+std::vector<const Wire*> movedWires(const Project& before, const Project& after) {
+  std::vector<const Wire*> out;
+  WireList::changes(wiresOf(before), wiresOf(after), [&](const Wire* x, const Wire* y) {
+    if (x != nullptr && y != nullptr) {
+      Wire a = *x, b = *y;
+      a.tap.reset(), b.tap.reset();
+      a.route.clear(), b.route.clear();
+      if (a == b) return;
     }
+    if (x != nullptr) out.push_back(x);
+    if (y != nullptr) out.push_back(y);
+  });
   return out;
 }
 }  // namespace
@@ -3716,6 +3580,13 @@ TrackId frozenConflict(const Project& before, const Project& after) {
   forEachTrack(before, [&](const Track& t, const Track*) {
     if (t.frozen) frozen.push_back(&t);
   });
+  if (frozen.empty()) return {};
+  // FZ.1: a frozen track's own wires (ownedByFrozen) stay as they are. It has the same blocks before and after where this is asked, so
+  // a wire that is the same in both is its own in both or in neither: only the others are looked at.
+  const std::vector<const Wire*> moved = before.wires != after.wires ? movedWires(before, after) : std::vector<const Wire*>{};
+  const auto ownMoved = [&](const Track& t) {
+    return std::any_of(moved.begin(), moved.end(), [&](const Wire* w) { return ownedByFrozen(t, *w); });
+  };
   for (const Track* a : frozen) {
     const Track* b = findTrackPtr(after, a->id);
     if (b == nullptr || !b->frozen || a == b) continue;  // gone, unfrozen by the command, or untouched
@@ -3725,13 +3596,13 @@ TrackId frozenConflict(const Project& before, const Project& after) {
       const TrackPtr synced = syncedTrack(*after.timeline, std::make_shared<const Track>(*a));
       same = sameFrozenContent(*synced, *b);
     }
-    if (same && before.wires != after.wires) same = ownWires(before, *a) == ownWires(after, *b);
+    if (same) same = !ownMoved(*a);
     if (!same) return a->id;
   }
-  if (before.wires != after.wires)  // a wire edit leaves the tracks' pointers alone
+  if (!moved.empty())  // a wire edit leaves the tracks' pointers alone
     for (const Track* a : frozen) {
       const Track* b = findTrackPtr(after, a->id);
-      if (b != nullptr && b->frozen && a == b && ownWires(before, *a) != ownWires(after, *b)) return a->id;
+      if (b != nullptr && b->frozen && a == b && ownMoved(*a)) return a->id;
     }
   return {};
 }
@@ -3832,43 +3703,6 @@ Result<Snapshot> finishCommand(const Snapshot& s, Snapshot cur, ChangeSet& chang
 }  // namespace
 
 uint64_t followUpPasses() noexcept { return followUpCount; }
-
-// MX.16 (modules.h): the Math modules in the no-equation state whose circuit prints NOW get their text and face (a
-// project saved before circuits of nested modules printed as programs: bug 2026-12-08_20-51-34 showed "?" for a valid
-// filter). One scan of the devices; nothing built unless such a module exists.
-Snapshot mathTextsRefreshed(const Snapshot& s) {
-  if (!s) return s;
-  std::unordered_set<uint32_t> math;
-  std::vector<DeviceId> stale;
-  forEachTrack(*s, [&](const Track& t, const Track*) {
-    for (const DevicePtr& d : t.devices) {
-      if (!d->settings.empty() && d->group.valid() && isValueDevice(*d) && mathRole(*d) == kMathToleranceRole) math.insert(d->group.value);
-      if (!isGroupDevice(*d) || !d->hasPanel()) continue;
-      for (const PanelElement& e : d->panel->elements)
-        if (e.kind == kMathEquationKind && e.text(kMathEquationField, "").empty() && !e.text(kMathReasonField, "").empty()) stale.push_back(d->id);
-    }
-  });
-  std::erase_if(stale, [&](DeviceId g) { return math.count(g.value) == 0; });
-  if (stale.empty()) return s;
-  MathCircuits circuits(*s);
-  Snapshot cur = s;
-  ChangeSet cs;
-  for (const DeviceId g : stale) {
-    const std::optional<std::string> text = circuits.equation(g);
-    const std::optional<MathScript> e = text ? parseMathScript(*text) : std::nullopt;
-    const std::optional<MathInfo> info = mathInfo(*s, g);
-    if (!e || !info) continue;
-    const Device& dev = *findDevice(*s, g).device;
-    const bool compact = dev.group.valid() && math.count(dev.group.value) != 0;
-    const PanelPtr panel = std::make_shared<const Panel>(mathPanel(*e, info->roles, compact, mathFaceOf(dev)));
-    if (Res r = editDeviceAt(cur, g, cs, kChangeMeta, [&](Device& d) {
-          d.panel = panel;
-          return ok();
-        }))
-      cur = std::move(r).value();
-  }
-  return cur;
-}
 
 // EQ.7 (modules_eq.h).
 Snapshot eqStripsRefreshed(const Snapshot& s) {

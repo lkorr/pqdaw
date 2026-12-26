@@ -13,6 +13,7 @@
 #include "pq/tuning/edo.h"
 #include "pq/document/edit_clips.h"
 #include "pq/document/edit_notes.h"
+#include "../project_text.h"
 
 using namespace edit_test;
 using note_fix::BendFix;
@@ -1231,7 +1232,7 @@ TEST_CASE("ji commands: validation — groups, written identities, curves; the l
   f.roundTrips();
 
   // The file: every field survives; what the commands refuse is refused with a path.
-  pq::Result<std::string> text = serializeProject(f.doc(), f.store.view());
+  pq::Result<std::string> text = pq::test::spaced(serializeProject(f.doc(), f.store.view()));
   REQUIRE(text.ok());
   CHECK(text->find("\"groups\": [") != std::string::npos);
   CHECK(text->find("\"written\": [") != std::string::npos);

@@ -204,8 +204,10 @@ int main() {
     const auto& chunks = c.notes.chunks();
     const auto& ch = chunks[rng() % chunks.size()];
     const Note& n = ch.notes[rng() % ch.count];
-    const Command cmd = MoveNote{{a.track, a.clip}, keyOf(n), n.start + 1 + static_cast<pq::Ticks>(rng() % 500),
-                                 pq::tuning::PitchId::fromDegree(n.pitch.degree() + 1, 0)};
+    Note to = n;
+    to.start = n.start + 1 + static_cast<pq::Ticks>(rng() % 500);
+    to.pitch = pq::tuning::PitchId::fromDegree(n.pitch.degree() + 1, 0);
+    const Command cmd = UpdateNotes{{a.track, a.clip}, {NoteUpdate{keyOf(n), to}}};
     const long long b0 = gLiveBytes;
     const DWORD f0 = pageFaults();
     const auto t0 = Clock::now();
@@ -324,7 +326,9 @@ int main() {
       const NoteClip& c = clipOf(*store.current(), {host.track, big->id});
       const auto& ch = c.notes.chunks()[r2() % c.notes.chunks().size()];
       const Note& n = ch.notes[r2() % ch.count];
-      const Command cmd = MoveNote{ref, keyOf(n), n.start + 1, n.pitch};
+      Note to = n;
+      ++to.start;
+      const Command cmd = UpdateNotes{ref, {NoteUpdate{keyOf(n), to}}};
       const long long b0 = gLiveBytes;
       const auto t0 = Clock::now();
       (void)store.dispatch(cmd);

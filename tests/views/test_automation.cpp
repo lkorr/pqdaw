@@ -36,6 +36,7 @@
 #include "pq/views/shell/shell.h"
 #include "pq/views/view_scenes.h"
 #include "../support/blocks.h"
+#include "../support/note_edits.h"
 #include "../ui/golden_check.h"
 #include "automation_fixture.h"
 #include "views_test_util.h"
@@ -465,7 +466,7 @@ TEST_CASE("automation (AQ.21): a change made elsewhere does not end a point's dr
       for (const doc::ClipSlot& c : f.track("Lead").clips)
         if (c.clip && !c.clip->notes.empty()) {
           const auto& n = *c.clip->notes.begin();
-          REQUIRE(f.ctx.store().dispatch(doc::ResizeNote{{f.track("Lead").id, c.clip->id}, {n.start, n.id}, n.length + 1}).ok());
+          REQUIRE(f.ctx.store().dispatch(pq::test_notes::resizeNote({f.track("Lead").id, c.clip->id}, n, n.length + 1)).ok());
           return;
         }
       FAIL("no clip with notes on Lead");

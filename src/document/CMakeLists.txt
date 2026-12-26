@@ -94,8 +94,7 @@ pq_add_module(pq_doc
     src/midi_export.cpp  # MF.3: MIDI file export (clips → SMF: 12edo, MPE, Degrees)
     src/midi_key.cpp  # SM.1: a note's MIDI key (voice.key, MIDI export's Degrees / 12edo keys)
     src/als_import.cpp  # AL.1: Ableton Live Sets (.als) → tracks, clips, mixer, timing
-  # nlohmann/json: schema migrations (generic DOM transforms of old project files); the public header names
-  # nlohmann::json in MigrationFn.
+  # nlohmann/json: only for the tests that link pq_doc (serialize.cpp reads and writes JSON by itself).
   # pq_graph: project → graph lowering (lower.h, T3.17).
   # pq_meta (TMM.3): meta-module state in the model, their expansions in the lowering.
   # pq_engine (AP.2, private): the note devices' param table (pq/engine/arp.h kArpParamInfo, header data only).

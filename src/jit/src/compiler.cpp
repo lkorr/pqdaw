@@ -165,7 +165,8 @@ struct StageCode {
   llvm::orc::ExecutionSession* es = nullptr;
   llvm::orc::JITDylib* jd = nullptr;
   detail::StageFn fn = nullptr;
-  std::vector<uint8_t> object;  // the COFF object (for the unit's disk entry)
+  std::vector<uint8_t> object;  // the COFF object (for its file in the disk cache)
+  uint64_t heldBytes = 0;       // OPT G2a: the memory it holds: the object and the block it is linked into
   uint32_t irInstructions = 0;  // after optimisation
   bool stackProbes = false;
   uint32_t frameBytes = 0;  // SW.J8: its own functions' frames, summed (objectFrameBytes)
@@ -245,6 +246,12 @@ struct Compiler::Session {
   std::atomic<bool> poisoned{false};  // TMM.13-fix1 L10: LLVM ran out of memory inside a compile (see onLlvmBadAlloc)
   std::atomic<uint64_t> nextId{0};    // image numbers (PQ_JIT_DUMP) and JITDylib names
   std::atomic<uint32_t> active{0};    // compiles running (Compiling)
+  uint64_t binarySalt = 0;            // CompilerConfig's test hook
+  // OPT G1: quickFirst looks for the final image's stage codes one by one before it makes a first image (compileImpl,
+  // cacheOnly). That takes a code generation, lost when one is missing, as in most edits: after so many misses in a row it
+  // looks no more. A song opened by a new build finds them all, and gets its final images at once.
+  static constexpr int32_t kStageProbes = 8;
+  std::atomic<int32_t> stageProbes{kStageProbes};
 
   // `mutex`: short holds only (never across LLVM work or file I/O, never while a SharedCode reference is dropped):
   // the cache configuration, the counters, the live codes and the keys being compiled.
@@ -261,8 +268,9 @@ struct Compiler::Session {
   std::unordered_map<detail::Key, detail::Key, detail::KeyHash> irKeyBitcode;
 
   // PX.5: the stage codes images used most recently, kept alive after their images are gone up to kRetainedStageBytes
-  // of objects (least recently used out). An edit replaces the unit's JIT image with an interpreted one before the new
-  // JIT compile starts (engine::ProjectProgram), so the stages it did not change would otherwise be gone by then.
+  // of memory (StageCode::heldBytes; least recently used out). An edit replaces the unit's JIT image with an interpreted
+  // one before the new JIT compile starts (engine::ProjectProgram), so the stages it did not change would otherwise be
+  // gone by then.
   // `retainMutex` guards these only; codes it lets go are dropped after it is released (their deleters take `mutex`).
   static constexpr uint64_t kRetainedStageBytes = uint64_t{32} << 20;
   std::mutex retainMutex;
@@ -280,10 +288,10 @@ struct Compiler::Session {
           continue;
         }
         retainedAt[p.get()] = retained.insert(retained.end(), p);
-        retainedBytes += p->object.size();
+        retainedBytes += p->heldBytes;
       }
       while (retainedBytes > kRetainedStageBytes && retained.size() > parts.size()) {  // (quick parts counted: a bound)
-        retainedBytes -= retained.front()->object.size();
+        retainedBytes -= retained.front()->heldBytes;
         retainedAt.erase(retained.front().get());
         out.push_back(std::move(retained.front()));
         retained.pop_front();
@@ -559,6 +567,7 @@ Result<std::unique_ptr<Compiler>> Compiler::create(const CompilerConfig& config)
   session->cache = config.cache;
   session->beforeCompile = config.beforeCompile;
   session->beforeCompileUser = config.beforeCompileUser;
+  session->binarySalt = config.binarySalt;
   llvm::orc::LLJITBuilder builder;
   builder.setJITTargetMachineBuilder(std::move(*jtmb)).setSupportConcurrentCompilation(true);
   // LLJIT's own layer for COFF, but every object in ONE block of memory. Its default takes a block per section, and an object's
@@ -603,6 +612,8 @@ CacheCounters Compiler::counters() const {
   std::lock_guard lock(session_->mutex);
   CacheCounters c = session_->counters;
   c.releasesDeferred = session_->releasesDeferred.load();
+  std::lock_guard retain(session_->retainMutex);
+  c.retainedBytes = session_->retainedBytes;
   return c;
 }
 
@@ -656,6 +667,25 @@ bool objectCallsChkstk(const std::vector<uint8_t>& object) {
       return false;
     }
     if (*name == "__chkstk" || *name == "__chkstk_ms" || *name == "___chkstk_ms") return true;
+  }
+  return false;
+}
+
+// OPT G1: the bytes are a COFF object that defines `symbol` (a stage code read from disk is linked only if so).
+bool objectDefines(const std::vector<uint8_t>& object, const std::string& symbol) {
+  const llvm::StringRef bytes(reinterpret_cast<const char*>(object.data()), object.size());
+  auto file = llvm::object::ObjectFile::createObjectFile(llvm::MemoryBufferRef(bytes, "pq_stage"));
+  if (!file) {
+    llvm::consumeError(file.takeError());
+    return false;
+  }
+  for (const llvm::object::SymbolRef& sym : (*file)->symbols()) {
+    auto name = sym.getName();
+    auto flags = sym.getFlags();
+    const bool found = name && flags && *name == symbol && (*flags & llvm::object::BasicSymbolRef::SF_Undefined) == 0;
+    if (!name) llvm::consumeError(name.takeError());
+    if (!flags) llvm::consumeError(flags.takeError());
+    if (found) return true;
   }
   return false;
 }
@@ -876,8 +906,11 @@ Result<std::unique_ptr<engine::ProgramImage>> Compiler::compileImpl(const graph:
   auto tc = clock::now();
   const detail::BinaryIdentity& bin = detail::binaryIdentity();
   const Key digest = detail::codegenDigest(schedule, image->layout_, hostSlots);
-  detail::KeyOptions ko{s.cpu, s.features, s.codeGenLevel, options.optLevel, options.contract, static_cast<uint8_t>(vc)};
-  const Key key = detail::cacheKey(digest, ko, bin.hash);
+  detail::KeyOptions ko{s.cpu, s.features, s.codeGenLevel, options.optLevel, options.contract, static_cast<uint8_t>(vc),
+                        detail::loopSlicesOn()};
+  Key binary = bin.hash;
+  binary.lo ^= s.binarySalt;
+  const Key key = detail::cacheKey(digest, ko, binary);
   const uint64_t id = s.nextId.fetch_add(1);  // the image's number in this process (PQ_JIT_DUMP)
   auto count = [&](uint64_t CacheCounters::*field) {
     std::lock_guard lock(s.mutex);
@@ -889,13 +922,14 @@ Result<std::unique_ptr<engine::ProgramImage>> Compiler::compileImpl(const graph:
   // ORC links their objects together, measured: one lookup per object was most of a warm open's time).
   std::vector<std::shared_ptr<StageCode>> pending;
   uint64_t tooDeep = 0;  // SW.J8: the deepest stack of a code linkStage refused (kMaxStackBytes; UINT32_MAX: no unwind)
+  auto liveStage = [&](const Key& stageKey) -> std::shared_ptr<StageCode> {
+    std::lock_guard lock(s.mutex);
+    const auto it = s.stageCodes.find(stageKey);
+    return it != s.stageCodes.end() ? it->second.lock() : nullptr;
+  };
   auto linkStage = [&](const Key& stageKey, const std::vector<uint8_t>& object, uint32_t irInstructions,
                        const std::vector<std::shared_ptr<StageCode>>& deps, bool quick) -> std::shared_ptr<StageCode> {
-    {
-      std::lock_guard lock(s.mutex);
-      if (auto it = s.stageCodes.find(stageKey); it != s.stageCodes.end())
-        if (std::shared_ptr<StageCode> live = it->second.lock()) return live;
-    }
+    if (std::shared_ptr<StageCode> live = liveStage(stageKey)) return live;
     auto c = newStageCode(s);
     c->key = stageKey;
     c->sym = stageSymbol(stageKey, 0);
@@ -916,6 +950,11 @@ Result<std::unique_ptr<engine::ProgramImage>> Compiler::compileImpl(const graph:
       }
       if (*name == "__chkstk" || *name == "__chkstk_ms" || *name == "___chkstk_ms") c->stackProbes = true;
     }
+    // OPT G2a: linked, it is one block (Compiler::create): its code and its data in whole pages, in all a multiple of 64 KiB.
+    uint64_t code = 0, data = 0;
+    for (const llvm::object::SectionRef& sec : (*file)->sections()) (sec.isText() ? code : data) += sec.getSize();
+    const auto whole = [](uint64_t n, uint64_t unit) { return (n + unit - 1) / unit * unit; };
+    c->heldBytes = object.size() + whole(whole(code, 4096) + whole(data, 4096), 65536);
     // SW.J8: one call's stack (its frames + the deepest callee's) within what the audio threads pre-fault.
     c->frameBytes = objectFrameBytes(**file);
     uint64_t deepest = 0;
@@ -1125,15 +1164,28 @@ Result<std::unique_ptr<engine::ProgramImage>> Compiler::compileImpl(const graph:
       code->irKey = k;
       code->baselineIr = k != key || s.baseline;
       if (!verified(*code)) return nullptr;
-      // PX.5: one object per function (callees first); a function some live code already has is shared, not linked.
+      // PX.5: its stage codes (callees first); one that is live already is shared, not read or linked. OPT G3: each is a file
+      // of its own beside the entry. One that is gone or damaged: the unit is compiled (the others are found there again).
       bool linked = true;
       std::unordered_map<std::string, detail::StageFn> bySym;
-      for (size_t i = 0; linked && i < e.objects.size(); ++i) {
-        std::vector<std::shared_ptr<StageCode>> deps;
-        for (const uint32_t d : e.objectDeps[i]) deps.push_back(code->parts[d]);  // (validated: d < i)
-        auto part = linkStage(e.objectKeys[i], e.objects[i], e.objectInstructions[i], deps, false);
+      std::unordered_map<Key, std::shared_ptr<StageCode>, detail::KeyHash> partOf;
+      for (const Key& sk : e.objectKeys) {
+        std::shared_ptr<StageCode> part = liveStage(sk);
+        if (!part) {
+          detail::StageFile f;
+          if (const detail::ReadResult got = detail::readStage(dir, sk, writable, f); got != detail::ReadResult::Hit) {
+            if (got == detail::ReadResult::Rejected) count(&CacheCounters::rejected);
+            pending.clear();
+            return nullptr;
+          }
+          std::vector<std::shared_ptr<StageCode>> deps;
+          for (const Key& d : f.deps)
+            if (const auto it = partOf.find(d); it != partOf.end()) deps.push_back(it->second);
+          if (deps.size() == f.deps.size()) part = linkStage(sk, f.object, f.irInstructions, deps, false);
+        }
         linked = part != nullptr;
         if (!linked) break;
+        partOf.emplace(sk, part);
         code->parts.push_back(std::move(part));
       }
       if (!linked) pending.clear();  // (released with `code`)
@@ -1164,7 +1216,7 @@ Result<std::unique_ptr<engine::ProgramImage>> Compiler::compileImpl(const graph:
         code->stackBytes = std::max(code->stackBytes, part->stackBytes);
       }
       code->objectBytes = e.objectBytes;
-      code->objects = static_cast<uint32_t>(e.objects.size());
+      code->objects = static_cast<uint32_t>(e.objectKeys.size());
       code->irInstructions = e.irInstructions;
       code->inlinedOps = e.inlinedOps;
       code->calledOps = e.calledOps;
@@ -1186,7 +1238,7 @@ Result<std::unique_ptr<engine::ProgramImage>> Compiler::compileImpl(const graph:
         kb.cpu = kBaselineCpu;
         kb.features = {};
         kb.voiceCode = static_cast<uint8_t>(baselineVc);
-        baselineKey = detail::cacheKey(digest, kb, bin.hash);
+        baselineKey = detail::cacheKey(digest, kb, binary);
       }
       for (const std::filesystem::path& dir : cc.readOnly)
         for (const Key& k : {key, baselineKey}) {
@@ -1199,11 +1251,17 @@ Result<std::unique_ptr<engine::ProgramImage>> Compiler::compileImpl(const graph:
     }
   }
   st.cacheMs = msSince(tc);
-  if (cacheOnly) return Error{ErrorCode::NotFound, "jit: not in the cache", {}};
+  // OPT G1: the unit is not on disk, its stage codes may be (written by another build, or in another unit): the IR is
+  // generated either way, then each stage code is looked up by its key. (verify: they are compiled to be compared.)
+  const bool stageFiles = bin.ok && !cc.dir.empty() && !liveUnverified;
+  if (cacheOnly && (!stageFiles || cc.verify || s.stageProbes.load() <= 0))
+    return Error{ErrorCode::NotFound, "jit: not in the cache", {}};
 
   // 3. Compile, on this thread, with a TargetMachine of its own.
-  if (s.beforeCompile != nullptr) s.beforeCompile(s.beforeCompileUser);
-  count(&CacheCounters::compiles);
+  if (!cacheOnly) {
+    if (s.beforeCompile != nullptr) s.beforeCompile(s.beforeCompileUser);
+    count(&CacheCounters::compiles);
+  }
   auto tm = s.leaseTm();
   if (!tm) return std::move(tm).error();
   auto ctx = std::make_unique<llvm::LLVMContext>();
@@ -1256,9 +1314,10 @@ Result<std::unique_ptr<engine::ProgramImage>> Compiler::compileImpl(const graph:
   // together (so a big stage's ramp-mode copies compile beside it, not after it, and small ones share one object).
   // Each is keyed by its own IR: SW.J6, one walk over its functions (ir_key.h: types, opcodes, operands, flags,
   // attributes, metadata; the functions they call in another stage code by that code's key, callees keyed first; no
-  // clone, no bitcode: 20–35 ms an edit of the ticket unit before) + the options, target, LLVM version, format and
-  // executable (detail::cacheKey). A miss is then cloned into a module of its own, functions named "f_<i>", those it
-  // calls in another code declared under that code's symbols ("pqs_<key>_<i>"), and written as bitcode for its compile.
+  // clone, no bitcode: 20–35 ms an edit of the ticket unit before) + the options, target, LLVM and what is done with it,
+  // not the executable (OPT G1, detail::stageKey: why that is enough). A miss is read from its file (loadStage), or
+  // cloned into a module of its own, functions named "f_<i>", those it calls in another code declared under that code's
+  // symbols ("pqs_<key>_<i>"), and written as bitcode for its compile.
   // CacheConfig::verify checks the walk against that bitcode (one key with two bitcodes is a mismatch). A stage code
   // some live (or recently used) image has already is shared: an edit recompiles only the stages it changed (SW.J6:
   // relocated addressing keeps a stage's IR when only what it addresses moved, codegen.cpp "Relocation record"), equal
@@ -1277,6 +1336,7 @@ Result<std::unique_ptr<engine::ProgramImage>> Compiler::compileImpl(const graph:
     llvm::SmallVector<char, 0> bitcode;  // (misses) the group's module, for a fresh context
     std::vector<uint8_t> object;
     uint32_t irInstructions = 0;  // after optimisation
+    std::vector<uint8_t> onDisk;  // OPT G1 (verify): the object its file holds, compared with the one compiled now
   };
   std::vector<Group> groups;  // callees before their callers
   std::unordered_map<const llvm::Function*, std::pair<uint32_t, uint32_t>> placeOf;  // function → (group, index)
@@ -1410,13 +1470,32 @@ Result<std::unique_ptr<engine::ProgramImage>> Compiler::compileImpl(const graph:
     index = it->second.second;
     return true;
   };
+  // OPT G1: the group's object from its file, if that is whole and names the codes this group calls. Not when one of those is
+  // about to be compiled: at the quick tier it would get another symbol than the object calls.
+  auto loadStage = [&](Group& gr) -> bool {
+    std::vector<Key> deps;
+    for (const uint32_t c : gr.callees) {
+      const Group& from = groups[origin(c)];
+      if (!cc.verify && !from.code && from.object.empty()) return false;
+      deps.push_back(from.key);
+    }
+    detail::StageFile f;
+    const detail::ReadResult got = detail::readStage(cc.dir, gr.key, true, f);
+    if (got == detail::ReadResult::Rejected) count(&CacheCounters::rejected);
+    if (got != detail::ReadResult::Hit || f.deps != deps || !objectDefines(f.object, stageSymbol(gr.key, 0))) return false;
+    gr.object = std::move(f.object);
+    gr.irInstructions = f.irInstructions;
+    return true;
+  };
+  uint32_t loaded = 0;     // stage codes from disk
+  bool comparing = false;  // (verify) some are compiled again to be compared
   for (uint32_t g = 0; g < groups.size(); ++g) {
     Group& gr = groups[g];
     uint32_t failLine = 0;
     const std::optional<Key> ir = detail::irKey(gr.fns, calleeKey, keyScratch, &failLine);
     if (ir) {
       gr.ir = *ir;
-      gr.key = detail::cacheKey(*ir, ko, bin.hash);
+      gr.key = detail::stageKey(*ir, ko);
       if (cc.verify) {  // the walk must tell apart every two codes whose bitcode differs (names aside)
         llvm::SmallVector<char, 0> bc;
         bitcodeOf(g, true, bc);
@@ -1441,28 +1520,40 @@ Result<std::unique_ptr<engine::ProgramImage>> Compiler::compileImpl(const graph:
         }
       bitcodeOf(g, false, gr.bitcode);
       gr.ir = detail::hashBytes(gr.bitcode.data(), gr.bitcode.size());
-      gr.key = detail::cacheKey(gr.ir, ko, bin.hash);
+      gr.key = detail::stageKey(gr.ir, ko);
     }
     if (const auto [it, fresh] = firstOf.emplace(gr.key, g); !fresh) {
       gr.sameAs = static_cast<int32_t>(it->second);
       gr.bitcode = {};
       continue;
     }
-    {
-      std::lock_guard lock(s.mutex);
-      if (auto it = s.stageCodes.find(gr.key); it != s.stageCodes.end()) gr.code = it->second.lock();
-    }
+    gr.code = liveStage(gr.key);
     if (gr.code) {
       gr.bitcode = {};
       continue;
     }
+    if (stageFiles && loadStage(gr)) {
+      if (!cc.verify) {
+        gr.bitcode = {};
+        ++loaded;
+        continue;
+      }
+      gr.onDisk = std::move(gr.object);
+      gr.object.clear();
+      comparing = true;
+    }
+    if (cacheOnly) {  // one is missing: a first image is quicker
+      s.stageProbes.fetch_sub(1);
+      return Error{ErrorCode::NotFound, "jit: not in the cache", {}};
+    }
     misses.push_back(g);  // (its functions get their symbols, stageSymbol, when its bitcode is read to compile it)
     missInstructions += gr.instructions;
   }
+  if (cacheOnly) s.stageProbes.store(Session::kStageProbes);
   // SW.J7: a first image whose misses are big compiles them at the quick tier, under keys of that tier (a quick code
   // a live image has is shared; callers' keys hold their callees' final keys, and a miss's callers are misses too: a
   // live code keeps the codes it calls alive). The final image compiles them again at the session's level.
-  const bool tiered = tier && missInstructions >= s.tierInstructions;
+  const bool tiered = tier && !comparing && missInstructions >= s.tierInstructions;
   if (tiered) {
     detail::KeyOptions kq = ko;
     kq.codeGenLevel = kQuickCodeGenLevel;
@@ -1470,12 +1561,9 @@ Result<std::unique_ptr<engine::ProgramImage>> Compiler::compileImpl(const graph:
     missInstructions = 0;
     for (const uint32_t g : misses) {  // (in group order: callees first)
       Group& gr = groups[g];
-      gr.key = detail::cacheKey(gr.ir, kq, bin.hash);
+      gr.key = detail::stageKey(gr.ir, kq);
       gr.quick = true;
-      {
-        std::lock_guard lock(s.mutex);
-        if (auto it = s.stageCodes.find(gr.key); it != s.stageCodes.end()) gr.code = it->second.lock();
-      }
+      gr.code = liveStage(gr.key);
       if (gr.code) continue;
       gr.bitcode = {};  // (a key fallback's names its callees by their final keys)
       quickMisses.push_back(g);
@@ -1603,6 +1691,14 @@ Result<std::unique_ptr<engine::ProgramImage>> Compiler::compileImpl(const graph:
     st.quickProbeFallbacks += w.probeFallbacks;
   }
 
+  for (const uint32_t g : misses) {  // OPT G1 (verify): the same key must be the same bytes
+    const Group& gr = groups[g];
+    if (gr.onDisk.empty() || gr.onDisk == gr.object) continue;
+    count(&CacheCounters::verifyMismatches);
+    std::error_code ec;
+    std::filesystem::remove(detail::stagePath(cc.dir, gr.key), ec);  // (the store below writes the new one)
+  }
+
   // The code may be shared and stored only if every pointer-table slot it added is inside the executable (functions,
   // static data): those are the same in every image of this key and at the same offset in every run of this binary.
   auto code = newCode(s);
@@ -1642,10 +1738,12 @@ Result<std::unique_ptr<engine::ProgramImage>> Compiler::compileImpl(const graph:
   {
     std::lock_guard lock(s.mutex);
     s.counters.stageCompiles += misses.size();
-    s.counters.stageHits += distinct - misses.size();
+    s.counters.stageHits += distinct - misses.size() - loaded;
+    s.counters.stageLoads += loaded;
   }
   st.stagesCompiled = static_cast<uint32_t>(misses.size());
-  st.stagesShared = distinct - static_cast<uint32_t>(misses.size());
+  st.stagesShared = distinct - static_cast<uint32_t>(misses.size()) - loaded;
+  st.stagesLoaded = loaded;
   auto stageCode = [&](uint32_t g) -> const std::shared_ptr<StageCode>& { return groups[origin(g)].code; };
   for (const Group& gr : groups)
     if (gr.sameAs < 0) {
@@ -1693,17 +1791,23 @@ Result<std::unique_ptr<engine::ProgramImage>> Compiler::compileImpl(const graph:
     e.calledOps = code->calledOps;
     e.chainedOps = code->chainedOps;
     e.stackProbes = code->stackProbes;
-    std::unordered_map<Key, uint32_t, detail::KeyHash> partOf;
-    for (const auto& part : code->parts) {
-      std::vector<uint32_t> deps;
-      for (const auto& d : part->deps) deps.push_back(partOf.at(d->key));  // (callees come first)
-      partOf.emplace(part->key, static_cast<uint32_t>(e.objects.size()));
-      e.objects.push_back(part->object);
+    // OPT G3: the stage codes first, each in a file of its own and only if it is not there yet; then the entry, which names
+    // them (never one without its codes, unless they are evicted: a miss then).
+    bool stored = true;
+    uint64_t written = 0;
+    for (const auto& part : code->parts) {  // (callees come first)
+      std::vector<Key> deps;
+      for (const auto& d : part->deps) deps.push_back(d->key);
+      const detail::StageWrite w = detail::writeStage(cc.dir, part->key, part->irInstructions, deps, part->object);
+      stored = stored && w.ok;
+      written += w.bytes;
       e.objectKeys.push_back(part->key);
-      e.objectInstructions.push_back(part->irInstructions);
-      e.objectDeps.push_back(std::move(deps));
     }
-    const uint64_t written = detail::writeEntry(cc.dir, key, e);
+    if (stored) {
+      const uint64_t entry = detail::writeEntry(cc.dir, key, e);
+      stored = entry > 0;
+      written += entry;
+    }
     std::lock_guard storeLock(s.storeMutex);
     const bool sized = s.sizedDir == cc.dir;
     if (!sized) {  // (a first store, or another directory: its size now, this entry included)
@@ -1711,9 +1815,9 @@ Result<std::unique_ptr<engine::ProgramImage>> Compiler::compileImpl(const graph:
       s.dirBytes = detail::directoryBytes(cc.dir);
       s.storesSinceScan = 0;
     }
-    if (written > 0) {
+    if (sized) s.dirBytes += written;
+    if (stored) {
       count(&CacheCounters::stores);
-      if (sized) s.dirBytes += written;
       // Other processes write here too: look at the real size now and then, and whenever ours says it is over.
       if (s.dirBytes > cc.maxBytes || ++s.storesSinceScan >= 64) {
         const detail::EvictResult r = detail::evict(cc.dir, cc.maxBytes);

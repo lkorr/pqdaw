@@ -60,7 +60,7 @@ void splinePath(std::span<const Vec2> in, std::vector<Vec2>& out, float maxSegPx
 
 // Feathered ribbon of one colour: an opaque core of `thickness` plus a feather fading to alpha 0 on each side.
 // Per-vertex normals are averaged across joins; miters extend by 1/cos, clamped at kMiterClamp.
-// 8 vertices / 18 indices per segment.
+// 18 indices per segment, 4 vertices per point, 8 at a joint whose two segments' mitres differ (OPT D3).
 void smoothPolyline(DrawList& dl, const Vec2* pts, uint32_t n, Rgba col, float thickness,
                     float feather = kSmoothFeather);
 inline void smoothPolyline(DrawList& dl, std::span<const Vec2> pts, Rgba col, float thickness,

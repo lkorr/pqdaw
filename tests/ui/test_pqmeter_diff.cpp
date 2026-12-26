@@ -17,8 +17,8 @@
 // Results, asserted below for every input:
 //   - bit-identical: the colour helpers (smoothAlphaMul, withAlpha = mulAlpha, setAlpha, scaleRgb, brighten
 //     for amounts ≥ 0, the flat-fill colour), catmullRom, smoothBand, gradientBand.
-//   - every geometry function: identical vertex and index counts, identical index buffers, identical vertex
-//     colours and uvs (gradientPolyline, VZ.2: PQ Meter's antialiased stroke — shared vertices, mitre capped at 2x
+//   - every geometry function: the same triangles in the same order (OPT D3: the port shares the vertices segments meet in),
+//     identical vertex colours and uvs (gradientPolyline, VZ.2: PQ Meter's antialiased stroke — shared vertices, mitre capped at 2x
 //     the half-width, a 1 px fringe — with the shim's _FringeScale 1). Vertex POSITIONS (and splinePath points, splineSmooth values) differ by float rounding
 //     only, because the port multiplies by a reciprocal where PQ Meter divides (1/len for normals, 1/target in
 //     splinePath, 1/steps and 1/knotStep for the spline parameter). Asserted: |Δ| ≤ kMaxPosDiff (1/256 px,
@@ -215,28 +215,37 @@ DrawList freshList() {
   return dl;
 }
 
-// Asserts ours == ref[refVtxBegin..], ref.Idx[refIdxBegin..] (indices rebased by refVtxBegin): same counts,
-// identical indices, colours and uvs; positions within kMaxPosDiff.
+// Asserts that ours are the triangles of ref.Idx[refIdxBegin..] (which use ref.Vtx[refVtxBegin..]) in the same order, corner by
+// corner: identical colours and uvs, positions within kMaxPosDiff. OPT D3: it was vertex by vertex; the port shares the vertices two
+// segments meet in, PQ Meter writes them twice, so the vertices are fewer (never more, none unused) and the picture the same.
 void checkGeometry(const DrawList& ours, const ImDrawList& ref, Stats& st, size_t refVtxBegin = 0, size_t refIdxBegin = 0) {
   const std::span<const Vertex> v = ours.vertices();
   const std::span<const uint32_t> ix = ours.indices();
   REQUIRE(ref.VtxBuffer.size() >= refVtxBegin);
   REQUIRE(ref.IdxBuffer.size() >= refIdxBegin);
-  REQUIRE(v.size() == ref.VtxBuffer.size() - refVtxBegin);
+  REQUIRE(v.size() <= ref.VtxBuffer.size() - refVtxBegin);
   REQUIRE(ix.size() == ref.IdxBuffer.size() - refIdxBegin);
   size_t idxDiff = 0, colDiff = 0, uvDiff = 0;
-  for (size_t j = 0; j < ix.size(); ++j) idxDiff += (ix[j] + refVtxBegin != ref.IdxBuffer[refIdxBegin + j]) ? 1u : 0u;
+  std::vector<uint8_t> used(v.size(), 0);
   float worst = 0.0f;
-  for (size_t i = 0; i < v.size(); ++i) {
-    const ImDrawVert& r = ref.VtxBuffer[refVtxBegin + i];
-    colDiff += v[i].col != r.col ? 1u : 0u;
-    uvDiff += (v[i].uv.x != r.uv.x || v[i].uv.y != r.uv.y) ? 1u : 0u;
-    st.add(v[i].pos.x, r.pos.x);
-    st.add(v[i].pos.y, r.pos.y);
-    worst = std::max({worst, std::fabs(v[i].pos.x - r.pos.x), std::fabs(v[i].pos.y - r.pos.y)});
+  for (size_t j = 0; j < ix.size(); ++j) {
+    const size_t at = ref.IdxBuffer[refIdxBegin + j];
+    if (ix[j] >= v.size() || at < refVtxBegin || at >= static_cast<size_t>(ref.VtxBuffer.size())) {
+      ++idxDiff;
+      continue;
+    }
+    const Vertex& o = v[ix[j]];
+    const ImDrawVert& r = ref.VtxBuffer[at];
+    used[ix[j]] = 1;
+    colDiff += o.col != r.col ? 1u : 0u;
+    uvDiff += (o.uv.x != r.uv.x || o.uv.y != r.uv.y) ? 1u : 0u;
+    st.add(o.pos.x, r.pos.x);
+    st.add(o.pos.y, r.pos.y);
+    worst = std::max({worst, std::fabs(o.pos.x - r.pos.x), std::fabs(o.pos.y - r.pos.y)});
   }
   st.vertices += v.size();
   CHECK(idxDiff == 0);
+  CHECK(std::count(used.begin(), used.end(), uint8_t{0}) == 0);
   CHECK(colDiff == 0);
   CHECK(uvDiff == 0);
   CHECK(worst <= kMaxPosDiff);
@@ -462,7 +471,7 @@ TEST_CASE("pqmeter diff: smoothPolylineCols (bevels and miters)") {
         const std::vector<ImVec2> im = toIm(p.pts);
         pqui::smoothPolylineCols(&ref, im.data(), cols.data(), static_cast<int>(n), thick, feather);
         checkGeometry(dl, ref, st);
-        if (n >= 2) bevelled += (dl.vertices().size() - (n - 1) * 8) / 5;
+        if (n >= 2) bevelled += (dl.indices().size() - (n - 1) * 18) / 9;
       }
   MESSAGE("bevels emitted: " << bevelled);
   CHECK(bevelled > 0);  // the zig-zag and degenerate paths exercise the bevel path

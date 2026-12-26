@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <map>
 #include <mutex>
+#include <span>
 #include <unordered_set>
 
 #include "pq/document/devices.h"
@@ -250,8 +251,8 @@ void addMetas(NodeCatalog& c, std::vector<NodeEntry>& visualisers) {
 
 // GU.4: the built-in modules (group presets of atom and value blocks with a panel: doc::moduleInfos), beside the meta
 // modules (the project only: a module is a group, which lives in a track's circuit).
-void addModules(NodeCatalog& c, std::vector<NodeEntry>& visualisers) {
-  for (const doc::ModuleInfo& m : doc::moduleInfos()) {
+void addModules(NodeCatalog& c, std::vector<NodeEntry>& visualisers, std::span<const doc::ModuleInfo> modules) {
+  for (const doc::ModuleInfo& m : modules) {
     NodeEntry e;
     e.item = NodeItem::Module;
     e.id = std::string(m.key);
@@ -306,8 +307,8 @@ void addRacks(std::vector<NodeEntry>& instruments, std::vector<NodeEntry>& effec
 
 // AR.1: the note device types (doc::noteDeviceTypes: registration order), each a device "note:<type>" with the main
 // signals its type declares. The project only (a note device sits on a MIDI track's notes).
-void addNoteDevices(NodeCatalog& c) {
-  for (const doc::NoteDeviceType& t : doc::noteDeviceTypes()) {
+void addNoteDevices(NodeCatalog& c, std::span<const doc::NoteDeviceType> types) {
+  for (const doc::NoteDeviceType& t : types) {
     NodeEntry e;
     e.item = NodeItem::Device;
     e.id = doc::noteDevicePatch(t.id);
@@ -431,14 +432,15 @@ void addPlugins(NodeCatalog& c, ViewContext::PluginRefs refs) {
 }
 
 std::shared_ptr<NodeCatalog> build(NodeCatalog::Scope scope, const doc::DeviceLibrary* lib, const library::Index* index,
-                                         ViewContext::PluginRefs plugins) {
+                                         ViewContext::PluginRefs plugins, bool drumMachine) {
   (void)lib;  // GU.11: nothing of the library is listed (the blocks are the atoms, the modules and the engines)
   auto c = std::make_shared<NodeCatalog>();
   c->scope = scope;
   std::vector<NodeEntry> visualisers, instruments, effects;
   addAtoms(*c);
   addMetas(*c, visualisers);
-  if (scope == NodeCatalog::Scope::Project) addModules(*c, visualisers);
+  if (scope == NodeCatalog::Scope::Project) addModules(*c, visualisers, doc::moduleInfos());
+  if (scope == NodeCatalog::Scope::Project && drumMachine) addModules(*c, visualisers, doc::shelvedModuleInfos());
   if (scope == NodeCatalog::Scope::Project) {
     addRacks(instruments, effects);
     auto byName = [](const NodeEntry& a, const NodeEntry& b) { return a.foldedName < b.foldedName; };
@@ -446,7 +448,8 @@ std::shared_ptr<NodeCatalog> build(NodeCatalog::Scope scope, const doc::DeviceLi
     std::stable_sort(effects.begin(), effects.end(), byName);
     for (NodeEntry& e : instruments) c->entries.push_back(std::move(e));
     for (NodeEntry& e : effects) c->entries.push_back(std::move(e));
-    addNoteDevices(*c);  // AR.1: the MIDI effects
+    addNoteDevices(*c, doc::noteDeviceTypes());  // AR.1: the MIDI effects
+    if (drumMachine) addNoteDevices(*c, doc::shelvedNoteDeviceTypes());
   }
   for (NodeEntry& e : visualisers) c->entries.push_back(std::move(e));
   if (scope == NodeCatalog::Scope::Project) addPlugins(*c, std::move(plugins));
@@ -544,12 +547,13 @@ namespace {
 std::shared_ptr<const NodeCatalog> cachedCatalog(NodeCatalog::Scope scope, const doc::DeviceLibrary* lib,
                                                 const std::shared_ptr<const library::Index>& index, const ViewContext* ctx) {
   // One cached catalog per scope: rebuilt when the library, the index snapshot or (PB.2) the plugin catalog it was built
-  // from changes.
+  // from changes, or what is shelved (pq/views/shelved.h; no context: as the app has it).
   struct Cached {
     const doc::DeviceLibrary* lib = nullptr;
     std::weak_ptr<const library::Index> index;
     const library::Index* indexRaw = nullptr;
     uint64_t pluginsGen = 0;
+    bool drumMachine = false;
     std::shared_ptr<const NodeCatalog> catalog;
   };
   static Cached cache[2];
@@ -558,15 +562,17 @@ std::shared_ptr<const NodeCatalog> cachedCatalog(NodeCatalog::Scope scope, const
   const uint64_t gen = project && ctx != nullptr ? ctx->pluginCatalogGeneration() : 0;
   const bool sameIndex = !project || (c.indexRaw == index.get() && (index == nullptr || !c.index.expired()));
   const bool samePlugins = !project || c.pluginsGen == gen;  // (unique across contexts: ViewContext)
-  if (c.catalog && c.lib == lib && sameIndex && samePlugins) return c.catalog;
+  const bool drumMachine = project && !(ctx != nullptr ? ctx->shelved() : ShelvedViews{}).drumMachine;
+  if (c.catalog && c.lib == lib && sameIndex && samePlugins && c.drumMachine == drumMachine) return c.catalog;
   auto made = build(scope, project ? lib : nullptr, index.get(),
-                    project && ctx != nullptr ? ctx->pluginCatalog() : nullptr);
+                    project && ctx != nullptr ? ctx->pluginCatalog() : nullptr, drumMachine);
   if (project) made->samples = std::shared_ptr<const NodeSamples>(index, reinterpret_cast<const NodeSamples*>(index.get()));
   c.catalog = std::move(made);
   c.lib = lib;
   c.index = index;
   c.indexRaw = index.get();
   c.pluginsGen = gen;
+  c.drumMachine = drumMachine;
   return c.catalog;
 }
 

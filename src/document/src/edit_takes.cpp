@@ -141,17 +141,6 @@ EditResult removeTakeLane(const Project& p, TrackId track, LaneId lane) {
   return e;
 }
 
-EditResult renameTakeLane(const Project& p, TrackId track, LaneId lane, std::string name) {
-  Result<const Track*> t = takeTrack(p, track);
-  if (!t) return std::move(t).error();
-  Result<const TakeLane*> l = takeOf(**t, lane);
-  if (!l) return std::move(l).error();
-  Edit e = makeEdit("Rename Take Lane");
-  e.tracks.push_back(track);
-  if ((*l)->name != name) batchOf(e).commands.push_back(RenameTakeLane{track, lane, std::move(name)});
-  return e;
-}
-
 EditResult setAuditionTake(const Project& p, TrackId track, LaneId lane) {
   Result<const Track*> t = takeTrack(p, track);
   if (!t) return std::move(t).error();
@@ -160,16 +149,6 @@ EditResult setAuditionTake(const Project& p, TrackId track, LaneId lane) {
   Edit e = makeEdit("Audition Take");
   e.tracks.push_back(track);
   if ((*t)->auditionTake != lane) batchOf(e).commands.push_back(SetAuditionTake{track, lane});
-  return e;
-}
-
-EditResult promoteTake(const Project& p, TrackId track, LaneId lane) {
-  Result<const Track*> t = takeTrack(p, track);
-  if (!t) return std::move(t).error();
-  if (Result<const TakeLane*> l = takeOf(**t, lane); !l) return std::move(l).error();
-  Edit e = makeEdit("Promote Take");
-  e.tracks.push_back(track);
-  batchOf(e).commands.push_back(PromoteTake{track, lane});
   return e;
 }
 

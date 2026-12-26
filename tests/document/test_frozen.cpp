@@ -20,6 +20,7 @@
 #include "pq/document/serialize.h"
 #include "pq/document/store.h"
 #include "../support/blocks.h"
+#include "../project_text.h"
 
 using namespace pq::doc;
 
@@ -188,11 +189,11 @@ TEST_CASE("frozen: SetTrackFrozen freezes MIDI / audio tracks, a group's tracks 
 
 TEST_CASE("frozen: the file holds \"frozen\": true only when set; save / load round-trips it") {
   Doc d;
-  auto plain = serializeProject(d.doc());
+  auto plain = pq::test::spaced(serializeProject(d.doc()));
   REQUIRE(plain.ok());
   CHECK(plain->find("\"frozen\"") == std::string::npos);
   d.cmd(SetTrackFrozen{d.keys, true});
-  auto text = serializeProject(d.doc());
+  auto text = pq::test::spaced(serializeProject(d.doc()));
   REQUIRE(text.ok());
   CHECK(text->find("\"frozen\": true") != std::string::npos);
   auto back = parseProject(*text);
@@ -283,7 +284,6 @@ TEST_CASE("frozen: edits of a frozen track's content are refused by one rule; it
   }
   refused(MoveClip{{d.keys, clip}, d.keys, pq::kPpq});
   refused(RemoveClip{{d.keys, clip}});
-  refused(RenameClip{{d.keys, clip}, "Renamed"});
   // A device lane's breakpoints; removing the lane.
   refused(AddBreakpoints{d.keys, devLane, {Breakpoint{0, 0.5f, 0.0f, d.store.ids().breakpoint()}}});
   refused(RemoveAutomationLane{d.keys, devLane});
@@ -325,6 +325,43 @@ TEST_CASE("frozen: edits of a frozen track's content are refused by one rule; it
   CHECK(d.track(d.keys).frozen);
   // Deleting a frozen track is allowed.
   passes(RemoveTrack{d.keys});
+}
+
+TEST_CASE("OPT H3: a cable edit beside a frozen track looks at the cables it changed, not at all of the song's") {
+  Doc d;
+  const Device* in = nullptr;
+  for (const DevicePtr& x : d.track(d.bass).devices)
+    if (isValueDevice(*x)) in = x.get();
+  REQUIRE(in != nullptr);
+  const DeviceId from = d.instrument(d.keys);
+  Wire w;
+  w.from = from;
+  w.to = in->id;
+  w.param = std::string(kValueParam);
+  const WireId cable = d.wire(w);  // out of the frozen track: not its own
+  WireId own;
+  for (const Wire& x : wiresOf(d.doc()))
+    if (ownedByFrozen(d.track(d.keys), x)) own = x.id;
+  REQUIRE(own.valid());
+  d.cmd(SetTrackFrozen{d.keys, true});
+  const size_t blocks = d.track(d.keys).devices.size();
+  REQUIRE(wiresOf(d.doc()).size() > 8);
+  const Snapshot before = d.store.current();
+  d.cmd(RemoveWire{cable});
+  const uint64_t steps = deviceIndexSteps();
+  CHECK_FALSE(frozenConflict(*before, d.doc()).valid());
+  CHECK(deviceIndexSteps() - steps <= 2 * blocks);  // one cable's two ends (the song's cables, twice, before)
+  // Its route and its tap are a view's, the rest of an own cable is content.
+  const auto with = [&](auto&& change) {
+    auto p = std::make_shared<Project>(*before);
+    Wire x = *findWire(*before, own);
+    change(x);
+    p->wires = std::make_shared<const WireList>(wiresOf(*before).with(std::move(x)));
+    return frozenConflict(*before, *p);
+  };
+  CHECK_FALSE(with([](Wire& x) { x.tap = 1.0f; }).valid());
+  CHECK_FALSE(with([](Wire& x) { x.route = {WireRoute{1.0f, 0.0f, 0.0f, 0.0f}}; }).valid());
+  CHECK(with([](Wire& x) { x.reducer = x.reducer == WireReducer::Sum ? WireReducer::Highest : WireReducer::Sum; }) == d.keys);
 }
 
 TEST_CASE("frozen: a warp-Off audio clip re-synced by a tempo edit is not an edit of the frozen track") {

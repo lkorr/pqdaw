@@ -19,6 +19,7 @@
 //                                     (and the bar built ahead for the last 180 ms of a bar). live − idle = the
 //                                     rebuild's cost
 #include <cstdint>
+#include <cstdlib>
 #include <memory>
 #include <string>
 #include <vector>
@@ -154,6 +155,7 @@ void benchStage(pq::bench::Runner& runner, int32_t steps, bool live) {
 }  // namespace
 
 void addDrumBenches(pq::bench::Runner& runner) {
+  if (std::getenv("PQ_BENCH_SHELVED") == nullptr) return;  // OPT K: the Drum Sequencer is shelved (pq/views/shelved.h)
   for (const int32_t steps : {16, 64})
     for (const bool live : {false, true}) benchStage(runner, steps, live);
   benchBar(runner, "bar 16 steps backbeat", 16, false, false, 4);

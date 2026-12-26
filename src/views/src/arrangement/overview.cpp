@@ -11,6 +11,37 @@ namespace pq::views::arrangement {
 
 using namespace pq::ui;
 
+void overviewBlocks(std::span<const Rgba> cells, int32_t w, std::vector<OverviewBlock>& out, std::vector<size_t>& above,
+                    std::vector<size_t>& runs) {
+  out.clear();
+  above.clear();
+  if (w <= 0) return;
+  const auto rows = static_cast<int32_t>(cells.size() / static_cast<size_t>(w));
+  for (int32_t y = 0; y < rows; ++y) {
+    const Rgba* row = cells.data() + static_cast<size_t>(y) * static_cast<size_t>(w);
+    runs.clear();  // the blocks this row's runs are in, left to right
+    size_t a = 0;  // OPT B5: goes along the runs above with x (each run searched them all: hundreds of runs, squared, per row)
+    for (int32_t x = 0; x < w;) {
+      const Rgba col = row[x];
+      int32_t e = x + 1;
+      while (e < w && row[e] == col) ++e;
+      if (col != 0) {
+        while (a < above.size() && out[above[a]].x0 < x) ++a;
+        // Extend the run above when it is identical (tall bands become one block).
+        if (a < above.size() && out[above[a]].x0 == x && out[above[a]].x1 == e && out[above[a]].col == col) {
+          out[above[a]].y1 = y + 1;
+          runs.push_back(above[a]);
+        } else {
+          runs.push_back(out.size());
+          out.push_back({x, e, y, y + 1, col});
+        }
+      }
+      x = e;
+    }
+    std::swap(above, runs);
+  }
+}
+
 Overview::Overview(ArrangementView& view) : Control("overview"), view_(view) {
   setInfo("Arrangement Overview",
           "The whole arrangement; the frame is the part shown below. Click or drag to move the view.");
@@ -55,7 +86,7 @@ void Overview::rebuildCache(const IRect& r) {
       const auto x1 = std::max(x0 + 1, static_cast<int32_t>(std::ceil(static_cast<double>(c.end() - rg.start) * xScale)));
       const Rgba col = (c.active() && sounds(t) && parentActive) ? rgbOf(c.colour()) : inactiveColour();
       if (blocks_.size() > first) {
-        Block& last = blocks_.back();
+        OverviewBlock& last = blocks_.back();
         if (last.col == col && x0 <= last.x1) {
           last.x1 = std::max(last.x1, x1);
           continue;
@@ -89,34 +120,14 @@ void Overview::rebuildCache(const IRect& r) {
   // (64 × 200 clips → a few thousand runs instead of 12,800 overlapping blocks per paint).
   const auto w = static_cast<size_t>(r.w);
   cells_.assign(w * static_cast<size_t>(oh), 0);
-  for (const Block& b : blocks_) {
+  for (const OverviewBlock& b : blocks_) {
     const int32_t bx0 = std::clamp(b.x0, 0, r.w), bx1 = std::clamp(b.x1, 0, r.w);
     const int32_t by0 = std::clamp(b.y0, 0, oh), by1 = std::clamp(b.y1, 0, oh);
     for (int32_t y = by0; y < by1; ++y)
       std::fill(cells_.begin() + static_cast<ptrdiff_t>(static_cast<size_t>(y) * w + static_cast<size_t>(bx0)),
                 cells_.begin() + static_cast<ptrdiff_t>(static_cast<size_t>(y) * w + static_cast<size_t>(bx1)), b.col);
   }
-  blocks_.clear();
-  for (int32_t y = 0; y < oh; ++y) {
-    const Rgba* row = cells_.data() + static_cast<size_t>(y) * w;
-    for (int32_t x = 0; x < r.w;) {
-      const Rgba col = row[x];
-      int32_t e = x + 1;
-      while (e < r.w && row[e] == col) ++e;
-      if (col != 0) {
-        // Extend the run above when it is identical (tall bands become one block).
-        Block* above = nullptr;
-        for (size_t i = blocks_.size(); i-- > 0 && blocks_[i].y1 >= y;)
-          if (blocks_[i].y1 == y && blocks_[i].x0 == x && blocks_[i].x1 == e && blocks_[i].col == col) {
-            above = &blocks_[i];
-            break;
-          }
-        if (above) above->y1 = y + 1;
-        else blocks_.push_back({x, e, y, y + 1, col});
-      }
-      x = e;
-    }
-  }
+  overviewBlocks(cells_, r.w, blocks_, above_, runs_);
 }
 
 void Overview::paint(PaintContext& ctx) {
@@ -132,7 +143,7 @@ void Overview::paint(PaintContext& ctx) {
     rebuildCache(r);
   dl.addRectFilled(r.toRect(), th->arrangement.lane);
   const float ox = static_cast<float>(r.x), oy = static_cast<float>(r.y);
-  for (const Block& b : blocks_)
+  for (const OverviewBlock& b : blocks_)
     dl.addRectFilled({ox + static_cast<float>(b.x0), oy + static_cast<float>(b.y0), ox + static_cast<float>(b.x1),
                       oy + static_cast<float>(b.y1)},
                      withAlpha(b.col, 210));

@@ -708,6 +708,8 @@ void EditorHost::openDue() {
     }
     e.opened = true;
     stats_.lastOpenMs = (nowSeconds() - t0) * 1e3;
+    if (timingOn() && e.inst != nullptr)
+      std::fprintf(stderr, "pqdaw: plugin timing: %s: editor %.1f ms\n", e.inst->descriptor().name.c_str(), stats_.lastOpenMs);
     if (e.hwnd != nullptr) ++stats_.editorsOpened;
     std::erase(added_, id);
     // Its size is known now, or it has none (the plugin face). A size of the user's is the block's whatever the editor's is.

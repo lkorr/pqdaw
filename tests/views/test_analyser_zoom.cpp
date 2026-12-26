@@ -226,7 +226,7 @@ const Analyser kAnalysers[] = {
     // SI.6: a spectrum now, its line drawn as the Spectrum's (ui::strokeSeries: the joins of a jagged line cost more as it gets
     // wider), over a mesh that is the same at every zoom: 3.2x. (1.2 was the Phase view's curve; at zoom 1 the two cost the same.)
     {"Phase Scope", &meta::phaseScopeType, 3.6, 0.0},
-    {"Band Levels", &meta::bandLevelsType, 2.0, 0.0},       // (was 11.7×: a spline chord per device px of every band's line)
+    {"Band Levels", &meta::bandLevelsType, 2.2, 0.0},       // (OPT D3: 3537 at zoom 1, 7275 at 8; before 6050 and 9558: 2.0) (was 11.7×: a spline chord per device px of every band's line)
     {"Waveform", &meta::waveformType, 3.0, 0.0},            // its 720 columns
     // VS.0: the terrain is the GPU's (it was 23k to 75k vertices here, and no upload): the cage, the grid and the labels
     // are left, and the front edge and each new slice are uploaded, 512 levels each, the same at every zoom.

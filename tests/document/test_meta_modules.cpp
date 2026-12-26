@@ -29,6 +29,7 @@
 #include "pq/graph/parse.h"
 #include "pq/meta/envelope.h"
 #include "pq/meta/registry.h"
+#include "../project_text.h"
 
 using namespace pq::doc;
 using pq::Result;
@@ -156,7 +157,7 @@ TEST_CASE("meta modules: save -> load is deep-equal with native engines' own sta
   s.edit(ops::setMetaSetting(s.doc(), ts, "", "test_shape", "stages", 3.0));
   const std::vector<float> cycle = {0.0f, 0.5f, -0.25f, 1e-30f, -3.5f, 1.0f / 3.0f, 7.0f};
   s.edit(ops::setMetaData(s.doc(), ts, "", "test_shape", testData(cycle)));
-  Result<std::string> text = serializeProject(s.doc(), s.store.view());
+  Result<std::string> text = pq::test::spaced(serializeProject(s.doc(), s.store.view()));
   REQUIRE(text.ok());
   CHECK(text->rfind("{\n  \"schemaVersion\": " + std::to_string(kSchemaVersion) + ",", 0) == 0);
   CHECK(text->find("\"patch\": \"meta:envelope\"") != std::string::npos);
@@ -171,7 +172,7 @@ TEST_CASE("meta modules: save -> load is deep-equal with native engines' own sta
   REQUIRE(tb.setting("stages") != nullptr);
   CHECK(tb.setting("stages")->value == 3.0);  // a chain device's settings are its own
   // The writer is stable: a second save is byte-equal.
-  Result<std::string> again = serializeProject(*back->project, back->view);
+  Result<std::string> again = pq::test::spaced(serializeProject(*back->project, back->view));
   REQUIRE(again.ok());
   CHECK(*again == *text);
 }
@@ -179,7 +180,7 @@ TEST_CASE("meta modules: save -> load is deep-equal with native engines' own sta
 TEST_CASE("meta modules: the reader is strict, with JSON paths") {
   Song s;
   const DeviceId ts = s.addTestShape();
-  const std::string good = *serializeProject(s.doc(), s.store.view());
+  const std::string good = *pq::test::spaced(serializeProject(s.doc(), s.store.view()));
   const std::string head = "\"\": {\"type\": \"test_shape\", \"version\": 2";
   REQUIRE_MESSAGE(good.find(head) != std::string::npos, good);
   auto broken = [&](const std::string& from, const std::string& to) {
@@ -201,6 +202,8 @@ TEST_CASE("meta modules: the reader is strict, with JSON paths") {
   fails(head, "\"\": {\"type\": \"nope\", \"version\": 2", "unknown meta module type 'nope'",
         pq::ErrorCode::Unsupported);
   fails(head, "\"\": {\"type\": \"test_shape\", \"version\": 7", "newer pqdaw", pq::ErrorCode::Unsupported);
+  // OPT K10: the test type is at version 2 and nothing converts an older state (it was the type's upgradeData).
+  fails(head, "\"\": {\"type\": \"test_shape\", \"version\": 1", "too old", pq::ErrorCode::Unsupported);
   fails(head, "\"\": {\"type\": \"test_shape\", \"version\": 0", "at least 1");
   fails(head, head + ", \"params\": {\"gain\": 0.5}", "as the device's own");
   fails(head, "\"a..b\": {\"type\": \"test_shape\", \"version\": 2", "not a meta module path");
@@ -230,22 +233,18 @@ TEST_CASE("meta modules: the reader is strict, with JSON paths") {
   }
 }
 
-TEST_CASE("meta modules: data values round-trip through the file; a type's older state is upgraded") {
+TEST_CASE("meta modules: data values round-trip through the file; bad data is refused") {
   const meta::Type& t = meta::testing::registerTestType();
   Song s;
   const DeviceId ts = s.addTestShape();
   s.edit(ops::setMetaSetting(s.doc(), ts, "", "test_shape", "stages", 2.0));
-  std::string text = *serializeProject(s.doc(), s.store.view());
-  // The test type is at version 2; a version-1 state is upgraded by its hook.
-  const std::string v2 = "\"type\": \"test_shape\", \"version\": 2";
-  REQUIRE(text.find(v2) != std::string::npos);
-  text.replace(text.find(v2), v2.size(), "\"type\": \"test_shape\", \"version\": 1");
+  const std::string text = *pq::test::spaced(serializeProject(s.doc(), s.store.view()));
   Result<LoadedProject> r = parseProject(text);
   REQUIRE_MESSAGE(r.ok(), (r.ok() ? std::string() : r.error().message));
   CHECK(findDevice(*r->project, ts).device->metaAt("")->version == t.version);
   CHECK(*r->project == s.doc());
   // Data the type rejects fails with its reason.
-  std::string bad = *serializeProject(s.doc(), s.store.view());
+  std::string bad = *pq::test::spaced(serializeProject(s.doc(), s.store.view()));
   const std::string data = "\"data\": {\"values\": ";
   REQUIRE(bad.find(data) != std::string::npos);
   bad.replace(bad.find(data), data.size(), "\"data\": {\"other\": 1.0, \"values\": ");

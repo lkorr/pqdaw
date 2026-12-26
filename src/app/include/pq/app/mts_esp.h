@@ -14,7 +14,8 @@
 //                 have left the registration behind; reinitialise() resets LibMTS and registers) — else registers and
 //                 starts the push thread.
 //   push thread   below normal priority, wakes every 1 ms while the tables move, every 5 ms after 100 ms without a
-//                 change (VP.13a, review L15; a high-resolution waitable timer, else the stop event's timeout): when
+//                 change (VP.13a, review L15; a high-resolution waitable timer, else the stop event's timeout), every
+//                 50 ms then while LibMTS has no client (OPT I8): when
 //                 the output's changes() moved, every table whose version moved goes to LibMTS — table 0 by MTS_SetNoteTunings, table
 //                 k by MTS_SetMultiChannel(true, k) + MTS_SetMultiChannelNoteTunings (an unused one:
 //                 MTS_SetMultiChannel(false, k)), unmapped keys filtered (MTS_FilterNote / ...MultiChannel) when the

@@ -12,6 +12,7 @@
 #include <fstream>
 #include <map>
 #include <sstream>
+#include <utility>
 
 #include <nlohmann/json.hpp>
 
@@ -52,7 +53,7 @@ using detail::widen;
 
 namespace {
 
-constexpr int kCacheVersion = 2;  // VP.13a: + noteTuningVerified
+constexpr int kCacheVersion = 3;  // VP.13a: + noteTuningVerified; OPT I1: without the MIDI proxies among the params
 
 std::string lowerExt(const fs::path& p) {
   std::string e = narrow(p.extension().wstring());
@@ -231,10 +232,16 @@ void describeInstance(PluginDescriptor& d) {
   PluginInstance& p = **inst;
   p.describeInto(d);
   const uint32_t n = p.paramCount();
+  // OPT I1: without the params that only stand for a MIDI controller. A JUCE VST3 has 16 channels x 130 of them ("MIDI CC
+  // 3|74"): they were three quarters of all params in the cache, the menus' lists and the songs. What the user may expose
+  // or automate says so itself (kCanAutomate), and the instance finds the bend's and the controllers' again on its own.
+  const std::vector<uint32_t> midi = p.midiParams();
   d.params.clear();
-  d.params.reserve(n);
   for (uint32_t i = 0; i < n; ++i)
-    if (auto pi = p.paramInfo(i)) d.params.push_back(std::move(*pi));
+    if (auto pi = p.paramInfo(i);
+        pi && ((pi->flags & ParamInfo::Automatable) != 0 || !std::binary_search(midi.begin(), midi.end(), pi->id)))
+      d.params.push_back(std::move(*pi));
+  d.params.shrink_to_fit();
   // VP.6b: whether it has an editor, never opening one: an editor created and destroyed with no message pumped in
   // between crashes LHI st1b / st4b (their GUI finishes initialising in a posted message; destroyed before it, it
   // dereferences null). Resizability is asked when the editor host opens it.
@@ -530,7 +537,7 @@ ScanEntry scanFileInChild(const std::string& childExe, const std::string& path, 
 std::vector<ScanEntry> loadCache(const std::string& file) {
   std::vector<ScanEntry> out;
   const json j = json::parse(readFile(fs::path(widen(file))), nullptr, false);
-  // VP.13a: version 2 has the CLAP tuning verdict (noteTuningVerified): a version-1 cache is scanned again.
+  // A cache of another version is scanned again (kCacheVersion: what each one changed).
   if (j.is_discarded() || !j.is_object() || j.value("version", 0) != kCacheVersion) return out;
   const auto it = j.find("entries");
   if (it == j.end() || !it->is_array()) return out;
@@ -745,9 +752,9 @@ void ScanService::wait() {
   if (thread_.joinable()) thread_.join();
 }
 
-ScanResult ScanService::result() const {
+ScanResult ScanService::takeResult() {
   std::lock_guard lock(mutex_);
-  return result_;
+  return std::exchange(result_, {});
 }
 
 }  // namespace pq::plugins

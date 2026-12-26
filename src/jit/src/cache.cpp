@@ -27,6 +27,10 @@
 #include "pq/jit/cache.h"
 #include "pq/jit/compiler.h"  // startBinaryIdentity
 
+#ifndef PQ_JIT_PIPELINE
+#error "PQ_JIT_PIPELINE: a hash of what compiles IR to objects (src/jit/CMakeLists.txt)"
+#endif
+
 namespace pq::jit {
 
 std::filesystem::path defaultCacheDir() {
@@ -52,13 +56,17 @@ namespace g = pq::graph;
 
 // Entry format: bump kFormat whenever the payload layout or the meaning of a key field changes.
 constexpr char kMagic[8] = {'P', 'Q', 'J', 'I', 'T', 'C', 'C', 'H'};
-constexpr uint32_t kFormat = 9;  // 2: pair functions (T1b.2); 3: no ramp-mode functions (PF.3); 4: objects (PF.4);
+constexpr uint32_t kFormat = 10;  // 2: pair functions (T1b.2); 3: no ramp-mode functions (PF.3); 4: objects (PF.4);
                                  // 5: KernelArgs::laneMask (SM.14); 6: chainedOps (OP.5); 7: params by kind only (SW.3);
                                  // 8: one object per stage code, with its stage key and the codes it calls (PX.5);
-                                 // 9: relocation records, host slots in the functions' ranges (SW.J6)
+                                 // 9: relocation records, host slots in the functions' ranges (SW.J6);
+                                 // 10: the stage codes by key, their objects in files of their own (OPT G3)
+constexpr char kStageMagic[8] = {'P', 'Q', 'J', 'I', 'T', 'S', 'T', 'G'};
+constexpr uint32_t kStageFormat = 1;  // of a .pqstage file, and of stageKey
 constexpr uint32_t kHeaderBytes = 64;
 constexpr uint64_t kMaxPayload = uint64_t{256} << 20;
 constexpr const wchar_t* kExt = L".pqjit";
+constexpr const wchar_t* kStageExt = L".pqstage";
 constexpr const wchar_t* kTmpExt = L".tmp";
 
 std::string Key::hex() const {
@@ -316,8 +324,24 @@ Key cacheKey(const Key& digest, const KeyOptions& o, const Key& binary) {
   h.put(binary.lo), h.put(binary.hi);
   h.putStr(o.cpu);
   h.putStr(o.features);
-  h.put(o.codeGenLevel), h.put(o.optLevel), h.put(o.contract), h.put(o.voiceCode);
+  h.put(o.codeGenLevel), h.put(o.optLevel), h.put(o.contract), h.put(o.voiceCode), h.put(o.loopSlices);
   h.put(digest.lo), h.put(digest.hi);
+  return hashBytes(h.bytes().data(), h.bytes().size());
+}
+
+Key stageKey(const Key& ir, const KeyOptions& o) {
+  Stream h;
+  h.putBytes(kStageMagic, sizeof kStageMagic);
+  h.put(kStageFormat);
+  h.putStr(LLVM_VERSION_STRING);
+  h.put(static_cast<uint64_t>(PQ_JIT_PIPELINE));
+#ifdef _MSC_FULL_VER
+  h.put(static_cast<uint32_t>(_MSC_FULL_VER));
+#endif
+  h.putStr(o.cpu);
+  h.putStr(o.features);
+  h.put(o.codeGenLevel), h.put(o.optLevel), h.put(o.contract), h.put(o.voiceCode);
+  h.put(ir.lo), h.put(ir.hi);
   return hashBytes(h.bytes().data(), h.bytes().size());
 }
 
@@ -426,10 +450,10 @@ namespace pq::jit::detail {
 
 namespace {
 
-void putHeader(uint8_t* h, const Key& key, uint64_t payloadBytes, const Key& payloadHash) {
+void putHeader(uint8_t* h, const char* magic, uint32_t format, const Key& key, uint64_t payloadBytes, const Key& payloadHash) {
   std::memset(h, 0, kHeaderBytes);
-  std::memcpy(h, kMagic, 8);
-  std::memcpy(h + 8, &kFormat, 4);
+  std::memcpy(h, magic, 8);
+  std::memcpy(h + 8, &format, 4);
   std::memcpy(h + 12, &kHeaderBytes, 4);
   std::memcpy(h + 16, &key.lo, 8);
   std::memcpy(h + 24, &key.hi, 8);
@@ -501,35 +525,32 @@ bool parsePayload(const uint8_t* p, size_t n, Entry& e) {
       !r.get(e.inlinedOps) || !r.get(e.calledOps) || !r.get(e.chainedOps) || !r.get(probes) || probes > 1)
     return false;
   e.stackProbes = probes != 0;
-  // A schedule without stages has no code (and no object); a split module has one object per part (PF.4).
+  // A schedule without stages has no code; a split module has one stage code per part (PF.4).
   uint32_t objects = 0;
   if (!r.get(objects) || (objects == 0) != (stages == 0) || objects > (1u << 16)) return false;
-  e.objects.assign(objects, {});
   e.objectKeys.assign(objects, {});
-  e.objectInstructions.assign(objects, 0);
-  e.objectDeps.assign(objects, {});
-  for (uint32_t i = 0; i < objects; ++i) {
-    std::vector<uint8_t>& o = e.objects[i];
-    uint64_t objLen = 0;
-    const uint8_t* obj = nullptr;
-    uint32_t deps = 0;
-    if (!r.get(e.objectKeys[i].lo) || !r.get(e.objectKeys[i].hi) || !r.get(e.objectInstructions[i]) || !r.get(deps) ||
-        deps > i)
-      return false;
-    e.objectDeps[i].assign(deps, 0);
-    for (uint32_t& d : e.objectDeps[i])
-      if (!r.get(d) || d >= i) return false;
-    if (!r.get(objLen) || objLen == 0 || objLen > kMaxPayload || !r.bytes(static_cast<size_t>(objLen), obj)) return false;
-    o.assign(obj, obj + objLen);
-  }
+  for (Key& k : e.objectKeys)
+    if (!r.get(k.lo) || !r.get(k.hi)) return false;
+  return r.done();
+}
+
+bool parseStage(const uint8_t* p, size_t n, StageFile& c) {
+  Reader r(p, n);
+  uint32_t deps = 0;
+  if (!r.get(c.irInstructions) || !r.get(deps) || deps > (1u << 16)) return false;
+  c.deps.assign(deps, {});
+  for (Key& k : c.deps)
+    if (!r.get(k.lo) || !r.get(k.hi)) return false;
+  uint64_t len = 0;
+  const uint8_t* obj = nullptr;
+  if (!r.get(len) || len == 0 || len > kMaxPayload || !r.bytes(static_cast<size_t>(len), obj)) return false;
+  c.object.assign(obj, obj + len);
   return r.done();
 }
 
 std::vector<uint8_t> payloadOf(const Entry& e) {
   Stream s;
-  size_t objectBytes = 0;
-  for (const std::vector<uint8_t>& o : e.objects) objectBytes += o.size();
-  s.reserve(objectBytes + 256 + e.fnOffsets.size() * 8);
+  s.reserve(1024 + e.fnOffsets.size() * 8 + e.records.size() * 4 + e.objectKeys.size() * 16);
   s.put(static_cast<uint32_t>(e.stageFunctions.size()));
   for (const std::string& name : e.stageFunctions) {
     s.put(static_cast<uint32_t>(name.size()));
@@ -550,27 +571,9 @@ std::vector<uint8_t> payloadOf(const Entry& e) {
   for (size_t k = 0; k < e.stageFunctions.size(); ++k) s.put(k < e.pairRecords.size() ? e.pairRecords[k] : 0u);
   s.put(e.irHash.lo), s.put(e.irHash.hi), s.put(e.objectBytes), s.put(e.irInstructions), s.put(e.inlinedOps);
   s.put(e.calledOps), s.put(e.chainedOps), s.put(static_cast<uint8_t>(e.stackProbes));
-  s.put(static_cast<uint32_t>(e.objects.size()));
-  std::vector<uint8_t> out = s.bytes();
-  for (size_t i = 0; i < e.objects.size(); ++i) {
-    const std::vector<uint8_t>& o = e.objects[i];
-    const uint64_t key[2] = {e.objectKeys[i].lo, e.objectKeys[i].hi};
-    const uint64_t len = o.size();
-    const auto* k = reinterpret_cast<const uint8_t*>(key);
-    out.insert(out.end(), k, k + sizeof key);
-    const auto* n = reinterpret_cast<const uint8_t*>(&e.objectInstructions[i]);
-    out.insert(out.end(), n, n + sizeof(uint32_t));
-    const std::vector<uint32_t>& deps = e.objectDeps[i];
-    const auto count = static_cast<uint32_t>(deps.size());
-    const auto* c = reinterpret_cast<const uint8_t*>(&count);
-    out.insert(out.end(), c, c + sizeof count);
-    const auto* d = reinterpret_cast<const uint8_t*>(deps.data());
-    out.insert(out.end(), d, d + deps.size() * sizeof(uint32_t));
-    const auto* l = reinterpret_cast<const uint8_t*>(&len);
-    out.insert(out.end(), l, l + sizeof len);
-    out.insert(out.end(), o.begin(), o.end());
-  }
-  return out;
+  s.put(static_cast<uint32_t>(e.objectKeys.size()));
+  for (const Key& k : e.objectKeys) s.put(k.lo), s.put(k.hi);
+  return s.bytes();
 }
 
 bool readAll(HANDLE f, uint8_t* p, size_t n) {
@@ -597,16 +600,10 @@ bool writeAll(HANDLE f, const uint8_t* p, size_t n) {
 
 uint64_t fileTimeOf(const FILETIME& t) noexcept { return (uint64_t{t.dwHighDateTime} << 32) | t.dwLowDateTime; }
 
-}  // namespace
-
-std::filesystem::path entryPath(const std::filesystem::path& dir, const Key& key) {
-  std::filesystem::path p = dir / key.hex();
-  p += kExt;
-  return p;
-}
-
-ReadResult readEntry(const std::filesystem::path& dir, const Key& key, bool writable, Entry& out) {
-  const std::filesystem::path path = entryPath(dir, key);
+// Reads the file `path` of this magic, format and key and gives its payload to `parse` once its length and hash are right.
+template <class Parse>
+ReadResult readFile(const std::filesystem::path& path, const char* magic, uint32_t wantFormat, const Key& key, bool writable,
+                    Parse&& parse) {
   HANDLE f = CreateFileW(path.c_str(), GENERIC_READ | (writable ? FILE_WRITE_ATTRIBUTES : 0),
                          FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
                          FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
@@ -628,9 +625,9 @@ ReadResult readEntry(const std::filesystem::path& dir, const Key& key, bool writ
       std::memcpy(&payload, h + 32, 8);
       std::memcpy(&ph.lo, h + 40, 8);
       std::memcpy(&ph.hi, h + 48, 8);
-      valid = std::memcmp(h, kMagic, 8) == 0 && format == kFormat && headerBytes == kHeaderBytes && k == key &&
-              payload == buf.size() - kHeaderBytes && hashBytes(h + kHeaderBytes, payload) == ph &&
-              parsePayload(h + kHeaderBytes, static_cast<size_t>(payload), out);
+      valid = std::memcmp(h, magic, 8) == 0 && format == wantFormat && headerBytes == kHeaderBytes && k == key &&
+              payload == buf.size() - kHeaderBytes && hashBytes(h + kHeaderBytes, static_cast<size_t>(payload)) == ph &&
+              parse(h + kHeaderBytes, static_cast<size_t>(payload));
     }
   }
   if (valid && writable) {  // least recently used: a hit counts as a use
@@ -640,18 +637,18 @@ ReadResult readEntry(const std::filesystem::path& dir, const Key& key, bool writ
   }
   CloseHandle(f);
   if (valid) return ReadResult::Hit;
-  out = Entry{};
   if (writable) DeleteFileW(path.c_str());  // a reader still holding it keeps reading (FILE_SHARE_DELETE)
   return ReadResult::Rejected;
 }
 
-uint64_t writeEntry(const std::filesystem::path& dir, const Key& key, const Entry& e) {
+// Writes a file of `dir` atomically (temporary file + rename). Returns the bytes written, 0 on failure.
+uint64_t writeFile(const std::filesystem::path& dir, const std::filesystem::path& target, const char* magic, uint32_t format,
+                   const Key& key, const std::vector<uint8_t>& payload) {
   std::error_code ec;
   std::filesystem::create_directories(dir, ec);
-  const std::vector<uint8_t> payload = payloadOf(e);
   if (payload.size() > kMaxPayload) return 0;
   uint8_t header[kHeaderBytes];
-  putHeader(header, key, payload.size(), hashBytes(payload.data(), payload.size()));
+  putHeader(header, magic, format, key, payload.size(), hashBytes(payload.data(), payload.size()));
   // A name no other writer uses (process, thread, counter), in the same directory so the rename is atomic.
   static std::atomic<uint64_t> counter{0};
   std::filesystem::path tmp = dir / (key.hex() + "." + std::to_string(GetCurrentProcessId()) + "." +
@@ -661,12 +658,73 @@ uint64_t writeEntry(const std::filesystem::path& dir, const Key& key, const Entr
   if (f == INVALID_HANDLE_VALUE) return 0;
   const bool wrote = writeAll(f, header, kHeaderBytes) && writeAll(f, payload.data(), payload.size());
   CloseHandle(f);
-  const std::filesystem::path target = entryPath(dir, key);
   if (!wrote || !MoveFileExW(tmp.c_str(), target.c_str(), MOVEFILE_REPLACE_EXISTING)) {
     DeleteFileW(tmp.c_str());
     return 0;
   }
   return kHeaderBytes + payload.size();
+}
+
+}  // namespace
+
+std::filesystem::path entryPath(const std::filesystem::path& dir, const Key& key) {
+  std::filesystem::path p = dir / key.hex();
+  p += kExt;
+  return p;
+}
+
+std::filesystem::path stagePath(const std::filesystem::path& dir, const Key& key) {
+  std::filesystem::path p = dir / key.hex();
+  p += kStageExt;
+  return p;
+}
+
+ReadResult readEntry(const std::filesystem::path& dir, const Key& key, bool writable, Entry& out) {
+  const ReadResult r = readFile(entryPath(dir, key), kMagic, kFormat, key, writable,
+                                [&](const uint8_t* p, size_t n) { return parsePayload(p, n, out); });
+  if (r != ReadResult::Hit) out = Entry{};
+  return r;
+}
+
+ReadResult readStage(const std::filesystem::path& dir, const Key& key, bool writable, StageFile& out) {
+  const ReadResult r = readFile(stagePath(dir, key), kStageMagic, kStageFormat, key, writable,
+                                [&](const uint8_t* p, size_t n) { return parseStage(p, n, out); });
+  if (r != ReadResult::Hit) out = StageFile{};
+  return r;
+}
+
+uint64_t writeEntry(const std::filesystem::path& dir, const Key& key, const Entry& e) {
+  return writeFile(dir, entryPath(dir, key), kMagic, kFormat, key, payloadOf(e));
+}
+
+StageWrite writeStage(const std::filesystem::path& dir, const Key& key, uint32_t irInstructions, const std::vector<Key>& deps,
+                      const std::vector<uint8_t>& object) {
+  const std::filesystem::path path = stagePath(dir, key);
+  const uint64_t whole = kHeaderBytes + 4 + 4 + deps.size() * 16 + 8 + object.size();
+  const auto there = [&] {  // (one key, one content) then it is a use
+    HANDLE f = CreateFileW(path.c_str(), FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES,
+                           FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL,
+                           nullptr);
+    if (f == INVALID_HANDLE_VALUE) return false;
+    LARGE_INTEGER size{};
+    const bool full = GetFileSizeEx(f, &size) && static_cast<uint64_t>(size.QuadPart) == whole;
+    if (full) {
+      FILETIME now;
+      GetSystemTimeAsFileTime(&now);
+      SetFileTime(f, nullptr, nullptr, &now);
+    }
+    CloseHandle(f);
+    return full;
+  };
+  if (there()) return {true, 0};
+  Stream s;
+  s.reserve(static_cast<size_t>(whole));
+  s.put(irInstructions);
+  s.put(static_cast<uint32_t>(deps.size()));
+  for (const Key& k : deps) s.put(k.lo), s.put(k.hi);
+  s.putBytes(object.data(), object.size());  // (its length first, u64)
+  const uint64_t bytes = writeFile(dir, path, kStageMagic, kStageFormat, key, s.bytes());
+  return {bytes > 0 || there(), bytes};  // (another unit's compile may have written it meanwhile)
 }
 
 namespace {
@@ -691,7 +749,7 @@ std::vector<DirFile> listDir(const std::filesystem::path& dir) {
       return name.size() > n && name.compare(name.size() - n, n, ext) == 0;
     };
     const bool tmp = ends(kTmpExt);
-    if (!tmp && !ends(kExt)) continue;  // not ours
+    if (!tmp && !ends(kExt) && !ends(kStageExt)) continue;  // not ours
     files.push_back({dir / name, (uint64_t{fd.nFileSizeHigh} << 32) | fd.nFileSizeLow, fileTimeOf(fd.ftLastWriteTime), tmp});
   } while (FindNextFileW(h, &fd));
   FindClose(h);
@@ -753,6 +811,11 @@ namespace pq::jit::detail {
 std::filesystem::path entryPath(const std::filesystem::path& dir, const Key& key) { return dir / (key.hex() + ".pqjit"); }
 ReadResult readEntry(const std::filesystem::path&, const Key&, bool, Entry&) { return ReadResult::Miss; }
 uint64_t writeEntry(const std::filesystem::path&, const Key&, const Entry&) { return 0; }
+std::filesystem::path stagePath(const std::filesystem::path& dir, const Key& key) { return dir / (key.hex() + ".pqstage"); }
+ReadResult readStage(const std::filesystem::path&, const Key&, bool, StageFile&) { return ReadResult::Miss; }
+StageWrite writeStage(const std::filesystem::path&, const Key&, uint32_t, const std::vector<Key>&, const std::vector<uint8_t>&) {
+  return {};
+}
 EvictResult evict(const std::filesystem::path&, uint64_t) { return {}; }
 uint64_t directoryBytes(const std::filesystem::path&) { return 0; }
 

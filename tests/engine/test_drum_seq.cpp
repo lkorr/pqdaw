@@ -300,6 +300,9 @@ e::DrumSeqParams plain() {  // no humanise, no flams: every step event sits on i
 
 }  // namespace
 
+// OPT K: the Drum Sequencer is shelved (pq/views/shelved.h): in no tier, by hand with --test-suite=shelved.
+TEST_SUITE_BEGIN("shelved");
+
 TEST_CASE("drum seq (DR.3): a held note plays the kernel's bars of the phrase on the pad keys; offs pair; RtScope") {
   for (const bool human : {false, true}) {
     CAPTURE(human);
@@ -1698,3 +1701,5 @@ TEST_CASE("drum seq (DF.1, ticket 12-14_23-48-34): sub-beats 2 → 7 change the 
   checkPaired(out);
   CHECK(h.rtViolations == 0);
 }
+
+TEST_SUITE_END();

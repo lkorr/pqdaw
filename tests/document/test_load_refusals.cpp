@@ -507,3 +507,14 @@ TEST_CASE("AQ.4: whatever a repair of a mutated file returns passes the strict r
   MESSAGE(asIs << " read as they were, " << repaired << " repaired (" << left << " items left out), " << refused << " refused");
   CHECK(repaired > 5 * refused);
 }
+
+// OPT H7: without "port" / "param" a cable is one of the main ports, so a damaged name is not left out alone: it would be
+// another cable.
+TEST_CASE("OPT H7: a cable whose end has a damaged name goes whole; a block with a damaged kind is an audio effect") {
+  const size_t cable = cableIndex(mixedDom());
+  for (const char* end : {"port", "param"}) {
+    CAPTURE(end);
+    expectRepair([&](json& d) { d["wires"][cable][end] = 3; }, [&](json& d) { d["wires"].erase(cable); }, {"a cable was left out"});
+  }
+  expectRepair([](json& d) { deviceWith(trackNamed(d, "audio"), "plugin:")["kind"] = 3; }, [](json&) {}, {"a device's \"kind\" was left out"});
+}

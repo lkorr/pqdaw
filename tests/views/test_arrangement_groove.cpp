@@ -591,6 +591,53 @@ TEST_CASE("GU2.1 marks: a row's label opens the window on every track of that gr
   CHECK(*f.arr->selection().time == TickRange{kBar, 5 * kBar});
 }
 
+TEST_CASE("OPT B6 marks: a row has the groove doc::trackGroove says: through nested groups, off, a disabled one, none with a section") {
+  Fixture f;
+  GrooveStrip& gs = f.arr->grooveStrip();
+  const doc::TrackId keys = f.trackId("Keys"), pads = f.trackId("Pads"), strings = f.trackId("Strings"), piano = f.trackId("Piano");
+  f.arr->setGrooveMode(true);  // (every section on its row)
+  const auto asSaid = [&] {
+    doc::forEachTrack(*f.ctx.doc(), [&](const doc::Track& t, const doc::Track*) {
+      CAPTURE(t.name);
+      const doc::GrooveSlot* g = doc::trackGroove(*f.ctx.doc(), t.id);
+      const auto marks = gs.shownMarks(t.id);
+      REQUIRE(marks.size() == (g != nullptr && g->enabled ? g->sections.size() : 0u));
+      for (const GrooveStrip::Mark& m : marks) CHECK(m.groove == g->id);
+    });
+  };
+  const auto assign = [&](doc::TrackId t, doc::GrooveAssignment a) {
+    const auto e = doc::ops::assignGroove(*f.ctx.doc(), std::vector<doc::TrackId>{t}, a);
+    REQUIRE(e.ok());
+    REQUIRE(f.ctx.store().dispatch(e->command).ok());
+  };
+  asSaid();
+  CHECK(gs.shownMarks(strings).empty());  // (the grooves have no sections yet)
+  doc::GrooveSlot slot = *doc::findGroove(*f.ctx.doc(), f.grooveOf(keys));
+  doc::GrooveSection sec;
+  sec.range = {kBar, 5 * kBar};
+  sec.groove.beat.period = kQ;
+  sec.groove.beat.divisions = 2;
+  sec.groove.beat.swing = 0.25f;
+  slot.sections = {sec};
+  REQUIRE(f.ctx.store().dispatch(doc::SetGroove{slot}).ok());
+  for (const doc::TrackId t : {pads, strings, piano}) assign(t, doc::GrooveAssignment::inherit());
+  asSaid();
+  CHECK(gs.shownMarks(strings).size() == 1);  // Keys' through Pads
+  CHECK(gs.shownMarks(piano).size() == 1);
+  assign(pads, doc::GrooveAssignment::off());
+  asSaid();
+  CHECK(gs.shownMarks(strings).empty());
+  CHECK(gs.shownMarks(piano).size() == 1);  // (beside Pads)
+  doc::GrooveSlot other = *doc::findGroove(*f.ctx.doc(), f.grooveOf(f.trackId("Bass")));
+  other.sections = {sec};  // (so that some groove has a section once Keys' is off)
+  REQUIRE(f.ctx.store().dispatch(doc::SetGroove{other}).ok());
+  slot.enabled = false;
+  REQUIRE(f.ctx.store().dispatch(doc::SetGroove{slot}).ok());
+  asSaid();
+  CHECK(gs.shownMarks(piano).empty());
+  CHECK(gs.shownMarks(f.trackId("Bass")).size() == 1);
+}
+
 TEST_CASE("GU2.1 marks: a groove most tracks play alike is one line in the ruler, the rows show only the exceptions; a click opens it") {
   Fixture f;
   std::vector<doc::TrackId> all;

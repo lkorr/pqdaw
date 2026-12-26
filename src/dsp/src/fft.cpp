@@ -110,13 +110,14 @@ void RealFft::forward(const float* x, float* re, float* im) noexcept {
   }
 }
 
-void RealFft::power(const float* x, float* out) noexcept {
+void RealFft::power(const float* x, float* out, uint32_t bins) noexcept {
   transform(x);
   const float* b = buf_.get();
   const uint32_t h = n_ / 2;
   out[0] = b[0] * b[0];
-  out[h] = b[1] * b[1];
-  for (uint32_t k = 1; k < h; ++k) out[k] = b[2 * k] * b[2 * k] + b[2 * k + 1] * b[2 * k + 1];
+  if (bins > h) out[h] = b[1] * b[1];
+  const uint32_t end = std::min(bins, h);
+  for (uint32_t k = 1; k < end; ++k) out[k] = b[2 * k] * b[2 * k] + b[2 * k + 1] * b[2 * k + 1];
 }
 
 void RealFft::inverse(const float* re, const float* im, float* x) noexcept {

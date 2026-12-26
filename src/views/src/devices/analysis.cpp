@@ -16,6 +16,7 @@ namespace pq::views::devices {
 
 namespace {
 constexpr uint32_t kChunk = 4096;          // frames read from the tap per pass
+constexpr double kScopeSlack = 0.125;      // s of history beside what is read: what is appended between scopeEnd and scopeRead
 constexpr double kNoDataSeconds = 0.15;    // then the levels fall as for silence (PQ Meter: 150 ms)
 constexpr double kFrameSeconds = 1.0 / 60.0;
 constexpr double kWatchSeconds = 0.1;      // a settled watched feed looks at its tap this often
@@ -146,7 +147,7 @@ bool SpectrumFeed::running() const {
   return thread_.joinable() && !ended_;
 }
 
-void SpectrumFeed::acquire(uint32_t wants) {
+void SpectrumFeed::acquire(uint32_t wants, uint32_t frames) {
   if (consumers_.load(std::memory_order_relaxed) == 0) {
     bool ended = false;
     {
@@ -158,9 +159,16 @@ void SpectrumFeed::acquire(uint32_t wants) {
   }
   if (wants & kWantScope) {
     {
+      const uint64_t need = uint64_t{frames} + static_cast<uint64_t>(kScopeSlack * cfg_.sampleRate);
+      const uint64_t cap = std::min<uint64_t>(scopeFrames(), std::bit_ceil(need));
       std::lock_guard lock(scopeMutex_);
-      for (uint32_t c = 0; c < scopeChannels(); ++c)
-        if (scope_[c].empty()) scope_[c].assign(scopeFrames(), scopeNone(c));
+      const uint64_t was = scope_[0].size();
+      for (uint32_t c = 0; was < cap && c < scopeChannels(); ++c) {
+        std::vector<float> longer(static_cast<size_t>(cap), scopeNone(c));
+        for (uint64_t i = scopeEnd_ - std::min(scopeEnd_, was); i < scopeEnd_; ++i)
+          longer[static_cast<size_t>(i & (cap - 1))] = scope_[c][static_cast<size_t>(i & (was - 1))];
+        scope_[c] = std::move(longer);
+      }
     }
     wantScope_.fetch_add(1, std::memory_order_relaxed);
   }
@@ -423,7 +431,7 @@ uint64_t SpectrumFeed::scopeEnd(bool& settled) const {
 
 uint32_t SpectrumFeed::scopeRead(uint64_t from, uint32_t n, float* const* out) const {
   std::lock_guard lock(scopeMutex_);
-  const uint32_t cap = scopeFrames();  // (the history's length: this tap's)
+  const auto cap = static_cast<uint32_t>(scope_[0].size());
   const uint64_t oldest = scopeEnd_ > cap ? scopeEnd_ - cap : 0;
   // The held part [a, b) of the request, copied in at most two runs per channel; the rest reads "none".
   const uint64_t a = std::clamp(from, oldest, scopeEnd_), b = std::clamp(from + n, oldest, scopeEnd_);
@@ -432,7 +440,7 @@ uint32_t SpectrumFeed::scopeRead(uint64_t from, uint32_t n, float* const* out) c
     if (out[c] == nullptr) continue;
     const float none = scopeNone(c);
     const std::vector<float>& h = scope_[c];
-    if (h.empty() || held == 0) {
+    if (held == 0) {
       std::fill(out[c], out[c] + n, none);
       continue;
     }
@@ -472,20 +480,23 @@ void SpectrumFeed::scopeStand(const float* const* ch, uint32_t n) noexcept {
 
 void SpectrumFeed::scopeAppend(const float* const* ch, uint32_t n, bool quiet) {
   std::lock_guard lock(scopeMutex_);
-  const uint32_t cap = scopeFrames();
+  const auto cap = static_cast<uint32_t>(scope_[0].size());
+  if (cap == 0) return;
+  // (The silence of a stream that stopped comes in larger pieces than a short history holds: the newest of it.)
+  const uint32_t skip = n > cap ? n - cap : 0, kept = n - skip;
+  const auto pos = static_cast<uint32_t>((scopeEnd_ + skip) & (cap - 1));
+  const uint32_t first = std::min(kept, cap - pos);
   for (uint32_t c = 0; c < scopeChannels(); ++c) {
     std::vector<float>& h = scope_[c];
-    if (h.empty()) return;
-    const auto pos = static_cast<uint32_t>(scopeEnd_ & (cap - 1));
-    const uint32_t first = std::min(n, cap - pos);
     if (ch[c] == nullptr) {  // no data for this channel (silence appended while nothing arrives): "none"
       const float none = scopeNone(c);
       std::fill(h.begin() + pos, h.begin() + pos + first, none);
-      std::fill(h.begin(), h.begin() + (n - first), none);
+      std::fill(h.begin(), h.begin() + (kept - first), none);
       continue;
     }
-    std::copy(ch[c], ch[c] + first, h.begin() + pos);
-    std::copy(ch[c] + first, ch[c] + n, h.begin());
+    const float* const x = ch[c] + skip;
+    std::copy(x, x + first, h.begin() + pos);
+    std::copy(x + first, x + kept, h.begin());
   }
   scopeEnd_ += n;
   scopeQuiet_ = quiet ? scopeQuiet_ + n : 0;

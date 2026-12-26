@@ -110,6 +110,9 @@ double fillStartPhase(const e::DrumFigure& fig, const e::DrumFrame& fr, double f
 
 }  // namespace
 
+// OPT K: the Drum Sequencer is shelved (pq/views/shelved.h): in no tier, by hand with --test-suite=shelved.
+TEST_SUITE_BEGIN("shelved");
+
 TEST_CASE("drum pattern (DR.2): the seeded generator and the beat groups are lattice's") {
   // mulberry32(7) and hashN(1, 2, 3) as Node prints them
   e::DrumRng r(7);
@@ -1257,3 +1260,5 @@ TEST_CASE("drum pattern (DS.2): Chance — 0 silences a drum, 1 changes nothing,
   otherRef.seed = 9;
   CHECK(countRole(runPhrase(fig, fr, other, kit), e::DrumRole::Hat) <= countRole(runPhrase(fig, fr, otherRef, kit), e::DrumRole::Hat));
 }
+
+TEST_SUITE_END();

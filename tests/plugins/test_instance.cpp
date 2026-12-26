@@ -412,6 +412,31 @@ TEST_CASE("plugins: fx sums the sidechain into the gained input") {
   }
 }
 
+// Its Peak comes as a ramp of 17 points in a block of 256: more than the host keeps of what a plugin reports.
+TEST_CASE("OPT I6 plugins: of the values a plugin reports in a block the last one arrives, however many points it wrote") {
+  auto p = make(pqt::fxPath(PluginFormat::Vst3));
+  REQUIRE(p->activate(kRate, kBlock).ok());
+  for (const float level : {0.5f, 0.25f}) {
+    CAPTURE(level);
+    std::vector<float> in(kBlock, level);
+    const float* ins[2] = {in.data(), in.data()};
+    Stereo out;
+    ProcessBlock b = block(out);
+    b.in = ins;
+    b.inChannels = 2;
+    REQUIRE(p->process(b) == ProcessStatus::Ok);
+    uint32_t reported = 0;
+    ParamEdit e;
+    while (p->requests().popEdit(e)) {
+      if (e.kind != ParamEdit::Kind::Output) continue;
+      ++reported;
+      CHECK(e.paramId == 4);
+      CHECK(e.value == doctest::Approx(level));
+    }
+    CHECK(reported == 1);
+  }
+}
+
 TEST_CASE("AQ.13 plugins: a mono input hears both channels, a mono output is heard in both; stereo is asked for") {
   for (PluginFormat f : {PluginFormat::Vst3, PluginFormat::Clap})
     for (const uint32_t mode : {uint32_t(kPqFxMonoOnly), uint32_t(kPqFxMonoAtFirst)}) {

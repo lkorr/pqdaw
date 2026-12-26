@@ -221,7 +221,7 @@ json exportPrefsJson(const views::ExportPrefs& p) {
 }
 }  // namespace
 
-views::ViewPrefs loadViewPrefs(const std::string& path) {
+views::ViewPrefs loadViewPrefs(const std::string& path, const views::ShelvedViews& shelved) {
   views::ViewPrefs prefs;
   prefs.circuitLayout = doc::CircuitLayout::Islands;  // IS.14: the app's own default (a view made without settings has the strips)
   std::ifstream in(pathFromUtf8(path), std::ios::binary);
@@ -281,7 +281,7 @@ views::ViewPrefs loadViewPrefs(const std::string& path) {
   if (const auto f = it->find("circuitPinMixers"); f != it->end() && f->is_boolean()) prefs.circuitPinMixers = f->get<bool>();  // CI.3
   if (const auto f = it->find("circuitLayout"); f != it->end() && f->is_string())  // IS.5
     for (const views::CircuitLayoutChoice& l : views::kCircuitLayoutChoices)
-      if (f->get<std::string>() == l.id) prefs.circuitLayout = l.layout;
+      if (f->get<std::string>() == l.id && (l.layout || !shelved.classicLayout)) prefs.circuitLayout = l.layout;
   if (const auto f = it->find("islandOrder"); f != it->end() && f->is_string())  // IS.16
     for (const views::IslandOrderChoice& o : views::kIslandOrders)
       if (f->get<std::string>() == o.id) prefs.islandOrder = o.order;

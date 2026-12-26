@@ -47,9 +47,10 @@ namespace pq::doc {
 struct Project;
 struct ViewState;
 
-enum class CircuitLayout : uint8_t { Free, Columns, Cards, Islands };
-inline constexpr size_t kCircuitLayouts = 4;
-inline constexpr std::array<std::string_view, kCircuitLayouts> kCircuitLayoutNames{"free", "columns", "cards", "islands"};  // in files
+// The layouts whose places are kept, each its own (Classic keeps none).
+enum class CircuitLayout : uint8_t { Islands };
+inline constexpr size_t kCircuitLayouts = 1;
+inline constexpr std::array<std::string_view, kCircuitLayouts> kCircuitLayoutNames{"islands"};  // in files
 
 // What of a track or block has the place. x, y are world units, y down, from the parent's origin.
 enum class PlacePart : uint8_t {

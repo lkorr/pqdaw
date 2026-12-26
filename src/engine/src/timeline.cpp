@@ -108,8 +108,8 @@ Timeline::Timeline(const TimelineConfig& config)
   defaultTempo_ = std::make_unique<TempoImage>();
   tempo_ = defaultTempo_.get();
   const size_t heapSlots = static_cast<size_t>(cfg_.maxTracks) * cfg_.maxSoundingPerTrack;
-  heapPool_[0] = AlignedBuffer<Sounding>(heapSlots);
-  heapPool_[1] = AlignedBuffer<Sounding>(heapSlots);
+  heapPool_[0] = GrownBuffer<Sounding>(heapSlots);
+  heapPool_[1] = GrownBuffer<Sounding>(heapSlots);
   tracks_.resize(cfg_.maxTracks);
   scratchTracks_.resize(cfg_.maxTracks);
   for (uint32_t k = 0; k < cfg_.maxTracks; ++k) {
@@ -117,14 +117,14 @@ Timeline::Timeline(const TimelineConfig& config)
     tracks_[k].cur.nextOn = kNever;
   }
   next_.assign(cfg_.maxTracks, kNever);
-  events_ = AlignedBuffer<NoteEvent>(static_cast<size_t>(cfg_.maxTracks) * cfg_.maxEventsPerTrack);
+  events_ = GrownBuffer<NoteEvent>(static_cast<size_t>(cfg_.maxTracks) * cfg_.maxEventsPerTrack);
   eventCount_.assign(cfg_.maxTracks, 0);
   matchedScratch_.assign(cfg_.maxTracks, 0);
   chaseScratch_.assign(cfg_.maxSoundingPerTrack, 0);
   restart_.assign(cfg_.maxTracks, 0);  // AF.2
   sources_.resize(cfg_.maxTracks);
   for (uint32_t k = 0; k < cfg_.maxTracks; ++k) sources_[k] = {this, k};
-  automation_.prepare(cfg_.maxAutomationLanes, cfg_.maxBlockFrames);
+  automation_.prepare(cfg_.maxAutomationLanes, cfg_.maxBlockFrames, 0);  // (publishAutomation grows it)
   tickBuf_ = AlignedBuffer<double>(cfg_.maxBlockFrames);
   laneWarp_.resize(cfg_.maxAutomationLanes);  // GR.5
   laneCursor_.resize(cfg_.maxAutomationLanes);
@@ -135,6 +135,7 @@ Timeline::Timeline(const TimelineConfig& config)
   ClipPlayerConfig cp;  // T5.4
   cp.slots = cfg_.clipSlots != 0 ? cfg_.clipSlots : cfg_.maxTracks;
   cp.maxBlockFrames = cfg_.maxBlockFrames;
+  cp.grown = true;  // (publishAudio grows it)
   cp.sampleRate = cfg_.sampleRate;
   cp.maxVoices = cfg_.maxClipVoices;
   cp.streamBuffers = cfg_.clipStreamBuffers;
@@ -175,6 +176,10 @@ Status Timeline::publishSequence(std::unique_ptr<SequenceImage> image) {
                  "Timeline: " + std::to_string(image->numTracks()) + " tracks (maximum " +
                      std::to_string(cfg_.maxTracks) + ")",
                  {}};
+  // OPT E1: room for its tracks, made and written here: the audio thread reaches a track only with an image that has it.
+  const size_t tracks = image->numTracks();
+  for (GrownBuffer<Sounding>& pool : heapPool_) pool.grow(tracks * cfg_.maxSoundingPerTrack);
+  events_.grow(tracks * cfg_.maxEventsPerTrack);
   if (SequenceImage* old = pubSeq_.exchange(image.release(), std::memory_order_seq_cst))
     retireImage(old, [](void* q) noexcept { delete static_cast<SequenceImage*>(q); });
   collect();
@@ -188,6 +193,7 @@ Status Timeline::publishAutomation(std::unique_ptr<AutomationImage> image) {
                  "Timeline: " + std::to_string(image->numLanes()) + " automation lanes (maximum " +
                      std::to_string(cfg_.maxAutomationLanes) + ")",
                  {}};
+  automation_.growLanes(image->numLanes());  // OPT E1: before the audio thread can see it
   if (AutomationImage* old = pubAuto_.exchange(image.release(), std::memory_order_seq_cst))
     retireImage(old, [](void* q) noexcept { delete static_cast<AutomationImage*>(q); });
   collect();
@@ -228,6 +234,7 @@ Status Timeline::publishAudio(std::unique_ptr<AudioSequenceImage> image) {  // T
       dsp::StretchPool::push(pubStretch_, list);
     }
   }
+  clips_->growFor(*image);  // OPT E1: before the audio thread can see it
   if (AudioSequenceImage* old = pubAudio_.exchange(image.release(), std::memory_order_seq_cst))
     retireImage(old, [](void* q) noexcept { delete static_cast<AudioSequenceImage*>(q); });
   collect();
@@ -1131,7 +1138,7 @@ __declspec(noinline) bool Timeline::roomForNoteOn(uint32_t track, uint32_t sound
 bool Timeline::pushEvent(uint32_t track, const NoteEvent& e) noexcept {  // RT-safe
   uint32_t& n = eventCount_[track];
   if (n >= cfg_.maxEventsPerTrack) return false;
-  events_[static_cast<size_t>(track) * cfg_.maxEventsPerTrack + n] = e;
+  events_.data()[static_cast<size_t>(track) * cfg_.maxEventsPerTrack + n] = e;
   ++n;
   anyEvents_ = true;
   return true;
