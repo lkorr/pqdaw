@@ -206,7 +206,7 @@ double SpaceLayer::zoomCap(ui::Vec2 device) const {
   if (!out() || geo_.empty()) return 0.0;
   const auto [x, y] = world(device);
   const uint32_t i = geo_.at(map(), x, y);
-  return i == kNone || i == open_ || map()[i].kind == SongKind::Folder ? 0.0 : 1.5 * view_.levelZoom({Level::Kind::Away, i});
+  return i == kNone || i == open_ || map()[i].kind == SongKind::Folder ? 0.0 : kSongClosest * view_.levelZoom({Level::Kind::Away, i});
 }
 
 bool SpaceLayer::asks() const { return view_.wholeSong() && !present(); }
@@ -388,25 +388,44 @@ void SpaceLayer::onFrame(double now) {
     if (arrival_->much > 0.0f) {
       view_.requestFrame();
     } else {
+      const bool into = arrival_->into;
       arrival_.reset();
-      (void)view_.goToLevel(Level{});  // (its own shape is hardly its island's: the last bit to where all of it is in view)
+      if (!into) (void)view_.goToLevel(Level{});  // (its own shape is hardly its island's: the last bit to where all of it is in view)
     }
     damage();
   }
-  if (arriving_ && !arrival_ && !view_.viewAnim_.active) arriving_.reset();
+  if (arriving_ && !arrival_ && !view_.viewAnim_.active && !(handFrom_ && view_.canvas().zooming())) arriving_.reset();
 }
 
 void SpaceLayer::settle() {
+  handFrom_.reset();
   endGlide(true);
   dropFlight();
   arrival_.reset();
 }
 
 void SpaceLayer::movedByHand() {
+  if (!handFrom_ || !view_.canvas().zooming()) handFrom_ = view_.canvas().view().zoom;
   endGlide(false);
-  dropFlight();
+  if (!flight_ || !flight_->into) dropFlight();  // SS.7: (one goes on zooming into it: wait() sees whether it is that)
   arrival_.reset();
   wantOut_ = false;
+}
+
+double SpaceLayer::closeness(uint32_t item) const { return view_.canvas().view().zoom / std::max(view_.levelZoom({Level::Kind::Away, item}), 1e-12); }
+
+// SS.7: zoomed in by hand, on a song that is seen as a whole and closer: into it, as a click does, but from where the view is. Only when the wheel
+// has come to rest: rolling past songs opens none. A Live Set takes a click: it would be imported.
+void SpaceLayer::zooming(bool on) {
+  if (on && handFrom_ && !arriving_) space_.arriving = arriving_ = std::make_shared<const bool>(true);  // (no plugin is loaded while the wheel turns: the first may take seconds)
+  if (!on && !arrival_ && !view_.viewAnim_.active) arriving_.reset();
+  if (on) return;
+  const std::optional<double> from = std::exchange(handFrom_, std::nullopt);
+  const double z = view_.canvas().view().zoom;
+  if (!from || z <= *from || flight_ || arrival_ || glide_.on || view_.viewAnim_.active || mode_ != Mode::None || !view_.shown() || !out()) return;
+  const Level at = view_.levels_.back();
+  if (at.kind != Level::Kind::Away || !refresh() || map()[at.id].kind != SongKind::Song || whyNot(at.id) != nullptr || closeness(at.id) < kInto) return;
+  open(at.id, true);
 }
 
 void SpaceLayer::hidden() {
@@ -541,7 +560,7 @@ void SpaceLayer::go(const Level& l) {
   (void)view_.goToLevel(l);
 }
 
-void SpaceLayer::open(uint32_t item) {
+void SpaceLayer::open(uint32_t item, bool into) {
   if (flight_ && flight_->item == item) return;  // (on the way there: the second of two clicks)
   if (space_.state() == SongSpace::State::Missing) {
     view_.context().setStatus("\"" + map()[item].name + "\" cannot be opened: the songs folder is not connected");
@@ -549,7 +568,7 @@ void SpaceLayer::open(uint32_t item) {
   }
   dropFlight();
   std::erase_if(broken_, [&](const auto& b) { return b.first == item; });
-  flight_ = Flight{.item = item, .serial = ++flights_};
+  flight_ = Flight{.item = item, .serial = ++flights_, .into = into};
   damage();
   view_.canvas().infoChanged();
   const std::weak_ptr<bool> alive = alive_;
@@ -604,6 +623,11 @@ void SpaceLayer::closeCard() {
 }
 
 void SpaceLayer::depart() {
+  if (flight_->into) {  // SS.7: it is there already
+    if (!out() || !(view_.levels_.back() == Level{Level::Kind::Away, flight_->item})) return dropFlight();
+    flight_->step = Flight::Step::Flying;
+    return view_.requestFrame();
+  }
   Flight f = *std::exchange(flight_, std::nullopt);  // (being sent somewhere ends any other)
   const View from = view_.canvas().view();
   if (!view_.goToLevel({Level::Kind::Away, f.item})) {
@@ -638,6 +662,7 @@ ui::FloatingWindow* windowOf(const ui::Widget& w) {  // nullptr: shown in place
 void SpaceLayer::wait(double now) {
   Flight& f = *flight_;
   if (!out() || !(view_.levels_.back() == Level{Level::Kind::Away, f.item})) return dropFlight();  // (its folder has gone meanwhile)
+  if (f.into && closeness(f.item) < 0.99 * kInto) return dropFlight();  // SS.7: back out again
   const ProjectTabs::FlightState s = tabs_.flight();
   if (f.step == Flight::Step::Flying && !glide_.on && !view_.viewAnim_.active) {
     f.step = Flight::Step::There;
@@ -667,7 +692,7 @@ bool SpaceLayer::handOver() {
   if (const ui::FloatingWindow* w = windowOf(view_)) space_.going->window = w->geometry(), space_.going->filled = w->filled();
   const SpaceRect& r = geo_.rect(i);
   const View& v = view_.canvas().view();
-  space_.going->item = i;
+  space_.going->item = i, space_.going->into = flight_->into;
   if (const SongPictureHead* h = pictured(i)) space_.going->canvas = h->canvas;
   space_.going->at = {static_cast<float>((r.x0 - v.x) * v.zoom), static_cast<float>((r.y0 - v.y) * v.zoom), static_cast<float>((r.x1 - v.x) * v.zoom),
                       static_cast<float>((r.y1 - v.y) * v.zoom)};
@@ -730,7 +755,7 @@ void SpaceLayer::takeOver() {
   sent_ = false;  // (opened into this very tab)
   flight_.reset();
   if (from.item < map().items().size() && from.at.x1 > from.at.x0) {
-    arrival_ = Arrival{from.item, from.at};
+    arrival_ = Arrival{.item = from.item, .at = from.at, .into = from.into};
     space_.arriving = arriving_ = std::make_shared<const bool>(true);
     stand();
     view_.requestFrame();
@@ -743,6 +768,7 @@ void SpaceLayer::stand() {
   ui::Rect r;
   if (!arrival_) return;
   if (!view_.levelRect(Level{}, r) || !(r.x1 > r.x0) || !(r.y1 > r.y0)) return arrival_.reset();
+  view_.reframe_ = false;  // (its window has just got the size of the other tab's: all of it in view again, the next frame, would be another place)
   const ui::Rect& at = arrival_->at;
   View v;
   v.zoom = std::min((at.x1 - at.x0) / static_cast<double>(r.x1 - r.x0), (at.y1 - at.y0) / static_cast<double>(r.y1 - r.y0));
@@ -966,7 +992,7 @@ ui::InfoText SpaceLayer::info() const {
   if (const std::string* why = whyNot(tag_->id)) return {name, *why + ". " + next + "tries again." + kDrag};
   const std::string day = library::songDay(it.changed);
   return {name, (it.kind == SongKind::LiveSet ? "An Ableton Live Set" : "A song") + (day.empty() ? std::string() : ", last changed on " + day) + ". " + next +
-                    (it.kind == SongKind::LiveSet ? "imports it as a new project" : "goes to it") + "; the song that is open plays on until then, and asks first if it has changes." + kDrag};
+                    (it.kind == SongKind::LiveSet ? "imports it as a new project" : "goes to it, as zooming into it does") + "; the song that is open plays on until then, and asks first if it has changes." + kDrag};
 }
 
 namespace {

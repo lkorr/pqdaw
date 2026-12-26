@@ -4,7 +4,7 @@
 
 #include <doctest/doctest.h>
 
-#include <SDL3/SDL_events.h>
+#include <SDL3/SDL.h>
 
 #include <string>
 #include <vector>
@@ -335,6 +335,41 @@ TEST_CASE("affordances (audit ux-2): the keypad's characters run no shortcut, it
   REQUIRE(translateEvent(e, 1.0f, in));
   CHECK(chordOf(in.key) == Chord{'0', mod::kNone});
   CHECK(in.key.scancode == Scancode::Num0);
+}
+
+TEST_CASE("window (SS.7): a wheel turned with Ctrl held stays one, however late it is handled") {
+  SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "dummy");
+  struct Driver {
+    ~Driver() { SDL_ResetHint(SDL_HINT_VIDEO_DRIVER); }  // (after the window: the next test's is a real one)
+  } driver;
+  auto window = Window::create({.title = "mods", .width = 64, .height = 64, .hidden = true});
+  REQUIRE(window.ok());
+  SDL_FlushEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);
+  uint64_t at = SDL_GetTicksNS();
+  const auto push = [&](SDL_EventType type, SDL_Keycode k = 0, SDL_Keymod held = SDL_KMOD_NONE) {
+    SDL_Event e{};
+    e.type = type;
+    e.common.timestamp = at += 1'000'000;
+    if (type == SDL_EVENT_KEY_DOWN || type == SDL_EVENT_KEY_UP) e.key.key = k, e.key.mod = held;
+    else if (type == SDL_EVENT_MOUSE_WHEEL) e.wheel.y = 1.0f;
+    REQUIRE(SDL_PushEvent(&e));
+  };
+  // As they lie in the queue after a frame that took long; none is held any more by then.
+  push(SDL_EVENT_MOUSE_WHEEL);
+  push(SDL_EVENT_KEY_DOWN, SDLK_LCTRL, SDL_KMOD_LCTRL);
+  push(SDL_EVENT_MOUSE_WHEEL);
+  push(SDL_EVENT_KEY_DOWN, SDLK_RSHIFT, static_cast<SDL_Keymod>(SDL_KMOD_LCTRL | SDL_KMOD_RSHIFT));
+  push(SDL_EVENT_MOUSE_BUTTON_DOWN);
+  push(SDL_EVENT_KEY_UP, SDLK_LCTRL, SDL_KMOD_RSHIFT);
+  push(SDL_EVENT_MOUSE_MOTION);
+  push(SDL_EVENT_KEY_UP, SDLK_RSHIFT, SDL_KMOD_NONE);
+  push(SDL_EVENT_MOUSE_WHEEL);
+  std::vector<Mods> held;
+  SDL_Event e;
+  InputEvent in;
+  while (SDL_PollEvent(&e))
+    if (translateEvent(e, 1.0f, in) && in.kind == InputKind::Pointer && in.pointer.type != PointerType::Leave) held.push_back(in.pointer.mods);
+  CHECK(held == std::vector<Mods>{mod::kNone, mod::kCtrl, mod::kCtrl | mod::kShift, mod::kShift, mod::kNone});
 }
 
 TEST_CASE("affordances (audit ux-13): Ctrl+click on a knob or fader types a value; its double-click with Ctrl does not reset") {

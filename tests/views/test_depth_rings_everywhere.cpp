@@ -20,6 +20,7 @@
 #include <map>
 #include <sstream>
 
+#include "../support/item_strip.h"
 #include "lanes_face_fixture.h"
 #include "pq/document/commands.h"
 #include "pq/document/wire_depth.h"
@@ -435,6 +436,7 @@ Image ringImage(const char* key, const std::function<std::vector<Cable>(const do
     return e->devices.at(0);
   };
   const doc::DeviceId g = add(key);
+  if (doc::eqInfo(*st.current(), g)) test_blocks::openStrip(st, g);  // EQ.7: the rings on a band's column too
   const doc::DeviceId lfo = add("module:lfo");
   for (const Cable& c : wire(*st.current(), g)) {
     REQUIRE(c.to.device.valid());

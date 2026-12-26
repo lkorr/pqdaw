@@ -67,7 +67,8 @@ private:
 // SDL adapter for the widget toolkit's input model (pq/ui/input.h): mouse motion / buttons / wheel, window
 // mouse-leave, key down/up and text input become an InputEvent with positions in device pixels (window
 // coordinates × pixelDensity). Returns false (out.kind = None) for events that are not input. Text events
-// only arrive between SDL_StartTextInput / SDL_StopTextInput (the app toggles that with text focus).
+// only arrive between SDL_StartTextInput / SDL_StopTextInput (the app toggles that with text focus). A pointer event's
+// modifiers are the ones held when it happened, however late it is handled (once a Window was made).
 bool translateEvent(const SDL_Event& e, float pixelDensity, InputEvent& out) noexcept;
 
 // Sets the system mouse cursor (SDL system cursors, created once and kept). Call on the UI thread when

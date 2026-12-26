@@ -14,11 +14,53 @@
 #include <vulkan/vulkan_win32.h>
 
 #include <algorithm>
+#include <array>
 #include <cstdlib>
 #include <cstring>
 #include <string>
 
 namespace pq::ui {
+
+namespace {
+
+// SS.7: SDL_GetModState() is ahead of the events: after a frame that took long, a wheel turned with Ctrl held was a pan if Ctrl had been let go
+// meanwhile. So the last changes of the modifier keys are kept, each with what was held before it. (UI thread: SDL's events arrive there.)
+struct ModifierChange {
+  uint64_t at = 0;  // the event's timestamp, ns
+  SDL_Keymod before = SDL_KMOD_NONE;
+};
+std::array<ModifierChange, 32> gModifiers;
+size_t gModifiersAt = 0;  // where the next one goes
+
+bool SDLCALL noteModifier(void*, SDL_Event* e) {
+  if ((e->type != SDL_EVENT_KEY_DOWN && e->type != SDL_EVENT_KEY_UP) || e->key.repeat) return true;
+  SDL_Keymod bit = SDL_KMOD_NONE;
+  switch (e->key.key) {
+    case SDLK_LCTRL: bit = SDL_KMOD_LCTRL; break;
+    case SDLK_RCTRL: bit = SDL_KMOD_RCTRL; break;
+    case SDLK_LSHIFT: bit = SDL_KMOD_LSHIFT; break;
+    case SDLK_RSHIFT: bit = SDL_KMOD_RSHIFT; break;
+    case SDLK_LALT: bit = SDL_KMOD_LALT; break;
+    case SDLK_RALT: bit = SDL_KMOD_RALT; break;
+    default: return true;
+  }
+  const auto before = static_cast<SDL_Keymod>(e->type == SDL_EVENT_KEY_DOWN ? e->key.mod & ~bit : e->key.mod | bit);
+  gModifiers[gModifiersAt++ % gModifiers.size()] = {e->key.timestamp, before};
+  return true;
+}
+
+// What was held at an event: before the first change after it; none since: what is held now.
+SDL_Keymod modsAt(uint64_t at) noexcept {
+  SDL_Keymod m = SDL_GetModState();
+  for (size_t i = 0; at != 0 && i < std::min(gModifiersAt, gModifiers.size()); ++i) {
+    const ModifierChange& c = gModifiers[(gModifiersAt - 1 - i) % gModifiers.size()];
+    if (c.at <= at) break;
+    m = c.before;
+  }
+  return m;
+}
+
+}  // namespace
 
 // --- Window --------------------------------------------------------------------------------------------
 
@@ -30,6 +72,8 @@ Result<std::unique_ptr<Window>> Window::create(const WindowOptions& options) {
   // as Windows lets two clicks be apart (4 px unless the user has set more).
   SDL_SetHint(SDL_HINT_MOUSE_DOUBLE_CLICK_RADIUS, std::to_string(std::max(4, GetSystemMetrics(SM_CXDOUBLECLK))).c_str());
   std::unique_ptr<Window> w(new Window());
+  SDL_RemoveEventWatch(noteModifier, nullptr);  // (one, however many windows; SDL_Quit forgets it)
+  SDL_AddEventWatch(noteModifier, nullptr);
   // SW.8: no SDL_WINDOW_VULKAN. With it SDL_CreateWindow loads the Vulkan loader and enumerates the instance
   // extensions, i.e. runs every implicit layer, on this thread while openWindowApp's worker is in vkCreateInstance;
   // RivaTuner's layer (RTSSVkLayer64) is not thread-safe there and crashed about 1 start in 40 (1 in 3 under a
@@ -184,7 +228,7 @@ bool translateEvent(const SDL_Event& e, float density, InputEvent& out) noexcept
       out.kind = InputKind::Pointer;
       p.type = PointerType::Move;
       p.pos = {e.motion.x * density, e.motion.y * density};
-      p.mods = modsFromSdl(SDL_GetModState());
+      p.mods = modsFromSdl(modsAt(e.common.timestamp));
       return true;
     case SDL_EVENT_MOUSE_BUTTON_DOWN:
     case SDL_EVENT_MOUSE_BUTTON_UP:
@@ -193,7 +237,7 @@ bool translateEvent(const SDL_Event& e, float density, InputEvent& out) noexcept
       p.button = e.button.button <= SDL_BUTTON_X2 ? static_cast<PointerButton>(e.button.button) : PointerButton::None;
       p.clickCount = e.button.clicks;
       p.pos = {e.button.x * density, e.button.y * density};
-      p.mods = modsFromSdl(SDL_GetModState());
+      p.mods = modsFromSdl(modsAt(e.common.timestamp));
       return true;
     case SDL_EVENT_MOUSE_WHEEL: {
       out.kind = InputKind::Pointer;
@@ -201,7 +245,7 @@ bool translateEvent(const SDL_Event& e, float density, InputEvent& out) noexcept
       const float flip = e.wheel.direction == SDL_MOUSEWHEEL_FLIPPED ? -1.0f : 1.0f;
       p.wheel = {e.wheel.x * flip, e.wheel.y * flip};
       p.pos = {e.wheel.mouse_x * density, e.wheel.mouse_y * density};
-      p.mods = modsFromSdl(SDL_GetModState());
+      p.mods = modsFromSdl(modsAt(e.common.timestamp));
       return true;
     }
     case SDL_EVENT_WINDOW_MOUSE_LEAVE:

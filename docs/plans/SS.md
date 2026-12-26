@@ -23,8 +23,8 @@ this song. A folder with a `project.pqd` in it is a song; nothing inside it is l
 **In.** One rule, the one NV.1 has: a click goes one layer in, a double click all the way.
 - On a folder: the camera goes into it.
 - On a song: the camera flies there and the song opens (section 2).
-- With the wheel: looking closely at a song does not open it (SS.1: only a click does). Later it could open when it becomes the level under
-  the camera and the wheel has rested 250 ms, so rolling past ten songs loads nothing.
+- With the wheel (SS.7): as far as all of a song in view it is only looked at; closer, so that its outline leaves the view, and it opens from where the view is, once the
+  wheel has come to rest: rolling past ten songs opens none.
 
 **What things look like**
 
@@ -254,7 +254,12 @@ As built (`leave_card.*`, `SpaceLayer::ask`, `ShellApp::flown` / `closeGone`):
 Done with SS.2: they are drawn the same way.
 
 ### SS.7 · Into another song by the zoom alone
-**Gives:** the wheel goes on: past a song's full view it opens, as a click on it does; with the card (SS.4) if this one has changes.
+**Gives:** the wheel goes on: past a song's full view it opens, as a click on it does; with the card (SS.4) if this one has changes. Built (`SpaceLayer::zooming`): the
+view neither flies nor returns to the whole song, one is in it as close as one was. Zooming back out before it is there ends it. A Live Set takes a click.
+
+### SS.8 · A large song opens faster
+**Gives:** "Opening…" is hardly seen. Sampled 2026-12-25, 134 tracks: 1.5 s of the UI thread, of it `CablePlans::of` 0.46 s, `viewLowering` 0.34 s, the rest of
+`buildProjectPatch` about 0.5 s, `ProjectTab::create` 0.3 s. The first two are functions of the document alone: `SongFlight` can make them on the thread that reads.
 
 ### SS.6 · Search
 **Gives:** find a song by typing (placing by hand went into SS.1).
@@ -273,4 +278,4 @@ Done with SS.2: they are drawn the same way.
 5. **Keep the last song open for the way back?** Recommended: yes, one song, about 100 MB.
 
 My choices, easy to reverse: the song's name replaces "Master" in the path bar; places are grown until something else is chosen; folders come
-before songs in both orders; in SS.1 the wheel never opens a song; a long name is broken into two or three lines, then cut at its end.
+before songs in both orders; a long name is broken into two or three lines, then cut at its end.

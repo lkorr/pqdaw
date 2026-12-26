@@ -154,6 +154,7 @@ ProjectCanvas::ProjectCanvas(ProjectPatchView& view) : CircuitCanvas("patch-canv
   panelMaker = [this](const circuit::SceneFace& f) { return view_.makePanel(f); };
   onZooming = [this](bool on) {  // IS.9
     if (PluginEditors* pe = view_.context().pluginEditors()) pe->setMoving(this, on);
+    if (SpaceLayer* songs = view_.songsAround()) songs->zooming(on);  // SS.7
   };
   onFacesMade = [this] { view_.refreshAutomation(); };  // TL.6: the new faces' automated controls
   onFacesDropped = [this] {
@@ -168,7 +169,8 @@ ProjectCanvas::ProjectCanvas(ProjectPatchView& view) : CircuitCanvas("patch-canv
 }
 
 ProjectCanvas::~ProjectCanvas() {  // (Ground: ground.h)
-  if (zooming()) onZooming(false);  // IS.9: (no editor waits for a canvas that is gone)
+  // IS.9: no editor waits for a canvas that is gone. (Not onZooming: the view's own parts are gone already.)
+  if (PluginEditors* pe = zooming() ? view_.context().pluginEditors() : nullptr) pe->setMoving(this, false);
 }
 
 // ---- IS.2: what the ground answers (ground.h) -----------------------------------------------------------------------

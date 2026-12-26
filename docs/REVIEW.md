@@ -5535,3 +5535,7 @@ stripes), and the Display tab golden with the new rows. Not checked live.
 - The songs' names stand in the upper line of their islands and go as you come close. Right, or too much over the picture?
 - Live Sets are paler, with a picture of what they would be as an import. Good, or leave them plain?
 - Plugins are dark plates with their names there: no plugin is loaded for a picture.
+
+## SS.7 👁 Into a song with the wheel (2026-12-25)
+- Out of the song (Q, or Ctrl and the wheel), then Ctrl and the wheel over another one: when it is larger than the view and the wheel rests, it opens under your hand and you go on zooming, into its groups and tracks. Too early, too late?
+- A Live Set still wants a click, because that imports it.

@@ -861,6 +861,119 @@ TEST_CASE("songs around (SS.5): one that comes up is laid out for the window its
   CHECK(u.layer().laidOutFor() == 0.0f);
 }
 
+// ---- SS.7: into it by the zoom alone --------------------------------------------------------------------------------------
+
+namespace {
+Vec2 middle(const Songs& u) {
+  const IRect r = u.canvas().rect();
+  return {static_cast<float>(r.x) + 0.5f * static_cast<float>(r.w), static_cast<float>(r.y) + 0.5f * static_cast<float>(r.h)};
+}
+double closeness(const Songs& u, const std::string& path) { return u.layer().closeness(u.id(path)); }
+// The view on the middle of `path`'s island, `close` (1: all of it).
+void lookAt(Songs& u, const std::string& path, double close = 0.7) {
+  const SpaceRect r = u.layer().geo().rect(u.id(path));
+  View v = u.canvas().view();
+  const double px = u.canvas().deviceScale() / v.zoom, w = u.canvas().rect().w / px, h = u.canvas().rect().h / px;
+  v.zoom *= close / closeness(u, path), v.x = r.cx() - 0.5 * w / v.zoom, v.y = r.cy() - 0.5 * h / v.zoom;
+  u.canvas().setView(v);
+  u.rest();
+}
+// The wheel over the middle of the canvas, step after step, until `there`; then it rests.
+template <class There>
+void wheel(Songs& u, float by, There&& there) {
+  for (int i = 0; i < 60 && !there(); ++i) {
+    (void)u.d.wheel(middle(u), by, 0.0f, mod::kCtrl);
+    u.d.advance(0.02);
+  }
+  REQUIRE(there());
+}
+}  // namespace
+
+TEST_CASE("songs around (SS.7): zoomed into, a song opens where it lies, and the view stays as close as it is") {
+  Songs u("into");
+  u.outTo("Songs > 2026");
+  lookAt(u, "2026/Moth");
+  wheel(u, 1.0f, [&] { return closeness(u, "2026/Moth") >= 0.96; });
+  if (closeness(u, "2026/Moth") < kInto) {
+    u.rest();
+    CHECK(u.tabs.asked.empty());  // all of it in view: it is only looked at
+    CHECK(u.where() == "Songs > 2026 > Moth");
+  }
+  wheel(u, 1.0f, [&] { return closeness(u, "2026/Moth") >= kInto; });
+  CHECK(u.tabs.asked.empty());  // not while the wheel turns
+  const SpaceRect r = u.layer().geo().rect(u.id("2026/Moth"));
+  const Vec2 a = u.dev(r.x0, r.y0), b = u.dev(r.x1, r.y1);
+  u.rest();
+  CHECK(u.tabs.asked == std::vector<std::string>{"open Moth"});
+  CHECK(sameFolder(u.ctx.projectDir(), utf8(u.songs / "2026" / "Moth")));
+  CHECK_FALSE(u.layer().out());
+  REQUIRE(u.layer().closeness(u.id("2026/Night drive")) > 0.0);  // (the map as it lies round the new one)
+  const SpaceRect master = u.layer().geo().song();
+  const Vec2 c = u.dev(master.x0, master.y0), d = u.dev(master.x1, master.y1);
+  CHECK(std::fabs(0.5f * (c.x + d.x) - 0.5f * (a.x + b.x)) < 1.0f);
+  CHECK(std::fabs(0.5f * (c.y + d.y) - 0.5f * (a.y + b.y)) < 1.0f);
+  CHECK((std::fabs(d.x - c.x - b.x + a.x) < 1.0f || std::fabs(d.y - c.y - b.y + a.y) < 1.0f));  // as large as its place lets it
+  CHECK(u.space->arriving.expired());
+  // The wheel goes on, in the song; no plugin of it is loaded meanwhile.
+  const double z = u.canvas().view().zoom;
+  (void)u.d.wheel(middle(u), 3.0f, 0.0f, mod::kCtrl);
+  u.d.step();
+  CHECK_FALSE(u.space->arriving.expired());
+  u.rest();
+  CHECK(u.space->arriving.expired());
+  CHECK(u.canvas().view().zoom > z);
+  CHECK(u.tabs.asked.size() == 1);
+}
+
+TEST_CASE("songs around (SS.7): the wheel over it, or back out of it, opens nothing; nor does a pan, a Live Set or one that did not open before") {
+  Songs u("into_not");
+  u.outTo("Songs > 2026");
+  SUBCASE("past it, without a stop") {
+    lookAt(u, "2026/Moth");
+    wheel(u, 1.0f, [&] { return closeness(u, "2026/Moth") >= kInto; });
+    wheel(u, -1.0f, [&] { return closeness(u, "2026/Moth") < 0.6; });
+    u.rest();
+  }
+  SUBCASE("back out while it is read") {
+    u.tabs.read = 0.5f;
+    lookAt(u, "2026/Moth");
+    wheel(u, 1.0f, [&] { return closeness(u, "2026/Moth") >= kInto; });
+    u.pass(0.5);
+    REQUIRE(u.tabs.to.has_value());
+    (void)u.d.wheel(middle(u), 1.0f, 0.0f, mod::kCtrl);  // (further in: it stays on its way)
+    u.pass(0.3);
+    CHECK(u.tabs.given.empty());
+    wheel(u, -1.0f, [&] { return closeness(u, "2026/Moth") < 1.0; });
+    u.pass(0.3);
+    CHECK(u.tabs.given == std::vector<std::string>{"Moth"});
+    u.tabs.read = 1.0f;
+    u.rest();
+  }
+  SUBCASE("moved to it, that close already") {
+    lookAt(u, "2026/Moth", 1.3);
+    u.canvas().panBy(4.0f, 0.0f);
+    u.rest();
+  }
+  SUBCASE("a Live Set") {
+    u.outTo("Songs");
+    lookAt(u, "2025/Paper boats.als");
+    wheel(u, 1.0f, [&] { return closeness(u, "2025/Paper boats.als") >= kInto; });
+    u.rest();
+  }
+  SUBCASE("one that is broken") {
+    u.tabs.why = "no good";
+    u.clickAt(u.on("2026/Moth"));
+    u.tabs.asked.clear();
+    lookAt(u, "2026/Moth");
+    wheel(u, 1.0f, [&] { return closeness(u, "2026/Moth") >= kInto; });
+    u.rest();
+  }
+  CHECK(u.tabs.asked.empty());
+  CHECK_FALSE(u.tabs.to.has_value());
+  CHECK(sameFolder(u.ctx.projectDir(), utf8(u.songs / "2026" / "Night drive")));
+  CHECK(u.layer().out());
+}
+
 TEST_CASE("songs around (SS.1): the cable that was under the pointer is not read any more out there") {
   Songs u("cable");
   u.header(u.keys);

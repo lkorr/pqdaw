@@ -194,6 +194,66 @@ TEST_CASE("song flight (SS.3): read on the way there; the song plays until the o
   CHECK(a.ctx().doc() == was);
 }
 
+TEST_CASE("song flight (SS.7): zoomed into, the song comes up as close as its picture was, and stays so") {
+  Songs a;
+  const auto window = [&] {
+    for (ui::Widget* w = &a.view(); w != nullptr; w = w->parent())
+      if (auto* f = dynamic_cast<ui::FloatingWindow*>(w)) return f;
+    return static_cast<ui::FloatingWindow*>(nullptr);
+  };
+  SUBCASE("in its place") { CHECK(window() == nullptr); }
+  SUBCASE("in a window as large as the app's (another size than the new tab's has at first)") {
+    views::ViewPrefs p = a.ctx().viewPrefs();
+    p.circuitMode = views::CircuitMode::Floating;
+    a.ctx().setViewPrefs(p);
+    a.pass(0.6);
+    REQUIRE(window() != nullptr);
+    window()->setFilled(true);
+    a.pass(0.5);
+    a.out();
+  }
+  const auto scale = [&] { return static_cast<double>(a.view().canvas().deviceScale()); };  // device px of a world unit
+  const auto middle = [&] {
+    const ui::IRect cv = a.view().canvas().rect();
+    const auto& v = a.view().canvas().view();
+    const double k = 0.5 * v.zoom / scale();
+    return std::pair{v.x + cv.w * k / v.zoom, v.y + cv.h * k / v.zoom};
+  };
+  // Its middle in the middle, a little less than all of it.
+  const uint32_t i = a.app->front().context().songSpace()->map().find(a.moth);
+  const auto r = a.layer().geo().rect(i);
+  auto v = a.view().canvas().view();
+  v.zoom *= 0.9 / a.layer().closeness(i);
+  a.view().canvas().setView(v);
+  v.x += r.cx() - middle().first, v.y += r.cy() - middle().second;
+  a.view().canvas().setView(v);
+  a.pass(0.5);
+  CHECK_FALSE(a.app->flight().on);
+  const ui::IRect cv = a.view().canvas().rect();
+  while (a.layer().closeness(i) < 1.4) {
+    a.view().canvas().zoomAt({static_cast<float>(cv.x) + 0.5f * static_cast<float>(cv.w), static_cast<float>(cv.y) + 0.5f * static_cast<float>(cv.h)}, 1.1);
+    a.pump();
+  }
+  CHECK_FALSE(a.app->flight().on);
+  const double w = r.w() * scale(), h = r.h() * scale();
+  REQUIRE(a.until([&] { return a.app->front().id() != a.first; }));
+  CHECK(a.names() == "Night drive | Moth*");
+  const auto placed = [&] {
+    CHECK(a.view().canvas().rect() == cv);
+    const auto master = a.layer().geo().song();
+    CHECK(std::min(std::fabs(master.w() * scale() - w), std::fabs(master.h() * scale() - h)) < 1.0);  // as large as its place lets it
+    CHECK((master.w() * scale() < w + 1.0 && master.h() * scale() < h + 1.0));
+    CHECK(std::fabs(master.cx() - middle().first) * scale() < 1.0);
+    CHECK(std::fabs(master.cy() - middle().second) * scale() < 1.0);
+  };
+  placed();
+  a.pump();
+  placed();
+  REQUIRE(a.until([&] { return a.arrived(); }));
+  a.pass(0.5);
+  placed();
+}
+
 TEST_CASE("song flight (SS.3): a file that cannot be read: nothing is closed, nothing stops, the view is back among the songs") {
   Songs a;
   a.change(a.ctx());

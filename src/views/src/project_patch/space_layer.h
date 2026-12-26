@@ -49,6 +49,8 @@ namespace pq::views::project_patch {
 
 // Of a level's zoom: from there it is entered, under that left (levels.cpp, "where the view is"); and so much closer than all of what is around it.
 inline constexpr double kLevelEnter = 0.95, kLevelLeave = 0.75, kLevelDeeper = 1.1;
+// SS.7: of another song's zoom: from there on (not all of it is in view any more) it is gone into, not looked at; and the closest its picture lets one come.
+inline constexpr double kInto = 1.05, kSongClosest = 1.5;
 
 class SpaceLayer final : public SongSpace::Listener, public ProjectTabs::Listener {
 public:
@@ -102,6 +104,7 @@ public:
   void onFrame(double now);
   bool gliding() const noexcept { return glide_.on || arrival_; }
   void settle();          // the view is sent somewhere: everything lies where it was going, and no song is waited for
+  void zooming(bool on);  // SS.7: the canvas's zoom moves, or has come to rest: closer to a song than all of it opens it
   void movedByHand();     // the wheel or a pan, before it moves
   void hidden();          // the circuit was closed
   double flightSeconds() const noexcept { return flight_ && flight_->step == Flight::Step::Flying ? flight_->seconds : ProjectPatchView::kFlightSeconds; }
@@ -117,6 +120,8 @@ public:
   // SS.2: the shape of the canvas the song that comes up here was laid out for in its picture; 0: this canvas's own.
   float laidOutFor() const;
   void projectTabsChanged() override;
+
+  double closeness(uint32_t item) const;  // the zoom, 1: all of that island in view
 
   // ---- for tests
   const SpaceGeo& geo();
@@ -159,6 +164,7 @@ private:
     float ring = 0.0f;   // of the outline, 0 … 1: the file's bytes up to kRingRead; from there on it only says that it goes on
     uint32_t waited = 0;  // seconds
     std::weak_ptr<const doc::Project> discard;  // "Don't Save" was said of this: what is changed after that is not meant
+    bool into = false;  // SS.7: begun by zooming into it: the view stays where it is. By a click it flies there
   };
   // This song has just come up in the place of its island.
   struct Arrival {
@@ -167,6 +173,7 @@ private:
     double start = -1.0;
     int frames = 0;
     float much = 1.0f;  // of the island
+    bool into = false;  // SS.7: the view stays where it is after that
   };
   struct Paint;  // space_paint.cpp
 
@@ -187,7 +194,7 @@ private:
 
   std::optional<Level> toward(const Level& to) const;  // one layer from where the view is
   void go(const Level& l);
-  void open(uint32_t item);
+  void open(uint32_t item, bool into = false);
   void ask();
   void answered(LeaveChoice c);
   void depart();
@@ -251,6 +258,7 @@ private:
 
   std::optional<Flight> flight_;    // to another song
   uint64_t flights_ = 0;
+  std::optional<double> handFrom_;  // SS.7: the zoom before the hand's first step of the one that is going on
   LeaveCard* card_ = nullptr;       // SS.4: open (the overlay layer's)
   bool sent_ = false;               // it is being opened
   std::optional<Arrival> arrival_;  // from another song

@@ -88,6 +88,7 @@ public:
     // SS.3: its island as it was seen last, in logical px of that circuit's canvas: the song comes up lying just there, and the island fades.
     uint32_t item = library::SongMap::kNone;
     ui::Rect at{};
+    bool into = false;    // SS.7: it was zoomed into: the view stays as close as it is
     float canvas = 0.0f;  // SS.2: SongPictureHead::canvas of the picture it was seen as: it comes up laid out as that shows it. 0: there was none
   };
   std::optional<Going> going;
