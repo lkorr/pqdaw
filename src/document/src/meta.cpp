@@ -75,8 +75,8 @@ void sweepParams(const Project& p, const Device& d, const meta::Type& t, std::sp
   };
   if (into == nullptr) {
     for (const Wire& w : wiresOf(p)) cable(w);
-  } else if (const auto it = into->find(d.id.value); it != into->end()) {
-    for (const Wire* w : it->second) cable(*w);
+  } else {
+    for (const Wire* w : into->of(d.id)) cable(*w);
   }
   std::vector<double> values(t.params.size());
   for (size_t i = 0; i < values.size(); ++i) values[i] = metaParamValue(d, "", t, i);
@@ -182,7 +182,7 @@ std::vector<ChainStage> trackStages(const Project& p, const Track& t) { return t
 namespace {
 // IG.1-2: the members of group `g` along its series — from its In terminal through each member's main output into the
 // next member's chain input (a meta module's chain input by name, else kMainPort), as Ctrl+G and new tracks wire them.
-std::vector<DevicePtr> groupSeries(const Project& p, const Track& t, DeviceId g) {
+std::vector<DevicePtr> groupSeries(const Project& p, const Track& t, DeviceId g, const std::span<const Wire* const>* own) {
   std::vector<DevicePtr> members;
   for (const DevicePtr& d : t.devices)
     if (d->group == g) members.push_back(d);
@@ -191,10 +191,10 @@ std::vector<DevicePtr> groupSeries(const Project& p, const Track& t, DeviceId g)
   std::string port(kGroupInPort);
   for (size_t guard = 0; guard < members.size(); ++guard) {
     const DevicePtr* next = nullptr;
-    for (const Wire& w : wiresOf(p)) {
+    const auto follow = [&](const Wire& w) {  // true: `next` is found
+      if (w.from != cur || w.fromNoteSource() || w.toMixer()) return false;
       // (GU.4: a nested group's main output by its name too — `y`, as Ctrl+G's chain links name it.)
-      const bool fromCur = w.port == port || (cur != g && w.port == kMainPort && port == "y");
-      if (w.fromNoteSource() || w.toMixer() || w.from != cur || !fromCur) continue;
+      if (w.port != port && !(cur != g && w.port == kMainPort && port == "y")) return false;
       for (const DevicePtr& m : members) {
         if (m->id != w.to || std::find(out.begin(), out.end(), m) != out.end()) continue;
         const meta::Type* ty = isMetaDevice(*m) ? meta::findType(metaDeviceType(*m)) : nullptr;
@@ -203,7 +203,14 @@ std::vector<DevicePtr> groupSeries(const Project& p, const Track& t, DeviceId g)
             (isGroupDevice(*m) && w.param == "x"))
           next = &m;
       }
-      if (next != nullptr) break;
+      return next != nullptr;
+    };
+    if (own != nullptr) {
+      for (const Wire* w : *own)
+        if (follow(*w)) break;
+    } else {
+      for (const Wire& w : wiresOf(p))
+        if (follow(w)) break;
     }
     if (next == nullptr) break;
     out.push_back(*next);
@@ -215,16 +222,15 @@ std::vector<DevicePtr> groupSeries(const Project& p, const Track& t, DeviceId g)
   }
   return out;
 }
-}  // namespace
 
-std::vector<ChainStage> trackStages(const Project& p, const Track& t, const MainPath& path) {
+std::vector<ChainStage> stagesOf(const Project& p, const Track& t, const MainPath& path, const std::span<const Wire* const>* wires) {
   std::vector<ChainStage> out = chainStages(p, flowOrder(t, path), t.kind == TrackKind::Midi, true, &path);
   // IG.1-2: a group on the path passes what reaches it to its series (an instrument group: the notes, per note); its
   // members follow, by its series (the others: off it).
   for (size_t i = 0, n = out.size(); i < n; ++i) {
     const ChainStage st = out[i];
     if (st.offPath || !isGroupDevice(*st.device)) continue;
-    const std::vector<DevicePtr> series = groupSeries(p, t, st.device->id);
+    const std::vector<DevicePtr> series = groupSeries(p, t, st.device->id, wires);
     for (ChainStage m : chainStages(p, series, st.in == ChainSignal::Notes || st.in == ChainSignal::Voices)) out.push_back(m);
     for (const DevicePtr& d : t.devices)
       if (d->group == st.device->id && d->active && std::find(series.begin(), series.end(), d) == series.end()) {
@@ -237,6 +243,10 @@ std::vector<ChainStage> trackStages(const Project& p, const Track& t, const Main
   }
   return out;
 }
+}  // namespace
+
+std::vector<ChainStage> trackStages(const Project& p, const Track& t, const MainPath& path) { return stagesOf(p, t, path, nullptr); }
+std::vector<ChainStage> trackStages(const Project& p, const Track& t, const MainPath& path, std::span<const Wire* const> wires) { return stagesOf(p, t, path, &wires); }
 
 ChainSignal chainSignalAt(const Project& p, const std::vector<DevicePtr>& list, bool notes, uint32_t index, const Device* there) {
   const size_t at = std::min<size_t>(index, list.size());

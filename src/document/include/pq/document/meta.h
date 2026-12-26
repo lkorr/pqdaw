@@ -89,6 +89,9 @@ std::vector<ChainStage> chainStages(const Project& p, const std::vector<DevicePt
 // instrument group's first member takes the notes), its other members off it.
 std::vector<ChainStage> trackStages(const Project& p, const Track& t);
 std::vector<ChainStage> trackStages(const Project& p, const Track& t, const MainPath& path);  // its path known
+// SS.8, for who asks for every track: `wires` are `t`'s, all of `p`'s wires with an end on a block of it, in id order (none of
+// them walks the whole project's then).
+std::vector<ChainStage> trackStages(const Project& p, const Track& t, const MainPath& path, std::span<const Wire* const> wires);
 // The input `d`'s chain feeds: its type's meta::Type::chainInput (GU.11: a native engine's main input is always its
 // type's); −1: none.
 int32_t metaChainInput(const Device& d, const meta::Type& t);

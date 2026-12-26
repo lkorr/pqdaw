@@ -764,7 +764,10 @@ void PluginPool::createEntry(uint32_t id, const doc::Device& d, Entry& e) {
   e.pending = false;
   --pendingCount_;
   ++batchDone_;
+  heldSince_ = -1.0;
+  const double from = nowSeconds();
   create(d, e);
+  took_[e.key] = nowSeconds() - from;
   if (prefetch_) prefetch_->drop(id);
   if (!e.shadow())  // BR22.Q: a shadow made before its original had a state takes it
     for (auto& [sid, s] : live_)
@@ -800,6 +803,17 @@ uint32_t PluginPool::nextPending(const doc::Project& p) {
   return pick;
 }
 
+bool PluginPool::handHolds(const Entry& e) {
+  const auto last = took_.find(e.key);
+  if (!handBusy_ || noFrames_ || e.asked || batchDone_ + pendingCount_ < 2 || (last != took_.end() && last->second < cfg_.shortLoad)) {
+    heldSince_ = -1.0;
+    return false;
+  }
+  const double t = nowSeconds();
+  if (heldSince_ < 0.0) heldSince_ = t;
+  return t - heldSince_ < cfg_.handSeconds;
+}
+
 // The due pending device's instance (one per call, when it is its turn: the header's "deferred"): its placeholder goes
 // as a hot-swapped instance does (the images that name its slot keep it alive), the real one takes a slot of its own.
 // A pump that creates nothing wakes nobody: the next comes with a painted plate (placeholderShown), a finished
@@ -819,13 +833,16 @@ void PluginPool::createPending(const doc::Project& p, PumpResult& r) {
     ++announcedPumps_;
     if (!framed_ && !noFrames_ && !(t - announcedAt_ >= kFrameSeconds && announcedPumps_ >= kFramePumps)) return;
     if (const auto it = live_.find(announced_); it != live_.end() && it->second.pending) pick = announced_;
+    if (pick != 0 && handHolds(live_.at(pick))) return;  // (it stays the one that is named)
     announced_ = 0;
   } else if (!framed_ && !(cfg_.announce && noFrames_) && t - lastCreate_ < cfg_.turnSeconds) {
     return;
   }
   if (pick != 0 || !cfg_.announce) {
-    if (pick == 0) pick = nextPending(p);
-    if (pick == 0) return;
+    if (pick == 0) {
+      pick = nextPending(p);
+      if (pick == 0 || handHolds(live_.at(pick))) return;
+    }
     Entry& e = live_.at(pick);
     const doc::DeviceLoc at = doc::findDevice(p, e.device);
     if (at.device == nullptr || !doc::isPluginDevice(*at.device) || !at.device->plugin) return;  // (gone: the next sync retires it)

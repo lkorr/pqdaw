@@ -65,6 +65,11 @@
 //              Config::announce (the app): a create is named first (PumpResult::loading, the status line) and waits for a
 //              frame presented after that, so the window says what it waits for while the plugin holds the main thread.
 //              Without frames (setNoFrames: minimised) it does not wait.
+//              SS.8, the hand: what a load takes is the plugin's own start-up (up to 5 s in one piece, on the main thread by the
+//              formats' rules: it cannot be cut). So while the user's hand is in the window (setHandBusy: a key, the pointer or the
+//              wheel a moment ago, a button down) the next of several waits for a pause, Config::handSeconds at most. Not
+//              waiting: a plugin that loads alone (just added), one whose editor was asked for, one that took less than
+//              Config::shortLoad the last time.
 //
 //   asleep     BIGSET-1: a plugin that is SWITCHED OFF (its device or a group around it: pluginSwitchedOff) is not in the
 //              graph and is not created: the placeholder holds its slot, it is neither pending nor missing. It is
@@ -153,6 +158,8 @@ public:
     bool deferCreate = false;               // BR.S / PB.8: added and loaded devices are created at later pumps (header comment)
     double turnSeconds = 0.05;              // PB.8: without a presented frame, the wait between two deferred creates
     bool announce = false;                  // BIGSET-1: a deferred create is named and shown first (header comment)
+    double handSeconds = 3.0;               // SS.8: how long a busy hand holds one create back (header comment)
+    double shortLoad = 0.03;                // SS.8: nobody feels one that takes less: it does not wait for the hand
   };
   // BIGSET-1: with `announce`, a frame that does not come is given up after this long AND this many pumps (the loop draws
   // between two pumps: it had its chance even when something else held the main thread meanwhile).
@@ -193,6 +200,8 @@ public:
   void need(doc::DeviceId d, const doc::Project& p);
   // BIGSET-1, main thread: no frame can be presented now (minimised, no window): announced creates do not wait for one.
   void setNoFrames(bool none) noexcept { noFrames_ = none; }
+  // SS.8, main thread: whether the user's hand is in the window now (the header's "the hand"); looked at by the next pump.
+  void setHandBusy(bool busy) noexcept { handBusy_ = busy; }
   // BIGSET-1, main thread: whether pump() has anything to do again and again (an instance, a pending or a retired one).
   bool needsPump() const noexcept;
   uint64_t binariesRead() const;  // BIGSET-1 (tests): plugin files the prefetch read through
@@ -319,6 +328,7 @@ private:
   void createPending(const doc::Project& p, PumpResult& r);   // ... of the one due pending device whose turn it is
   // BIGSET-1: the due pending device that goes next (0: none now).
   uint32_t nextPending(const doc::Project& p);
+  bool handHolds(const Entry& e);  // SS.8: its create waits for a pause of the user's hand
   void setPending(uint32_t id, const doc::Device& d, Entry& e);  // BIGSET-1: it waits for its instance from now on
   void wakeEntry(uint32_t id, const doc::Device& d, Entry& e);   // BIGSET-1: an asleep one is to be created
   // PB.8: the blob a device is created from (the cache, the prefetch, the project's / fallback folder's file; empty:
@@ -356,6 +366,10 @@ private:
   // the next one was named).
   double lastCreate_ = 0.0;
   bool framed_ = true;
+  // SS.8: the hand; since when it holds the next create back (< 0: it does not); what each plugin's last create took (seconds).
+  bool handBusy_ = false;
+  double heldSince_ = -1.0;
+  std::map<std::string, double> took_;
   struct Prefetch;  // PB.8 (plugin_pool.cpp): the thread, its queue and results
   std::unique_ptr<Prefetch> prefetch_;
 

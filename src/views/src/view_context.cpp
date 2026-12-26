@@ -81,6 +81,19 @@ doc::DeviceLoc ViewContext::findDevice(doc::DeviceId id) const {
   return it != deviceIndex_.end() && it->first == id.value ? it->second : doc::DeviceLoc{};
 }
 
+std::shared_ptr<const ViewContext::TrackBlocks> ViewContext::trackBlocks(doc::DeviceId id) const {
+  const doc::DeviceLoc l = findDevice(id);
+  if (l.track == nullptr) return nullptr;
+  std::weak_ptr<const TrackBlocks>& kept = trackBlocks_[l.track->id.value];
+  if (std::shared_ptr<const TrackBlocks> t = kept.lock(); t != nullptr && t->track == l.track) return t;
+  auto made = std::make_shared<TrackBlocks>();
+  made->track = l.track;
+  made->byId.reserve(l.track->devices.size());
+  for (const doc::DevicePtr& d : l.track->devices) made->byId.emplace(d->id.value, &d);
+  kept = made;
+  return made;
+}
+
 uint64_t ViewContext::wireEnds() const {
   const doc::Snapshot& s = doc();
   if (wireEnds_ != 0 && s == wireEndsOf_) return wireEnds_;
@@ -115,7 +128,8 @@ struct ViewContext::Derived {
     std::vector<MacroMapping> list;  // sorted by (device, param), then in cable order
   };
   Macros macros;
-  std::optional<doc::GroupMixIndex> mixes;
+  std::shared_ptr<const doc::GroupMixIndex> mixes;
+  std::shared_ptr<const doc::WiresByTrack> wires;
 };
 
 ViewContext::Derived& ViewContext::derived() const {
@@ -127,6 +141,8 @@ ViewContext::Derived& ViewContext::derived() const {
 bool ViewContext::isInstrumentGroup(doc::DeviceId d) const {
   if (!doc()) return false;
   Derived& c = derived();
+  if (!c.contexts)
+    if (const doc::VoiceContexts* planned = plannedVoiceContexts(); planned != nullptr) c.contexts = *planned;
   if (!c.contexts) c.contexts = doc::voiceContexts(*c.of);
   return c.contexts->blockOf(d) != nullptr;
 }
@@ -137,15 +153,36 @@ const std::vector<doc::RackInfo>& ViewContext::racks(doc::TrackId track) const {
   Derived& c = derived();
   const auto [it, made] = c.racks.try_emplace(track.value);
   if (made)
-    if (const doc::Track* t = doc::findTrackPtr(*c.of, track)) it->second = doc::findRacks(*c.of, *t, c.contexts);
+    if (const doc::Track* t = doc::findTrackPtr(*c.of, track)) {
+      if (!c.contexts)
+        if (const doc::VoiceContexts* planned = plannedVoiceContexts(); planned != nullptr) c.contexts = *planned;
+      // SS.8b: a track or two asked about (a knob step) look through the song's cables themselves; for more, they are put by track once.
+      constexpr size_t kWalks = 3;
+      if (c.wires == nullptr && c.racks.size() <= kWalks) {
+        it->second = doc::findRacks(*c.of, *t, c.contexts);
+      } else {
+        const std::shared_ptr<const doc::WiresByTrack> wires = trackWires();
+        const auto own = wires->find(track.value);
+        it->second = doc::findRacks(*c.of, *t, c.contexts, own != wires->end() ? std::span<const doc::Wire* const>(own->second) : std::span<const doc::Wire* const>());
+      }
+    }
   return it->second;
 }
 
-const doc::GroupMixIndex* ViewContext::groupMixes() const {
+const doc::GroupMixIndex* ViewContext::groupMixes() const { return sharedGroupMixes().get(); }  // (derived() keeps it)
+
+std::shared_ptr<const doc::GroupMixIndex> ViewContext::sharedGroupMixes() const {
   if (!doc()) return nullptr;
   Derived& c = derived();
-  if (!c.mixes) c.mixes.emplace(*c.of);
-  return &*c.mixes;
+  if (c.mixes == nullptr) c.mixes = std::make_shared<const doc::GroupMixIndex>(*c.of);
+  return c.mixes;
+}
+
+std::shared_ptr<const doc::WiresByTrack> ViewContext::trackWires() const {
+  if (!doc()) return nullptr;
+  Derived& c = derived();
+  if (c.wires == nullptr) c.wires = std::make_shared<const doc::WiresByTrack>(doc::wiresByTrack(*c.of, *sharedGroupMixes()));
+  return c.wires;
 }
 
 const doc::RackInfo* ViewContext::rackOfChain(doc::DeviceId d) const {
@@ -2954,13 +2991,27 @@ struct ViewContext::LaneOwners {
   doc::LaneWidths widths;
 };
 
+const ViewContext::LaneOwners& ViewContext::laneOwners(const doc::Snapshot& s) const {
+  if (owners_ == nullptr || owners_->of != s) {
+    // SS.8b: the cable plan worked them out already, when it is of this very document (it comes first in a circuit's rebuild).
+    const doc::CablePlan* plan = cablePlans_ != nullptr ? cablePlans_->last() : nullptr;
+    const doc::LaneWidths* planned = plan != nullptr ? plan->laneWidths(*s) : nullptr;
+    owners_ = std::make_shared<LaneOwners>(LaneOwners{s, planned != nullptr ? *planned : doc::laneWidths(*s)});
+  }
+  return *owners_;
+}
+
+const doc::VoiceContexts* ViewContext::plannedVoiceContexts() const noexcept {
+  const doc::CablePlan* plan = cablePlans_ != nullptr && doc() != nullptr ? cablePlans_->last() : nullptr;
+  return plan != nullptr ? plan->voiceContexts(*doc()) : nullptr;
+}
+
 ViewContext::LaneOwner ViewContext::laneOwner(doc::DeviceId block) const {
   const doc::Snapshot s = doc();
   if (s == nullptr) return {};
-  if (owners_ == nullptr || owners_->of != s) owners_ = std::make_shared<LaneOwners>(LaneOwners{s, doc::laneWidths(*s)});
   const doc::DeviceLoc l = doc::findDevice(*s, block);
   if (l.device == nullptr) return {};
-  const doc::LaneTabsOwner o = doc::laneTabsOwner(owners_->widths, l.list(), *l.device);
+  const doc::LaneTabsOwner o = doc::laneTabsOwner(laneOwners(s).widths, l.list(), *l.device);
   if (o.lanes == 0) return {};
   const doc::Device* m = doc::findDevice(*s, o.module).device;
   return {o.module, o.lanes, m != nullptr ? doc::laneMaskOn(doc::laneMaskOff(*m), o.lanes) : 0u};
@@ -2969,8 +3020,7 @@ ViewContext::LaneOwner ViewContext::laneOwner(doc::DeviceId block) const {
 doc::LaneShape ViewContext::laneShapeOn(doc::DeviceId module) const {
   const doc::Snapshot s = doc();
   if (s == nullptr) return {};
-  if (owners_ == nullptr || owners_->of != s) owners_ = std::make_shared<LaneOwners>(LaneOwners{s, doc::laneWidths(*s)});
-  return owners_->widths.onShape(module);
+  return laneOwners(s).widths.onShape(module);
 }
 
 std::shared_ptr<const doc::CablePlan> ViewContext::cablePlan() {
@@ -3043,8 +3093,7 @@ const doc::LaneWidths& ViewContext::laneWidths() const {
   static const doc::LaneWidths kNone;
   const doc::Snapshot s = doc();
   if (s == nullptr) return kNone;
-  if (owners_ == nullptr || owners_->of != s) owners_ = std::make_shared<LaneOwners>(LaneOwners{s, doc::laneWidths(*s)});
-  return owners_->widths;
+  return laneOwners(s).widths;
 }
 
 }  // namespace pq::views

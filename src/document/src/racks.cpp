@@ -48,21 +48,21 @@ thread_local uint64_t walks = 0;  // rackWalks()
 
 struct TrackIndex {
   const Track& t;
-  std::unordered_map<uint32_t, const Device*> byId;
-  std::unordered_map<uint32_t, std::vector<const Wire*>> into, outOf;  // main input / main output wires per device
-  std::unordered_map<uint32_t, std::vector<const Wire*>> from;         // every wire out of a device
-  std::unordered_map<uint32_t, std::vector<const Wire*>> inTerm;       // wires out of a group's In terminal
+  IdMap<const Device*> byId;
+  IdMap<std::vector<const Wire*>> into, outOf;  // main input / main output wires per device
+  IdMap<std::vector<const Wire*>> from;         // every wire out of a device
+  IdMap<std::vector<const Wire*>> inTerm;       // wires out of a group's In terminal
   std::unordered_map<uint64_t, const Device*> roles;                   // member(): the first block of a role in each group
-  explicit TrackIndex(const Project& p, const Track& tr) : t(tr) {
+  explicit TrackIndex(const Project& p, const Track& tr, const std::span<const Wire* const>* own = nullptr) : t(tr) {
     ++walks;
     for (const DevicePtr& d : t.devices) {
       byId[d->id.value] = d.get();
       if (const RackRole r = d->settings.empty() ? RackRole::None : rackRole(*d); r != RackRole::None) roles.emplace(roleKey(d->group, r), d.get());
     }
-    for (const Wire& w : wiresOf(p)) {
+    const auto take = [&](const Wire& w) {
       const bool fromHere = w.from.valid() ? byId.count(w.from.value) != 0 : w.noteSource == t.id;
       const bool toHere = w.toMixer() ? w.mixer == t.id : byId.count(w.to.value) != 0;
-      if (!fromHere && !toHere) continue;
+      if (!fromHere && !toHere) return;
       if (toHere && !w.toMixer() && w.param == kMainPort) into[w.to.value].push_back(&w);
       if (w.from.valid() && byId.count(w.from.value) != 0) {
         from[w.from.value].push_back(&w);
@@ -75,16 +75,30 @@ struct TrackIndex {
         }
         if (w.port == kGroupInPort && isGroupDevice(*byId[w.from.value])) inTerm[w.from.value].push_back(&w);
       }
+    };
+    if (own != nullptr) {
+      for (const Wire* w : *own) take(*w);
+    } else {
+      for (const Wire& w : wiresOf(p)) take(w);
     }
   }
   const Device* dev(DeviceId id) const {
     const auto it = byId.find(id.value);
     return it == byId.end() ? nullptr : it->second;
   }
-  static const std::vector<const Wire*>& of(const std::unordered_map<uint32_t, std::vector<const Wire*>>& m, DeviceId id) {
+  static const std::vector<const Wire*>& of(const IdMap<std::vector<const Wire*>>& m, DeviceId id) {
     static const std::vector<const Wire*> kNone;
     const auto it = m.find(id.value);
     return it == m.end() ? kNone : it->second;
+  }
+  // groupContains, by the index.
+  bool inside(DeviceId group, DeviceId d) const {
+    const Device* at = dev(d);
+    for (uint32_t step = 0; at != nullptr && at->group.valid() && step < kMaxGroupDepth; ++step) {
+      if (at->group == group) return true;
+      at = dev(at->group);
+    }
+    return false;
   }
   // The direct member of `group` with role `role` (GU.f1: racks.h "Roles").
   const Device* member(DeviceId group, RackRole role) const {
@@ -155,7 +169,7 @@ std::vector<std::vector<const Device*>> parallelSets(const TrackIndex& ix) {
 const Device* unfedHead(const TrackIndex& ix, DeviceId group) {
   const Device* at = ix.member(group, RackRole::Mixer);
   if (at == nullptr || !isGroupDevice(*at)) return nullptr;
-  std::unordered_set<uint32_t> seen{at->id.value};
+  IdSet seen{at->id.value};
   for (;;) {
     const Device* before = nullptr;
     const Wire* pick = nullptr;
@@ -173,7 +187,7 @@ const Device* unfedHead(const TrackIndex& ix, DeviceId group) {
 std::vector<const Device*> seriesOf(const TrackIndex& ix, DeviceId group,
                                     const std::vector<std::vector<const Device*>>& sets) {
   std::vector<const Device*> out;
-  std::unordered_set<uint32_t> seen;
+  IdSet seen;
   auto setOf = [&](const Device* d) -> const std::vector<const Device*>* {
     for (const auto& s : sets)
       if (std::find(s.begin(), s.end(), d) != s.end()) return &s;
@@ -241,7 +255,7 @@ RackInfo makeInfo(const Project& p, const TrackIndex& ix, const std::vector<cons
       const DeviceId first = set.front()->id;
       if (notes != nullptr && !*notes) *notes = notesMayReach(p, ix.t);
       if (notes == nullptr || std::any_of((*notes)->begin(), (*notes)->end(),
-                                          [&](DeviceId d) { return d == first || groupContains(ix.t.devices, first, d); })) {
+                                          [&](DeviceId d) { return d == first || ix.inside(first, d); })) {
         if (!voices) voices = voiceContexts(p);
         r.instrument = voices->blockOf(first) != nullptr;
       }
@@ -298,7 +312,7 @@ RackInfo makeInfo(const Project& p, const TrackIndex& ix, const std::vector<cons
   // Macros and the selector: value blocks at the chains' level wired into the rack.
   auto inRack = [&](DeviceId d) {
     for (const Device* c : set)
-      if (d == c->id || groupContains(ix.t.devices, c->id, d)) return true;
+      if (d == c->id || ix.inside(c->id, d)) return true;
     return false;
   };
   for (const DevicePtr& d : ix.t.devices) {  // the selector first (a macro may drive it)
@@ -477,12 +491,28 @@ std::vector<RackInfo> findRacks(const Project& p, const Track& t) {
   return out;
 }
 
-std::vector<RackInfo> findRacks(const Project& p, const Track& t, std::optional<VoiceContexts>& voices) {
-  const TrackIndex ix(p, t);
+static std::vector<RackInfo> racksIn(const Project& p, const TrackIndex& ix, std::optional<VoiceContexts>& voices) {
   const auto sets = parallelSets(ix);
   std::vector<RackInfo> out;
   out.reserve(sets.size());
   for (const auto& s : sets) out.push_back(makeInfo(p, ix, s, sets, voices));
+  return out;
+}
+
+std::vector<RackInfo> findRacks(const Project& p, const Track& t, std::optional<VoiceContexts>& voices) { return racksIn(p, TrackIndex(p, t), voices); }
+std::vector<RackInfo> findRacks(const Project& p, const Track& t, std::optional<VoiceContexts>& voices, std::span<const Wire* const> wires) {
+  return racksIn(p, TrackIndex(p, t, &wires), voices);
+}
+
+WiresByTrack wiresByTrack(const Project& p, const GroupMixIndex& blocks) {
+  WiresByTrack out;
+  const auto trackOf = [&](DeviceId d) { return d.valid() ? blocks.find(d).track : nullptr; };
+  for (const Wire& w : wiresOf(p)) {
+    const Track* a = w.fromNoteSource() ? nullptr : trackOf(w.from);
+    const Track* b = trackOf(w.to);
+    if (a != nullptr) out[a->id.value].push_back(&w);
+    if (b != nullptr && b != a) out[b->id.value].push_back(&w);
+  }
   return out;
 }
 
@@ -558,7 +588,7 @@ std::vector<ChainGate> chainGates(const Project& p, const Track& t) {
     out.push_back(g);
   };
   auto soloed = [](const Device* c) { return settingOr(*c, kChainSoloSetting, 0.0) >= 0.5; };
-  std::unordered_set<uint32_t> inRack;
+  IdSet inRack;
   for (const std::vector<const Device*>& set : parallelSets(ix)) {
     const bool solo = std::any_of(set.begin(), set.end(), soloed);
     for (const Device* c : set) {

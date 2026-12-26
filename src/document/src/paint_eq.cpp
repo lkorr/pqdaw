@@ -180,13 +180,14 @@ struct Cables {
     }
     if (!every) {
       // (What leads to a cable of this track lies in it, unless one comes in from another one: then all of the song's may.)
-      every.emplace();
       if (std::all_of(to.begin(), to.end(), [&](const Wire* x) { return !x->from.valid() || blocks.has(x->from); })) {
-        for (const Wire* x : to) (*every)[x->to.value].push_back(x);
+        every.emplace(to, &Wire::to);
       } else {
         beyond = true;
+        std::vector<const Wire*> all;
         for (const Wire& x : wiresOf(project))
-          if (!x.toMixer() && !x.toRecordInput()) (*every)[x.to.value].push_back(&x);
+          if (!x.toMixer() && !x.toRecordInput()) all.push_back(&x);
+        every.emplace(all, &Wire::to);
       }
     }
     return carriesControl(project, w, &*every);

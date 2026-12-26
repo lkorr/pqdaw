@@ -20,7 +20,9 @@
 //     ports — one block dragged (its ports and its cables' other ends solved per move) and every block dragged
 //   - AQ.3 (`pq_bench_project_patch edit <project folder>`): a saved project opened in the shell with its circuit shown;
 //     200 parameter steps (a plugin's, as its editor sends them, else a track's volume), each the document change and
-//     the frame after it, and how many of them rebuilt the view
+//     the frame after it, and how many of them rebuilt the view. SS.8: then what changes the graph, a few times each with
+//     its undo (a block switched off, one deleted, a cable deleted): the command, the frame after it, and in it the lowering
+//     and the whole rebuild
 
 // Acceptance (T4.13): zoomed-out full-project paint < 2 ms; the morph at 144 Hz with 64 tracks (a frame < 6.9 ms).
 // Run from the ship build (bench target only); results → bench/RESULTS.md.
@@ -30,6 +32,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <functional>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -43,6 +46,7 @@
 #include "pq/document/edit_panels.h"
 #include "pq/document/edit_tracks.h"
 #include "pq/document/lower.h"
+#include "pq/document/main_path.h"
 #include "pq/ui/atlas.h"
 #include "pq/ui/draw_list.h"
 #include "pq/ui/scene_textures.h"
@@ -513,6 +517,12 @@ int editBench(const doc::DeviceLibrary& lib, double nsPerCycle, const char* dir)
     tiles->clearUploads();
     tiles->beginFrame();
   };
+  view->setCircuitLayout(doc::CircuitLayout::Islands);  // (as the app shows it)
+  // The faces take the lowering the playback link hands over some frames after an edit (here: the circuit's own).
+  ctx.setLoweringProvided(true);
+  const auto handOver = [&] {
+    if (auto low = ctx.viewLoweringShown()) ctx.setLowering(ctx.docSerial(), ctx.doc(), std::move(low));
+  };
   view->setShown(true, false);
   // The device whose knob is turned: the first plugin's, else none (a track's volume then).
   doc::DeviceId dev;
@@ -530,6 +540,8 @@ int editBench(const doc::DeviceLibrary& lib, double nsPerCycle, const char* dir)
   doc::forEachTrack(*ctx.doc(), [&](const doc::Track& t, const doc::Track*) { audio += t.kind == doc::TrackKind::Audio ? 1 : 0; });
   if (!track.valid()) return 1;
   view->focusBand(track, false);
+  frame();
+  handOver();
   for (int i = 0; i < 300; ++i) frame();
   const auto before = view->stats();
   std::vector<double> step;
@@ -547,7 +559,76 @@ int editBench(const doc::DeviceLibrary& lib, double nsPerCycle, const char* dir)
   std::printf("%zu devices, %zu audio tracks, %s: %llu of 200 steps rebuilt the view\n", devices, audio, dev.valid() ? param.c_str() : "track volume",
               static_cast<unsigned long long>(view->stats().rebuilds - before.rebuilds));
   pq::bench::reportStats("project_patch.param step on a saved project (document change + frame) 1920x1009", pq::bench::summarize(step), "ns CPU/step");
-  return 0;
+  // SS.8. A module in the middle of a track's row, with a cable in and one out of it.
+  doc::DeviceId mid;
+  doc::WireId cable;
+  doc::forEachTrack(*ctx.doc(), [&](const doc::Track& t, const doc::Track*) {
+    if (!mid.valid() && t.id == track && t.devices.size() > 1) mid = t.devices[t.devices.size() / 2]->id;
+  });
+  if (!mid.valid()) return 0;
+  if (ctx.doc()->wires)
+    for (const doc::Wire& c : *ctx.doc()->wires)
+      if (!cable.valid() && c.to == mid) cable = c.id;
+  const auto edit = [&](const char* what, const std::function<bool()>& act, const std::function<bool()>& back) {
+    for (const bool undo : {false, true}) {
+      std::vector<double> cmd, pic, low, all;
+      uint64_t builds = 0;
+      for (int i = 0; i < 7; ++i) {
+        if (undo && !act()) return false;
+        if (undo) frame(), handOver(), frame();
+        const auto cycles = [&](auto&& f) {
+          const uint64_t c0 = threadCycles();
+          const bool ok = f();
+          return ok ? static_cast<double>(threadCycles() - c0) * nsPerCycle : -1.0;
+        };
+        builds = view->stats().rebuilds;
+        cmd.push_back(cycles(undo ? back : act));
+        if (cmd.back() < 0.0) return false;
+        pic.push_back(cycles([&] { return frame(), true; }));
+        builds = view->stats().rebuilds - builds;
+        low.push_back(view->stats().lastLowerMs * 1e6);
+        all.push_back(view->stats().lastRebuildMs * 1e6);
+        handOver();
+        for (int k = 0; k < 40; ++k) frame();
+        if (!undo && !back()) return false;
+        if (!undo) handOver();
+        for (int k = 0; k < 40; ++k) frame();
+      }
+      const std::string name = std::string("project_patch.") + (undo ? "undo of " : "") + what;
+      std::printf("%s: %llu rebuilds\n", name.c_str(), static_cast<unsigned long long>(builds));
+      pq::bench::reportStats((name + ": command").c_str(), pq::bench::summarize(cmd), "ns CPU");
+      pq::bench::reportStats((name + ": next frame").c_str(), pq::bench::summarize(pic), "ns CPU");
+      pq::bench::reportStats((name + ": lowering in it").c_str(), pq::bench::summarize(low), "ns");
+      pq::bench::reportStats((name + ": rebuild in it").c_str(), pq::bench::summarize(all), "ns");
+    }
+    return true;
+  };
+  const auto undo = [&] { return ctx.store().undo(); };
+  bool ok = edit("block off", [&] { return ctx.store().dispatch(doc::SetDeviceActive{mid, false}).ok(); }, undo) &&
+            edit("block deleted", [&] { return ctx.store().dispatch(doc::RemoveDevice{mid}).ok(); }, undo);
+  if (ok && cable.valid()) ok = edit("cable deleted", [&] { return ctx.store().dispatch(doc::RemoveWire{cable}).ok(); }, undo);
+  // CD.1: a module of the longest path let go behind the one after it, as a drag does it.
+  std::vector<doc::DeviceId> row;
+  doc::forEachTrack(*ctx.doc(), [&](const doc::Track& t, const doc::Track*) {
+    const doc::MainPath path = doc::mainPath(*ctx.doc(), t);
+    if (path.blocks.size() > row.size()) {
+      row.clear();
+      for (const doc::Device* d : path.blocks) row.push_back(d->id);
+    }
+  });
+  if (ok && row.size() >= 3) {
+    const doc::DeviceId moved = row[row.size() / 2 - 1], behind = row[row.size() / 2];
+    view->focusBand(ctx.findDevice(moved).track->id, false);
+    for (int i = 0; i < 40; ++i) frame();
+    ok = edit("module let go in the path", [&] {
+      doc::ops::SeriesPlace at;
+      at.kind = doc::ops::SeriesPlace::Kind::After;
+      at.block = behind;
+      return view->placeInSeries(std::span<const doc::DeviceId>(&moved, 1), at, 40.0f, 0.0f);
+    }, undo);
+  }
+  if (!ok) std::printf("an edit was refused\n");
+  return ok ? 0 : 1;
 }
 
 }  // namespace

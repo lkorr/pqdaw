@@ -117,6 +117,7 @@ struct PaintHome;
 struct TrackEqs;
 struct RackInfo;        // pq/document/racks.h
 struct VoiceContexts;   // pq/document/instrument_groups.h
+struct WiresByTrack;    // pq/document/racks.h
 }  // namespace pq::doc
 namespace pq::views {
 
@@ -488,6 +489,14 @@ public:
   // face, a cable end), each a walk of every device of the project: after a few lookups on one document the context
   // indexes it (one walk; kept until the document changes).
   doc::DeviceLoc findDevice(doc::DeviceId id) const;
+  // SS.8b: the blocks of the track that holds `id`, by id (null: there is no such block). One table for all who look many of them up:
+  // every panel of a circuit had one of its own of its whole track, and made it anew at every edit. It stays while someone holds it and
+  // the document has that very track, so an edit of one track makes one. Points into the track: hold the document beside it.
+  struct TrackBlocks {
+    const doc::Track* track = nullptr;
+    IdMap<const doc::DevicePtr*> byId;
+  };
+  std::shared_ptr<const TrackBlocks> trackBlocks(doc::DeviceId id) const;
   // AQ.6: a serial that moves when the cables' ENDS do (doc::sameWireEnds: one made, removed, plugged elsewhere, its law
   // switched), not at each step of a depth drag: what a view derives from the ends alone is redone only then. From 1.
   uint64_t wireEnds() const;
@@ -507,6 +516,10 @@ public:
   // doc::GroupMixIndex of the current document (null: there is none), made at the first ask; valid until it changes. Each
   // closed group's face asked doc::offersGroupMix, which reads every cable of the project.
   const doc::GroupMixIndex* groupMixes() const;
+  // SS.8b: … the same, to keep (it points into the document: hold that too), and the document's cables by track (doc::wiresByTrack), made
+  // at the first ask as well: a circuit's build and the racks of many tracks read them.
+  std::shared_ptr<const doc::GroupMixIndex> sharedGroupMixes() const;
+  std::shared_ptr<const doc::WiresByTrack> trackWires() const;
   // The control (`device`, `param`) as a rack's macro drives it (null: none does): the mapping's cable, the rack and the macro.
   // One table for all panels, found by device and param. It holds ids only (no pointer into a document) and is made again when
   // a cable is plugged elsewhere (wireEnds) or a rack's blocks change (doc::sameRackBlocks), not at each step of a drag; the
@@ -925,6 +938,9 @@ public:
   // SW.P1: doc::laneWidths of the current document, the same estimate made once per document (a project patch re-layout
   // reads it at every S-drag step).
   const doc::LaneWidths& laneWidths() const;
+  // SS.8b: doc::voiceContexts of the current document when its cable plan has them (null: it is of another one, or there is none): for a
+  // circuit that was just lowered.
+  const doc::VoiceContexts* plannedVoiceContexts() const noexcept;
   // VS.27: the cable plan of doc() with deviceLibrary() (doc::CablePlan), made when someone asks and shared by all who do: the
   // cable layer and the playback link, whichever hears of an edit first. Null without a library.
   std::shared_ptr<const doc::CablePlan> cablePlan();
@@ -1737,6 +1753,7 @@ private:
   // SW.P1 (findDevice): the document indexed (held: its pointers stay valid), the lookups made on it before indexing.
   mutable std::weak_ptr<const doc::Project> deviceIndexOf_;
   mutable uint32_t deviceLookups_ = 0;
+  mutable IdMap<std::weak_ptr<const TrackBlocks>> trackBlocks_;  // by track id
   mutable std::vector<std::pair<uint32_t, doc::DeviceLoc>> deviceIndex_;  // sorted by id (the first of an id)
   mutable doc::Snapshot wireEndsOf_;  // AQ.6 (wireEnds): the document compared last (held: the next is compared with it)
   mutable uint64_t wireEnds_ = 0, wiresIntoOf_ = 0;
@@ -1907,6 +1924,7 @@ private:
   std::optional<LaneSpreadTool> spreadTool_;    // FD.12
   struct LaneOwners;                            // FD.12: laneOwner's estimate, per snapshot
   mutable std::shared_ptr<LaneOwners> owners_;
+  const LaneOwners& laneOwners(const doc::Snapshot& s) const;
   std::unique_ptr<Library> library_;      // T5.10
   SamplePreloader preload_;
   TonePort* tone_ = nullptr;

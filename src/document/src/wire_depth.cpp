@@ -30,6 +30,13 @@ struct Follow {
   std::string soundIn = {};
   bool voices = true;
   bool* voicesAsked = nullptr;
+  const IdMap<const Device*>* byId = nullptr;  // SS.8b: every block of `p` (none: looked for)
+
+  const Device* dev(DeviceId id) const {
+    if (byId == nullptr) return findDevice(p, id).device;
+    const auto it = byId->find(id.value);
+    return it != byId->end() ? it->second : nullptr;
+  }
 
   std::optional<SourceRange> output(DeviceId id, std::string_view port, uint32_t depth);
 
@@ -46,7 +53,7 @@ struct Follow {
     if (only == nullptr || only->fromMixerOut() || !only->raw()) return std::nullopt;
     if (only->fromNoteSource()) return note(*only);
     if (control != nullptr)
-      if (const Device* s = findDevice(p, only->from).device) *control = isValueDevice(*s);
+      if (const Device* s = dev(only->from)) *control = isValueDevice(*s);
     return output(only->from, only->port, depth + 1);
   }
 
@@ -68,7 +75,7 @@ struct Follow {
       only = &w;
     }
     if (only == nullptr || only->fromNoteSource() || only->fromMixerOut() || !only->raw()) return std::nullopt;
-    const Device* s = findDevice(p, only->from).device;
+    const Device* s = dev(only->from);
     const dsp::Curve* c = s != nullptr && isValueDevice(*s) ? s->curve(kValueParam) : nullptr;
     if (c == nullptr || !std::isfinite(c->min) || !std::isfinite(c->max)) return std::nullopt;
     return SourceRange{std::min(c->min, c->max), std::max(c->min, c->max)};
@@ -149,7 +156,7 @@ struct Follow {
 };
 
 std::optional<SourceRange> Follow::output(DeviceId id, std::string_view port, uint32_t depth) {
-  const Device* d = findDevice(p, id).device;
+  const Device* d = dev(id);
   if (d == nullptr || depth > kMaxFollow || ++visits > kMaxVisits) return std::nullopt;
   if (isValueDevice(*d)) {  // its curve's range (declared: linear 0 … 1)
     if (const dsp::Curve* c = d->curve(kValueParam)) {
@@ -173,7 +180,7 @@ std::optional<SourceRange> Follow::output(DeviceId id, std::string_view port, ui
       }
       if (only == nullptr || only->fromMixerOut() || !only->raw()) return std::nullopt;
       if (only->fromNoteSource()) return note(*only);
-      if (const Device* s = findDevice(p, only->from).device; s != nullptr && isNoteDevice(*s)) return pitchRange();
+      if (const Device* s = dev(only->from); s != nullptr && isNoteDevice(*s)) return pitchRange();
       return output(only->from, only->port, depth + 1);
     }
     // Its main output is what reaches its Out terminal: followed when exactly one cable does.
@@ -199,8 +206,9 @@ std::optional<SourceRange> Follow::output(DeviceId id, std::string_view port, ui
   return std::nullopt;
 }
 
-SourceRange deviceOutput(const Project& p, DeviceId id, std::string_view port) {
+SourceRange deviceOutput(const Project& p, DeviceId id, std::string_view port, const IdMap<const Device*>* byId) {
   Follow f{p};
+  f.byId = byId;
   const std::optional<SourceRange> r = f.output(id, port, 0);
   // (a degenerate or unbounded result: ±1, as an unknown one)
   if (!r || !(std::isfinite(r->lo) && std::isfinite(r->hi) && r->hi > r->lo)) return {};
@@ -208,14 +216,14 @@ SourceRange deviceOutput(const Project& p, DeviceId id, std::string_view port) {
 }
 }  // namespace
 
-SourceRange declaredRange(const Project& p, const Wire& w) {
+SourceRange declaredRange(const Project& p, const Wire& w, const IdMap<const Device*>* byId) {
   if (w.fromMixerOut()) return {};
   if (w.fromNoteSource()) {
     const NoteOutput* o = w.port.empty() ? nullptr : findNoteOutput(w.port);
     if (o == nullptr) return {};
     return o->pitch ? pitchRange() : SourceRange{0.0, 1.0};
   }
-  return deviceOutput(p, w.from, w.port);
+  return deviceOutput(p, w.from, w.port, byId);
 }
 
 std::optional<SourceRange> rangeFromSound(const Project& p, DeviceId d, bool voices, bool* asked) {
@@ -286,6 +294,32 @@ bool carriesNoteHz(const Project& p, const Wire& w) {
   return hz(hz, w.from, w.port);
 }
 
+template <class Each>
+void WiresByEnd::make(size_t n, DeviceId Wire::*end, Each&& each) {
+  at_.reserve(n / 2 + 1);
+  each([&](const Wire& w) { ++at_[(w.*end).value].count; });
+  uint32_t first = 0;
+  for (auto& [id, r] : at_) {
+    r.first = first;
+    first += std::exchange(r.count, 0u);
+  }
+  wires_.resize(n);
+  each([&](const Wire& w) {
+    Range& r = at_.at((w.*end).value);
+    wires_[r.first + r.count++] = &w;
+  });
+}
+WiresByEnd::WiresByEnd(std::span<const Wire* const> wires, DeviceId Wire::*end) {
+  make(wires.size(), end, [&](auto&& f) {
+    for (const Wire* w : wires) f(*w);
+  });
+}
+WiresByEnd::WiresByEnd(const WireList& wires, DeviceId Wire::*end) {
+  make(wires.size(), end, [&](auto&& f) {
+    for (const Wire& w : wires) f(w);
+  });
+}
+
 bool carriesControl(const Project& p, const Wire& w, const WiresByTarget* into) {
   static constexpr std::string_view kAtoms[] = {
       "add",       "sub",    "mul",     "neg",   "min",     "max",        "clip",       "abs",
@@ -329,9 +363,8 @@ bool carriesControl(const Project& p, const Wire& w, const WiresByTarget* into) 
       return in ? y.param == kMainPort || y.param == "x" : y.param == kGroupOutPort;
     };
     if (into != nullptr) {
-      const auto it = into->find(d->id.value);
-      if (it == into->end()) return true;
-      return std::all_of(it->second.begin(), it->second.end(), [&](const Wire* y) { return !reaches(*y) || self(self, *y); });
+      const std::span<const Wire* const> leads = into->of(d->id);
+      return std::all_of(leads.begin(), leads.end(), [&](const Wire* y) { return !reaches(*y) || self(self, *y); });
     }
     const WireList& all = wiresOf(p);
     return std::all_of(all.begin(), all.end(), [&](const Wire& y) { return !reaches(y) || self(self, y); });

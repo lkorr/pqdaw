@@ -55,6 +55,7 @@
 #include <array>
 #include <cstdint>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -207,6 +208,12 @@ std::vector<RackInfo> findRacks(const Project& p, const Track& t);
 // The same for several tracks of one document: `voices` is `p`'s voiceContexts (instrument_groups.h), a walk of the whole
 // project, made at the first rack that asks and kept by the caller for the next track.
 std::vector<RackInfo> findRacks(const Project& p, const Track& t, std::optional<VoiceContexts>& voices);
+// SS.8: and with `t`'s wires (meta.h trackStages).
+std::vector<RackInfo> findRacks(const Project& p, const Track& t, std::optional<VoiceContexts>& voices, std::span<const Wire* const> wires);
+// Every track's wires at once, by track id, for who goes through many: each wire under the track of the block it comes from and of the
+// block it goes into (once when that is one), in id order. `blocks`: of `p` (panel.h). Points into `p`, which outlives it.
+struct WiresByTrack : IdMap<std::vector<const Wire*>> {};
+WiresByTrack wiresByTrack(const Project& p, const GroupMixIndex& blocks);
 // Whether `a` and `b` have the same blocks as far as racks go: the same tracks, in each the same blocks in the same order,
 // groups, roles and macro slots, whatever their values. With the same cable ends (sameWireEnds) the racks then have the same
 // chains, macros and mappings; their values, and whether notes play them (RackInfo::instrument), are not compared. Told by

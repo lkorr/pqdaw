@@ -14,6 +14,7 @@
 #include <unordered_map>
 #include <unordered_set>
 
+#include "pq/core/id_map.h"
 #include "pq/document/audio_in.h"
 #include "pq/document/instrument_groups.h"
 #include "pq/document/item_strip.h"
@@ -77,25 +78,24 @@ inline std::string sendLetter(size_t returnIndex) {
 // lowering; pointers into the document).
 struct DocDerived {
   bool indexed = false;
-  std::unordered_map<uint32_t, uint32_t> graphIndex;
-  std::unordered_map<uint32_t, size_t> returnIndex;
-  std::unordered_map<uint32_t, std::vector<std::string>> modulatedParams;
-  std::unordered_map<uint32_t, doc::WireState> wireStatus;  // (BR20.A: with its reason)
-  std::unordered_map<uint32_t, uint32_t> modGraphWire;
-  std::unordered_map<uint32_t, const doc::Track*> trackById;
+  IdMap<uint32_t> graphIndex;
+  IdMap<size_t> returnIndex;
+  IdMap<std::vector<std::string>> modulatedParams;
+  IdMap<doc::WireState> wireStatus;  // (BR20.A: with its reason)
+  IdMap<uint32_t> modGraphWire;
+  IdMap<const doc::Track*> trackById;
   std::unordered_map<const graph::Patch*, std::unordered_set<std::string_view>> paramsOf;  // (patches of the lowering)
-  // The project's wires by track (each wire under the track of its source device and of its target device, once per
-  // track, in wiresOf order): a group's wires are among its track's, so the per-group passes read ~one track's wires
+  // The project's wires by track (doc::wiresByTrack): a group's wires are among its track's, so the per-group passes read ~one track's wires
   // instead of the whole project's.
-  std::unordered_map<uint32_t, std::vector<const doc::Wire*>> trackWires;
-  std::unordered_map<uint32_t, uint32_t> groupOf;  // a grouped device's group (device ids)
+  std::shared_ptr<const doc::WiresByTrack> trackWires;
+  IdMap<uint32_t> groupOf;  // a grouped device's group (device ids)
   // Pointer tables beside trackWires (not carried): the devices by id and the groups' Mix blocks; each group's own contents
   // in list order (doc::groupMembers); and, a track at a time, the wires that touch a group or a device inside it at any
   // depth, in trackWires' order (Builder::wiresTouching).
-  std::optional<doc::GroupMixIndex> devices;
-  std::unordered_map<uint32_t, std::vector<const doc::Device*>> inside;
+  std::shared_ptr<const doc::GroupMixIndex> devices;
+  IdMap<std::vector<const doc::Device*>> inside;
   std::unordered_map<uint32_t, std::vector<const doc::Wire*>> touching;
-  std::unordered_set<uint32_t> touched;  // the tracks `touching` has
+  IdSet touched;  // the tracks `touching` has
   // SW.P3: doc::groupMembers of each group the build drew (by group id; pointers into this snapshot: not carried).
   std::unordered_map<uint32_t, std::vector<const doc::Device*>> members;
   // SW.P3: panelBlock's fold layout and outline of each block drawn as a panel (by device id), for the panel object and
@@ -212,12 +212,12 @@ struct Builder {
   // PF.2: what the build derives from the document (and its lowering) alone, shared with the view's ModelCache while
   // the snapshot and the lowering stay the same (a re-layout: a resize, a nudge, a fold). The tables below are its.
   std::shared_ptr<DocDerived> derived;
-  std::unordered_map<uint32_t, uint32_t>& graphIndex;   // track id → graph track
-  std::unordered_map<uint32_t, size_t>& returnIndex;    // return track id → its index among the returns
-  std::unordered_map<uint32_t, std::vector<std::string>>& modulatedParams;  // device id → params wires drive
-  std::unordered_map<uint32_t, doc::WireState>& wireStatus;
-  std::unordered_map<uint32_t, uint32_t>& modGraphWire;  // doc wire id → graph wire index (cross-track)
-  std::unordered_map<uint32_t, const doc::Track*>& trackById;
+  IdMap<uint32_t>& graphIndex;   // track id → graph track
+  IdMap<size_t>& returnIndex;    // return track id → its index among the returns
+  IdMap<std::vector<std::string>>& modulatedParams;  // device id → params wires drive
+  IdMap<doc::WireState>& wireStatus;
+  IdMap<uint32_t>& modGraphWire;  // doc wire id → graph wire index (cross-track)
+  IdMap<const doc::Track*>& trackById;
   std::unordered_map<const graph::Patch*, std::unordered_set<std::string_view>>& paramsOf;
   // TMM.10-fix1: the band's stages (doc::trackStages): which meta device the note source reaches.
   const std::vector<doc::ChainStage>* bandStages = nullptr;
@@ -269,8 +269,8 @@ struct Builder {
   }
   const std::vector<const doc::Wire*>& wiresOn(const doc::Track& t) const {
     static const std::vector<const doc::Wire*> none;
-    const auto it = derived->trackWires.find(t.id.value);
-    return it == derived->trackWires.end() ? none : it->second;
+    const auto it = derived->trackWires->find(t.id.value);
+    return it == derived->trackWires->end() ? none : it->second;
   }
   // SW.P3: track `t`'s wires (wiresOn order) whose both ends are group `g` or a device inside it, any depth — what the
   // per-group passes (circuitLayout, a miniature) look at, of a whole track's wires, made once per snapshot. Any other
@@ -356,6 +356,7 @@ struct Builder {
   void prepare() {
     if (derived->indexed) return;  // PF.2: the same snapshot and lowering as the last build
     derived->indexed = true;
+    if (opt.voices != nullptr) derived->contexts = *opt.voices;
     doc::forEachTrack(p, [&](const doc::Track& t, const doc::Track*) { trackById.emplace(t.id.value, &t); });
     const bool kept = derived->structureKept;  // SW-A-04: the tables below but the pointer ones are the last build's
     if (!kept) {
@@ -365,23 +366,14 @@ struct Builder {
       for (const doc::WireState& s : low.wires) wireStatus[s.id.value] = s;
     }
     {
-      auto& trackWires = derived->trackWires;
-      derived->devices.emplace(p);
+      derived->devices = opt.mixes != nullptr ? opt.mixes : std::make_shared<const doc::GroupMixIndex>(p);
       for (const auto& [id, t] : trackById)
         for (const doc::DevicePtr& d : t->devices) {
           if (!d->group.valid()) continue;
           derived->inside[d->group.value].push_back(d.get());
           if (!kept) derived->groupOf.emplace(d->id.value, d->group.value);
         }
-      auto find = [&](doc::DeviceId d) -> uint32_t {
-        const doc::Track* t = d.valid() ? derived->devices->find(d).track : nullptr;
-        return t == nullptr ? 0xFFFFFFFFu : t->id.value;
-      };
-      for (const doc::Wire& w : doc::wiresOf(p)) {
-        const uint32_t a = w.fromNoteSource() ? 0xFFFFFFFFu : find(w.from), b = find(w.to);
-        if (a != 0xFFFFFFFFu) trackWires[a].push_back(&w);
-        if (b != 0xFFFFFFFFu && b != a) trackWires[b].push_back(&w);
-      }
+      derived->trackWires = opt.trackWires != nullptr ? opt.trackWires : std::make_shared<const doc::WiresByTrack>(doc::wiresByTrack(p, *derived->devices));
     }
     if (kept) return;
     for (const doc::Wire& w : doc::wiresOf(p)) {
@@ -544,10 +536,11 @@ struct Builder {
   // The device's call node in the track patch (kNone: not lowered).
   graph::NodeIndex callOf(const graph::Patch* tp, doc::DeviceId id) const {
     if (tp == nullptr) return graph::kNone;
-    const auto idx = tp->findByName("d" + std::to_string(id.value));
+    // (by its id: by its name is a walk over the patch, for every block drawn)
+    const auto idx = tp->indexOf(graph::NodeId{doc::nodeIdFor(doc::NodeRole::Device, id.value, 0)});
     if (!idx || tp->node(*idx).kind != graph::NodeKind::Subcircuit) return graph::kNone;
-    if (tp->node(*idx).id.value != doc::nodeIdFor(doc::NodeRole::Device, id.value, 0)) return graph::kNone;
-    return *idx;
+    const std::string& name = tp->nodeName(*idx);
+    return name.size() > 1 && name[0] == 'd' && name.compare(1, std::string::npos, std::to_string(id.value)) == 0 ? *idx : graph::kNone;
   }
 
   // GU.5b: an atom block drawn as the circuit editor's symbol of its atom (circuit::describe on the block's patch): its
@@ -775,7 +768,7 @@ struct Builder {
     const bool pluginBlock = !n.expanded && !n.missing && own == nullptr && doc::isPluginDevice(d);
     std::vector<uint32_t> strip;
     if (pluginBlock)
-      if (const doc::Track* on = derived->devices->find(d.id).track; on != nullptr) strip = doc::pluginStripParams(p, *on, d);
+      if (const doc::Track* on = derived->devices->find(d.id).track; on != nullptr) strip = doc::pluginStripParams(p, *on, d, wiresOn(*on));
     // Marks the wired params among `shown` anchored (before the pin rows are counted); place(i) gives shown[i]'s point.
     auto anchorShown = [&](const std::vector<uint32_t>& shown, bool mark, auto&& place) {
       if (!opt.controlAnchor) return;
@@ -1789,8 +1782,8 @@ struct Builder {
       if (std::any_of(t.devices.begin(), t.devices.end(), [](const doc::DevicePtr& d) {
             return doc::isMetaDevice(*d) || doc::isGroupDevice(*d) || doc::isNoteDevice(*d);
           }))
-        td.stages = doc::trackStages(p, t, td.path);
-      td.racks = doc::findRacks(p, t, derived->contexts);
+        td.stages = doc::trackStages(p, t, td.path, wiresOn(t));
+      td.racks = doc::findRacks(p, t, derived->contexts, wiresOn(t));
       td.top = doc::topLevelBlocks(t);
     }
     const doc::MainPath& path = td.path;

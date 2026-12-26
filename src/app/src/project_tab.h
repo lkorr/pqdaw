@@ -77,6 +77,7 @@ struct AppServices {
   std::function<bool(uint32_t id, const std::string& dir)> sessionUsed;  // TB.7: a tab but `id` needs that Unsaved folder
   std::function<void(std::string_view, const ui::ThemeParts&)> applyTheme;  // TH.1
   std::function<void()> toggleFullscreen;                                   // FS.1
+  std::function<bool()> handBusy;                                           // SS.8: PluginPool::setHandBusy
   RecycleFn recycle;                                                        // app-8: LinkConfig::recycle
 };
 

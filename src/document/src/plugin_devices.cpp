@@ -58,7 +58,21 @@ Device makePluginDevice(PluginRef ref, bool instrument) {
   return d;
 }
 
-std::vector<uint32_t> exposedPluginParams(const Project& p, const Track& t, const Device& d) {
+namespace {
+std::vector<const Wire*> cablesInto(const Project& p, const Device& d) {
+  std::vector<const Wire*> into;
+  for (const Wire& w : wiresOf(p))
+    if (w.to == d.id) into.push_back(&w);
+  return into;
+}
+}  // namespace
+
+std::vector<uint32_t> exposedPluginParams(const Project& p, const Track& t, const Device& d) { return exposedPluginParams(p, t, d, cablesInto(p, d)); }
+std::vector<uint32_t> pluginStripParams(const Project& p, const Track& t, const Device& d) {
+  return d.plugin ? pluginStripParams(p, t, d, cablesInto(p, d)) : std::vector<uint32_t>();
+}
+
+std::vector<uint32_t> exposedPluginParams(const Project& p, const Track& t, const Device& d, std::span<const Wire* const> into) {
   std::vector<uint32_t> ids;
   auto add = [&](std::string_view name) {
     if (const auto id = pluginParamId(name)) ids.push_back(*id);
@@ -66,8 +80,8 @@ std::vector<uint32_t> exposedPluginParams(const Project& p, const Track& t, cons
   for (const DeviceValue& v : d.params) add(v.name);
   for (const LanePtr& l : t.lanes)
     if (l->param.kind == ParamKind::DeviceParam && l->param.owner == d.id.value) add(l->paramName);
-  for (const Wire& w : wiresOf(p))
-    if (w.to == d.id && !w.toMixer()) add(w.param);
+  for (const Wire* w : into)
+    if (w->to == d.id && !w->toMixer()) add(w->param);
   for (const ControlMapping& m : controlMappingsOf(p))
     if (m.target.kind == ParamKind::DeviceParam && m.target.owner == d.id.value) add(m.param);
   std::sort(ids.begin(), ids.end());
@@ -79,7 +93,7 @@ std::vector<uint32_t> exposedPluginParams(const Project& p, const Track& t, cons
   return ids;
 }
 
-std::vector<uint32_t> pluginStripParams(const Project& p, const Track& t, const Device& d) {
+std::vector<uint32_t> pluginStripParams(const Project& p, const Track& t, const Device& d, std::span<const Wire* const> into) {
   std::vector<uint32_t> out;
   if (!d.plugin) return out;
   for (const uint32_t id : d.configured)
@@ -90,8 +104,8 @@ std::vector<uint32_t> pluginStripParams(const Project& p, const Track& t, const 
   };
   for (const LanePtr& l : t.lanes)
     if (l->param.kind == ParamKind::DeviceParam && l->param.owner == d.id.value) add(l->paramName);
-  for (const Wire& w : wiresOf(p))
-    if (w.to == d.id && !w.toMixer()) add(w.param);
+  for (const Wire* w : into)
+    if (w->to == d.id && !w->toMixer()) add(w->param);
   for (const ControlMapping& m : controlMappingsOf(p))
     if (m.target.kind == ParamKind::DeviceParam && m.target.owner == d.id.value) add(m.param);
   std::sort(more.begin(), more.end());

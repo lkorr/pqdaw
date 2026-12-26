@@ -136,7 +136,7 @@ std::vector<Wire> notesPastOff(const Project& p, const WireList& cables) {
   const auto outOfMain = [](const Wire& w) { return !w.fromNoteSource() && (w.port.empty() || w.port == "y"); };
   // The cables in question, and the blocks at their ends in one walk (findDevice for each walks the whole project).
   std::vector<const Wire*> behind;
-  std::unordered_map<uint32_t, DeviceLoc> ends;
+  IdMap<DeviceLoc> ends;
   for (const Wire& w : cables)
     if (outOfMain(w) && intoMain(w) && offBlock(w.from) != nullptr) {
       behind.push_back(&w);
@@ -220,7 +220,7 @@ VoiceContexts voiceContexts(const Project& p) {
     for (const DevicePtr& d : t.devices) any = any || isGroupDevice(*d);
   });
   if (!any) return out;
-  std::unordered_map<uint32_t, std::vector<const Wire*>> feeds;  // block id → notes cables into it (id order)
+  IdMap<std::vector<const Wire*>> feeds;  // block id → notes cables into it (id order)
   // AP.2 (note_devices.h): through the note devices — the cable out of an arpeggiator is the notes cable it continues.
   const NoteDissolve notes = dissolveNoteDevices(p);
   static const WireList kNone;
@@ -229,8 +229,8 @@ VoiceContexts voiceContexts(const Project& p) {
   for (const Wire& c : cables)
     if (const Wire& w = pastOff(past, c); w.fromNoteSource() && w.port.empty() && !w.toMixer() && w.to.valid()) feeds[w.to.value].push_back(&w);
   const MainLinks links(p);
-  std::unordered_set<uint32_t> signalFed;  // blocks another block's cable reaches at their main input
-  std::unordered_set<uint32_t> inRead;     // groups whose In something inside reads
+  IdSet signalFed;  // blocks another block's cable reaches at their main input
+  IdSet inRead;     // groups whose In something inside reads
   if (!feeds.empty())
     for (const Wire& w : cables)
       if (w.from.valid() && !w.fromNoteSource() && w.port == kGroupInPort) inRead.insert(w.from.value);
@@ -239,7 +239,7 @@ VoiceContexts voiceContexts(const Project& p) {
       if (const Wire& w = pastOff(past, c); !w.fromNoteSource() && w.to.valid() && !w.toMixer() && (w.param.empty() || w.param == "x")) signalFed.insert(w.to.value);
   // AQ.6: a track's devices by index: each one's group, and each group's members in list order (it was a walk over the
   // whole track per device and level: 5 million steps a call on a track of 2,500 devices, several calls a Device view sync).
-  std::unordered_map<uint32_t, int32_t> indexOf;
+  IdMap<int32_t> indexOf;
   std::vector<int32_t> parent, child, next;
   auto index = [&](const Track& t) {
     const auto n = static_cast<int32_t>(t.devices.size());
@@ -375,7 +375,7 @@ VoiceContexts voiceContexts(const Project& p) {
 
 std::vector<DeviceId> notesMayReach(const Project& p, const Track& t) {
   std::vector<DeviceId> out;
-  std::unordered_map<uint32_t, const Device*> byId;
+  IdMap<const Device*> byId;
   byId.reserve(t.devices.size());
   for (const DevicePtr& d : t.devices) byId.emplace(d->id.value, d.get());
   for (const Wire& w : wiresOf(p)) {
@@ -421,7 +421,7 @@ Wire makeWire(WireId id) {
   return w;
 }
 
-void rebuild(std::vector<TrackPtr>& list, const std::unordered_map<uint32_t, TrackPlan>& plans) {
+void rebuild(std::vector<TrackPtr>& list, const IdMap<TrackPlan>& plans) {
   for (TrackPtr& tp : list) {
     std::vector<TrackPtr> children = tp->children;
     rebuild(children, plans);
@@ -458,8 +458,8 @@ bool migrateToInstrumentGroups(Project& p, IdSource* given) {
   IdSource& ids = given != nullptr ? *given : own;
   WireVec wires = wiresOf(p).vec();
   std::vector<WireId> removed;
-  std::unordered_map<uint32_t, TrackPlan> plans;  // by track id
-  std::unordered_set<uint32_t> placed;            // devices given a context here
+  IdMap<TrackPlan> plans;  // by track id
+  IdSet placed;            // devices given a context here
   const MainLinks links(p);
   auto wireAt = [&](WireId id) -> Wire* {
     for (Wire& w : wires)
@@ -526,7 +526,7 @@ bool migrateToInstrumentGroups(Project& p, IdSource* given) {
     // The per-voice set V: the head's series (or the existing group's members) and, by closure, the off-path meta
     // modules that ran per voice — a per-voice signal reached them (a notes cable or note output of this track, a wire
     // from V) or they fed only V (a free-running source the compiler made per voice).
-    std::unordered_set<uint32_t> v;
+    IdSet v;
     for (const Device* d : series) v.insert(d->id.value);
     if (existing.valid())
       for (const DevicePtr& d : t.devices)

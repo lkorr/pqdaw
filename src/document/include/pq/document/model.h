@@ -26,6 +26,7 @@
 
 #include "pq/dsp/warp.h"
 #include "pq/core/grid.h"
+#include "pq/core/id_map.h"
 #include "pq/core/result.h"
 #include "pq/core/time.h"
 #include "pq/document/chunk_list.h"
@@ -1089,7 +1090,7 @@ public:
   bool contains(DeviceId group, const Device& d) const noexcept;
 
 private:
-  std::unordered_map<uint32_t, const Device*> map_;
+  IdMap<const Device*> map_;
 };
 // The outermost group `d` sits in (`d` itself is not counted; invalid: `d` is in no group). Follows Device::group up to
 // kMaxGroupDepth steps (a cycle, refused by checkList, stops there).

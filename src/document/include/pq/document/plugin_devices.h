@@ -81,10 +81,14 @@ Device makePluginDevice(PluginRef ref, bool instrument);
 // The exposed params of plugin device `d` on track `t` of `p` (the header comment), ids ascending, at most
 // kMaxExposedPluginParams.
 std::vector<uint32_t> exposedPluginParams(const Project& p, const Track& t, const Device& d);
+// The same for who has them at hand: `into`: cables of `p` in id order, those into `d` among them (else each plugin asked about costs a
+// walk over the song's cables).
+std::vector<uint32_t> exposedPluginParams(const Project& p, const Track& t, const Device& d, std::span<const Wire* const> into);
 
 // PB.7: the strip of plugin device `d` on track `t` of `p` (the header comment): Device::configured in order, then the
 // params with an automation lane, a modulation wire or a control mapping, ids ascending; only params the plugin has.
 std::vector<uint32_t> pluginStripParams(const Project& p, const Track& t, const Device& d);
+std::vector<uint32_t> pluginStripParams(const Project& p, const Track& t, const Device& d, std::span<const Wire* const> into);  // (as above)
 
 // `p` with each listed plugin device's PluginRef::state set (a save writes the instances' states first and the project
 // that names them: the history is not touched — undo never restores a plugin's state, Q?-VP-e). Shares every track

@@ -842,14 +842,9 @@ private:
     if (s == seen_ && tabs == laneSerial_) return;
     ++rev_;
     if (s != seen_) {
-      seen_ = s;
-      devs_.clear();
-      list_ = nullptr;
-      const doc::DeviceLoc l = ctx_.findDevice(group_);  // (indexed: a circuit asks for thousands of panels)
-      if (l.track != nullptr) {
-        list_ = &l.track->devices;  // (the snapshot is held: seen_)
-        for (const doc::DevicePtr& d : l.track->devices) devs_.emplace(d->id.value, &d);
-      }
+      const doc::Snapshot before = std::exchange(seen_, s);  // (blocks_ points into it, and is compared with the new track's)
+      blocks_ = ctx_.trackBlocks(group_);  // SS.8b: one for all panels of the track (its document is held: seen_)
+      list_ = blocks_ != nullptr ? &blocks_->track->devices : nullptr;
     }
     laneSerial_ = tabs;
     // FD.10: the selected lane applies when its module is this panel's group or holds it (a value block's knob, a band
@@ -908,13 +903,18 @@ private:
   static bool lanes(const doc::Binding& b, const doc::Device& d) noexcept {
     return b.kind == doc::BindingKind::Control && b.meta.empty() && b.name == doc::kValueParam && doc::isValueDevice(d);
   }
+  const doc::DevicePtr* held(doc::DeviceId id) const noexcept {
+    if (blocks_ == nullptr) return nullptr;
+    const auto it = blocks_->byId.find(id.value);
+    return it != blocks_->byId.end() ? it->second : nullptr;
+  }
   const doc::Device* device(doc::DeviceId id) const {
-    const auto it = devs_.find(id.value);
-    return it == devs_.end() ? nullptr : it->second->get();
+    const doc::DevicePtr* d = held(id);
+    return d != nullptr ? d->get() : nullptr;
   }
   doc::DevicePtr devicePtr(doc::DeviceId id) const {
-    const auto it = devs_.find(id.value);
-    return it == devs_.end() ? nullptr : *it->second;
+    const doc::DevicePtr* d = held(id);
+    return d != nullptr ? *d : nullptr;
   }
   const devices::DeviceSignature* signature(const doc::Device& d) const {
     const doc::DeviceLibrary* lib = ctx_.deviceLibrary();
@@ -1278,7 +1278,7 @@ private:
   mutable std::optional<uint32_t> lane_;        // the lane this panel shows (none: All)
   mutable doc::LaneShape laneShape_;            // SL.2: … on a cable of this shape (lane_ only)
   mutable bool spreadOn_ = false;               // FD.12: the spread tool is on for this panel's module
-  mutable std::unordered_map<uint32_t, const doc::DevicePtr*> devs_;  // into the held snapshot's list
+  mutable std::shared_ptr<const ViewContext::TrackBlocks> blocks_;  // of the held snapshot's track
   mutable uint64_t generation_ = 0;
   mutable const std::vector<doc::DevicePtr>* list_ = nullptr;
   mutable std::unordered_map<const graph::Patch*, std::unique_ptr<devices::DeviceSignature>> sigs_;

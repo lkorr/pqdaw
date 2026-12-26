@@ -32,9 +32,11 @@
 
 #include <cstdint>
 #include <optional>
-#include <unordered_map>
+#include <span>
+#include <utility>
 #include <vector>
 
+#include "pq/core/id_map.h"
 #include "pq/document/model.h"
 
 namespace pq::doc {
@@ -53,7 +55,7 @@ struct SourceRange {
 SourceRange pitchRange() noexcept;
 
 // The declared range of what wire `w` carries (its source end; `w`'s target is not read).
-SourceRange declaredRange(const Project& p, const Wire& w);
+SourceRange declaredRange(const Project& p, const Wire& w, const IdMap<const Device*>* byId = nullptr);  // (`byId`: every block of `p`, if at hand)
 
 // BR25.E (edit_paths.h "Sound stays"): what block `d` gives at its main output while SOUND (−1 … 1) reaches its main input;
 // `voices`: it runs per voice there. As the declared range, but for what an engine declares about its inputs: one its main
@@ -79,6 +81,29 @@ bool knobTarget(const Project& p, const Wire& w);
 // upstream (a Matrix, Lanes or a Math module fed by the In). Not through knobs, engines or plugins.
 bool carriesNoteHz(const Project& p, const Wire& w);
 
+// Wires by the device id at one end, each device's in the order given: SS.8b: one list and one table of ranges, not a list per device
+// (a song of 78,000 cables was 40,000 of them, several times per edit of its structure). Points at the wires, which outlive it. An end
+// that is no device (a mixer's, a note source's) is under id 0.
+class WiresByEnd {
+public:
+  WiresByEnd() = default;
+  WiresByEnd(std::span<const Wire* const> wires, DeviceId Wire::*end);
+  WiresByEnd(const WireList& wires, DeviceId Wire::*end);
+  std::span<const Wire* const> of(DeviceId d) const noexcept {
+    const auto it = at_.find(d.value);
+    return it != at_.end() ? std::span<const Wire* const>(wires_).subspan(it->second.first, it->second.count) : std::span<const Wire* const>();
+  }
+
+private:
+  struct Range {
+    uint32_t first = 0, count = 0;
+  };
+  template <class Each>
+  void make(size_t n, DeviceId Wire::*end, Each&& each);
+  std::vector<const Wire*> wires_;
+  IdMap<Range> at_;
+};
+
 // AQ.11: whether what wire `w` carries is a CONTROL signal as far as the document can tell: it moves by steps and ramps
 // (knobs, macros, automation, notes, envelopes), never at audio rate. Followed upstream; everything on the way must be
 // one of
@@ -87,7 +112,7 @@ bool carriesNoteHz(const Project& p, const Wire& w);
 //   an atom block that makes no frequencies of its own (arithmetic, smoothing, lane and voice picks: a VCA's ×)
 // A block switched off, a plugin, a mixer output, an oscillator, a phase: no. `into`: the project's wires by target
 // device id, when the caller has them (else each block visited is one walk of the wire list).
-using WiresByTarget = std::unordered_map<uint32_t, std::vector<const Wire*>>;
+using WiresByTarget = WiresByEnd;
 bool carriesControl(const Project& p, const Wire& w, const WiresByTarget* into = nullptr);
 
 // The law, polarity and depth a NEW cable `w` takes (ops::connect and the other wire builders): Depth with depth

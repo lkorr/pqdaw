@@ -2489,6 +2489,97 @@ TEST_CASE("BIGSET-1 plugins: a create is named first and waits for the frame tha
   CHECK(pool.pendingCount() == 0);
 }
 
+// SS.8: a load holds the window as long as the plugin takes, so it waits for a pause of the user's hand.
+TEST_CASE("SS.8 plugins: a load that takes long waits for a pause of the hand, and not for ever") {
+  SavedProject s("ss8_hand", 4, false);
+  const SlowLoad slow;
+  for (const bool announce : {false, true}) {
+    CAPTURE(announce);
+    app::PluginPool::Config cfg = deferring();
+    cfg.announce = announce;
+    cfg.handSeconds = 1e9;
+    app::PluginPool pool(cfg);
+    pool.setProjectDir(s.dir.str());
+    CHECK(pool.sync(*s.project, true));
+    REQUIRE(pool.pendingCount() == 5);
+    // Frames come all the time; the files are read long before the last of these.
+    const auto turns = [&](int n, size_t until) {
+      for (int i = 0; i < n && pool.pendingCount() != until; ++i) {
+        (void)pool.pump(s.project.get());
+        pool.framePresented();
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      }
+      return pool.pendingCount();
+    };
+    pool.setHandBusy(true);
+    CHECK(turns(30, 0) == 5);
+    pool.setHandBusy(false);
+    REQUIRE(turns(2000, 4) == 4);  // the pause
+    pool.setHandBusy(true);
+    CHECK(turns(30, 0) == 4);
+    pool.setNoFrames(true);  // minimised: nobody looks
+    REQUIRE(turns(2000, 0) == 0);
+  }
+  // The hand never rests: each waits its time and comes.
+  app::PluginPool::Config cfg = deferring();
+  cfg.handSeconds = 0.05;
+  app::PluginPool pool(cfg);
+  pool.setProjectDir(s.dir.str());
+  CHECK(pool.sync(*s.project, true));
+  pool.setHandBusy(true);
+  const auto t0 = std::chrono::steady_clock::now();
+  while (pool.pendingCount() != 0 && std::chrono::steady_clock::now() - t0 < std::chrono::seconds(20)) {
+    (void)pool.pump(s.project.get());
+    pool.framePresented();
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  CHECK(pool.pendingCount() == 0);
+}
+
+TEST_CASE("SS.8 plugins: one that loads quickly, or alone, does not wait for the hand") {
+  SavedProject s("ss8_quick", 4, false);
+  app::PluginPool::Config cfg = deferring();
+  cfg.handSeconds = 1e9;
+  cfg.shortLoad = 1e9;  // whatever it took is quick: no clock decides
+  app::PluginPool pool(cfg);
+  pool.setProjectDir(s.dir.str());
+  CHECK(pool.sync(*s.project, true));
+  const auto turns = [&](int n, size_t until) {
+    for (int i = 0; i < n && pool.pendingCount() != until; ++i) {
+      (void)pool.pump(s.project.get());
+      pool.framePresented();
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    return pool.pendingCount();
+  };
+  pool.setHandBusy(true);
+  CHECK(turns(30, 0) == 5);  // nothing is known of any of them
+  pool.setHandBusy(false);
+  // Synths 0 and 2 are one plugin, 1 and 3 another: once each of the three kinds was made, what is left is known to be quick.
+  while (pool.pending(s.synths[0]) || pool.pending(s.synths[1]) || pool.pending(s.fx)) {
+    const size_t next = pool.pendingCount() - 1;
+    REQUIRE(turns(2000, next) == next);
+  }
+  REQUIRE(pool.pendingCount() != 0);
+  pool.setHandBusy(true);
+  CHECK(turns(2000, 0) == 0);
+  // Alone: the plugin the user has just dropped, the hand still on the mouse.
+  cfg.shortLoad = 0.0;
+  const SlowLoad slow;
+  Doc one;
+  (void)one.plugin(one.midi("One"), refOf(pqt::synthPath(PluginFormat::Vst3)), true);
+  app::PluginPool alone(cfg);
+  CHECK(alone.sync(*one.store.current(), true));
+  REQUIRE(alone.pendingCount() == 1);
+  alone.setHandBusy(true);
+  for (int i = 0; i < 2000 && alone.pendingCount() != 0; ++i) {
+    (void)alone.pump(one.store.current().get());
+    alone.framePresented();
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  CHECK(alone.pendingCount() == 0);
+}
+
 TEST_CASE("BIGSET-1 plugins: the status line names the plugin that loads, then says again what it said before") {
   SavedProject s("bigset_status", 2, false);
   app::LinkConfig c;

@@ -473,8 +473,10 @@ bool ProjectTab::arriving() const {
 
 void ProjectTab::pumpPlugins() {
   pluginWake_.beginPump();
-  if (PluginPool* pool = link_->pluginPool())  // BIGSET-1: a minimised window presents nothing to wait for
+  if (PluginPool* pool = link_->pluginPool()) {  // BIGSET-1: a minimised window presents nothing to wait for
     pool->setNoFrames(app_.hwnd == nullptr || IsIconic(static_cast<HWND>(app_.hwnd)) != 0);
+    pool->setHandBusy(app_.handBusy && app_.handBusy());
+  }
   (void)link_->pumpPlugins();
   pluginWake_.endPump();
   pumpEditors();

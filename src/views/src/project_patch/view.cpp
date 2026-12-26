@@ -901,6 +901,9 @@ void ProjectPatchView::rebuild() {
   // TX.mod-all: wires into a face's or panel's params end on their controls (no made-up pins).
   if (canvas_->facesShown())
     opt.controlAnchor = [this](const doc::Device& d, std::string_view param) { return controlAnchorOf(d, param); };
+  opt.voices = ctx_.plannedVoiceContexts();
+  opt.mixes = ctx_.sharedGroupMixes();
+  opt.trackWires = ctx_.trackWires();
   // TL.2: the automation sub-lanes the arrangement shows under each track (their heights grow the bands).
   collectSubLanes(subSpecs_);
   subHeights_.clear();

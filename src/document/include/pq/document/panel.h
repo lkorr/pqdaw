@@ -47,6 +47,7 @@
 #include <utility>
 #include <vector>
 
+#include "pq/core/id_map.h"
 #include "pq/core/result.h"
 #include "pq/document/ids.h"
 
@@ -246,8 +247,8 @@ private:
     bool notes = false;  // a MIDI track or a note device plays into its main input
     DeviceId outer;      // the group whose In passes its signal to this one's main input (the last such cable)
   };
-  std::unordered_map<uint32_t, At> devices_;
-  std::unordered_map<uint32_t, Group> groups_;
+  IdMap<At> devices_;
+  IdMap<Group> groups_;
 };
 // True when `p`'s first element gives it a round outline (the views' panel::panelShape): a circle or ellipse shape (the
 // Phase Accumulator, a Math op, the Sampler), a dial (the VCA), or an embedded group whose panel is round (looked up in

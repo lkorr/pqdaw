@@ -106,6 +106,9 @@
 #include "pq/views/island_order.h"
 #include "pq/views/project_patch/island_outline.h"
 
+namespace pq::doc {
+struct WiresByTrack;  // pq/document/racks.h
+}
 namespace pq::views::project_patch {
 
 inline constexpr uint32_t kNone = 0xFFFFFFFFu;
@@ -742,6 +745,11 @@ struct LayoutOptions {
     float x = 0, y = 0, clear = 0;
   };
   std::function<std::optional<Anchor>(const doc::Device&, std::string_view param)> controlAnchor;
+  // SS.8b: doc::voiceContexts of the project, when the caller has them (null: worked out at the first group that asks).
+  const doc::VoiceContexts* voices = nullptr;
+  // … and of the project too, when the caller has them (null: made here): doc::GroupMixIndex, doc::wiresByTrack.
+  std::shared_ptr<const doc::GroupMixIndex> mixes;
+  std::shared_ptr<const doc::WiresByTrack> trackWires;
   // TX.groups: the groups drawn closed (a block with a miniature); every other group is opened (its capsule).
   std::span<const doc::DeviceId> closedGroups;
   // TX.groups: only this group (opened) and its contents (ProjectPatch::scoped; the Device view's group panel).

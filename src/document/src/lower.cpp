@@ -21,6 +21,7 @@
 #include <unordered_set>
 
 #include "pq/core/automation_curve.h"
+#include "pq/core/id_map.h"
 #include "pq/document/audibility.h"
 #include "pq/document/devices.h"
 #include "pq/document/wire_depth.h"
@@ -74,13 +75,13 @@ struct SendLink {
 
 struct Plan {
   std::vector<Node> nodes;
-  std::unordered_map<uint32_t, uint32_t> indexOf;  // track id → node index
+  IdMap<uint32_t> indexOf;  // track id → node index
   std::vector<uint32_t> dest;                      // per node: the node its output feeds, or graph::kNone
   std::vector<SendLink> sends;
   uint32_t master = graph::kNone;
   // GU.1: the device params an automation lane drives (lower.h "Modulation wires": a lane makes its control driven),
   // by device id: (param, the lowest lane id on it — its site's nodes are keyed by it when no wire reaches it).
-  std::unordered_map<uint32_t, std::vector<std::pair<std::string, uint32_t>>> laned;
+  IdMap<std::vector<std::pair<std::string, uint32_t>>> laned;
   uint32_t laneOf(DeviceId d, std::string_view param) const noexcept {  // 0: none
     const auto it = laned.find(d.value);
     if (it == laned.end()) return 0;
@@ -89,10 +90,10 @@ struct Plan {
     return 0;
   }
   // GU.f4: the value blocks that lower as literals (lowersAsLiteral; only computed with a callee library).
-  std::unordered_set<uint32_t> literal;
+  IdSet literal;
   bool isLiteral(DeviceId d) const noexcept { return literal.count(d.value) != 0; }
   // RT.2 (lower.h "Audio In"): each audio track's Audio In cable (Cables::audioIns), by the recording track's id.
-  std::unordered_map<uint32_t, const Wire*> audioIn;
+  IdMap<const Wire*> audioIn;
   const Wire* audioInOf(const Track& t) const noexcept {
     const auto it = audioIn.find(t.id.value);
     return it != audioIn.end() ? it->second : nullptr;
@@ -107,7 +108,7 @@ struct Plan {
 };
 
 using TableOf = std::function<uint32_t(TuningId, const TuningDef&)>;
-std::unordered_set<uint32_t> literalValueBlocks(const Project& p);  // GU.f4: lowersAsLiteral of every block (below)
+IdSet literalValueBlocks(const Project& p);  // GU.f4: lowersAsLiteral of every block (below)
 
 const Send* storedSend(const Track& t, TrackId ret) {
   for (const Send& s : t.mixer.sends)
@@ -133,8 +134,8 @@ struct Cables {
   NoteDissolve notes;
   Project base;
   Project q;  // the project as lowered: its non-link wires, main ports named (shares every subtree with the original)
-  std::unordered_map<uint32_t, Flow> flows;  // by track id
-  std::unordered_set<uint32_t> offPath;      // top-level blocks off their track's main path (device ids)
+  IdMap<Flow> flows;  // by track id
+  IdSet offPath;      // top-level blocks off their track's main path (device ids)
   std::vector<std::pair<WireId, TrackId>> links;  // every main-path link and its track (id order)
   // IG.1-2 (pq/document/instrument_groups.h): the voice contexts — the instrument groups —
   // of the project as lowered (its wires as these Cables hold them: main ports named).
@@ -145,9 +146,10 @@ struct Cables {
   // FD.2 (pq/document/lanes.h; lower.h "Lane cables"): the wires estimated wider than stereo (by wire id; empty without
   // a pack block).
   LaneWidths lanes;
+  bool asIs = false;  // SS.8b: `lanes` and `contexts` are laneWidths and voiceContexts of the project it was made of (CablePlan)
   // BR22.C (wire_depth.h): the declared range of what each Depth cable carries, by wire id — of the project with its main
   // paths (`base`), which says whether it is a pitch; one walk per source.
-  std::unordered_map<uint32_t, SourceRange> ranges;
+  IdMap<SourceRange> ranges;
   const Flow* flowOf(const Track& t) const noexcept {
     const auto it = flows.find(t.id.value);
     return it != flows.end() ? &it->second : nullptr;
@@ -264,12 +266,13 @@ std::shared_ptr<const Cables> cablesOf(const Project& p00, const graph::PatchLib
   // conflict (lower() leaves those cables out and comes here again), and not when the instances cannot be made (the
   // groups are then bound: refused).
   LaneWidths lanes0;
-  bool estimated = false;
+  bool estimated = false, whole = false;
   {
     const Project& b0 = c->notes.any || plain ? c->base : p;
     if (!wiresOf(b0).empty()) {
       lanes0 = laneWidths(b0);  // FD.2
       estimated = true;
+      whole = lanes0.replicated.empty() && !bussed && !plain && !c->notes.any;
       if (!lanes0.replicated.empty()) {
         Project made;
         if (lanes0.conflicts.empty() && lanes0.refused.empty() && replicateLanes(b0, lanes0, made, c->replicas)) {
@@ -316,16 +319,17 @@ std::shared_ptr<const Cables> cablesOf(const Project& p00, const graph::PatchLib
   }
   const WireList& wires = wiresOf(b);
   if (wires.empty()) return c;
+  c->asIs = whole;
   c->contexts = voiceContexts(b);  // (the original project: its main paths; contexts hold its devices, shared by q)
   const std::vector<Wire> past = notesPastOff(b, wires);  // (as the contexts saw them)
   WireVec rest;
   rest.reserve(wires.size());
   // PF.6: every device by id once (findDevice per device walks the whole project).
-  std::unordered_map<uint32_t, const Device*> byId;
+  IdMap<const Device*> byId;
   forEachTrack(b, [&](const Track& t, const Track*) {
     for (const DevicePtr& d : t.devices) byId.emplace(d->id.value, d.get());
   });
-  std::unordered_map<uint32_t, MainPorts> ports;
+  IdMap<MainPorts> ports;
   auto portsOf = [&](DeviceId id) -> const MainPorts& {
     auto it = ports.find(id.value);
     if (it == ports.end()) {
@@ -365,7 +369,7 @@ std::shared_ptr<const Cables> cablesOf(const Project& p00, const graph::PatchLib
       c->ranges.emplace(w.id.value, c->ranges.at((*same)->id.value));
       continue;
     }
-    c->ranges.emplace(w.id.value, declaredRange(b, w));
+    c->ranges.emplace(w.id.value, declaredRange(b, w, &byId));
     walked.push_back(&w);
   }
   return c;
@@ -460,11 +464,11 @@ struct Callees {
   // IG.1-2 (lower.h "Voice contexts"): the MIDI tracks whose notes something plays or reads — a voice context's source,
   // or a block outside every context that reads the newest note (a notes cable into a meta module's input, a note output
   // wire, a meta module heading the path) — and so play voices.
-  std::unordered_set<uint32_t> voicedTracks;
+  IdSet voicedTracks;
   // IG.1-2: the voice contexts (Cables::contexts) and, per context, which of its members run per note (the rest run
   // once: only single-signal cables reach them from inside; SPEC §15 2026-11-06), by device id.
   const VoiceContexts* contexts = nullptr;
-  std::unordered_set<uint32_t> perNote;
+  IdSet perNote;
   const VoiceContext* contextOf(DeviceId d) const noexcept { return contexts != nullptr ? contexts->of(d) : nullptr; }
   const VoiceContext* blockContext(DeviceId d) const noexcept { return contexts != nullptr ? contexts->blockOf(d) : nullptr; }
   // A member of an instrument group (inside it: per note or once), not the block itself.
@@ -472,19 +476,19 @@ struct Callees {
   bool runsPerNote(DeviceId d) const noexcept { return perNote.count(d.value) != 0; }
   // SI.4: the nested groups of an instrument group whose main output gives ONE signal (their Out terminal is fed only
   // by members that run once): a cable from it is single-signal while the group itself runs per note.
-  std::unordered_set<uint32_t> singleOut;
+  IdSet singleOut;
   bool givesSingle(DeviceId d) const noexcept { return singleOut.count(d.value) != 0; }
   // SI.4: the members that carry a control (Carry::Control: the same value in every voice; they run per note).
-  std::unordered_set<uint32_t> controls;
-  std::unordered_map<uint32_t, const graph::Patch*> userRoot;  // device id → its own root (null: nothing plays)
+  IdSet controls;
+  IdMap<const graph::Patch*> userRoot;  // device id → its own root (null: nothing plays)
   // TMM.10-fix1: each active chain meta device's stage (what reaches its chain input: metaStages).
-  std::unordered_map<uint32_t, ChainStage> metaStage;
+  IdMap<ChainStage> metaStage;
   // TX.patching / IG.1-2: the meta devices expanded in a voice context (MetaExpander::chainDevice): an instrument
   // group's members.
-  std::unordered_set<uint32_t> freeVoiced;
+  IdSet freeVoiced;
   // TX.groups-fix1: the switched-off free devices that pass their chain input to their main output (lower.h "Free
   // devices"): device id → its pass-through patch (in MetaPatches).
-  std::unordered_map<uint32_t, const graph::Patch*> bypass;
+  IdMap<const graph::Patch*> bypass;
   const ChainStage* stageOf(const Device& d) const noexcept {
     const auto it = metaStage.find(d.id.value);
     return it != metaStage.end() ? &it->second : nullptr;
@@ -526,8 +530,8 @@ struct Callees {
 // modules"): a track's own list starts at the note source (a MIDI track) or at audio; a rack chain at the note source
 // (an Instrument Rack) or at audio, its later stages global (`voices` false: a rack chain's lowering sums nothing per
 // voice between its devices — the pre-fix1 rule, QUESTIONS Q?-TMM.10-fix1-a item 5).
-std::unordered_map<uint32_t, ChainStage> metaStages(const Project& p, const Cables& cables) {
-  std::unordered_map<uint32_t, ChainStage> out;
+IdMap<ChainStage> metaStages(const Project& p, const Cables& cables) {
+  IdMap<ChainStage> out;
   struct Work {
     const std::vector<DevicePtr>* list;
     bool notes, voices;
@@ -571,12 +575,7 @@ bool addsAfterLaw(const Wire& w, const Device& d);  // TX.knob-curves (below)
 
 // PF.6: a project's wires by target device id (a mixer wire under its `to` as well; users filter).
 using WiresTo = WiresByTarget;  // (wire_depth.h)
-WiresTo wiresByTarget(const Project& p) {
-  WiresTo out;
-  out.reserve(wiresOf(p).size());
-  for (const Wire& w : wiresOf(p)) out[w.to.value].push_back(&w);
-  return out;
-}
+WiresTo wiresByTarget(const Project& p) { return WiresTo(wiresOf(p), &Wire::to); }
 
 // TMM.3: expanding a project's meta modules (lower.h "Meta modules").
 class MetaExpander {
@@ -644,8 +643,7 @@ private:
     return false;
   }
   std::span<const Wire* const> into(DeviceId d) const noexcept {
-    const auto it = wiresTo_.find(d.value);
-    return it != wiresTo_.end() ? std::span<const Wire* const>(it->second) : std::span<const Wire* const>();
+    return wiresTo_.of(d);
   }
 
   const graph::Patch* expandInstance(const Device& d, const Track& t, const std::string& path, const meta::Type& type,
@@ -746,8 +744,8 @@ UserCallees makeCallees(const Project& p, std::shared_ptr<const Cables> cables, 
     // gives outside (what reaches its Out terminal from its members): a per-note group whose Out is fed one signal
     // gives one signal (Callees::singleOut).
     const std::vector<const Device*> members = groupMembersDeep(c.home->devices, c.block->id);
-    std::unordered_map<uint32_t, Carry> carry, outCarry;
-    std::unordered_map<uint32_t, const graph::Patch*> calleeOf;
+    IdMap<Carry> carry, outCarry;
+    IdMap<const graph::Patch*> calleeOf;
     std::shared_ptr<const meta::Prelude> pre;
     for (const Device* m : members) {
       carry[m->id.value] = Carry::Control;
@@ -779,14 +777,13 @@ UserCallees makeCallees(const Project& p, std::shared_ptr<const Cables> cables, 
       changed = false;
       for (const Device* m : members) {
         Carry in = Carry::Control, out = Carry::Control;
-        if (const auto wi = wiresTo.find(m->id.value); wi != wiresTo.end())
-          for (const Wire* wp : wi->second) {  // PF.6: its own inputs only
-            const Wire& w = *wp;
-            if (w.toMixer() || !inside(w)) continue;
-            // GU.9: a nested group's Out terminal is fed by its own members (what it gives, not what it takes).
-            if (w.param == kGroupOutPort && isGroupDevice(*m)) out = joinCarry(out, carried(w));
-            else in = joinCarry(in, carried(w));
-          }
+        for (const Wire* wp : wiresTo.of(m->id)) {  // PF.6: its own inputs only
+          const Wire& w = *wp;
+          if (w.toMixer() || !inside(w)) continue;
+          // GU.9: a nested group's Out terminal is fed by its own members (what it gives, not what it takes).
+          if (w.param == kGroupOutPort && isGroupDevice(*m)) out = joinCarry(out, carried(w));
+          else in = joinCarry(in, carried(w));
+        }
         const graph::Patch* q = calleeOf.at(m->id.value);
         const Carry now = isGroupDevice(*m) ? in : q != nullptr ? calleeCarry(*q, in) : Carry::Voice;
         if (now != carry[m->id.value]) {
@@ -837,7 +834,7 @@ UserCallees makeCallees(const Project& p, std::shared_ptr<const Cables> cables, 
         u.meta->prelude = meta::prelude();
       }
       u.callees.userRoot[d.id.value] =
-          &u.meta->patches.emplace_back(pluginCalleePatch(d, exposedPluginParams(p, t, d), slot, lat));
+          &u.meta->patches.emplace_back(pluginCalleePatch(d, exposedPluginParams(p, t, d, wiresTo.of(d.id)), slot, lat));
       return;
     }
     if (isMetaDevice(d)) {
@@ -883,6 +880,9 @@ UserCallees makeCallees(const Project& p, std::shared_ptr<const Cables> cables, 
   // any poly, up to stereo; nothing else).
   if (combined && !wiresOf(p).empty()) {
     std::unordered_map<std::string, const graph::Patch*> made;
+    std::optional<WiresByEnd> outOf;  // (at the first one that passes)
+    std::optional<GroupIns> groupIns;
+    const auto insOf = [&]() -> const GroupIns& { return groupIns ? *groupIns : groupIns.emplace(p); };
     forEachDevice(p, [&](const Device& d, const Track& t) {
       // (GU.11: a switched-off GROUP too — its x → y, what reaches it passes on, as a switched-off device's did.)
       if (d.active || !u.callees.isOffPath(d)) return;
@@ -925,10 +925,11 @@ UserCallees makeCallees(const Project& p, std::shared_ptr<const Cables> cables, 
       // (VS.11: a `channel` pick that gives its whole lane cable was switched off for exactly that: withGroupsOff.)
       const std::vector<DeviceId>& whole = u.callees.cables->lanes.whole;
       if (!std::binary_search(whole.begin(), whole.end(), d.id) &&
-          !mainInputPasses(p, d, isMetaDevice(d) ? nullptr : u.callees.find(d)))
+          !mainInputPasses(p, d, isMetaDevice(d) ? nullptr : u.callees.find(d), isGroupDevice(d) ? &insOf() : nullptr))
         return;
-      const bool read = std::any_of(wiresOf(p).begin(), wiresOf(p).end(),
-                                    [&](const Wire& w) { return w.from == d.id && w.port == out && !w.fromNoteSource(); });
+      if (!outOf) outOf.emplace(wiresOf(p), &Wire::from);
+      const std::span<const Wire* const> fromIt = outOf->of(d.id);
+      const bool read = std::any_of(fromIt.begin(), fromIt.end(), [&](const Wire* w) { return w->port == out && !w->fromNoteSource(); });
       if (!read) return;
       const std::string name = "pass__" + in + "__" + out;
       auto it = made.find(name);
@@ -1309,7 +1310,7 @@ public:
     ids.reserve(ids_.size());
     for (uint32_t v : ids_) ids.push_back(graph::NodeId{v});
     if (p_.setNodeIds(ids)) return {};
-    std::unordered_map<uint32_t, NodeIndex> first;
+    IdMap<NodeIndex> first;
     for (NodeIndex n = 0; n < ids_.size(); ++n) {
       const auto [it, own] = first.emplace(ids_[n], n);
       if (own) continue;
@@ -1622,7 +1623,7 @@ bool lowersInstrument(const Track& t, const Callees* lib) noexcept {
 // source's patch: its block and members are HOSTED there when that is another track's (`elsewhere`: device id → the plan
 // node lowering it); on its own track only a REMOTE placeholder stands on the path for it.
 struct TrackScope {
-  const std::unordered_map<uint32_t, uint32_t>* elsewhere = nullptr;
+  const IdMap<uint32_t>* elsewhere = nullptr;
   bool hostedList = false;  // the list is another track's context, lowered here (every block off the path)
 };
 
@@ -1681,8 +1682,8 @@ void lowerList(TrackDevs& td, const std::vector<DevicePtr>& list, bool instrumen
 
 // The plan node lowering each device of a voice context whose source is another track than its own (IG.1-2): the
 // source's node (only while both tracks are lowered).
-std::unordered_map<uint32_t, uint32_t> hostedElsewhere(const Plan& pl, const Callees* lib) {
-  std::unordered_map<uint32_t, uint32_t> out;
+IdMap<uint32_t> hostedElsewhere(const Plan& pl, const Callees* lib) {
+  IdMap<uint32_t> out;
   if (lib == nullptr || lib->contexts == nullptr) return out;
   for (const VoiceContext& c : lib->contexts->list) {
     if (c.source == c.home->id) continue;
@@ -1696,7 +1697,7 @@ std::unordered_map<uint32_t, uint32_t> hostedElsewhere(const Plan& pl, const Cal
 }
 
 TrackDevs lowerTree(const Plan& pl, const Node& n, const Callees* lib, std::vector<DeviceId>* missing,
-                    const std::unordered_map<uint32_t, uint32_t>& elsewhere) {
+                    const IdMap<uint32_t>& elsewhere) {
   TrackDevs td;
   // TX.all-free: the track's blocks in flow order: its main path in signal order (lowered as the chain was: the same
   // IR), then the blocks off it (free). A path that does not reach the mixer leaves the mixer only its wires.
@@ -1746,7 +1747,7 @@ TrackDevs lowerTree(const Plan& pl, const Node& n, const Callees* lib, std::vect
 // The lowered devices of every plan node (`missing`: as lowerList).
 std::vector<TrackDevs> allDevices(const Plan& pl, const Callees* lib, std::vector<DeviceId>* missing) {
   std::vector<TrackDevs> out(pl.nodes.size());
-  const std::unordered_map<uint32_t, uint32_t> elsewhere = hostedElsewhere(pl, lib);
+  const IdMap<uint32_t> elsewhere = hostedElsewhere(pl, lib);
   for (size_t i = 0; i < pl.nodes.size(); ++i) out[i] = lowerTree(pl, pl.nodes[i], lib, missing, elsewhere);
   return out;
 }
@@ -2011,13 +2012,13 @@ struct WirePlan {
   std::vector<Remote> remotes;
   // EQ.3 (lower.h "Structural value blocks"): per target device id, the const inputs a stepped / constant value block's
   // wire sets (input name, the block's knob value): literals at the call, as settings are.
-  std::unordered_map<uint32_t, std::vector<std::pair<std::string, double>>> constFeeds;
+  IdMap<std::vector<std::pair<std::string, double>>> constFeeds;
   // EQ.3: wires whose source was a mux block with a literal index, rewritten to start at the picked input's source (the
   // LWires point here; a deque: the addresses stay when the plan is moved).
   std::deque<Wire> folded;
   // MX.5 (lower.h "Aligned cables"): wire id → the top-level block whose aligned set it is in (per track: the key).
-  std::unordered_map<uint32_t, uint32_t> align;
-  std::unordered_set<uint32_t> alignChain;  // MX.5: top-level path blocks whose chain input is in their set
+  IdMap<uint32_t> align;
+  IdSet alignChain;  // MX.5: top-level path blocks whose chain input is in their set
   // PF.6: per plan node, the indices into `wires` (ascending: id order) of the wires into it / out of it, so a track's
   // patch looks at its own wires only (not every wire of the project per track, per group, per param).
   std::vector<std::vector<uint32_t>> into, outOf;
@@ -2064,26 +2065,19 @@ double valueBlockValue(const LDev& d) {
 }
 
 // The cables by the device at one end (`end`), each device's own in the list's order: planWires asks once per group, and a walk
-// of the whole list for each made a plan cost groups x cables. Sorted at the first question (no groups: none is asked).
+// of the whole list for each made a plan cost groups x cables. Made at the first question (no groups: none is asked).
 class CablesAt {
 public:
-  using Entry = std::pair<uint32_t, const Wire*>;  // the device's id, the cable
   CablesAt(const WireList& wires, DeviceId Wire::*end) : wires_(wires), end_(end) {}
-  std::span<const Entry> of(DeviceId d) {
-    if (at_.empty() && !wires_.empty()) {
-      at_.reserve(wires_.size());
-      for (const Wire& w : wires_) at_.emplace_back((w.*end_).value, &w);
-      std::stable_sort(at_.begin(), at_.end(), [](const Entry& a, const Entry& b) { return a.first < b.first; });
-    }
-    const auto lo = std::lower_bound(at_.begin(), at_.end(), d.value, [](const Entry& e, uint32_t id) { return e.first < id; });
-    const auto hi = std::upper_bound(lo, at_.end(), d.value, [](uint32_t id, const Entry& e) { return id < e.first; });
-    return {lo, hi};
+  std::span<const Wire* const> of(DeviceId d) {
+    if (!at_) at_.emplace(wires_, end_);
+    return at_->of(d);
   }
 
 private:
   const WireList& wires_;
   DeviceId Wire::*end_;
-  std::vector<Entry> at_;
+  std::optional<WiresByEnd> at_;
 };
 
 // Decides how every wire is lowered (lower.h, "Modulation wires"): which are left out, which close a delay-free cycle
@@ -2100,7 +2094,7 @@ WirePlan planWires(const Project& p, const Plan& pl, const std::vector<TrackDevs
     return sd.voice && !(port == 0 && lib != nullptr && lib->givesSingle(sd.device->id));
   };
   // Where each lowered device is (IG.1-2: its one instance; a remote placeholder is not one).
-  std::unordered_map<uint32_t, std::pair<uint32_t, uint32_t>> where;
+  IdMap<std::pair<uint32_t, uint32_t>> where;
   for (uint32_t n = 0; n < nodes; ++n)
     for (uint32_t k = 0; k < devs[n].size(); ++k)
       if (!devs[n][k].remote) where[devs[n][k].device->id.value] = {n, k};
@@ -2232,7 +2226,7 @@ WirePlan planWires(const Project& p, const Plan& pl, const std::vector<TrackDevs
     return false;
   };
   // TMM.10-fix2: the plan node of each track (a note source's wires start at their track's node).
-  std::unordered_map<uint32_t, uint32_t> nodeOfTrack;
+  IdMap<uint32_t> nodeOfTrack;
   for (uint32_t n = 0; n < nodes; ++n)
     if (pl.nodes[n].track != nullptr) nodeOfTrack.emplace(pl.nodes[n].track->id.value, n);
   Marks fwd, back;
@@ -2305,14 +2299,14 @@ WirePlan planWires(const Project& p, const Plan& pl, const std::vector<TrackDevs
   // mux block stays, unread). Each branch keeps its own width (a stereo In and a mono channel, the EQ's matrix), which
   // the optimiser's fold of a typed mux cannot give.
   // ZERO PRODUCT: so does a mul block with one plain wire from an off-at-zero block at 0 into `a` or `b`: as that 0.
-  std::unordered_map<uint32_t, const Wire*> muxPicked;  // mux / mul block id → the wire into its picked input
-  std::unordered_set<uint32_t> zeroMuls;                // (the mul blocks of it)
+  IdMap<const Wire*> muxPicked;  // mux / mul block id → the wire into its picked input
+  IdSet zeroMuls;                // (the mul blocks of it)
   {
     struct MuxIns {
       const Wire* at[3] = {nullptr, nullptr, nullptr};  // index, in0, in1
       uint8_t count[3] = {0, 0, 0};
     };
-    std::unordered_map<uint32_t, MuxIns> muxes;
+    IdMap<MuxIns> muxes;
     auto lowered = [&](DeviceId id) -> const LDev* {
       const auto it = where.find(id.value);
       return it == where.end() ? nullptr : &devs[it->second.first][it->second.second];
@@ -2372,7 +2366,7 @@ WirePlan planWires(const Project& p, const Plan& pl, const std::vector<TrackDevs
   // `y = x`) means what the group's output reaches outside it (outReads: its out-wires, followed the same way — an atom
   // block's input, a meta input's `reads`, a nested group's main input, or its parent's Out in turn), at any depth.
   CablesAt outOf(wires, &Wire::from), into(wires, &Wire::to);
-  std::unordered_map<uint32_t, meta::Reads> readsMemo, outMemo;
+  IdMap<meta::Reads> readsMemo, outMemo;
   std::function<meta::Reads(DeviceId, uint32_t)> groupReads, outReads;
   // What the target of cable `w` (from a group's In, or from a pass-through group's output) makes of a note's signal.
   auto reachedReads = [&](const Wire& w, uint32_t depth) -> meta::Reads {
@@ -2395,7 +2389,7 @@ WirePlan planWires(const Project& p, const Plan& pl, const std::vector<TrackDevs
   // The strongest meaning among the cables out of `g` whose port `pick` selects: a frequency wins, then a phase.
   auto strongest = [&](DeviceId g, auto&& pick, uint32_t depth) {
     bool phase = false;
-    for (const auto& [id, w] : outOf.of(g)) {
+    for (const Wire* w : outOf.of(g)) {
       if (w->fromNoteSource() || !pick(w->port)) continue;
       const meta::Reads r = reachedReads(*w, depth);
       if (r == meta::Reads::Frequency) return meta::Reads::Frequency;
@@ -2412,7 +2406,7 @@ WirePlan planWires(const Project& p, const Plan& pl, const std::vector<TrackDevs
   // BR22.H: nothing inside group `g` listens to its In (a Drum Sampler's pad → its Sampler, which plays its notes by
   // itself; through nested groups): a cable from the notes' In into it loses nothing, so it is not marked.
   std::function<bool(DeviceId, uint32_t)> deafIn = [&](DeviceId g, uint32_t depth) -> bool {
-    for (const auto& [id, cable] : outOf.of(g)) {
+    for (const Wire* cable : outOf.of(g)) {
       const Wire& w = *cable;
       if (w.fromNoteSource() || w.port != kGroupInPort) continue;
       const auto at = w.toMixer() || depth >= kMaxGroupDepth ? where.end() : where.find(w.to.value);
@@ -2437,13 +2431,13 @@ WirePlan planWires(const Project& p, const Plan& pl, const std::vector<TrackDevs
   // cable out of that In into something of another meaning (an Envelope module's `in`, a VCA's signal beside an atom
   // block that reads the frequency) then carries nothing, as it would straight from the instrument's In: each cable is
   // resolved by what IT reaches, not the group as a whole.
-  std::unordered_map<uint32_t, meta::Reads> carriedMemo;
+  IdMap<meta::Reads> carriedMemo;
   std::function<meta::Reads(DeviceId, uint32_t)> noteCarried = [&](DeviceId g, uint32_t depth) -> meta::Reads {
     if (const auto it = carriedMemo.find(g.value); it != carriedMemo.end()) return it->second;
     meta::Reads out = meta::Reads::Signal;
     bool any = false, all = true;
     if (depth < kMaxGroupDepth)
-      for (const auto& [id, cable] : into.of(g)) {
+      for (const Wire* cable : into.of(g)) {
         const Wire& w = *cable;
         if (w.toMixer() || (w.param != kMainPort && w.param != "x")) continue;
         const auto at = w.fromNoteSource() || w.port != kGroupInPort ? where.end() : where.find(w.from.value);
@@ -2472,7 +2466,7 @@ WirePlan planWires(const Project& p, const Plan& pl, const std::vector<TrackDevs
     const meta::Reads c = isGroupDevice(*src.device) ? noteCarried(w.from, 0) : meta::Reads::Signal;
     return c != meta::Reads::Signal && r != c;
   };
-  std::unordered_map<uint32_t, bool> unfedMemo;
+  IdMap<bool> unfedMemo;
   std::function<bool(DeviceId, uint32_t)> unfedGroup = [&](DeviceId g, uint32_t depth) -> bool {
     if (const auto it = unfedMemo.find(g.value); it != unfedMemo.end()) return it->second;
     // Only a FREE group (off its track's path: nothing reaches its `x` but wires) that no voice context plays: a group on
@@ -2483,7 +2477,7 @@ WirePlan planWires(const Project& p, const Plan& pl, const std::vector<TrackDevs
     const ChainStage* stage = gd != nullptr && lib != nullptr ? lib->stageOf(*gd->device) : nullptr;
     bool unfed = depth < 64 && gd != nullptr && gd->offPath && !gd->plays && !gd->remote && !gd->hosted &&
                  (stage == nullptr || stage->in == ChainSignal::None);
-    for (const auto& [id, cable] : into.of(g)) {
+    for (const Wire* cable : into.of(g)) {
       if (!unfed) break;
       const Wire& w = *cable;
       // (planned wires name a group's main input by its patch's `x`; a document wire may still say kMainPort)
@@ -2536,7 +2530,7 @@ WirePlan planWires(const Project& p, const Plan& pl, const std::vector<TrackDevs
       const bool toGroup = tw != where.end() && isGroupDevice(*devs[tw->second.first][tw->second.second].device);
       auto mainName = [](std::string_view q) { return q == kMainPort || q == "x"; };
       bool overridden = false;
-      for (const auto& [id, cable] : into.of(w.to)) {
+      for (const Wire* cable : into.of(w.to)) {
         const Wire& o = *cable;
         if (o.normal || o.toMixer() || o.toRecordInput()) continue;
         if (!(o.param == w.param || (toGroup && mainName(o.param) && mainName(w.param)))) continue;
@@ -3107,13 +3101,13 @@ struct Build {
   std::vector<GroupEnd> ends;
   // SI.4: an instrument group's release ramp (its per-voice `env`, by the group's device id; none when enders end the
   // voices): a voice's signal summed into a member that runs once is faded by it first, as its Out terms are.
-  std::unordered_map<uint32_t, PortRef> rampEnv;
+  IdMap<PortRef> rampEnv;
   // WI.2 (lower.h "Cut wires"): where each wire and main-path link meets this patch (null: not wanted), this patch's
   // graph track index, and its track's main path (the link into each block on it).
   std::vector<WireEnd>* wireEnds = nullptr;
   // MX.5 (lower.h "Aligned cables"): this patch's aligned sets, and the set of each top-level block (its device id).
   std::vector<graph::AlignSet> align;
-  std::unordered_map<uint32_t, uint32_t> alignAt;
+  IdMap<uint32_t> alignAt;
   uint32_t graphTrack = 0;
   const MainPath* path = nullptr;
   // FD.2 (lower.h "Lane cables"): whether wire `w` is a lane cable (estimated wider than stereo: pq/document/lanes.h).
@@ -3149,8 +3143,8 @@ struct Build {
   // The Mix blocks of this patch's groups (mixDevice asks for each group: found in one pass over its devices and cables).
   struct MixBlocks {
     bool made = false;
-    std::unordered_map<uint32_t, uint32_t> of;     // the id of the group it is in → its lowered index (the first)
-    std::unordered_map<uint32_t, uint32_t> inner;  // SL.3: … of the replicated group whose inner instance it is in
+    IdMap<uint32_t> of;     // the id of the group it is in → its lowered index (the first)
+    IdMap<uint32_t> inner;  // SL.3: … of the replicated group whose inner instance it is in
     std::vector<uint8_t> driven;                   // per lowered device: a Mix block a cable goes into (empty: no Mix block)
   };
   MixBlocks mixBlocks;
@@ -3347,7 +3341,7 @@ const Build::MixBlocks& mixBlocksOf(Build& b, const LaneReplicas* reps) {
   if (m.made) return m;
   m.made = true;
   detail::countScan(Scan::GroupMixes);
-  std::unordered_map<uint32_t, uint32_t> at;  // device id → its first lowered index (made for a block in an inner instance)
+  IdMap<uint32_t> at;  // device id → its first lowered index (made for a block in an inner instance)
   for (uint32_t i = 0; i < b.td.size(); ++i) {
     const Device& d = *b.td[i].device;
     if (!d.active || b.td[i].callee == nullptr || !isGroupMixBlock(d)) continue;
@@ -3830,7 +3824,7 @@ std::vector<std::pair<uint32_t, uint16_t>> endersBehind(const Build& b, uint32_t
   };
   // BR22.C: a member's per-note signal that leaves the group past Out (its cable straight into the mixer or a block
   // outside) sounds like Out's: its Envelope decides the release too.
-  std::unordered_map<uint32_t, uint32_t> groupOf;
+  IdMap<uint32_t> groupOf;
   for (const LDev& d : b.td.devs) groupOf.emplace(d.device->id.value, d.device->group.value);
   auto inside = [&](uint32_t dev) {
     uint32_t at = b.td[dev].device->group.value;
@@ -4218,30 +4212,40 @@ void lowerSites(Build& b, uint32_t node, uint32_t track, const WirePlan& wp, std
     // PF.6: the node's input wires grouped by target (device, pin) in id order, and the single-signal terms by device
     // (one pass, not a scan of the node's wires per input).
     const std::span<const uint32_t> into = wp.wiresInto(node);  // this node's wires only (id order)
-    std::unordered_map<uint64_t, std::vector<uint32_t>> byPin;  // (device, pin) → positions in `into`
-    std::unordered_map<uint32_t, std::vector<uint32_t>> globalsTo;  // device → positions of its outGlobal wires
+    std::vector<std::pair<uint64_t, uint32_t>> byPin;  // (device, pin), position in `into`: sorted
+    const auto pinOf = [](const LWire& w) { return (static_cast<uint64_t>(w.toDev) << 16) | w.toPin; };
+    IdMap<std::vector<uint32_t>> globalsTo;  // device → positions of its outGlobal wires
     for (uint32_t i = 0; i < into.size(); ++i) {
       const LWire& w = wp.wires[into[i]];
       if (w.outGlobal) globalsTo[w.toDev].push_back(i);
-      else if (w.input && !w.toMixer) byPin[(static_cast<uint64_t>(w.toDev) << 16) | w.toPin].push_back(i);
+      else if (w.input && !w.toMixer) byPin.emplace_back(pinOf(w), i);
     }
+    std::sort(byPin.begin(), byPin.end());
     std::vector<std::pair<uint32_t, uint16_t>> done;  // (device, pin) of the single-signal sums made
     // PF.6: the patch's wires by target pin, made at the first input (instead of a scan of the patch per input). Wires
     // added below go to new nodes or to inputs already summed, so the index stays exact for the inputs still to come.
     bool indexed = false;
-    std::unordered_map<uint64_t, std::vector<graph::WireIndex>> wiresAt;
-    auto pinKey = [](PortRef r) { return (static_cast<uint64_t>(r.node) << 16) | r.port; };
+    // SS.8b: a chain of them per target node (first, then `next`; a node has few), not a list per pin.
+    std::vector<graph::WireIndex> firstAt, nextAt;
+    // Where the chain of `node` names wire `x` (null: it does not).
+    auto linkTo = [&](graph::NodeIndex target, graph::WireIndex x) -> graph::WireIndex* {
+      if (target >= firstAt.size()) return nullptr;
+      graph::WireIndex* at = &firstAt[target];
+      while (*at != graph::kNone && *at != x) at = &nextAt[*at];
+      return *at == x ? at : nullptr;
+    };
     for (uint32_t i = 0; i < into.size(); ++i) {
       const LWire& f = wp.wires[into[i]];
       if (!f.input || f.toMixer) continue;  // (TX.all-free: the mixer's wires are buildPatch's)
-      const std::vector<uint32_t>* group = nullptr;  // the (device, pin)'s wires, when `f` is its first
+      std::span<const std::pair<uint64_t, uint32_t>> group;  // the (device, pin)'s wires, when `f` is its first
       if (f.outGlobal) {
         const std::pair<uint32_t, uint16_t> key{f.toDev, f.toPin};
         if (std::find(done.begin(), done.end(), key) != done.end()) continue;
         done.push_back(key);
       } else {
-        group = &byPin.at((static_cast<uint64_t>(f.toDev) << 16) | f.toPin);
-        if (group->front() != i) continue;  // summed at its first wire
+        const auto lo = std::lower_bound(byPin.begin(), byPin.end(), std::pair<uint64_t, uint32_t>{pinOf(f), 0u});
+        if (lo->second != i) continue;  // summed at its first wire
+        group = {lo, std::find_if(lo, byPin.end(), [&](const auto& e) { return e.first != lo->first; })};
       }
       const PortRef pin{b.calls[f.toDev], f.toPin};
       // IG.1-2: the single-signal terms into an instrument group's Out: added once after the voices' sum (playGroup).
@@ -4268,19 +4272,23 @@ void lowerSites(Build& b, uint32_t node, uint32_t track, const WirePlan& wp, std
       // The pin's first wire (the lowest index), taken off: what the input read before.
       if (!indexed) {
         indexed = true;
-        for (graph::WireIndex x = 0; x < p.wireCount(); ++x) wiresAt[pinKey(p.wire(x).to)].push_back(x);
+        firstAt.assign(p.nodeCount(), graph::kNone);
+        nextAt.resize(p.wireCount());
+        for (graph::WireIndex x = 0; x < p.wireCount(); ++x) nextAt[x] = std::exchange(firstAt[p.wire(x).to.node], x);
       }
-      if (const auto at = wiresAt.find(pinKey(pin)); at != wiresAt.end() && !at->second.empty()) {
-        auto first = std::min_element(at->second.begin(), at->second.end());
-        const graph::WireIndex x = *first;
+      graph::WireIndex x = graph::kNone;
+      if (pin.node < firstAt.size())
+        for (graph::WireIndex c = firstAt[pin.node]; c != graph::kNone; c = nextAt[c])
+          if (p.wire(c).to == pin) x = std::min(x, c);
+      if (x != graph::kNone) {
         const graph::WireIndex last = p.wireCount() - 1;
         const PortRef moved = p.wire(last).to;
         const PortRef from = p.wire(x).from;
         p.disconnect(x);  // (the last wire takes its index)
-        at->second.erase(first);
+        graph::WireIndex* own = linkTo(pin.node, x);
+        *own = nextAt[x];
         if (last != x)
-          if (const auto m = wiresAt.find(pinKey(moved)); m != wiresAt.end())
-            std::replace(m->second.begin(), m->second.end(), last, x);
+          if (graph::WireIndex* link = linkTo(moved.node, last); link != nullptr) *link = x, nextAt[x] = nextAt[last];
         if (!(from == b.freeZero)) sum = from;
       }
       // SM.3: into a Bool input (a gate) the terms are reals: what it read before as its 0 / 1, the wires added, then
@@ -4291,7 +4299,7 @@ void lowerSites(Build& b, uint32_t node, uint32_t track, const WirePlan& wp, std
       // the other wires in id order.
       bool first = true;
       for (const bool chainPass : {true, false})
-        for (const uint32_t j : *group) {
+        for (const auto& [key, j] : group) {
           const LWire& w = wp.wires[into[j]];
           if (w.wire->chain != chainPass) continue;
           const PortRef src = arriving(w);
@@ -4301,7 +4309,7 @@ void lowerSites(Build& b, uint32_t node, uint32_t track, const WirePlan& wp, std
       if (gate) sum = ir.atom("gt", {sum, b.c0()}, wid(f, kWGate));
       if (pin.node != graph::kNone) {
         p.connect(sum, pin);
-        for (const uint32_t j : *group) b.wireEnd(wp.wires[into[j]].wire->id, sum, pin.node, wp.wires[into[j]].wire->id.value);  // WI.2
+        for (const auto& [key, j] : group) b.wireEnd(wp.wires[into[j]].wire->id, sum, pin.node, wp.wires[into[j]].wire->id.value);  // WI.2
       }
     }
   }
@@ -4559,7 +4567,7 @@ void panelTapsOf(Build& b) {
     return std::tie(x.device, x.kind, x.port, x.traces) < std::tie(y.device, y.kind, y.port, y.traces);
   });
   want.erase(std::unique(want.begin(), want.end()), want.end());
-  std::unordered_map<uint32_t, uint32_t> at;
+  IdMap<uint32_t> at;
   for (uint32_t k = 0; k < b.td.size(); ++k) at.emplace(b.td[k].device->id.value, k);
   // An output of a device here that a signal tap may take (the first two), or kNone.
   auto tappable = [&](DeviceId dev, const std::string& name, uint32_t& k, uint32_t& port) {
@@ -4686,14 +4694,14 @@ struct OsRegion {
   uint32_t group = 0;   // the outermost oversampled group (device id)
   uint32_t factor = 1;  // the region's factor
 };
-using OsRegions = std::unordered_map<uint32_t, OsRegion>;
+using OsRegions = IdMap<OsRegion>;
 OsRegions oversampledGroups(const Project& p) {
   OsRegions out;
   forEachTrack(p, [&](const Track& t, const Track*) {
-    std::unordered_map<uint32_t, const Device*> byId;
+    IdMap<const Device*> byId;
     for (const DevicePtr& d : t.devices) byId.emplace(d->id.value, d.get());
     auto factorOf = [](const Device& g) { return g.active ? groupOversampleFactor(g) : 1u; };
-    std::unordered_map<uint32_t, uint32_t> outer;  // device → its outermost oversampled group (self included)
+    IdMap<uint32_t> outer;  // device → its outermost oversampled group (self included)
     for (const DevicePtr& d : t.devices) {
       uint32_t o = 0;
       const Device* cur = d.get();
@@ -4705,7 +4713,7 @@ OsRegions oversampledGroups(const Project& p) {
       }
       if (o != 0) outer.emplace(d->id.value, o);
     }
-    std::unordered_map<uint32_t, uint32_t> factor;  // outermost group → the largest factor of its nest
+    IdMap<uint32_t> factor;  // outermost group → the largest factor of its nest
     for (const auto& [d, o] : outer) {
       uint32_t& f = factor[o];
       f = std::max(f, factorOf(*byId.at(d)));
@@ -4746,8 +4754,8 @@ void assignOversampleRegions(graph::Patch& p, const TrackDevs& devs, const WireP
   if (os.empty()) return;
   // Device id → its outermost oversampled group (absent: outside every region — the outermost group itself, whose
   // terminals are the region's edge, or a callee with a region of its own).
-  std::unordered_map<uint32_t, uint32_t> devRegion;
-  std::unordered_map<uint32_t, std::string> notePhase;  // outermost instrument group → its In terminal's note phase
+  IdMap<uint32_t> devRegion;
+  IdMap<std::string> notePhase;  // outermost instrument group → its In terminal's note phase
   for (const LDev& d : devs.devs) {
     const auto it = os.find(d.device->id.value);
     if (it == os.end() || d.remote || d.callee == nullptr) continue;
@@ -4767,13 +4775,13 @@ void assignOversampleRegions(graph::Patch& p, const TrackDevs& devs, const WireP
   };
   // Wire id → (region of from, region of to). A notes cable into a phase input computes the note's phase on the wire
   // (phasor of its Hz): into a region it is computed inside (a phase must not cross through the half-bands).
-  std::unordered_map<uint32_t, std::pair<uint32_t, uint32_t>> wireEnds;
+  IdMap<std::pair<uint32_t, uint32_t>> wireEnds;
   for (const LWire& w : wp.wires) {
     if (w.wire == nullptr) continue;
     const uint32_t to = w.toMixer ? 0u : regionOf(w.wire->to);
     wireEnds.emplace(w.wire->id.value, std::pair{w.phase ? to : regionOf(w.wire->from), to});
   }
-  std::unordered_map<uint32_t, uint16_t> regionId;  // outermost group → region id of this patch
+  IdMap<uint16_t> regionId;  // outermost group → region id of this patch
   auto region = [&](uint32_t group) -> uint16_t {
     if (const auto it = regionId.find(group); it != regionId.end()) return it->second;
     graph::OversampleRegion r;
@@ -5076,18 +5084,6 @@ Result<graph::Patch> buildPatch(const Plan& pl, uint32_t index, const LowerOptio
 }
 // ---- Rack chain params (T4.8): what the document derives for the lowered patch -------------------------------------
 
-// GU.1: whether `dev`.`name` (a real param of a lowered device) is DRIVEN — a lowered wire into the
-// param itself or an automation lane on it — so that its patch has its `curve` atom and its runtime param is the knob
-// position (lowerSites' rule; lower.h "Modulation wires").
-bool paramDriven(const Plan& pl, const TrackDevs& td, uint32_t dev, std::string_view name, const WirePlan& wp, uint32_t node) {
-  const LDev& d = td[dev];
-  if (d.callee == nullptr) return false;
-  if (pl.laneOf(d.device->id, name) != 0) return true;
-  for (const uint32_t wi : wp.wiresInto(node))
-    if (const LWire& w = wp.wires[wi]; w.toDev == dev && !w.input && d.callee->nodeName(w.paramNode) == name) return true;
-  return false;
-}
-
 // The params of plan node `index`'s blocks and of the cables into them.
 void addBlockParams(const Project& doc, const Plan& pl, uint32_t index, std::vector<LoweredParam>& out, const Callees* lib,
                     const WirePlan& wp, const TrackDevs& td) {
@@ -5109,6 +5105,13 @@ void addBlockParams(const Project& doc, const Plan& pl, uint32_t index, std::vec
     }
   // T4.1: every param of every lowered device (unconnected at the call: d<id>__<name> in the track patch).
   if (lib != nullptr) {
+    // GU.1: a param is DRIVEN (its patch has its `curve` atom, its runtime param is the knob position: lowerSites' rule; lower.h
+    // "Modulation wires") by an automation lane, or by a lowered cable: SS.8b: the pins those drive (device index << 32 | the param's
+    // node), sorted, not a look through all the track's cables per param.
+    std::vector<uint64_t> cabled;
+    for (const uint32_t wi : wp.wiresInto(index))
+      if (const LWire& w = wp.wires[wi]; !w.input && w.toDev != graph::kNone) cabled.push_back(uint64_t{w.toDev} << 32 | w.paramNode);
+    std::sort(cabled.begin(), cabled.end());
     for (uint32_t k = 0; k < td.size(); ++k) {
       const LDev& d = td[k];
       const std::string dev = std::to_string(d.device->id.value);
@@ -5122,7 +5125,7 @@ void addBlockParams(const Project& doc, const Plan& pl, uint32_t index, std::vec
         if (!d.bypass && pl.isLiteral(d.device->id)) continue;  // GU.f4: a literal of the patch, no runtime param
         // FD.11 (lower.h "Lane tabs"): a value block with lane offsets is driven (its knob position, + each offset).
         const LaneTabs tabs = name == kValueParam ? laneTabsOf(lib, &pl, d) : LaneTabs{};
-        const bool driven = !d.bypass && (tabs.lanes != 0 || paramDriven(pl, td, k, name, wp, index));
+        const bool driven = !d.bypass && (tabs.lanes != 0 || std::binary_search(cabled.begin(), cabled.end(), uint64_t{k} << 32 | v) || pl.laneOf(d.device->id, name) != 0);
         const double value = driven ? paramPosition(*d.device, name, decl) : paramValue(*d.device, name, decl);
         out.push_back(LoweredParam{"dev" + dev + ":" + name + (driven ? std::string(kPositionKeySuffix) : std::string()), index,
                                    "d" + dev + "__" + name, static_cast<float>(value), ParamRef::device(d.device->id, name),
@@ -5297,23 +5300,26 @@ thread_local uint64_t literalIndexes = 0;  // literalIndexesMade()
 
 // GU.f4: what lowersAsLiteral says of every value block of a project, indexed once (plan() asks it of all of them).
 struct LiteralIndex {
-  std::unordered_map<uint32_t, std::vector<const Wire*>> from;  // device id → the wires out of it
-  std::unordered_map<uint32_t, std::vector<const Wire*>> into;  // PF.6: device id → the wires into it
-  std::unordered_set<uint32_t> driven;                          // devices a wire goes into
-  std::unordered_set<uint32_t> laned;                           // devices with a lane on their `value`
-  std::unordered_map<uint32_t, const Device*> devices;
+  // SS.8b: device id → the last wire out of it / into it (its place in `next`), and each wire's one before it at the same end: not a
+  // list per device (a song of 78,000 cables: 100,000 of them, made anew at every edit of its structure).
+  struct Next {
+    const Wire* wire;
+    uint32_t out, in;
+  };
+  std::vector<Next> next;
+  IdMap<uint32_t> from, into;  // (into: the devices a wire goes into)
+  IdSet laned;                           // devices with a lane on their `value`
+  IdMap<const Device*> devices;
   explicit LiteralIndex(const Project& p) {
     ++literalIndexes;
     const size_t wires = wiresOf(p).size();
-    from.reserve(wires);
-    driven.reserve(wires);
-    into.reserve(wires);
+    next.reserve(wires);
+    const auto link = [&](IdMap<uint32_t>& last, DeviceId d) {
+      return d.valid() ? std::exchange(last.try_emplace(d.value, graph::kNone).first->second, static_cast<uint32_t>(next.size())) : graph::kNone;
+    };
     for (const Wire& w : wiresOf(p)) {
-      if (w.from.valid()) from[w.from.value].push_back(&w);
-      if (w.to.valid()) {
-        driven.insert(w.to.value);
-        into[w.to.value].push_back(&w);
-      }
+      const uint32_t out = link(from, w.from), in = link(into, w.to);
+      next.push_back({&w, out, in});
     }
     const uint32_t valueHash = deviceParamHash(kValueParam);
     forEachTrack(p, [&](const Track& t, const Track*) {
@@ -5344,11 +5350,11 @@ struct LiteralIndex {
       stack.pop_back();
       if (activeAtom(at) == nullptr) continue;  // the walk passes through active atom blocks only
       if (const auto in = into.find(at); in != into.end())
-        for (const Wire* w : in->second)
-          if (w->from.valid() && !w->toMixer()) mark(w->from.value);
+        for (uint32_t i = in->second; i != graph::kNone; i = next[i].in)
+          if (const Wire* w = next[i].wire; w->from.valid() && !w->toMixer()) mark(w->from.value);
     }
   }
-  std::unordered_set<uint32_t> choosing;  // PF.6: see above
+  IdSet choosing;  // PF.6: see above
   const Device* activeAtom(uint32_t id) const {
     const auto t = devices.find(id);
     return t != devices.end() && t->second->active && isAtomDevice(*t->second) ? t->second : nullptr;
@@ -5359,7 +5365,8 @@ struct LiteralIndex {
 bool feedsConstIn(const LiteralIndex& ix, const Device& d) {
   const auto out = ix.from.find(d.id.value);
   if (out == ix.from.end()) return false;
-  for (const Wire* w : out->second) {
+  for (uint32_t i = out->second; i != graph::kNone; i = ix.next[i].out) {
+    const Wire* w = ix.next[i].wire;
     if (!w->to.valid() || w->toMixer() || w->port != kValueOutput) continue;
     const auto t = ix.devices.find(w->to.value);
     if (t != ix.devices.end() && t->second->active && atomConstInput(*t->second, w->param)) return true;
@@ -5372,7 +5379,7 @@ bool literalIn(const LiteralIndex& ix, const Device& d) {
   const dsp::Curve* c = d.curve(kValueParam);  // the declared curve (linear 0 … 1) is neither stepped nor a constant
   const bool offAtZero = offAtZeroNow(d);        // LF.1 (model.h kValueOffAtZeroSetting): at 0, it chooses as a literal
   if (c == nullptr || !(c->step > 0.0 || c->min == c->max || offAtZero)) return false;
-  if (ix.driven.count(d.id.value) != 0 || ix.laned.count(d.id.value) != 0) return false;  // driven
+  if (ix.into.count(d.id.value) != 0 || ix.laned.count(d.id.value) != 0) return false;  // driven
   if (offAtZero) return ix.choosing.count(d.id.value) != 0;
   // AU.dsp (RB-DY H4): an undriven constant is its literal wherever it goes (a module's `k.k(0)`, `- 3 dB`): its knob
   // cannot move it, the optimiser folds it, and the sleep plan knows its value (0 is 0: max(0, −inf) is silent).
@@ -5382,8 +5389,8 @@ bool literalIn(const LiteralIndex& ix, const Device& d) {
   return ix.choosing.count(d.id.value) != 0;
 }
 
-std::unordered_set<uint32_t> literalValueBlocks(const Project& p) {
-  std::unordered_set<uint32_t> out;
+IdSet literalValueBlocks(const Project& p) {
+  IdSet out;
   std::optional<LiteralIndex> ix;  // built at the first stepped or constant value block
   forEachDevice(p, [&](const Device& d, const Track&) {
     const dsp::Curve* c = isValueDevice(d) ? d.curve(kValueParam) : nullptr;
@@ -5447,7 +5454,7 @@ bool lowersAsLiteral(const Project& p, const Device& d) {
   // Forward through active atom blocks to a choice: the first of them are known.
   const bool zeroes = d.setting(kValueOffAtZeroSetting) != nullptr;
   std::vector<uint32_t> next;
-  std::unordered_set<uint32_t> seen;
+  IdSet seen;
   for (const Into& x : into) {
     const std::string_view atom = atomDeviceName(*x.atom);
     if (intoChoice(atom, *x.wire) || (zeroes && intoProduct(atom, *x.wire))) return true;
@@ -5685,7 +5692,7 @@ uint32_t tuningNodeIndex(std::span<const TuningId> signals, TuningId t) noexcept
 }
 
 WireVec busCables(const Project& p) {
-  std::unordered_set<uint32_t> returns;
+  IdSet returns;
   for (const TrackPtr& r : p.returns)
     if (r->active) returns.insert(r->id.value);
   if (returns.empty()) return {};
@@ -5717,7 +5724,7 @@ FrozenKeep frozenKeep(const Project& p, const Track& t) {
   // Nodes: each block's In side 2k and Out side 2k + 1 (one node for a block that is not a group: 2k), the source 2n.
   // Reverse edges (target -> source) among them; a cable to another track marks its source needed; needed spreads back.
   const auto n = static_cast<uint32_t>(t.devices.size());
-  std::unordered_map<uint32_t, uint32_t> at;
+  IdMap<uint32_t> at;
   at.reserve(n);
   for (uint32_t k = 0; k < n; ++k) at.emplace(t.devices[k]->id.value, k);
   constexpr uint32_t kOut = graph::kNone;
@@ -5789,8 +5796,8 @@ namespace {
 // that do not keep running and its own mixer cables gone (the wires left out are listed: Inactive) -- and what lower()
 // needs to know of them.
 struct Frozen {
-  std::unordered_map<uint32_t, uint32_t> slot;  // frozen track id -> its render's clip slot
-  std::unordered_set<uint32_t> sourceOn;        // of those, the tracks whose own source still feeds another track
+  IdMap<uint32_t> slot;  // frozen track id -> its render's clip slot
+  IdSet sourceOn;        // of those, the tracks whose own source still feeds another track
   std::vector<DeviceId> keep, gone;
   std::vector<WireId> dropped;
 };
@@ -5801,8 +5808,8 @@ std::optional<Project> frozenProject(const Project& p, const LowerOptions& o, Fr
     if (t.frozen && t.active && (t.kind == TrackKind::Midi || t.kind == TrackKind::Audio)) frozen.push_back(&t);
   });
   if (frozen.empty()) return std::nullopt;
-  std::unordered_map<uint32_t, TrackPtr> replaced;  // track id -> its frozen form
-  std::unordered_set<uint32_t> gone;                // device ids not lowered
+  IdMap<TrackPtr> replaced;  // track id -> its frozen form
+  IdSet gone;                // device ids not lowered
   for (const Track* t : frozen) {
     if (o.captureOwn && o.captureOwn(t->id)) continue;
     const uint32_t slot = o.frozenSlotOf(t->id);
@@ -5810,7 +5817,7 @@ std::optional<Project> frozenProject(const Project& p, const LowerOptions& o, Fr
     FrozenKeep k = frozenKeep(p, *t);
     fz.slot.emplace(t->id.value, slot);
     if (k.source) fz.sourceOn.insert(t->id.value);
-    std::unordered_set<uint32_t> kept;
+    IdSet kept;
     for (const DeviceId d : k.blocks) kept.insert(d.value);
     auto nt = std::make_shared<Track>(*t);
     nt->devices.clear();
@@ -6149,7 +6156,7 @@ Result<LoweredProject> lower(const Project& doc, const LowerOptions& o, const Lo
   std::vector<uint32_t> ownTaps;  // FZ.2: the captureOwn tracks' graph indices (`export own` gets a bus)
   std::vector<uint32_t> recTaps;  // RT.2: the audio tracks recording from a cable (`export rec` gets a bus)
   std::vector<uint32_t> captures;  // BR22.Q: the armed ones on Resampling that do not play it
-  std::unordered_map<uint32_t, std::shared_ptr<const LoweredPatch>> prev;  // track id → its previous patch
+  IdMap<std::shared_ptr<const LoweredPatch>> prev;  // track id → its previous patch
   if (previous != nullptr)
     for (size_t j = 0; j < previous->trackIds.size(); ++j) prev.emplace(previous->trackIds[j].value, previous->patches[j]);
   for (uint32_t i = 0; i < pl.nodes.size(); ++i) {
@@ -6273,7 +6280,7 @@ Result<LoweredProject> lower(const Project& doc, const LowerOptions& o, const Lo
   // shadow's `out`. Only while a track resamples; B reaching no master: the master's own `out` (B adds nothing to it).
   // BR22.Q: only while B is armed or monitors In; unless it does the latter, a capture track reads the shadow for it.
   out.ownTracks = static_cast<uint32_t>(out.graph.tracks.size());
-  std::unordered_map<uint32_t, uint32_t> sourceOf;  // recording graph track → the graph track its source is in
+  IdMap<uint32_t> sourceOf;  // recording graph track → the graph track its source is in
   for (const LWire& w : wp.wires)
     if (w.toRecord && readsCable(w.toNode)) sourceOf[w.toNode] = w.fromNode;
   for (const Wire& w : cables->audioIns) {
@@ -6525,6 +6532,19 @@ std::vector<LoweredParam> CablePlan::liveParams(const Project& p, const std::vec
   return impl_->made.liveParams(p, soloed);
 }
 const std::vector<WireState>& CablePlan::wireStates() const noexcept { return impl_->states; }
+
+namespace {
+// Whether `a` and `b` are made of the very same tracks and cables (not equal ones: what points into one points into the other).
+bool sameObjects(const Project& a, const Project& b) noexcept {
+  return a.wires == b.wires && a.master == b.master && a.tracks == b.tracks && a.returns == b.returns;
+}
+}  // namespace
+const LaneWidths* CablePlan::laneWidths(const Project& p) const noexcept {
+  return impl_->made.c->asIs && sameObjects(impl_->of, p) ? &impl_->made.c->lanes : nullptr;
+}
+const VoiceContexts* CablePlan::voiceContexts(const Project& p) const noexcept {
+  return impl_->made.c->asIs && sameObjects(impl_->of, p) ? &impl_->made.c->contexts : nullptr;
+}
 
 LowerOptions viewLowerOptions(const DeviceLibrary* devices) {
   static const graph::PatchLibrary kNone;  // lint-static-ok: immutable

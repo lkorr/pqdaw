@@ -225,6 +225,10 @@ Result<std::unique_ptr<ShellApp>> ShellApp::create(WindowHost host, SDL_Window* 
   if (auto lib = loadDeviceLibrary()) sv.devices = std::move(*lib);  // SS.8 (else each link loads its own, and says why it cannot)
   sv.sampleMemory = std::make_shared<media::PoolBudget>();
   sv.recycle = app->host_.recycle;
+  sv.handBusy = [raw] {  // SS.8
+    constexpr uint64_t kPause = 250'000'000;
+    return (raw->lastInput_ != 0 && SDL_GetTicksNS() - raw->lastInput_ < kPause) || SDL_GetMouseState(nullptr, nullptr) != 0;
+  };
   sv.sessionUsed = [raw](uint32_t id, const std::string& dir) {
     return std::any_of(raw->tabs_.begin(), raw->tabs_.end(), [&](const auto& t) { return t->id() != id && t->context().usesSession(dir); });
   };

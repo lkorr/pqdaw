@@ -215,6 +215,18 @@ bool operator==(const Patch& a, const Patch& b) {
       !std::ranges::equal(a.regions(), b.regions()))
     return false;
 
+  // SS.8b: the same nodes and wires in the same places (an unchanged track lowered again: its two patches were made the same way): that
+  // is equal, and needs no order worked out.
+  const auto inPlace = [&] {
+    for (NodeIndex v = 0; v < a.nodeCount(); ++v)
+      if (!sameNode(a, v, b, v)) return false;
+    if (!std::ranges::equal(a.wires(), b.wires())) return false;
+    for (WireIndex w = 0; w < a.wireCount(); ++w)
+      if (!std::ranges::equal(a.wireVia(w), b.wireVia(w))) return false;
+    return true;
+  };
+  if (inPlace()) return true;
+
   const std::vector<NodeIndex> oa = canonicalOrder(a, a.adjacency());
   const std::vector<NodeIndex> ob = canonicalOrder(b, b.adjacency());
   const uint32_t n = a.nodeCount();

@@ -544,7 +544,7 @@ struct OffBlock {
   }
 };
 // What switched-off block `d` passes when it is neither on a main path nor inside a switched-off group.
-OffBlock offBlockOf(const Project& p, const Device& d) {
+OffBlock offBlockOf(const Project& p, const Device& d, const GroupIns* ins) {
   OffBlock o;
   const bool named = isGroupDevice(d) || isMetaDevice(d) || isPluginDevice(d);
   const graph::Patch* patch = named ? nullptr : builtinBlockPatch(d);
@@ -556,7 +556,7 @@ OffBlock offBlockOf(const Project& p, const Device& d) {
     for (graph::NodeIndex v = 0; v < patch->nodeCount() && o.outPort.empty(); ++v)
       if (patch->node(v).kind == graph::NodeKind::Output) o.outPort = patch->nodeName(v);
   }
-  o.gone = !isPluginDevice(d) && (named || patch != nullptr) && !mainInputPasses(p, d, patch);
+  o.gone = !isPluginDevice(d) && (named || patch != nullptr) && !mainInputPasses(p, d, patch, ins);
   return o;
 }
 // Whether `param` of a block of fixed width (a native engine, a plugin, a Send node) is a signal input, not a control.
@@ -592,12 +592,17 @@ LaneWidths solve(const Project& p, DeviceId aheadTo, std::string_view aheadParam
   });
   if (!any && all == nullptr) return result;
 
+  size_t blocks = 0;
+  forEachTrack(p, [&](const Track& t, const Track*) { blocks += t.devices.size(); });
   std::vector<Dev> devs;
-  std::unordered_map<uint32_t, uint32_t> indexOf;  // device id → devs
-  std::unordered_map<uint32_t, bool> midi;         // track id → a MIDI track
+  devs.reserve(blocks);
+  IdMap<uint32_t> indexOf;  // device id → devs
+  indexOf.reserve(blocks);
+  IdMap<bool> midi;         // track id → a MIDI track
   bool anyStereoLanes = false;  // SL.1: some lane module is set to stereo lanes (else every lane cable is mono lanes)
   std::vector<OffBlock> offs;             // CP.8: by devs index, ascending
   std::optional<MainLinks> mainLinks;     // … made at the first switched-off block outside every group
+  std::optional<GroupIns> groupIns;       // … at the first switched-off group off its track's path
   forEachTrack(p, [&](const Track& t, const Track*) {
     midi.emplace(t.id.value, t.kind == TrackKind::Midi);
     const size_t first = devs.size();
@@ -699,7 +704,10 @@ LaneWidths solve(const Project& p, DeviceId aheadTo, std::string_view aheadParam
           if (i + 1 < path->links.size()) o.out = path->links[i + 1];
         }
       }
-      if (!gone && !o.onPath) o = offBlockOf(p, *devs[k].device);
+      if (!gone && !o.onPath) {
+        if (!groupIns && isGroupDevice(*devs[k].device)) groupIns.emplace(p);
+        o = offBlockOf(p, *devs[k].device, groupIns ? &*groupIns : nullptr);
+      }
       o.dev = static_cast<uint32_t>(k);
       offs.push_back(std::move(o));
     }
@@ -1381,7 +1389,7 @@ struct CableWalk {
     bool none() const noexcept { return place == graph::kNone && module == graph::kNone; }
   };
   std::vector<Dev> devs;
-  std::unordered_map<uint32_t, uint32_t> indexOf;
+  IdMap<uint32_t> indexOf;
   std::vector<End> src, dst;             // per wire (wiresOf order)
   std::vector<uint32_t> fromDev, toDev;  // per wire: its ends' devices (kNone: a track's source / a mixer / unknown)
   std::vector<uint32_t> cable;           // per place: a module of the lane cable there (kNone: none)

@@ -93,7 +93,25 @@ std::vector<DevicePtr> flowOrder(const Track& t, const MainPath& path);
 //                   what is built for one channel)
 // `root`: the patch any other device plays (atom and value blocks: devices.h builtinBlockPatch), null: false.
 // (CP.8: the width estimate of lanes.h asks as well: a cable behind a switched-off block that passes nothing is no lane cable.)
-bool mainInputPasses(const Project& p, const Device& d, const graph::Patch* root);
+// `ins`: made of `p`, for who asks about several groups (null: each group asked about costs a walk over the whole song).
+class GroupIns;
+bool mainInputPasses(const Project& p, const Device& d, const graph::Patch* root, const GroupIns* ins = nullptr);
+
+// The cables out of the groups' In terminals, by group and in id order, with the block each goes into: one walk over the cables and
+// one over the blocks. Points into `p`, which outlives it.
+class GroupIns {
+public:
+  explicit GroupIns(const Project& p);
+  struct Cable {
+    uint32_t group = 0;
+    const Wire* wire = nullptr;
+    const Device* to = nullptr;  // (null: there is no such block)
+  };
+  std::span<const Cable> of(DeviceId group) const noexcept;
+
+private:
+  std::vector<Cable> by_;
+};
 
 // TX.all-free: `w` with kMainPort at each end that is its device's main port by name (so a cable drawn between two main
 // ports is a link of the path). `lib` resolves the patches (null: unchanged).

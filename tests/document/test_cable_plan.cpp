@@ -11,9 +11,17 @@
 #include <vector>
 
 #include "pq/document/devices.h"
+#include "pq/document/edit_devices.h"
 #include "pq/document/edit_panels.h"
 #include "pq/document/edit_tracks.h"
+#include "pq/document/instrument_groups.h"
+#include "pq/document/lanes.h"
 #include "pq/document/lower.h"
+#include "pq/document/main_path.h"
+#include "pq/document/meta.h"
+#include "pq/document/panel.h"
+#include "pq/document/plugin_devices.h"
+#include "pq/document/racks.h"
 #include "pq/document/store.h"
 #include "fuzz_edits.h"
 
@@ -77,6 +85,73 @@ void checkSame(const LoweredProject& a, const LoweredProject& b) {
       }
 }
 
+// A track's racks and stages, spelled out.
+std::string spelled(const std::vector<RackInfo>& racks) {
+  std::string s;
+  const auto n = [&](uint64_t v) { s += std::to_string(v) + ' '; };
+  for (const RackInfo& r : racks) {
+    s += "\nrack ", n(r.id.value), n(r.parent.value), n(r.instrument), n(r.voiceChains), n(r.selector.value), n(static_cast<uint64_t>(r.keyUnit));
+    for (const RackChain& c : r.chains) {
+      s += "\n  chain ", n(c.id.value), n(c.fed), n(c.active), n(c.solo), n(c.mixer.value), n(c.volumeBlock.value), n(c.keyZone.value), n(c.velocityZone.value), n(c.selectZone.value);
+      for (const Device* d : c.devices) n(d->id.value);
+    }
+    for (const RackMacro& m : r.macros) s += "\n  macro ", n(m.block.value);
+    for (const RackMapping& m : r.mappings) s += "\n  mapping ", n(m.wire.value), n(m.macro);
+  }
+  return s;
+}
+std::string spelled(const std::vector<ChainStage>& stages) {
+  std::string s;
+  for (const ChainStage& c : stages)
+    s += std::to_string(c.device->id.value) + ' ' + std::to_string(static_cast<int>(c.in)) + ' ' + std::to_string(static_cast<int>(c.out)) + ' ' +
+         std::to_string(c.input) + ' ' + std::to_string(c.offPath) + '\n';
+  return s;
+}
+std::string spelled(const VoiceContexts& v) {
+  std::string s;
+  for (const VoiceContext& c : v.list)
+    s += std::to_string(c.block->id.value) + ' ' + std::to_string(c.home->id.value) + ' ' + std::to_string(c.source.value) + ' ' + std::to_string(c.feed.value) + ' ' +
+         std::to_string(c.onPath) + '\n';
+  return s;
+}
+
+// SS.8b: who goes through a whole song puts its cables by track or by block once and hands them on, and what a plan has worked out on
+// the way is read again: the same answers as from the calls that look through all the cables.
+struct Tables {
+  uint32_t racks = 0, plugins = 0, planned = 0;
+  void check(const Project& p, const CablePlan& plan) {
+    const GroupMixIndex blocks(p);
+    const WiresByTrack byTrack = wiresByTrack(p, blocks);
+    const WiresByEnd into(wiresOf(p), &Wire::to);
+    const GroupIns ins(p);
+    const MainLinks links(p);
+    std::optional<VoiceContexts> voices;
+    forEachTrack(p, [&](const Track& t, const Track*) {
+      CAPTURE(t.id.value);
+      const auto it = byTrack.find(t.id.value);
+      const std::span<const Wire* const> own = it != byTrack.end() ? std::span<const Wire* const>(it->second) : std::span<const Wire* const>();
+      const std::vector<RackInfo> found = findRacks(p, t);
+      REQUIRE(spelled(findRacks(p, t, voices, own)) == spelled(found));
+      racks += static_cast<uint32_t>(found.size());
+      const MainPath path = mainPath(t, links);
+      REQUIRE(spelled(trackStages(p, t, path, own)) == spelled(trackStages(p, t)));
+      for (const DevicePtr& d : t.devices) {
+        CAPTURE(d->id.value);
+        REQUIRE(mainInputPasses(p, *d, nullptr, &ins) == mainInputPasses(p, *d, nullptr));
+        if (!isPluginDevice(*d)) continue;
+        ++plugins;
+        REQUIRE(exposedPluginParams(p, t, *d, into.of(d->id)) == exposedPluginParams(p, t, *d));
+        REQUIRE(pluginStripParams(p, t, *d, own) == pluginStripParams(p, t, *d));
+      }
+    });
+    if (const LaneWidths* w = plan.laneWidths(p)) REQUIRE(*w == laneWidths(p));
+    if (const VoiceContexts* v = plan.voiceContexts(p)) {
+      ++planned;
+      REQUIRE(spelled(*v) == spelled(voiceContexts(p)));
+    }
+  }
+};
+
 struct Checked {
   DocumentStore store;
   CablePlans plans;
@@ -90,6 +165,7 @@ struct Checked {
   std::vector<LoweredParam> told;
   std::vector<ParamRef> own;
   uint32_t stayed = 0;
+  Tables tables;
   ListenerId sub = store.subscribe([this](const StoreEvent& e) {
     if (e.kind == StoreEventKind::GestureCommit || e.before == e.after) return;
     if (e.kind == StoreEventKind::Reset || !paramsStayBut(*e.before, *e.after, e.changes)) staying = nullptr;
@@ -143,6 +219,7 @@ struct Checked {
     }
     told = params;
     own.clear();
+    tables.check(p, *plan);
     // OPT H2: of one block as of all of them.
     std::vector<DeviceId> alone;
     forEachDevice(p, [&](const Device& d, const Track&) {
@@ -154,6 +231,48 @@ struct Checked {
     return same;
   }
 };
+
+// A rack of effects with a rack inside a chain of it, a rack of instruments, each with a macro on a block inside; a plugin whose params
+// a macro, a cable from another track and its strip have.
+void racksAndPlugins(DocumentStore& store) {
+  IdSource& ids = store.ids();
+  const auto run = [&](const ops::EditResult& e) {
+    REQUIRE_MESSAGE(e.ok(), (e.ok() ? std::string() : e.error().message));
+    REQUIRE(store.dispatch(e->command).ok());
+    return *e;
+  };
+  const auto p = [&]() -> const Project& { return *store.current(); };
+  const auto valueIn = [&](DeviceId g) {
+    for (const DevicePtr& d : findDevice(p(), g).track->devices)
+      if (isValueDevice(*d) && groupContains(findDevice(p(), g).track->devices, g, d->id)) return d->id;
+    FAIL("no value block");
+    return DeviceId{};
+  };
+  const TrackId bus = run(ops::createTrack(p(), ids, TrackKind::Audio)).tracks.at(0), keys = run(ops::createTrack(p(), ids, TrackKind::Midi)).tracks.at(0);
+  const DeviceId outer = run(ops::addRack(p(), ids, bus, false)).devices.at(0);
+  const DeviceId echo = run(ops::addChainWithDevice(p(), ids, outer, "module:saturator", DeviceKind::AudioEffect)).devices.at(0);
+  (void)run(ops::mapMacro(p(), ids, outer, 0, valueIn(echo), std::string(kValueParam)));
+  const DeviceId synths = run(ops::addRack(p(), ids, keys, true)).devices.at(0);
+  const DeviceId lead = run(ops::addChainWithDevice(p(), ids, synths, "module:operator", DeviceKind::Instrument)).devices.at(0);
+  (void)run(ops::mapMacro(p(), ids, synths, 3, valueIn(lead), std::string(kValueParam)));
+  const DeviceId second = run(ops::addRack(p(), ids, bus, false)).devices.at(0);
+  (void)run(ops::addChain(p(), ids, second));
+  PluginRef ref;
+  ref.format = "vst3", ref.uid = "0123456789ABCDEF0123456789ABCDEF", ref.name = "Fx";
+  ref.mainIn = ref.mainOut = 2;
+  for (const uint32_t id : {7u, 9u, 12u, 20u}) {
+    PluginParamRef pr;
+    pr.id = id;
+    pr.name = "P" + std::to_string(id);
+    ref.params.push_back(pr);
+  }
+  const DeviceId fx = run(ops::addPluginDevice(p(), ids, bus, ref, false)).devices.at(0);
+  REQUIRE(store.dispatch(SetPluginParamConfigured{fx, 20, true}).ok());
+  const DeviceId lfo = run(ops::addDevice(p(), ids, keys, "module:lfo", DeviceKind::AudioEffect, ops::kOffPath)).devices.at(0);
+  const DeviceId near = run(ops::addDevice(p(), ids, bus, "module:lfo", DeviceKind::AudioEffect, ops::kOffPath)).devices.at(0);
+  (void)run(ops::connectWire(p(), ids, lfo, "y", fx, pluginParamName(9)));
+  (void)run(ops::connectWire(p(), ids, near, "y", fx, pluginParamName(12)));
+}
 
 void walk(std::initializer_list<uint64_t> seeds, uint32_t steps) {
   for (const uint64_t seed : seeds) {
@@ -185,9 +304,14 @@ void walk(std::initializer_list<uint64_t> seeds, uint32_t steps) {
     const TrackId room = run(ops::createTrack(*c.store.current(), ids, TrackKind::Return)).tracks.at(0);
     for (const TrackId t : {keys, drums}) REQUIRE(c.store.dispatch(SetSendLevel{t, room, -12.0f}).ok());
     f.go(40);
+    racksAndPlugins(c.store);
     uint32_t mixed = 0, mixedKept = 0, zeroed = 0, undone = 0;
     (void)c.look("the start");
     for (uint32_t i = 0; i < steps; ++i) {
+      if (i % 40 == 39) {  // (random edits take their tracks away in time)
+        racksAndPlugins(c.store);
+        (void)c.look("racks and plugins again");
+      }
       const Snapshot before = c.store.current();
       const Project& p = *before;
       std::vector<const Track*> tracks;
@@ -251,6 +375,10 @@ void walk(std::initializer_list<uint64_t> seeds, uint32_t steps) {
     CHECK(mixed > steps / 8);
     CHECK(zeroed > steps / 16);
     CHECK(undone > steps / 32);
+    MESSAGE("racks " << c.tables.racks << ", plugins " << c.tables.plugins << ", plans read " << c.tables.planned);
+    CHECK(c.tables.racks > steps);
+    CHECK(c.tables.plugins > steps / 4);
+    CHECK(c.tables.planned > steps / 10);
   }
 }
 
@@ -261,6 +389,43 @@ TEST_CASE("VS.27: a cable plan that is kept gives what a fresh one gives, over r
 }
 TEST_CASE("VS.27: a cable plan that is kept gives what a fresh one gives, over many random edits" * doctest::test_suite("slow")) {
   walk({12, 13, 14}, 160);
+}
+
+TEST_CASE("SS.8b: a plan lends its lane widths and instruments to who asks about the project it was made of, as it is") {
+  DocumentStore store;
+  store.setDeviceLibrary(&library());
+  const auto run = [&](const ops::EditResult& e) {
+    REQUIRE_MESSAGE(e.ok(), (e.ok() ? std::string() : e.error().message));
+    REQUIRE(store.dispatch(e->command).ok());
+    return *e;
+  };
+  const TrackId keys = run(ops::createTrack(*store.current(), store.ids(), TrackKind::Midi)).tracks.at(0);
+  const DeviceId synth = run(ops::addDevice(*store.current(), store.ids(), keys, "module:operator", DeviceKind::Instrument)).devices.at(0);
+  const Snapshot at = store.current();
+  const CablePlan plan(*at, library());
+  REQUIRE(plan.laneWidths(*at) != nullptr);
+  REQUIRE(plan.voiceContexts(*at) != nullptr);
+  CHECK(*plan.laneWidths(*at) == laneWidths(*at));
+  CHECK_FALSE(plan.voiceContexts(*at)->empty());
+  CHECK(spelled(*plan.voiceContexts(*at)) == spelled(voiceContexts(*at)));
+  // Another project's tracks are not what they point to.
+  REQUIRE(store.dispatch(SetDeviceActive{synth, false}).ok());
+  CHECK(plan.laneWidths(*store.current()) == nullptr);
+  CHECK(plan.voiceContexts(*store.current()) == nullptr);
+  store.undo();
+  CHECK(plan.voiceContexts(*store.current()) != nullptr);
+  // Racks and plugins, before anything else happens to them.
+  racksAndPlugins(store);
+  Tables tables;
+  tables.check(*store.current(), CablePlan(*store.current(), library()));
+  CHECK(tables.racks == 3);
+  CHECK(tables.plugins == 1);
+  CHECK(tables.planned == 1);
+  // A project the lowering works on a copy of (a note device is gone in it): not that of the document.
+  (void)run(ops::addDevice(*store.current(), store.ids(), keys, "note:arpeggiator", DeviceKind::Instrument, 0));
+  const CablePlan noted(*store.current(), library());
+  CHECK(noted.laneWidths(*store.current()) == nullptr);
+  CHECK(noted.voiceContexts(*store.current()) == nullptr);
 }
 
 TEST_CASE("VS.27: a cable plan does not outlive what it was made from") {

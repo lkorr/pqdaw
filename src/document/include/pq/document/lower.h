@@ -253,6 +253,8 @@ namespace pq::doc {
 inline constexpr uint32_t kMaxPolyphony = 128;
 
 class DeviceLibrary;
+struct LaneWidths;     // pq/document/lanes.h
+struct VoiceContexts;  // pq/document/instrument_groups.h
 // TMM.3: the meta-module expansions (and specialised device roots) a lowering calls ("Meta modules" below), kept alive
 // with it (LoweredProject::metaPatches).
 struct MetaPatches {
@@ -1239,6 +1241,11 @@ public:
   std::vector<LoweredParam> liveParams(const Project& project, const std::vector<TrackId>* soloed = nullptr) const;
   // ... and wireStates(project, devices).
   const std::vector<WireState>& wireStates() const noexcept;
+  // SS.8b: what else it worked out on the way, for a project that is made of the very same parts (null: it is another one, or the plan first
+  // took something out of it or put something in: note devices, bus and Audio In cables, stereo copies of groups): laneWidths(project)
+  // and voiceContexts(project), which points into `project`. A view that has just lowered it need not walk the song for them again.
+  const LaneWidths* laneWidths(const Project& project) const noexcept;
+  const VoiceContexts* voiceContexts(const Project& project) const noexcept;
 
 private:
   friend Result<LoweredProject> lower(const Project&, const LowerOptions&, const LoweredProject*, const CablePlan*);
@@ -1265,6 +1272,7 @@ public:
   // One that is there already (made on another thread): of() gives it out for as long as it serves. Gives back the one before it: the
   // last who lets go of a plan takes it apart (1 to 2 ms at 4,000 blocks), and that need not be the thread it is replaced on.
   std::shared_ptr<const CablePlan> take(std::shared_ptr<const CablePlan> plan, const DeviceLibrary& devices);
+  const CablePlan* last() const noexcept { return last_.get(); }  // (null: none made)
 
 private:
   std::shared_ptr<const CablePlan> last_;

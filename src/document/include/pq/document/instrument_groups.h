@@ -50,8 +50,8 @@ struct VoiceContext {
 
 struct VoiceContexts {
   std::vector<VoiceContext> list;
-  std::unordered_map<uint32_t, uint32_t> byBlock;   // block device id → index
-  std::unordered_map<uint32_t, uint32_t> byMember;  // a member of an instrument group → its group's index
+  IdMap<uint32_t> byBlock;   // block device id → index
+  IdMap<uint32_t> byMember;  // a member of an instrument group → its group's index
   // The context `d` is the block of, or a member of (nullptr: neither).
   const VoiceContext* blockOf(DeviceId d) const noexcept;
   const VoiceContext* memberOf(DeviceId d) const noexcept;

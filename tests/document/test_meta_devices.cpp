@@ -701,8 +701,7 @@ struct SweepRig : Doc {
   bool control(WireId w) const {
     for (const Wire& x : wiresOf(doc()))
       if (x.id == w) {
-        WiresByTarget into;
-        for (const Wire& y : wiresOf(doc())) into[y.to.value].push_back(&y);
+        const WiresByTarget into(wiresOf(doc()), &Wire::to);
         const bool c = carriesControl(doc(), x);
         CHECK(carriesControl(doc(), x, &into) == c);
         return c;

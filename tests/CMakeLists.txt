@@ -16,6 +16,7 @@ pq_add_test(pq_tests_smoke
 pq_add_test(pq_tests_core
   SOURCES
     core/test_result.cpp
+    core/test_id_map.cpp  # SS.8b
     core/test_alloc_trap.cpp
     core/test_sys_trap.cpp  # SW.B4
     core/test_aligned_buffer.cpp

@@ -243,7 +243,7 @@ std::vector<DevicePtr> flowOrder(const Track& t, const MainPath& path) {
 
 namespace {
 
-bool passes(const Project& p, const Device& d, const graph::Patch* root, uint32_t depth) {
+bool passes(const Project& p, const Device& d, const graph::Patch* root, uint32_t depth, const GroupIns* ins) {
   if (isMetaDevice(d)) {
     const meta::Type* type = meta::findType(metaDeviceType(d));
     const int32_t i = type != nullptr ? metaChainInput(d, *type) : -1;
@@ -253,12 +253,14 @@ bool passes(const Project& p, const Device& d, const graph::Patch* root, uint32_
   }
   if (isGroupDevice(d)) {
     if (depth > kMaxGroupDepth) return false;
+    std::optional<GroupIns> own;
+    if (ins == nullptr) ins = &own.emplace(p);
     bool any = false;
-    for (const Wire& w : wiresOf(p)) {
-      if (w.fromNoteSource() || w.toMixer() || w.from != d.id || w.port != kGroupInPort) continue;
+    for (const GroupIns::Cable& c : ins->of(d.id)) {
+      const Wire& w = *c.wire;
       any = true;
       if (w.to == d.id) continue;  // In → Out
-      const Device* t = findDevice(p, w.to).device;
+      const Device* t = c.to;
       if (t == nullptr) continue;
       if (isMetaDevice(*t)) {
         const meta::Type* type = meta::findType(metaDeviceType(*t));
@@ -266,7 +268,7 @@ bool passes(const Project& p, const Device& d, const graph::Patch* root, uint32_
         for (const meta::InputSpec& s : type->inputs)
           if (s.name == w.param && (s.kind != graph::Kind::Real || s.reads != meta::Reads::Signal)) return false;
       } else if (isGroupDevice(*t) && w.param == kMainPort) {
-        if (!passes(p, *t, nullptr, depth + 1)) return false;
+        if (!passes(p, *t, nullptr, depth + 1, ins)) return false;
       }
     }
     return any;
@@ -299,7 +301,27 @@ bool passes(const Project& p, const Device& d, const graph::Patch* root, uint32_
 
 }  // namespace
 
-bool mainInputPasses(const Project& p, const Device& d, const graph::Patch* root) { return passes(p, d, root, 0); }
+bool mainInputPasses(const Project& p, const Device& d, const graph::Patch* root, const GroupIns* ins) { return passes(p, d, root, 0, ins); }
+
+GroupIns::GroupIns(const Project& p) {
+  IdMap<const Device*> ends;
+  for (const Wire& w : wiresOf(p)) {
+    if (w.fromNoteSource() || w.toMixer() || w.port != kGroupInPort) continue;
+    by_.push_back({w.from.value, &w, nullptr});
+    ends.try_emplace(w.to.value, nullptr);
+  }
+  if (by_.empty()) return;
+  forEachDevice(p, [&](const Device& d, const Track&) {
+    if (const auto it = ends.find(d.id.value); it != ends.end() && it->second == nullptr) it->second = &d;
+  });
+  for (Cable& c : by_) c.to = ends.at(c.wire->to.value);
+  std::stable_sort(by_.begin(), by_.end(), [](const Cable& a, const Cable& b) { return a.group < b.group; });
+}
+
+std::span<const GroupIns::Cable> GroupIns::of(DeviceId group) const noexcept {
+  const auto lo = std::lower_bound(by_.begin(), by_.end(), group.value, [](const Cable& c, uint32_t id) { return c.group < id; });
+  return {lo, std::upper_bound(lo, by_.end(), group.value, [](uint32_t id, const Cable& c) { return id < c.group; })};
+}
 
 Wire canonicalWire(const Project& p, Wire w, const DeviceLibrary* lib) {
   if (!w.port.empty() && !w.fromNoteSource())
