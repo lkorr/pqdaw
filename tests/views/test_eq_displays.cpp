@@ -46,6 +46,7 @@
 #include "../../src/views/src/panel/curve_db.h"
 #include "../../src/views/src/visualizer/eq_shape.h"
 #include "../support/blocks.h"
+#include "../support/item_strip.h"
 #include "../support/late_edits.h"
 #include "../ui/golden_check.h"
 #include "../ui/thread_cpu.h"
@@ -60,6 +61,7 @@
 #include "pq/document/modules_eq.h"
 #include "pq/document/group_response.h"
 #include "pq/document/lower.h"
+#include "pq/document/item_strip.h"
 #include "pq/document/panel.h"
 #include "pq/ui/image.h"
 #include "pq/ui/overlay.h"
@@ -180,7 +182,7 @@ struct Alone {
     const doc::Panel* p = dev(*ctx.doc(), group).panel.get();
     REQUIRE(p != nullptr);
     CHECK(doc::bindingsProblem(doc::findTrackPtr(*ctx.doc(), track)->devices, group, *p) == "");
-    d = std::make_unique<TestDriver>(static_cast<uint32_t>(p->width * scale), static_cast<uint32_t>(p->height * scale), scale);
+    d = std::make_unique<TestDriver>(static_cast<uint32_t>(doc::shownWidth(*p) * scale), static_cast<uint32_t>(p->height * scale), scale);
     auto face = std::make_unique<panel::GroupPanelFace>(panel::docPanelSource(ctx, group, false),
                                                         panel::makeDocPanelTarget(ctx, group, [this]() -> Widget* { return host; }));
     host = &d->setRoot<panel::PanelHost>("panel", std::move(face));
@@ -704,6 +706,7 @@ TEST_CASE("EQ.4b strip and band panel: Q boxes read \"Q 0.71\", Stages boxes \"Ã
   run(a.st(), doc::ops::setBandType(*a.ctx.doc(), e.bands[0][0].group, 1));
   run(a.st(), doc::ops::setBandStages(*a.ctx.doc(), e.bands[0][0].group, 16));
   setUnits(a.st(), e.bands[0][1].q, 4.0);
+  test_blocks::openStrip(a.st(), a.group);  // EQ.7
   a.show(1.0f);
   panel::GroupPanelFace& f = a.face();
   (void)f.sync();
@@ -1842,7 +1845,7 @@ TEST_CASE("render: eq-default, eq-eight-bands, eq-lr-mode, eq-phase-delay, eq-al
     a.show();
     checkImage("eq-default", a.render());
   }
-  {  // Eight varied bands: a 16-stage high pass, a Q 40 bell, a notch, a 2-stage low pass; a spectrum behind; one selected.
+  {  // (its strip opened, EQ.7) Eight varied bands: a 16-stage high pass, a Q 40 bell, a notch, a 2-stage low pass; a spectrum behind; one selected.
     Alone a;
     doc::DocumentStore& st = a.st();
     for (const auto& [type, hz, db] : std::vector<std::tuple<uint32_t, double, double>>{{1, 40.0, 0.0}, {4, 1200.0, 8.0}, {3, 3200.0, 0.0}, {0, 17000.0, 0.0}})
@@ -1864,6 +1867,7 @@ TEST_CASE("render: eq-default, eq-eight-bands, eq-lr-mode, eq-phase-delay, eq-al
     setUnits(st, bandAt(8000.0).gain, -3.0);
     setUnits(st, bandAt(3200.0).q, 3.0);
     run(st, doc::ops::setBandStages(*a.ctx.doc(), bandAt(17000.0).group, 2));
+    test_blocks::openStrip(st, a.group);
     a.show();
     a.face().target().selectGroup(bandAt(1200.0).group);
     CHECK(panel::test::showSpectrum(a.element("response"), fakeSpectrum()));

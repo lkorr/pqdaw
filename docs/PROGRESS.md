@@ -4014,3 +4014,8 @@ Entries up to 2026-11-06 are in docs/archive/PROGRESS-2026-10-20_to_11-06.md.
 - Verified: `check`, no warnings: views 2939 + 43 slow (the slow ones before the last three repairs), document 986 + app 137, all green; both repairs of the view have a test that was red without them. No golden moved.
 - Perf / CPU-efficiency check: 134 tracks: a new arrangement 72 ms, 2 to 4 ms from the kept places; nothing is arranged while one looks, plays, turns or drags. No cables cross in the three test songs.
 - Live (own process, copies, null device): 23 tracks: drag to the top and the bottom, save and open again, shuffles, undo, the menus; 134 tracks: opened, shuffled. Not tried live: a group's row by its mixer (headless only).
+
+## 2026-12-25 18:55 · EQ.7 · task/IS.8d-marks
+- Did: every EQ starts with one band's column beside its display: the one that was clicked last, the first until then. "Bands" opens them (eight at most, as before) and the project keeps that. An EQ saved before the fold existed showed every column side by side (20 bands: 1758 units, now 618): it is laid out once more as the song is read. That is a step at load, which rule 6 rules out in general; it is there because the user has such songs.
+- Verified: `check`, no warnings: document 987 + 8 slow, views 2939 + 43 slow, app 137, all green. The tests that named the old default say the new one; those about other columns open the strip first (tests/support/item_strip.h). Goldens moved on purpose: eq-default, eq-lr-mode, eq-phase-delay, eq-all-views, eq-mod-ghost; eq-eight-bands and eq-dynamic are the opened strip and did not move.
+- Perf / CPU-efficiency check: less is made and drawn: the elements of one column instead of four to eight per EQ.

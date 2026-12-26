@@ -13,9 +13,8 @@
 // drawn for them. Everything fits: the face shows the panel itself.
 //
 // On the panel (all of it ordinary style fields, for any module):
-//   kItemsKind    the fold: a button (a name, how many there are, a chevron). "title"; "open" 0 / 1: as it is until the user
-//                 chooses; "widest": the most it shows open, in units (0: no limit). With a Data binding to the panel's own group
-//                 the user's choice is kept ON THE PANEL (kFoldChosenField, ops::setPanelFold): one undo step, saved, and a copy of
+//   kItemsKind    the fold: a button (a name, how many there are, a chevron). "title"; "widest": the most it shows open, in units (0: no
+//                 limit). Folded until the user opens it (EQ.7). With a Data binding to the panel's own group the user's choice is kept ON THE PANEL (kFoldChosenField, ops::setPanelFold): one undo step, saved, and a copy of
 //                 the module has it too. Without one it is view state, as every other fold's (panel.h "fold sections").
 //   an item       every element of a column has the number fields "section" (the fold's id) and kItemField (1 …, a column's own
 //                 number). Columns that lie over each other because only one row is shown at a time (an EQ's two chains) have
@@ -23,8 +22,8 @@
 //   kItemBarKind  in the section without an item: the bar under the columns, as long as the strip. It shows every item as a mark,
 //                 which of them are in the window, and moves it. Nothing on it while all of them are shown.
 // A panel has one strip (a second one shows all its columns, its fold is a plain button). It lies horizontally.
-// A panel from before its module laid the strip out like this (a saved EQ) has none: ops::foldItems lays it out first, and so does
-// the module's next edit that lays its panel out.
+// A panel from before its module laid the strip out like this has none: ops::foldItems lays it out first, and so does the module's next
+// edit that lays its panel out. EQ.7: a saved song's EQs get theirs as it is read (eqStripsRefreshed, modules_eq.h).
 
 #include <cstdint>
 #include <span>

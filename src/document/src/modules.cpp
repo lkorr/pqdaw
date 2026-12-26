@@ -1873,9 +1873,8 @@ constexpr float kStripTop = 12.0f, kEqHeight = kStripTop + 164.0f;  // a column'
 constexpr float kResponseX = 88.0f, kResponseY = 8.0f, kResponseW = 456.0f, kResponseH = kEqHeight - 16.0f;
 constexpr float kStripX = kResponseX + kResponseW + 10.0f, kColumnStep = 60.0f, kColumnW = 56.0f;
 constexpr uint32_t kMinColumns = 6;
-// VS.45 (item_strip.h): the strip shows itself open while it is no wider than kOpenColumns, folded to the selected band beyond;
-// opened, it shows kShownColumns at most.
-constexpr uint32_t kOpenColumns = 8, kShownColumns = 8;
+// VS.45, EQ.7 (item_strip.h): the strip shows the selected band alone until it is opened, then kShownColumns at most.
+constexpr uint32_t kShownColumns = 8;
 
 void addRole(Kit& k, const Sig& v, std::string_view setting, double role) { k.setting(v.dev, std::string(setting), role); }
 
@@ -2144,6 +2143,15 @@ Panel layBandPanel(const Panel& panel, const BandInfo& b) {
   return p;
 }
 
+bool eqStripCannotFold(const Panel& p) noexcept {
+  bool strip = false;
+  for (const PanelElement& e : p.elements) {
+    if (e.kind == kItemsKind) return false;
+    strip = strip || e.text(kEqTag, "") == kTagStrip;
+  }
+  return strip;
+}
+
 Panel layEqStrip(const Panel& panel, const std::vector<BandInfo> (&bands)[2]) {
   Panel p;
   p.height = panel.height;
@@ -2172,7 +2180,6 @@ Panel layEqStrip(const Panel& panel, const std::vector<BandInfo> (&bands)[2]) {
     if (!eq.valid()) f.bindings.clear();  // (its display is gone: the fold is view state)
     p.elements.push_back(tagged(std::move(f), kTagBands));
   }
-  p.elements[static_cast<size_t>(p.indexOf(fold))].setField(styleNumber("open", columns <= kOpenColumns ? 1.0 : 0.0));
   const size_t firstColumn = p.elements.size();
   uint32_t item = 0;
   for (uint32_t c = 0; c < 2; ++c) {

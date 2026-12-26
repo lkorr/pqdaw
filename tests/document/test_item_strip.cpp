@@ -130,10 +130,10 @@ TEST_CASE("VS.45: a strip's items by row, and the panel of a window of them") {
   CHECK(s.beside(60.0f, 20.0f, 84.0f).x == 60.0f);
   CHECK(s.aside(137.0f, 20.0f, 84.0f).x == 175.0f);   // the other way about
   CHECK(s.aside(0.0f, 162.0f, 84.0f).w == 200.0f);
-  CHECK(shownWidth(p) == 162.0f);
-  p.elements[1].setField(styleNumber("open", 0.0));
   CHECK(shownWidth(p) == 122.0f);
-  p.elements[1].setField(styleNumber(std::string(kFoldChosenField), 1.0));  // the user's choice before the default
+  p.elements[1].setField(styleNumber("open", 1.0));  // EQ.7: what an EQ of few bands said of itself before
+  CHECK(shownWidth(p) == 122.0f);
+  p.elements[1].setField(styleNumber(std::string(kFoldChosenField), 1.0));  // only the user opens it
   CHECK(shownWidth(p) == 162.0f);
   CHECK(foldLayout(p, [](const PanelElement&) { return false; }).width == 122.0f);
 
@@ -144,27 +144,26 @@ TEST_CASE("VS.45: a strip's items by row, and the panel of a window of them") {
   CHECK(shownWidth(none) == 70.0f);
 }
 
-TEST_CASE("VS.45: an EQ shows its columns while they are few, one of them beyond; its panel never grows without end") {
+TEST_CASE("EQ.7: an EQ shows one band until it is opened, however many it has; its panel never grows without end") {
   Doc d;
   {
     const ItemStrip s = itemStrip(d.panel());
     REQUIRE(s.any());
     CHECK(s.row(0).size() == 4);
-    CHECK(d.shown() == d.panel().width);  // a plain EQ: as it was
     const EqInfo e = *eqInfo(*d.store.current(), d.eq);
     for (size_t k = 0; k < 4; ++k) CHECK(s.row(0)[k].group == e.bands[0][k].group);
   }
-  d.bands(8);
-  CHECK(d.shown() == d.panel().width);
-  const float eight = d.shown();
-  d.bands(9);
   const float folded = d.shown();
-  CHECK(folded < eight - 300.0f);
+  CHECK(folded < 640.0f);
+  d.bands(8);
+  CHECK(d.shown() == folded);
+  const float eight = d.panel().width;
+  CHECK(eight > folded + 300.0f);
   d.bands(30);
   CHECK(itemStrip(d.panel()).row(0).size() == 30);
-  CHECK(d.shown() == folded);  // thirty are no wider than nine
+  CHECK(d.shown() == folded);
   d.run(ops::setPanelFold(*d.store.current(), d.eq, d.fold(), true));
-  CHECK(d.shown() == eight);   // … nor, opened, than eight
+  CHECK(d.shown() == eight);   // opened, thirty are no wider than eight
 }
 
 TEST_CASE("VS.45: however much of the strip shows, the Mix bar under it ends before its menu, and that at the right edge") {
@@ -261,6 +260,32 @@ TEST_CASE("VS.45: an EQ's panel broken apart on its parent's keeps a strip that 
   const float folded = shownWidth(q);
   d.run(ops::setPanelFold(*d.store.current(), outer, q.elements[static_cast<size_t>(s.fold)].id, true));
   CHECK(shownWidth(*findDevice(*d.store.current(), outer).device->panel) > folded + 150.0f);
+}
+
+TEST_CASE("EQ.7: a saved song's EQ whose bands could not fold yet shows one band when it is read; the rest of its panel stays") {
+  Doc d;
+  d.bands(20);
+  Panel old = fromBefore(d.panel());
+  PanelElement mine = el(old.nextId(), "label", 8.0f, 60.0f, 0, 0);  // (the user's own)
+  mine.y = 60.0f;
+  old.elements.push_back(mine);
+  d.run(ops::setGroupPanel(*d.store.current(), d.eq, std::make_shared<const Panel>(old)));
+  CHECK(d.shown() > 1700.0f);
+  const pq::Result<std::string> text = serializeProject(*d.store.current());
+  REQUIRE(text.ok());
+  const pq::Result<LoadedProject> back = parseProject(*text);
+  REQUIRE_MESSAGE(back.ok(), (back.ok() ? std::string() : back.error().message));
+  const Panel& now = *findDevice(*back->project, d.eq).device->panel;
+  REQUIRE(itemStrip(now).any());
+  CHECK(itemStrip(now).row(0).size() == 20);
+  CHECK(shownWidth(now) < 640.0f);
+  CHECK(now.find(mine.id) != nullptr);
+  // It is laid out once: saved and read again it is the same.
+  const pq::Result<std::string> again = serializeProject(*back->project);
+  REQUIRE(again.ok());
+  const pq::Result<LoadedProject> twice = parseProject(*again);
+  REQUIRE(twice.ok());
+  CHECK(*twice->project == *back->project);
 }
 
 TEST_CASE("VS.45: Fold Bands folds every EQ it is given in one step, and lays out one from an old song first") {

@@ -21,12 +21,14 @@
 #include <vector>
 
 #include "../support/blocks.h"
+#include "../support/item_strip.h"
 #include "../ui/golden_check.h"
 #include "pq/core/tap_ring.h"
 #include "pq/document/devices.h"
 #include "pq/document/edit_modules.h"
 #include "pq/document/edit_tracks.h"
 #include "pq/document/modules_eq.h"
+#include "pq/document/item_strip.h"
 #include "pq/document/panel.h"
 #include "pq/dsp/band_dynamics.h"
 #include "pq/dsp/print_store.h"
@@ -86,6 +88,7 @@ struct EqUi {
     ctx.setDeviceLibrary(&devLib());
     track = run(st(), doc::ops::createTrack(*st().current(), st().ids(), doc::TrackKind::Audio, {}, "Audio")).tracks.at(0);
     eq = test_blocks::addModule(st(), track, module);
+    if (doc::eqInfo(*st().current(), eq)) test_blocks::openStrip(st(), eq);  // EQ.7: every band's column
     ctx.setShelved(kNothingShelved);  // SV.1: the shared code is reached through the Device view
     auto s = Shell::create(d.tree(), ctx);
     REQUIRE_MESSAGE(s.ok(), (s.ok() ? "" : s.error().message));
@@ -367,7 +370,7 @@ void renderPanel(const std::string& name, std::string_view module, const std::fu
   ctx.setVisualizerPort(&prints);
   const doc::Panel& p = *doc::findDevice(*ctx.doc(), group).device->panel;
   CHECK(doc::bindingsProblem(doc::findTrackPtr(*ctx.doc(), track)->devices, group, p) == "");
-  TestDriver d(static_cast<uint32_t>(p.width * 2.0f), static_cast<uint32_t>(p.height * 2.0f), 2.0f);
+  TestDriver d(static_cast<uint32_t>(doc::shownWidth(p) * 2.0f), static_cast<uint32_t>(p.height * 2.0f), 2.0f);
   panel::PanelHost* host = nullptr;
   host = &d.setRoot<panel::PanelHost>("panel", std::make_unique<panel::GroupPanelFace>(panel::docPanelSource(ctx, group, false),
                                                                                          panel::makeDocPanelTarget(ctx, group, [&host]() -> Widget* { return host; })));
@@ -411,6 +414,7 @@ TEST_CASE("render: eq-dynamic, eq-band-dynamic (VS.11, 2x)") {
     run(st, doc::ops::setBandDynamic(*ctx.doc(), st.ids(), b[1].group, true, -36.0));
     run(st, doc::ops::setBandDynamic(*ctx.doc(), st.ids(), b[2].group, true, -24.0));
     working = b[1].group;
+    test_blocks::openStrip(st, eq);  // EQ.7
   }, [&](doc::DeviceId band) { return band == working ? 0.6f : 0.0f; });
   renderPanel("eq-band-dynamic", "eq_band", [](ViewContext& ctx, doc::DeviceId band) {
     setUnits(ctx.store(), doc::bandInfo(*ctx.doc(), band)->gain, 9.0);

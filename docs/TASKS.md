@@ -732,6 +732,7 @@ Starts now (IG.1–2 merged; IG.3 / IG.4 deferred, not prerequisites). Strictly 
 - [x] **EQ.4d Delay as its own view; 0 ms floor; delay folding bug** (user bug_reports/2026-11-08_12-29-32: magnitude, phase and delay views each open / close independently, all three at once; delay axis from 0 at the bottom; a 23-stage Q 5 allpass's delay folds negative: group delay from neighbouring wrapped-phase differences). 👁 *(merged 608ac318; wrapped phase of a fast-turning allpass is still a thicket: several turns per display point)*.
 - [ ] **EQ.5 Custom band types** (plan §Phases 5). Depends on EQ.4.
 - [ ] **EQ.6 Milestone -Full + critique.**
+- [x] **EQ.7 An EQ shows one band until it is opened** (user 2026-12-25: "they should just show only the one that you have currently clicked on, and you have to expand them"). 👁 The strip's fold (VS.45) is closed for every EQ, not only beyond eight bands; the user's own choice on an EQ stays. A song's EQs from before the fold existed get it as the song is read (`eqStripsRefreshed`).
 
 ### Bugs
 - [x] **TX.reset-default Delete / double-click on a value-block control resets to the module's default, not knob position 0** (found by TX.detent: a reset PA Amplitude goes silent, Pitch to −4800 c). *(merged 03fab80b; also VCA detents ×0 / ±1 / ±2, EQ Q 0.7071; Arc / Dial take Delete / Up / Down (Delete on a PA arc deleted the module))*

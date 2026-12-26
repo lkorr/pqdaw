@@ -35,6 +35,7 @@
 #include "pq/meta/registry.h"
 #include "pq/meta/wavetable.h"
 #include "pq/document/plugin_devices.h"
+#include "pq/document/modules_eq.h"
 #include "pq/document/modules_math.h"
 
 namespace pq::doc {
@@ -5119,6 +5120,7 @@ Result<LoadedProject> parseProject(std::string_view text, const LoadOptions& opt
       out = std::move(*rest);
     }
     if (out.project) out.project = mathTextsRefreshed(out.project);  // MX.16: circuits that print as programs now
+    if (out.project) out.project = eqStripsRefreshed(out.project);   // EQ.7: EQs that show one band until they are opened
     return out;
   } catch (const json::JsonFail& f) {
     return toError(f, text, options.fileName, true);

@@ -164,9 +164,13 @@ Panel layBandPanel(const Panel& panel, const BandInfo& band);
 BlockSet eqBlocks(IdSource& ids, const StockModuleOptions& o = {});
 // `panel` with its band strip laid out again for `bands` (A, B): the elements tagged as strip columns replaced, the
 // panel's width (and its plate) following the longest chain. Element ids: fresh ones past the panel's.
-// VS.45: the strip is a STRIP OF ITEMS (item_strip.h), one item a band, a row per chain: a face shows eight columns at most, and
-// with more than that it is folded to the band that is selected, unless the user chose (the fold, "Bands", keeps that: it stays).
+// VS.45: the strip is a STRIP OF ITEMS (item_strip.h), one item a band, a row per chain: a face shows the band that is selected, and eight
+// columns at most once the user opened it (the fold, "Bands", keeps that).
 Panel layEqStrip(const Panel& panel, const std::vector<BandInfo> (&bands)[2]);
+// EQ.7: an EQ's strip from before VS.45, all its columns side by side and no button that folds them. A song's are laid out again as it is
+// read (parseProject): with twenty bands such a face is five times as wide as its display.
+bool eqStripCannotFold(const Panel& p) noexcept;
+Snapshot eqStripsRefreshed(const Snapshot& s);
 
 // ---- MB.1: the Multiband Split (docs/plans/TD.md "MB.1"; pq/dsp/crossover.h) -----------------------------------------
 // module:multiband_split: a stereo input split into 2 … 5 bands (the group setting kMultibandBandsSetting; default 3),

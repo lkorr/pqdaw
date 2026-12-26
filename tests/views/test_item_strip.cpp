@@ -345,18 +345,26 @@ TEST_CASE("VS.45: broken apart onto a panel with a section of its own, the face 
   CHECK(a.face().worldSize().x == doctest::Approx(block.width));
 }
 
-TEST_CASE("VS.45: an EQ of few bands is the panel it was, and folds when the user says so") {
+TEST_CASE("EQ.7: a new EQ shows one band beside its display, the one that was clicked, and all of them when the user opens it") {
   Alone a(4);
-  CHECK(a.face().panel() == doc::findDevice(*a.ctx.doc(), a.eq).device->panel);  // no copy: the document's
-  CHECK(a.columns() == V{0, 1, 2, 3});
-  a.clickFold();
   CHECK(a.columns() == V{0});
+  const float one = a.face().worldSize().x;
+  a.d.click(a.at(a.node(2)));
+  a.d.step();
+  CHECK(a.columns() == V{2});
+  CHECK(a.face().worldSize().x == one);
+  a.clickFold();
+  CHECK(a.columns() == V{0, 1, 2, 3});
+  CHECK(a.face().panel() == doc::findDevice(*a.ctx.doc(), a.eq).device->panel);  // no copy: the document's
+  CHECK(a.face().worldSize().x > one + 200.0f);
+  a.clickFold();
+  CHECK(a.columns() == V{2});
   // The panel's editor works on every column.
   a.face().showWhole(true);
   CHECK(a.columns() == V{0, 1, 2, 3});
   CHECK(a.face().panel() == doc::findDevice(*a.ctx.doc(), a.eq).device->panel);
   a.face().showWhole(false);
-  CHECK(a.columns() == V{0});
+  CHECK(a.columns() == V{2});
 }
 
 TEST_CASE("VS.45: a control of a column that is not shown: a cable ends at its band's node, one of the other chain's at the fold") {
@@ -469,7 +477,7 @@ TEST_CASE("VS.45: a block in the circuit is as wide as the face it shows") {
   const float plain = width();
   addBands(st, eq, 30);
   const float many = width();
-  CHECK(many < plain);
+  CHECK(many == plain);  // EQ.7
   // A jack the user put right of the columns: its pin is on it, not where it would be with all of them.
   doc::PanelElement jack;
   jack.kind = "jack";
@@ -477,7 +485,8 @@ TEST_CASE("VS.45: a block in the circuit is as wide as the face it shows") {
   jack.bindings.push_back(doc::inputBinding(eq));
   run(st, doc::ops::addPanelElements(*st.current(), eq, {jack}));
   const float with = width();
-  CHECK(with < plain);
+  CHECK(with > plain);
+  CHECK(with < plain + 40.0f);
   const Node& node = v->patch().nodes[v->patch().nodeOf(eq)];
   const auto pin = std::find_if(node.inputs.begin(), node.inputs.end(), [](const Port& q) { return q.jack; });
   REQUIRE(pin != node.inputs.end());
@@ -487,7 +496,7 @@ TEST_CASE("VS.45: a block in the circuit is as wide as the face it shows") {
   run(st, doc::ops::setPanelFold(*st.current(), eq, p.elements[static_cast<size_t>(doc::itemStrip(p).fold)].id, true));
   const float open = width();
   CHECK(open > with + 300.0f);
-  CHECK(open < plain + 300.0f);
+  CHECK(open < 1100.0f);
   d.tree().setRoot(std::make_unique<Widget>());
 }
 

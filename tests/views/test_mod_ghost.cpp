@@ -25,6 +25,7 @@
 #include "pq/document/edit_panels.h"
 #include "pq/document/edit_tracks.h"
 #include "pq/document/modules_eq.h"
+#include "pq/document/item_strip.h"
 #include "pq/document/panel.h"
 #include "pq/meta/registry.h"
 #include "pq/ui/image.h"
@@ -389,7 +390,7 @@ TEST_CASE("render: eq-mod-ghost (2x) — an EQ band's Frequency modulated: its n
   const doc::Panel* p = doc::findDevice(*st.current(), eq).device->panel.get();
   REQUIRE(p != nullptr);
   constexpr float kScale = 2.0f;
-  TestDriver drv(static_cast<uint32_t>(p->width * kScale), static_cast<uint32_t>(p->height * kScale), kScale);
+  TestDriver drv(static_cast<uint32_t>(doc::shownWidth(*p) * kScale), static_cast<uint32_t>(p->height * kScale), kScale);
   panel::PanelHost* host = nullptr;
   auto face = std::make_unique<panel::GroupPanelFace>(panel::docPanelSource(ctx, eq, false),
                                                       panel::makeDocPanelTarget(ctx, eq, [&]() -> Widget* { return host; }));

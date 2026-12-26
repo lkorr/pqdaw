@@ -3870,4 +3870,27 @@ Snapshot mathTextsRefreshed(const Snapshot& s) {
   return cur;
 }
 
+// EQ.7 (modules_eq.h).
+Snapshot eqStripsRefreshed(const Snapshot& s) {
+  if (!s) return s;
+  std::vector<DeviceId> old;
+  forEachTrack(*s, [&](const Track& t, const Track*) {
+    for (const DevicePtr& d : t.devices)
+      if (isGroupDevice(*d) && d->hasPanel() && eqStripCannotFold(*d->panel)) old.push_back(d->id);
+  });
+  Snapshot cur = s;
+  ChangeSet cs;
+  for (const DeviceId g : old) {
+    const std::optional<EqInfo> e = eqInfo(*s, g);
+    if (!e) continue;
+    const PanelPtr panel = std::make_shared<const Panel>(layEqStrip(*findDevice(*s, g).device->panel, e->bands));
+    if (Res r = editDeviceAt(cur, g, cs, kChangeMeta, [&](Device& d) {
+          d.panel = panel;
+          return ok();
+        }))
+      cur = std::move(r).value();
+  }
+  return cur;
+}
+
 }  // namespace pq::doc

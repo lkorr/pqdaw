@@ -179,7 +179,7 @@ inline constexpr std::string_view kFoldKind = "fold";
 inline constexpr std::string_view kFoldParentField = "parent";
 inline constexpr std::string_view kFoldSectionField = "section";
 // VS.45: a fold that keeps the user's choice on the panel itself (item_strip.h; ops::setPanelFold): 1 open, 0 folded. Where it is set
-// it counts before "open".
+// it counts before "open". EQ.7: a strip of items has no "open": it is folded until the user opens it.
 inline constexpr std::string_view kFoldChosenField = "chosen";
 bool foldOpenByDefault(const PanelElement& e) noexcept;
 // BR21.E: GREYED. An element's number field "greyBy" (an element id of the same panel): while that element's selection is

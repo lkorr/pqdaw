@@ -29,6 +29,7 @@
 #include "pq/views/project_patch/project_patch_view.h"
 #include "pq/views/shell/shell.h"
 #include "../support/blocks.h"
+#include "../support/item_strip.h"
 #include "pq/document/main_path.h"
 #include "pq/ui/overlay.h"
 #include "views_test_util.h"
@@ -176,6 +177,7 @@ TEST_CASE("EQ.3 doc target: run() dispatches an op as one undo step (a refusal i
   };
   const doc::TrackId t = run(doc::ops::createTrack(*st.current(), st.ids(), doc::TrackKind::Audio, {}, "A")).tracks.at(0);
   const doc::DeviceId eq = run(doc::ops::pasteBlocks(*st.current(), st.ids(), t, doc::moduleBlocks(doc::ModuleKind::Eq))).devices.at(0);
+  test_blocks::openStrip(st, eq);  // EQ.7
   panel::GroupPanelFace face(panel::docPanelSource(ctx, eq, false), panel::makeDocPanelTarget(ctx, eq, []() -> Widget* { return nullptr; }));
   face.sync();
   panel::PanelTarget& target = face.target();

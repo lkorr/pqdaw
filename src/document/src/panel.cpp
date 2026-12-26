@@ -106,7 +106,10 @@ uint32_t Panel::nextId() const noexcept {
   return m + 1;
 }
 
-bool foldOpenByDefault(const PanelElement& e) noexcept { return e.number(kFoldChosenField, e.number("open", 1.0)) >= 0.5; }
+bool foldOpenByDefault(const PanelElement& e) noexcept {
+  if (e.kind == kItemsKind) return e.number(kFoldChosenField, 0.0) >= 0.5;  // EQ.7
+  return e.number(kFoldChosenField, e.number("open", 1.0)) >= 0.5;
+}
 
 FoldLayout foldLayout(const Panel& p, const std::function<bool(const PanelElement&)>& open,
                       const std::function<bool(const PanelElement&)>& shown) {

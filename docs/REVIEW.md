@@ -5525,3 +5525,7 @@ stripes), and the Display tab golden with the new rows. Not checked live.
 - The same for a group by its sum or mixer (its name still takes the whole group). Right click, Mixer Side does it without a drag.
 - In the bar: Order (Track Order, Name, Date Added, Size) and Shuffle. Is a shuffled song still easy to read? Ctrl+Z brings the last one back. With the view in a folder of songs the two are the folder's.
 - There is no Left: a row reads from left to right, its mixer would point into the song.
+
+## EQ.7 👁 One band beside the EQ's display (2026-12-25)
+- Open a song with EQs in it, and make a new one: only one column of sliders on the right. Click the points on the curve: the column is that band's. The coloured bar under it goes to the others, "Bands" opens all.
+- Before the first click it shows band 1. Or should it be empty until you click one?
