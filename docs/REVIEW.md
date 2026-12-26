@@ -5539,3 +5539,8 @@ stripes), and the Display tab golden with the new rows. Not checked live.
 ## SS.7 👁 Into a song with the wheel (2026-12-25)
 - Out of the song (Q, or Ctrl and the wheel), then Ctrl and the wheel over another one: when it is larger than the view and the wheel rests, it opens under your hand and you go on zooming, into its groups and tracks. Too early, too late?
 - A Live Set still wants a click, because that imports it.
+
+## AU1225 👁 After the audit (2026-12-25)
+- `Shift+F` on the circuit window: it now meets the edges of the app with square corners. Right?
+- The song map with very many songs: every one has its picture now, the far ones coarser. Change the theme: the pictures follow, one after the other.
+- Open a large song from the map: "Opening…" stands about half as long.

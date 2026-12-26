@@ -609,7 +609,8 @@ private:
     const float us = ctx.scale.factor, seen = seenOf(size, us);
     if (seen <= 0.0f || ctx.res.text == nullptr || ctx.res.uiFonts == nullptr) return;
     const Rect at = nameRect(is), clip = ctx.clip.toRect();
-    if (at.x1 < clip.x0 || at.x0 > clip.x1 || at.y1 < clip.y0 || at.y0 > clip.y1) return;
+    const float end = at.x0 + 1.4f * size * static_cast<float>(is.name.size() + is.tag.size() + 1);  // (no letter is wider)
+    if (end < clip.x0 || at.x0 > clip.x1 || at.y1 < clip.y0 || at.y0 > clip.y1) return;
     const ui::Theme& th = *ctx.res.theme;
     const float y = 0.5f * (at.y0 + at.y1);
     if (c_.renamingAt(node, node == kNone ? r : kNone)) return;  // (typed there now)

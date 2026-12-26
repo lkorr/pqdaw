@@ -9,9 +9,10 @@
 // it has, but none is drawn for it: from far out a folder of hundreds would keep the helper busy for minutes.
 //
 // Of each picture seen there is a small copy (kCell px, and its halves) on a shared page; one that is larger on the screen has the half of the picture that is
-// as large as it is there, or the next larger one, as a texture of its own: at most kOwn of them and kOwnBytes. Files are read and unpacked on a
-// thread of its own, made for the first, asleep between them. rest(): the view is back in the song: only the small ones are kept, and the maker
-// goes no further than the one it is at.
+// as large as it is there, or the next larger one, as a texture of its own: at most kOwn of them and kOwnBytes, and with the pages kBytes. One that
+// finds no room is not read again before there is some: the map rests however many are in sight. Files are read and unpacked on a thread of
+// its own, made for the first, asleep between them. rest(): the view is back in the song: only the small ones are kept, on kPagesKept pages, and the
+// maker goes no further than the one it is at.
 //
 // The files are the store's own (`dir` holds nothing else): one that belongs to no song of the map and is older than kKeptDays is deleted, once a run.
 //
@@ -42,8 +43,8 @@ class SongPictures {
 public:
   static constexpr uint32_t kCell = 128;       // px: no side of the small copies is longer
   static constexpr float kWorth = 40.0f;       // logical px wide
-  static constexpr size_t kPages = 4, kOwn = 32;
-  static constexpr uint64_t kOwnBytes = 80u << 20;
+  static constexpr size_t kPages = 16, kPagesKept = 4, kOwn = 32;  // a page: 40 small copies, 4 MB, made when the others are full
+  static constexpr uint64_t kOwnBytes = 80u << 20, kBytes = 96u << 20;
   static constexpr int kKeptDays = 30;
   static constexpr uint64_t kFrameBytes = 8u << 20;  // handed to the GPU in one frame (one larger than that: alone)
 
@@ -52,6 +53,8 @@ public:
     std::string song;   // its folder; a Live Set: the .als
     std::filesystem::path file;
     SongStamp of;       // the song as it is now
+    std::string look;   // SongLook::text(), and the canvas's shape in steps of kShape: with `of`, what the answer is about
+    long shape = 0;
     friend bool operator==(const Wanted&, const Wanted&) = default;
   };
   struct Canvas {  // the circuit's, as the pictures are drawn for it: device px, the UI scale's factor
@@ -62,7 +65,7 @@ public:
   };
   struct Maker {
     // These, the first one first, instead of those asked for before (none: nothing more); one that is being drawn is finished. For each that it
-    // comes to it calls made(), on the UI thread.
+    // comes to it calls made() with it, on the UI thread.
     virtual void make(std::vector<Wanted> songs, const SongLook& look, const Canvas& canvas) = 0;
 
   protected:
@@ -84,7 +87,7 @@ public:
     float px = 0.0f;  // how wide the whole picture was, or would have been, in device px
   };
   void look(const library::SongMap& map, std::span<const Seen> seen, const SongLook& look, const Canvas& canvas);
-  void made(uint32_t item, bool ok);
+  void made(const Wanted& w, bool ok);
   void rest();
   void stop();  // nobody looks any more: what is not begun yet is not drawn. The textures stay
   void take();  // what the thread has read since
@@ -111,7 +114,7 @@ private:
   static constexpr size_t kLevels = 12;
   static constexpr double kShape = 1.25;  // a canvas so much wider or higher: laid out anew for that
   struct Level {
-    enum class State : uint8_t { No, Asked, Read, Up, Failed } state = State::No;
+    enum class State : uint8_t { No, Asked, Read, Up, Failed, NoRoom } state = State::No;  // (NoRoom: read, and all there is was in sight)
     ui::Image image;            // Read: until it is drawn for the first time
     ui::TextureId texture = 0;  // Up: its own (0: it is in a cell)
     uint32_t cell = 0;
@@ -128,8 +131,8 @@ private:
     std::shared_ptr<const SongPictureHead> head;
     std::array<Level, kLevels> levels;
     uint32_t reading = 0;                // which reading of the file its levels are of
-    std::optional<Of> wants, made;       // of the maker; what it has answered to: not again for the same
-    std::filesystem::path file, next;    // where its head is from; where the maker puts the one it draws (an .als is another file each time Live saves it)
+    std::optional<Of> wants, made;       // asked of the maker; what it has answered to last: not again for the same
+    std::filesystem::path file;          // where its head is from (an .als is another file each time Live saves it)
     double since = -1.0;
   };
   struct Cell {
@@ -137,12 +140,20 @@ private:
     size_t level = 0;
   };
   static constexpr uint32_t kNoItem = 0xFFFFFFFFu;
+  struct Room {  // for others: what is free, and what was not seen in the last frame
+    size_t own = 0, cells = 0;
+    uint64_t bytes = 0;
+  };
 
   void run(std::function<void()> job);
   void work();
   void deliver(std::function<void()> result);
   void ask(uint32_t item, Entry& e, size_t level);
   bool upload(uint32_t item, Entry& e, size_t level, ui::TexturePool& pool);
+  std::optional<size_t> freeCell(ui::TexturePool& pool);
+  bool dropUnseen();  // the one with a texture of its own that was not seen for the longest; false: all are in sight
+  uint64_t ownMost() const noexcept;
+  Room room() const;
   void drop(Entry& e, size_t level);
   void dropAll(Entry& e);
   void sweep(const library::SongMap& map);
@@ -154,7 +165,7 @@ private:
   std::function<void()> changed_;
   Maker* maker_ = nullptr;
   std::unordered_map<uint32_t, Entry> entries_;
-  std::vector<Wanted> wanted_;
+  std::vector<uint32_t> wanted_;  // whose `wants` is set
   SongLook look_;
   std::string lookText_;
   uint64_t version_ = 1, frame_ = 1, asks_ = 0, bytes_ = 0, frameBytes_ = 0;
@@ -164,6 +175,8 @@ private:
   std::shared_ptr<ui::TexturePool> pool_;
   std::vector<ui::TextureId> pages_;
   std::vector<Cell> cells_;
+  size_t mostPages_ = kPages;  // fewer: the renderer gave no more
+  uint64_t full_ = 0;          // the frame in which there was no cell for one
 
   std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
   std::thread thread_;

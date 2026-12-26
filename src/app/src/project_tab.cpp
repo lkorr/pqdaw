@@ -71,6 +71,7 @@ Result<std::unique_ptr<ProjectTab>> ProjectTab::create(const AppServices& app, u
     lc.freeze = true;  // FZ.2: frozen tracks play their renders
     lc.sleepDir = flattenedDir();  // AF.3
     lc.sleepUsers = app.sleepUsers;
+    lc.devices = app.devices;
     lc.recycle = app.recycle;
     lc.pool.budget = app.sampleMemory;
     // BR.S / PB.8: an added plugin's block is painted ("Loading …") before the plugin loads; a project's plugins load
@@ -135,6 +136,7 @@ Result<std::unique_ptr<ProjectTab>> ProjectTab::create(const AppServices& app, u
   ctx.sampleAnalysis().setProjectCache(true);  // T6.8: <project>/cache/analysis, shared with the link's Beats job
   if (const std::string dir = localCacheDir(); !dir.empty())
     ctx.waveforms().setSharedCacheDir(std::filesystem::path(std::u8string(dir.begin(), dir.end())) / "waveforms");
+  const doc::Snapshot readAs = o.read != nullptr ? o.read->project.project : nullptr;
   if (!o.project.empty()) {
     // SW.U4: in the window a project that does not open leaves the app on its new empty set, the status line saying why
     // and what to do next (ViewContext::openProject), instead of quitting before a window shows. A screenshot of
@@ -155,15 +157,21 @@ Result<std::unique_ptr<ProjectTab>> ProjectTab::create(const AppServices& app, u
   t->shell_ = std::move(*shell);
   if (o.like == nullptr) markStartupPhase("views built");
   if (app.toggleFullscreen) ctx.setViewAction("view.toggleFullscreen", app.toggleFullscreen);
-  if (t->link_) t->attachLink(!o.project.empty(), o.like == nullptr, msSinceMainEntry());
+  if (t->link_) t->attachLink(!o.project.empty(), o.like == nullptr, msSinceMainEntry(), readAs, o.read);
   return t;
 }
 
 // The link follows the document from here on, and the views read it.
-void ProjectTab::attachLink(bool projectLoaded, bool firstTab, double startMs) {
+// `read`: what was made of `readAs` on the thread that read it.
+void ProjectTab::attachLink(bool projectLoaded, bool firstTab, double startMs, const doc::Snapshot& readAs, ReadProject* read) {
   ProjectLink* lk = link_.get();
   views::ViewContext* vc = ctx_.get();
   lk->setUiPoster(poster());  // T5.4: a finished sample load republishes the audio sequences on the UI thread
+  // T4.1: the device view's catalog; before the document is announced: the link and the circuits share one cable plan of it then
+  // (ProjectLink::cablePlan). The displays wait for the link's lowering, as attach() tells them.
+  vc->setLoweringProvided(true);
+  vc->setDeviceLibrary(&lk->devices());
+  if (read != nullptr) read->giveTo(*vc, readAs);  // SS.8 (it has been opened: with a sample found elsewhere it is another one by now, and made anew)
   lk->attach(*vc);
   lk->setInsideShown([vc](std::vector<doc::TrackId>& out) {
     vc->circuitsShown(out);    // AF.2
@@ -193,8 +201,7 @@ void ProjectTab::attachLink(bool projectLoaded, bool firstTab, double startMs) {
       this);
   // (the poll is armed by the first kPluginPump: the link wakes it when its first plugin instance exists, so an app
   // without plugins never wakes for it)
-  vc->setDeviceLibrary(&lk->devices());  // T4.1: the device view's catalog (one load per process)
-  vc->setModulationSource(lk);           // T4.7: the modulated knobs' live rings
+  vc->setModulationSource(lk);  // T4.7: the modulated knobs' live rings
   // TX.spectrum: the device displays' spectra and measured responses read the link's analysis taps
   vc->setAnalysisSource([lk](doc::DeviceId d) { return lk->deviceAnalysisTap(d); }, lk->engine().config().sampleRate);
   lk->onAnalysisTaps = [vc] { vc->analysisTapsChanged(); };

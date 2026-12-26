@@ -1245,7 +1245,8 @@ private:
 Result<LoweredProject> lower(const Project& project, const LowerOptions& options, const LoweredProject* previous, const CablePlan* plan);
 // A view's options (a circuit): the library, and nothing of a player's.
 LowerOptions viewLowerOptions(const DeviceLibrary* devices);
-// How many plans this thread has taken apart: tests count it.
+// How many plans this thread has made, and taken apart: tests count them.
+uint64_t cablePlansMade() noexcept;
 uint64_t cablePlansFreed() noexcept;
 // The plan of the project asked about last: the same object while it serves.
 class CablePlans {

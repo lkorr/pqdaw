@@ -222,6 +222,52 @@ TEST_CASE("islands (IS.8): a group's buttons stand right of its name while the p
   CHECK(u.history() == h);
 }
 
+TEST_CASE("islands (IS.8): the buttons stay at the group under a resting pointer when an undo takes a block of another track away") {
+  Groups u;
+  (void)u.run(doc::ops::addDevice(u.now(), u.ctx.store().ids(), u.synths, "atom:gain", doc::DeviceKind::AudioEffect));  // (its nodes are before Keys')
+  u.rest();
+  const uint32_t before = u.pp().nodeOf(u.g);
+  u.d.move(u.at(u.a));
+  REQUIRE(u.canvas().labelButtons(before));
+  CHECK(u.d.press("Ctrl+Z") == KeyResult::Action);
+  const uint32_t now = u.pp().nodeOf(u.g);
+  REQUIRE(now != kNone);
+  REQUIRE(now != before);
+  CHECK(u.canvas().labelButtons(now));
+}
+
+TEST_CASE("islands (IS.4): the last letter of a wide name is painted when nothing but its place is") {
+  Ui u;
+  (void)u.run(doc::ops::renameTrack(u.now(), u.bass, "WARM MOOG"));
+  u.header(u.bass);
+  u.open();
+  const Island is = u.pp().islands[u.pp().bandOf(u.bass)];
+  REQUIRE(is.name == "WARM MOOG");
+  constexpr float size = 30.0f;  // px: letters, no shapes
+  View v = u.canvas().view();
+  const IRect cv = u.canvas().rect();
+  v.zoom *= static_cast<double>(size / (is.nameSize * u.canvas().deviceScale()));
+  const double us = static_cast<double>(u.d.tree().scale());
+  v.x = static_cast<double>(is.nameX) - 0.25 * static_cast<double>(cv.w) / (us * v.zoom);
+  v.y = static_cast<double>(is.nameY) - 0.5 * static_cast<double>(cv.h) / (us * v.zoom);
+  u.canvas().setView(v);
+  REQUIRE(u.d.render().ok());
+  const Vec2 at = u.dev({is.nameX, is.nameY});
+  const Rect g{at.x + 6.1f * size, at.y - 0.7f * size, at.x + 7.2f * size, at.y + 0.7f * size};  // the G
+  REQUIRE(cv.contains({g.x1, g.y1}));
+  const auto letters = [&](const DrawList& dl) {
+    const Vec2 white = dl.whiteUv();
+    return std::count_if(dl.vertices().begin(), dl.vertices().end(), [&](const Vertex& p) {
+      return p.pos.x >= g.x0 && p.pos.x <= g.x1 && p.pos.y >= g.y0 && p.pos.y <= g.y1 && (p.uv.x != white.x || p.uv.y != white.y);
+    });
+  };
+  CHECK(letters(u.d.drawList()) > 0);
+  DrawList part;
+  part.reset(u.d.tree().width(), u.d.tree().height());
+  u.d.tree().paint(part, u.d.resources(), u.d.now(), IRect{static_cast<int32_t>(g.x0), static_cast<int32_t>(g.y0), static_cast<int32_t>(size), static_cast<int32_t>(1.4f * size)});
+  CHECK(letters(part) > 0);
+}
+
 TEST_CASE("islands (IS.8): an opened chain of a rack has its M and S there too, between Bypass and close") {
   Ui u;
   u.header(u.keys);

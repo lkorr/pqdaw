@@ -134,14 +134,29 @@ std::vector<Wire> notesPastOff(const Project& p, const WireList& cables) {
   };
   const auto intoMain = [](const Wire& w) { return !w.toMixer() && (w.param.empty() || w.param == "x"); };
   const auto outOfMain = [](const Wire& w) { return !w.fromNoteSource() && (w.port.empty() || w.port == "y"); };
+  // The cables in question, and the blocks at their ends in one walk (findDevice for each walks the whole project).
+  std::vector<const Wire*> behind;
+  std::unordered_map<uint32_t, DeviceLoc> ends;
+  for (const Wire& w : cables)
+    if (outOfMain(w) && intoMain(w) && offBlock(w.from) != nullptr) {
+      behind.push_back(&w);
+      ends.try_emplace(w.to.value);
+    }
+  if (behind.empty()) return out;
+  forEachDevice(p, [&](const Device& d, const Track& t) {
+    if (const auto it = ends.find(d.id.value); it != ends.end() && it->second.device == nullptr) it->second = DeviceLoc{&t, &d, 0};
+  });
+  // The cables into main inputs by the block they end at, each block's in their order: made for the first instrument behind one.
+  std::vector<std::pair<uint32_t, const Wire*>> into;
   // The cable that brings whole notes into `d`: from a MIDI track, from the In of a group they reach, or into the switched-off
   // block before it.
   std::vector<DeviceId> asked;  // the blocks this search has been to: none gave notes (each once: loops, and ways that meet again)
   std::function<const Wire*(DeviceId)> notesInto = [&](DeviceId d) -> const Wire* {
     if (std::find(asked.begin(), asked.end(), d) != asked.end()) return nullptr;
     asked.push_back(d);
-    for (const Wire& w : cables) {
-      if (w.to != d || !intoMain(w)) continue;
+    auto at = std::lower_bound(into.begin(), into.end(), d.value, [](const auto& a, uint32_t id) { return a.first < id; });
+    for (; at != into.end() && at->first == d.value; ++at) {
+      const Wire& w = *at->second;
       if (w.fromNoteSource()) {
         if (w.port.empty() && midiTrack(p, w.noteSource)) return &w;
       } else if (w.port == kGroupInPort) {
@@ -152,10 +167,15 @@ std::vector<Wire> notesPastOff(const Project& p, const WireList& cables) {
     }
     return nullptr;
   };
-  for (const Wire& w : cables) {
-    if (!outOfMain(w) || !intoMain(w) || offBlock(w.from) == nullptr) continue;
-    const DeviceLoc to = findDevice(p, w.to);
+  for (const Wire* cable : behind) {
+    const Wire& w = *cable;
+    const DeviceLoc& to = ends.find(w.to.value)->second;
     if (to.device == nullptr || !to.device->active || !playsBehind(p, *to.track, *to.device)) continue;
+    if (into.empty()) {  // (`w` itself is one)
+      for (const Wire& x : cables)
+        if (intoMain(x)) into.emplace_back(x.to.value, &x);
+      std::stable_sort(into.begin(), into.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+    }
     asked.clear();
     const Wire* notes = notesInto(w.from);
     if (notes == nullptr) continue;
@@ -350,6 +370,24 @@ VoiceContexts voiceContexts(const Project& p) {
         if (const uint32_t ctx = contextAbove(i); ctx != UINT32_MAX)
           out.byMember.emplace(t.devices[static_cast<size_t>(i)]->id.value, ctx);  // GU.2: a member at any depth runs in its outermost instrument group
   });
+  return out;
+}
+
+std::vector<DeviceId> notesMayReach(const Project& p, const Track& t) {
+  std::vector<DeviceId> out;
+  std::unordered_map<uint32_t, const Device*> byId;
+  byId.reserve(t.devices.size());
+  for (const DevicePtr& d : t.devices) byId.emplace(d->id.value, d.get());
+  for (const Wire& w : wiresOf(p)) {
+    if (w.toMixer() || !w.to.valid() || byId.count(w.to.value) == 0) continue;
+    if (w.fromNoteSource()) {
+      if (w.port.empty() && midiTrack(p, w.noteSource)) out.push_back(w.to);
+    } else if (w.from.valid()) {
+      const auto it = byId.find(w.from.value);
+      const Device* from = it != byId.end() ? it->second : findDevice(p, w.from).device;
+      if (from == nullptr || !from->active || isNoteDevice(*from)) out.push_back(w.to);
+    }
+  }
   return out;
 }
 

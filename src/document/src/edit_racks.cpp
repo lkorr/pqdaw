@@ -318,7 +318,7 @@ Arrival detail::arrivesInChain(const Project& p, DeviceId chain, uint32_t index)
   const RackChain& c = *r->findChain(chain);
   const bool fi = instrumentFirst(p, *r, c);
   if (r->instrument && !fi) return out;  // (it has no instrument yet: nothing sounds in it)
-  out.voices = voiceContexts(p).of(chain) != nullptr;
+  out.voices.reset(), out.chain = chain, out.in = &p;
   const size_t at = std::clamp<size_t>(index == kAppend ? c.devices.size() : index, fi ? 1 : 0, c.devices.size());
   if (at == 0) {
     out.from = endsOf(p, chain).feeds;

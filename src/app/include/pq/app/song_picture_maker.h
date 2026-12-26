@@ -26,13 +26,18 @@ namespace pq::app {
 int songPictureChildMain(const char* look, const char* scale);
 
 // Asks it. A song that breaks it, or that takes longer than kPatience, has no picture, and the next one gets a new helper; kGiveUp of those in a
-// row: there is none for the rest of the run. The helper ends with this process, however that ends.
+// row: there is none for the rest of the run. Such a song is noted beside its picture (".no": the size and time of its file), and while it is that
+// file not tried again for kAgainDays: else the same few would come first in every run, and end it for all others. The helper ends with this
+// process, however that ends.
+// A song whose file is only in a cloud (a placeholder) has none: looking at the map downloads nothing. Once somebody has opened it, it is asked
+// for again as any that failed: when it was saved, or in the next run.
 class SongPictureMaker final : public views::SongPictures::Maker {
 public:
   static constexpr double kPatience = 90.0, kIdle = 20.0;  // seconds
   static constexpr int kGiveUp = 4;
+  static constexpr int kAgainDays = 7;
   // From a thread of its own, once for each song that was asked for and not taken back by a later make().
-  using Made = std::function<void(uint32_t item, bool ok, const std::string& why)>;
+  using Made = std::function<void(const views::SongPictures::Wanted& song, bool ok, const std::string& why)>;
 
   explicit SongPictureMaker(std::string exe, Made made, double patience = kPatience, double idle = kIdle);
   ~SongPictureMaker();

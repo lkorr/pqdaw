@@ -72,6 +72,7 @@ struct AppServices {
   std::shared_ptr<media::PoolBudget> sampleMemory;  // TB.8: one limit for all tabs
   std::shared_ptr<views::Clipboards> clipboards;    // TB.9: a copy in one tab is pasted in another
   std::shared_ptr<EditorSizes> editorSizes;         // SS.2: how large the plugins' editors are
+  std::shared_ptr<const doc::DeviceLibrary> devices;  // SS.8: one for all tabs' links, and for a song read for the next tab. Null: each link's own
   std::shared_ptr<views::SongSpace> songSpace;      // SS.1: the songs folder, the same map in every tab
   std::function<bool(uint32_t id, const std::string& dir)> sessionUsed;  // TB.7: a tab but `id` needs that Unsaved folder
   std::function<void(std::string_view, const ui::ThemeParts&)> applyTheme;  // TH.1
@@ -134,7 +135,7 @@ public:
 
 private:
   ProjectTab(const AppServices& app, uint32_t id, std::unique_ptr<ui::UiTree> tree);
-  void attachLink(bool projectLoaded, bool firstTab, double startMs);
+  void attachLink(bool projectLoaded, bool firstTab, double startMs, const doc::Snapshot& readAs, ReadProject* read);
   void makeEditors();
   void setUpLibrary(ProjectTab* like);
   void pumpEditors();

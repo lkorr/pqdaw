@@ -3566,7 +3566,14 @@ void ProjectCanvas::beforeRebuild() {
   }
   portMaybe_ = portWire_ = false;
   keepNode_ = keyOf(dragNode_);
+  keepBypass_ = keyOf(bypassHover_);
   keepBand_ = dragBand_ < pp.bands.size() ? pp.bands[dragBand_].track : doc::TrackId{};
+  keepRuler_ = drag_ == Drag::LaneRuler && laneRulerBand_ < pp.bands.size() ? pp.bands[laneRulerBand_].track : doc::TrackId{};
+  keepSegment_ = {};
+  if (const std::vector<uint32_t>& of = view_.scene().modelEdge; drag_ == Drag::MaybeRoute && routeSeg_.wire < of.size() && of[routeSeg_.wire] < pp.edges.size()) {
+    const Edge& e = pp.edges[of[routeSeg_.wire]];
+    keepSegment_ = {e.wire, e.hop, e.drawnTo != kNone};
+  }
   keepFrom_ = from_.valid() ? keyOf(from_.node) : NodeKey{};
   keepFromPort_.clear();
   keepFromInput_ = from_.input;
@@ -3577,11 +3584,31 @@ void ProjectCanvas::beforeRebuild() {
   }
 }
 
+bool ProjectCanvas::findSegment() {
+  if (!keepSegment_.wire.valid()) return false;
+  const ProjectPatch& pp = view_.patch();
+  const std::vector<uint32_t>& of = view_.scene().modelEdge;
+  for (uint32_t w = 0; w < of.size(); ++w) {
+    if (of[w] >= pp.edges.size()) continue;
+    const Edge& e = pp.edges[of[w]];
+    if (!e.routable || e.wire != keepSegment_.wire || e.hop != keepSegment_.hop || (e.drawnTo != kNone) != keepSegment_.elsewhere) continue;
+    const circuit::OrthoPath* path = cablePath(w);
+    if (path == nullptr || path->free[routeSeg_.slot].seg == circuit::kOrthoNone) return false;
+    routeSeg_.wire = w, routeSeg_.seg = path->free[routeSeg_.slot].seg, routeSeg_.vertical = path->free[routeSeg_.slot].vertical;
+    return true;
+  }
+  return false;
+}
+
 void ProjectCanvas::afterRebuild() {
   renameMoved();
   readWarnings();  // IS.8d
   const ProjectPatch& pp = view_.patch();
   if (pp.layout != groundLayout_) ground_ = makeGround(groundLayout_ = pp.layout, *this);  // IS.2
+  bypassHover_ = findKey(keepBypass_);  // (the pointer may rest for long)
+  rebaseBand();
+  if (drag_ == Drag::LaneRuler) laneRulerBand_ = keepRuler_.valid() ? pp.bandOf(keepRuler_) : kNone;
+  if (drag_ == Drag::MaybeRoute && !findSegment()) drag_ = Drag::None, routeSeg_ = {};  // (the press is let go of)
   bool lost = false;
   if (keepNode_.valid) {
     dragNode_ = findKey(keepNode_);
@@ -3609,7 +3636,7 @@ void ProjectCanvas::afterRebuild() {
   // BR.AB: likewise the cable a VCA drop is over (its kept selection's scene indices went with the old scene).
   mergeEdge_ = kNone;
   mergeKeep_ = {};
-  keepNode_ = keepFrom_ = {};
+  keepNode_ = keepFrom_ = keepBypass_ = {};
   keepBand_ = {};
   const bool indexed = drag_ == Drag::Wire || drag_ == Drag::MaybeMoveDevice || drag_ == Drag::MoveDevice || drag_ == Drag::Nudge ||
                        drag_ == Drag::MaybeMoveMixer || drag_ == Drag::MoveMixer || drag_ == Drag::MaybeMoveAlone || drag_ == Drag::MoveTrack ||
@@ -3629,6 +3656,8 @@ void ProjectCanvas::afterRebuild() {
   liftBuilt_ = false;
   liftModel_.clear();
   liftScene_.clear();
+  if (drag_ != Drag::None) pruneDrag();
+  if (drag_ == Drag::MoveDevice || drag_ == Drag::MoveTrack) target_ = {};  // (as drop_: its islands are the old model's)
   if (liftDragging()) liftDrag();
   else if (!settle_.on) updateColumn(true);  // CI.2
   else if (!settleLift()) settle_ = {};  // IS.7a: on its way still
@@ -4222,6 +4251,7 @@ void ProjectCanvas::endCut(bool keep) {
 // IS.9: a flight or a zoom across a large project (its faces too are made only where they are seen) passes dozens of displays nobody can read
 // yet. Curves not worked out so far wait until the zoom stands, then those in view come a portion a paint.
 void ProjectCanvas::paint(ui::PaintContext& ctx) {
+  if (std::exchange(lightsAway_, false) && lightTimer_ == 0) lightTimer_ = requestReadoutTimer();
   if (SpaceLayer* const space = view_.songsAround(); space != nullptr && scene() != nullptr && space->alone()) {
     const ui::IRect clip = ui::intersect(ctx.clip, rect());
     if (clip.empty()) return;

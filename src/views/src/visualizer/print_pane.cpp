@@ -258,6 +258,7 @@ void PrintPane::arrange(LayoutPass& pass) {
 
 void PrintPane::catchUp() {
   if (pending_ || away_) printsChanged();
+  else if (lift_.moving()) requestFrame();  // (it stood still while a window lay over it)
   if (!away_) return;
   if (playTimer_ == 0) {  // it stands still
     away_ = false;

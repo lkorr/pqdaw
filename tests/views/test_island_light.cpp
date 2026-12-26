@@ -292,3 +292,27 @@ TEST_CASE("island light (PL.1): it goes with the zoom, not over the window's edg
   u.d.advance(0.5);
   CHECK(u.meters.all == reads);
 }
+
+TEST_CASE("island light (AU1225): under a window as large as the app the levels are not read; they are again once it is closed") {
+  Sound u;
+  REQUIRE(u.d.enableGpu().ok());  // (a window hides what is under it by its theme)
+  u.play({{u.keys, -6.0f}});
+  REQUIRE(u.canvas().lightsPolling());
+  ui::OverlayLayer* layer = ui::OverlayLayer::of(u.canvas());
+  REQUIRE(layer != nullptr);
+  ui::Widget& over = layer->open(std::make_unique<ui::FloatingWindow>("over", "Over", 100.0f, 100.0f), ui::FloatingWindow::floatingOptions({0.0f, 0.0f, 200.0f, 200.0f}, 1.0f));
+  static_cast<ui::FloatingWindow&>(over).setFilled(true);
+  u.d.advance(0.5);
+  CHECK_FALSE(u.canvas().lightsPolling());
+  CHECK_FALSE(u.canvas().cableGlowPolling());
+  CHECK(u.light(u.keys) == 0.0f);
+  const int reads = u.meters.all;
+  u.d.advance(0.5);
+  CHECK(u.meters.all == reads);
+  layer->close(over);
+  u.d.advance(0.2);
+  CHECK(u.canvas().lightsPolling());
+  CHECK(u.canvas().cableGlowPolling());
+  CHECK(u.meters.all > reads);
+  CHECK(u.light(u.keys) > ProjectCanvas::kLightLeast);
+}

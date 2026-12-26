@@ -222,6 +222,7 @@ Result<std::unique_ptr<ShellApp>> ShellApp::create(WindowHost host, SDL_Window* 
   };
   sv.tabs = raw;
   sv.sleepUsers = std::make_shared<SleepFolderUsers>();
+  if (auto lib = loadDeviceLibrary()) sv.devices = std::move(*lib);  // SS.8 (else each link loads its own, and says why it cannot)
   sv.sampleMemory = std::make_shared<media::PoolBudget>();
   sv.recycle = app->host_.recycle;
   sv.sessionUsed = [raw](uint32_t id, const std::string& dir) {
@@ -233,10 +234,10 @@ Result<std::unique_ptr<ShellApp>> ShellApp::create(WindowHost host, SDL_Window* 
   // SS.1: read on its own worker when someone looks out past the song.
   sv.songSpace = std::make_shared<views::SongSpace>(songPlacesFile(), songsFolderDir(), [raw](std::function<void()> fn) { raw->post(std::move(fn)); }, songPicturesDir());
   // SS.2: a second pqdaw draws them, as they are looked at.
-  if (!app->host_.songPictureExe.empty()) app->pictureMaker_ = std::make_unique<SongPictureMaker>(app->host_.songPictureExe, [raw](uint32_t item, bool ok, const std::string& why) {
-    raw->post([raw, item, ok, why] {
+  if (!app->host_.songPictureExe.empty()) app->pictureMaker_ = std::make_unique<SongPictureMaker>(app->host_.songPictureExe, [raw](const views::SongPictures::Wanted& song, bool ok, const std::string& why) {
+    raw->post([raw, song, ok, why] {
       if (!ok) std::fprintf(stderr, "pqdaw: no picture of a song: %s\n", why.c_str());
-      if (raw->services_.songSpace) raw->services_.songSpace->pictures().made(item, ok);
+      if (raw->services_.songSpace) raw->services_.songSpace->pictures().made(song, ok);
     });
   });
   sv.songSpace->pictures().setMaker(app->pictureMaker_.get());
@@ -257,7 +258,8 @@ Result<std::unique_ptr<ShellApp>> ShellApp::create(WindowHost host, SDL_Window* 
         if (shown) raw->notifyTabs();  // (it may have been this very tab: saved there since)
         if (shown) raw->flown(from, discarded);
         return shown ? std::string() : raw->front().context().status();
-      }});
+      },
+      sv.devices});
   // TH.1; TB.5: a tab shown again takes over the choice another tab made (ProjectTab::follow), which is applied already.
   sv.applyTheme = [raw](std::string_view id, const ui::ThemeParts& parts) {
     if (raw->theme_.first == id && raw->theme_.second == parts) return;
@@ -578,8 +580,10 @@ bool ShellApp::openNow(const std::string& dir, ReadProject* read) {
       }
     if (replaceable(front())) {  // as a new window's empty page: nobody wants it kept beside
       front().letGo();
-      if (read != nullptr) front().context().openProject(dir, std::move(read->project), read->repairs);
-      else if (!front().context().openProject(dir).ok()) return false;
+      if (read != nullptr) {
+        read->giveTo(front().context(), read->project.project);
+        front().context().openProject(dir, std::move(read->project), read->repairs);
+      } else if (!front().context().openProject(dir).ok()) return false;
       front().context().fitTimeWindow();
       return true;
     }

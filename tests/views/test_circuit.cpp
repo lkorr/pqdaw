@@ -563,6 +563,50 @@ TEST_CASE("circuit: hit testing, click / Shift / Ctrl selection, rubber band, Es
   CHECK(canvas.selection().nodes.empty());
 }
 
+TEST_CASE("circuit: of a long dashed line the dashes in view are made, and in a part of it the same ones") {
+  TestDriver d(800, 600);
+  auto& canvas = d.setRoot<CircuitCanvas>("circuit");
+  const auto doc = load(stdlibPath("filters/svf.pqp"));
+  // Wire 0 as a send that runs straight over everything, seen from close by at its middle.
+  const auto show = [&](float half) {
+    const std::shared_ptr<CircuitScene> sc = buildScene(*doc->find("svf_core"));
+    SceneWire& w = sc->wires.at(0);
+    const float y = sc->y0 - 400.0f;
+    std::erase_if(sc->segments, [](const SceneSegment& s) { return s.wire == 0; });
+    w.firstPoint = static_cast<uint32_t>(sc->points.size()), w.pointCount = 2;
+    sc->points.push_back({-half, y});
+    sc->points.push_back({half, y});
+    sc->segments.push_back({0, w.firstPoint});
+    w.x0 = -half, w.x1 = half, w.y0 = w.y1 = y;
+    w.curve = w.dashed = true;
+    indexScene(*sc);
+    canvas.setScene(sc, false);
+    CircuitCanvas::View v;
+    v.zoom = 8.0;
+    v.x = -50.0, v.y = static_cast<double>(y) - 37.5;
+    canvas.setView(v);
+    REQUIRE(d.render().ok());
+    return d.drawList().vertices().size();
+  };
+  const size_t little = show(100.0f), all8000 = show(4000.0f);
+  CHECK(canvas.stats().wiresPainted == 1);
+  CHECK(all8000 < little + 1000);  // (all of them: 5,800 dashes of 8 vertices)
+  const auto line = [&](const DrawList& dl) {  // the vertices about the line, between x = 420 and 480
+    std::vector<Vec2> at;
+    for (const Vertex& p : dl.vertices())
+      if (p.pos.x > 420.0f && p.pos.x < 480.0f && std::fabs(p.pos.y - 300.0f) < 4.0f) at.push_back(p.pos);
+    return at;
+  };
+  const std::vector<Vec2> all = line(d.drawList());
+  CHECK(all.size() >= 32);
+  DrawList part;
+  part.reset(800, 600);
+  d.tree().paint(part, d.resources(), d.now(), IRect{400, 280, 100, 40});
+  const std::vector<Vec2> some = line(part);
+  REQUIRE(some.size() == all.size());
+  for (size_t i = 0; i < all.size(); ++i) CHECK((some[i].x == all[i].x && some[i].y == all[i].y));
+}
+
 TEST_CASE("circuit: hovering a node names it in the info view (atom name and summary, kinds of terminals, pins)") {
   TestDriver d(800, 600);
   auto& canvas = d.setRoot<CircuitCanvas>("circuit");

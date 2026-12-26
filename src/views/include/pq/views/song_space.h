@@ -7,7 +7,7 @@
 // NOTHING HERE TOUCHES A SONG. The folder is listed; what is written is songs.json, beside the tags.
 //
 // WHEN THE DISK IS READ. songs.json when a circuit is first shown (a few hundred KB for a thousand songs). The folder itself only when
-// someone looks out past the song (look()), at most every kLookAgain seconds, and after the open song was saved somewhere. With a poster (the app) both the
+// someone looks out past the song (look()), at most every kLookAgain seconds and kRest times as rarely as it takes, and after the open song was saved somewhere. With a poster (the app) both the
 // reading and the writing are on one worker thread, made for the first of them and asleep between them; without one (tests) done at once.
 //
 // UI thread only, but for the worker's own part.
@@ -66,7 +66,9 @@ public:
   const library::SongMap& map() const noexcept { return map_; }
   // Someone looks at it: the folder is read again when that was a while ago (`now`: whatever it was).
   void look(bool now = false);
-  static constexpr double kLookAgain = 3.0;  // seconds
+  static constexpr double kLookAgain = 3.0, kRest = 20.0;  // seconds; … or so many times what the last reading took
+  // … which is this, in seconds (a tree of ten thousand folders takes one, a share many).
+  static double again(double took) noexcept { return took * kRest > kLookAgain ? took * kRest : kLookAgain; }
   SongPictures& pictures() noexcept { return pictures_; }  // SS.2
   uint32_t scans() const noexcept { return scans_; }  // so far (tests)
 
@@ -105,7 +107,7 @@ private:
   void changed();
   bool edited(bool did);
   void read();
-  void took(uint64_t serial, library::SongTree tree);
+  void took(uint64_t serial, library::SongTree tree, double seconds);
   void write();
   void run(std::function<void()> job);  // on the worker (no poster: here)
   void work();
@@ -116,7 +118,7 @@ private:
   library::SongMap map_;
   bool remembered_ = false;
   uint64_t serial_ = 0;    // of the scan whose result counts
-  double lastRead_ = -1e9;
+  double lastRead_ = -1e9, readTook_ = 0.0;
   uint32_t scans_ = 0;
   std::vector<Listener*> listeners_;
   std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);

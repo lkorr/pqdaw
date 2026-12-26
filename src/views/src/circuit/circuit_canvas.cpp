@@ -1319,6 +1319,7 @@ struct CircuitCanvas::Impl final : FaceHost {
   }
   uint32_t glowTimer = 0;
   double glowLast = -1.0;  // OP.2: the tree time of the last glow poll (−1: none since it stopped)
+  bool glowAway = false;              // AU1225: the last poll saw that there is something to light, and nobody to see it: the next paint polls again
   bool glowWasLive = false;           // the last poll saw the sources live (one more poll after they stop)
   std::vector<uint32_t> glowWires;    // poll scratch
   std::vector<float> glowLevels;
@@ -2003,7 +2004,7 @@ struct CircuitCanvas::Impl final : FaceHost {
   void pollCables() {
     ++stats.cableGlowPolls;
     const bool live = self.cableSignalLive ? self.cableSignalLive() : false;
-    const bool visible = !shownRect().empty() && lod() != Lod::Far && scene != nullptr;
+    const bool away = shownRect().empty(), visible = !away && lod() != Lod::Far && scene != nullptr;
     glowWires.clear();
     if (visible && self.cableLevels) {
       const ui::IRect r = self.rect();
@@ -2041,6 +2042,7 @@ struct CircuitCanvas::Impl final : FaceHost {
       glowing = glowing || c.glow > 0.0f;
     }
     const bool again = visible && (live || glowing);
+    glowAway = away && (live || glowing);
     glowWasLive = live;
     if (!again) glowLast = -1.0;
     if (again && glowTimer == 0) glowTimer = self.requestReadoutTimer();
@@ -2447,6 +2449,7 @@ void CircuitCanvas::setScene(std::shared_ptr<const CircuitScene> scene, bool fit
   impl_->findBoxNames();  // IS.8b
   impl_->clearLift();  // TX.block-drag: the lifted nodes were the old scene's (the host lifts them again in the new one)
   impl_->selection = {};
+  impl_->bandBase = {};  // (indices of the old scene: rebaseBand)
   impl_->hover = {};
   if (!keepTiles) impl_->tiles.clear();
   impl_->chunks.clear();
@@ -3282,21 +3285,34 @@ void CircuitCanvas::Impl::paintCurve(ui::PaintContext& ctx, const SceneWire& sw,
     const bool lit = mixer < nodeSel.size() && nodeSel[mixer] != 0;
     const float on = 6.0f * us, off0 = 5.0f * us, w = lit ? std::max(us, 1.4f * hw) : std::max({1.0f, 0.6f * us, 0.8f * hw});
     const Rgba quiet = lit ? col : ui::mulAlpha(ui::lerp(col, th.text.secondary, 0.65f), 0.38f * fade);
+    const auto inside = [](float from, float by, float lo, float hi, float& t0, float& t1) {  // of from + by * t what is in lo … hi
+      if (by == 0.0f) {
+        if (from < lo || from > hi) t1 = -1.0f;
+        return;
+      }
+      t0 = std::max(t0, std::min((lo - from) / by, (hi - from) / by)), t1 = std::min(t1, std::max((lo - from) / by, (hi - from) / by));
+    };
     std::reverse(pts.begin(), pts.end());
     float phase = 0.0f;
     for (size_t i = 0; i + 1 < pts.size(); ++i) {
       const Vec2 a = pts[i], b = pts[i + 1];
       const float dx = b.x - a.x, dy = b.y - a.y, len = std::hypot(dx, dy);
       if (!(len > 0.0f)) continue;
-      for (float at = seen(a, b) ? 0.0f : len; at < len;) {
-        const float in = std::fmod(phase + at, on + off0), run = std::min(len - at, in < on ? on - in : on + off0 - in);
-        if (in < on) {
-          const Vec2 d[2] = {{a.x + dx * at / len, a.y + dy * at / len}, {a.x + dx * (at + run) / len, a.y + dy * (at + run) / len}};
-          ui::smoothPolyline(dl, d, 2, quiet, w);
-        }
-        at += std::max(run, 0.01f);
+      // The dashes in the clip alone: far in, a straight stretch across the song has tens of thousands. Each is where its number
+      // puts it, whichever part is painted.
+      float in = 0.0f, out = 1.0f;
+      inside(a.x, dx, c.x0 - room, c.x1 + room, in, out);
+      inside(a.y, dy, c.y0 - room, c.y1 + room, in, out);
+      const float period = on + off0;
+      for (int64_t k = static_cast<int64_t>((phase + in * len) / period); in < out; ++k) {
+        const float start = static_cast<float>(k) * period - phase;
+        if (start >= out * len) break;
+        const float at = std::max(start, 0.0f), to = std::min(start + on, len);
+        if (at >= to) continue;
+        const Vec2 d[2] = {{a.x + dx * at / len, a.y + dy * at / len}, {a.x + dx * to / len, a.y + dy * to / len}};
+        ui::smoothPolyline(dl, d, 2, quiet, w);
       }
-      phase = std::fmod(phase + len, on + off0);
+      phase = std::fmod(phase + len, period);
     }
     return;
   }
@@ -3431,6 +3447,7 @@ void CircuitCanvas::paint(ui::PaintContext& ctx) {
   const ui::IRect r = rect();
   const ui::IRect clip = ui::intersect(ctx.clip, r);
   if (clip.empty()) return;
+  if (std::exchange(m.glowAway, false) && m.glowTimer == 0) m.glowTimer = requestReadoutTimer();
   dl.pushClip(r.toRect());
   if (!m.noGround) dl.addRectFilled(clip.toRect(), C.background);
   ++m.stats.paints;
@@ -4170,6 +4187,9 @@ void CircuitCanvas::beginBand(const ui::PointerEvent& e) {
 }
 
 bool CircuitCanvas::bandDrawn() const noexcept { return impl_->mode == Impl::DragMode::Band && impl_->tracker.moved; }
+void CircuitCanvas::rebaseBand() {
+  if (impl_->mode == Impl::DragMode::Band) impl_->bandBase = impl_->selection;
+}
 
 bool CircuitCanvas::onPointer(const ui::PointerEvent& e) {
   Impl& m = *impl_;

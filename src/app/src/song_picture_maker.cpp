@@ -7,8 +7,14 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
+#include <filesystem>
+#include <fstream>
 #include <optional>
 #include <utility>
+
+#include "pq/core/file_io.h"
+#include "pq/document/serialize.h"
+#include "pq/views/als_import.h"
 
 namespace pq::app {
 
@@ -33,6 +39,26 @@ std::wstring quoted(std::string s) {
   std::erase(s, '"');
   while (!s.empty() && s.back() == '\\') s.pop_back();
   return L'"' + widen(s) + L'"';
+}
+
+// Reading it would fetch it from somewhere else.
+bool elsewhere(const std::string& song) {
+  const std::filesystem::path file = views::isAlsPath(song) ? pathFromUtf8(song) : pathFromUtf8(song) / doc::kProjectFileName;
+  const DWORD is = GetFileAttributesW(file.c_str());
+  return is != INVALID_FILE_ATTRIBUTES && (is & (FILE_ATTRIBUTE_OFFLINE | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS)) != 0;
+}
+
+// Of a song that broke the helper (kAgainDays).
+std::filesystem::path noteOf(const views::SongPictures::Wanted& w) { return std::filesystem::path(w.file).replace_extension(L".no"); }
+std::string noted(const views::SongPictures::Wanted& w) { return std::to_string(w.of.bytes) + ' ' + std::to_string(w.of.changed); }
+bool brokeIt(const views::SongPictures::Wanted& w) {
+  std::error_code ec;
+  const std::filesystem::path note = noteOf(w);
+  const auto at = std::filesystem::last_write_time(note, ec);
+  if (ec || at < std::filesystem::file_time_type::clock::now() - std::chrono::hours(24 * SongPictureMaker::kAgainDays)) return false;
+  std::string is;
+  std::getline(std::ifstream(note, std::ios::binary), is);
+  return is == noted(w);
 }
 
 }  // namespace
@@ -192,10 +218,18 @@ void SongPictureMaker::work() {
         const std::lock_guard lock(mutex_);
         inHand_.reset();
       }
-      made_(w.item, ok, why);
+      made_(w, ok, why);
     };
     if (failed >= kGiveUp) {
       answer(false, "the helper that draws them has failed several times");
+      continue;
+    }
+    if (elsewhere(w.song)) {
+      answer(false, w.song + ": its file is not on this computer");
+      continue;
+    }
+    if (brokeIt(w)) {
+      answer(false, w.song + ": it ended the helper that draws it, or took too long, not long ago");
       continue;
     }
     if (const std::string is = look + '\n' + std::to_string(canvas.scale); child == nullptr || is != of) {
@@ -227,6 +261,8 @@ void SongPictureMaker::work() {
         if (heard != Child::Heard::Gone) TerminateProcess(child->process, 0xDEAD);
         child.reset();
         ++failed;
+        const std::string note = noted(w);
+        (void)writeFileAtomic(noteOf(w), note.data(), note.size());
       }
     } else {
       ++failed;

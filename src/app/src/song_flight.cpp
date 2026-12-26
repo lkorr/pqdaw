@@ -126,6 +126,14 @@ void SongFlight::work() {
       auto out = std::make_shared<Result<ReadProject>>(Error{});
       if (r) {
         p.project = std::move(*r);
+        if (host_.devices != nullptr && !j.progress->stop) {
+          const doc::Project& of = *p.project.project;
+          p.devices = host_.devices;
+          p.plan = std::make_shared<const doc::CablePlan>(of, *p.devices);
+          if (!j.progress->stop)
+            if (Result<doc::LoweredProject> low = doc::lower(of, doc::viewLowerOptions(p.devices.get()), nullptr, p.plan.get()); low)
+              p.lowered = std::make_shared<const doc::LoweredProject>(std::move(low).value());
+        }
         *out = std::move(p);
       } else {
         *out = std::move(r).error();

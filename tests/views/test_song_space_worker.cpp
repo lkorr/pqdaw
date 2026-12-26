@@ -190,3 +190,9 @@ TEST_CASE("song space (SS.1): edits are heard once, one that changes nothing is 
   CHECK_FALSE(s.going.has_value());
   CHECK_FALSE(s.afterwards([] {}));  // (nothing to wait for without the app)
 }
+
+TEST_CASE("song space (AU1225 B7): the folder is read again as often as before when that is quick, and rests twenty times as long as it took") {
+  CHECK(SongSpace::again(0.0) == SongSpace::kLookAgain);
+  CHECK(SongSpace::again(0.1) == SongSpace::kLookAgain);
+  CHECK(SongSpace::again(1.0) == doctest::Approx(20.0));
+}

@@ -376,6 +376,7 @@ private:
   uint32_t nextSlot_ = 0;
   // (device id, "<format>:<uid>") → a removed instance's state (undo; VP.13a, review H1: never another plugin's).
   std::map<std::pair<uint32_t, std::string>, std::vector<uint8_t>> stateCache_;
+  std::set<std::pair<uint32_t, std::string>> missingTold_;  // stateFor: (device, state) whose file is missing and was reported
   mutable std::mutex mu_;                                // slotOf / latencyOf / holdOf vs sync
   // SW.1: per slot index, the token images hold (UnitImage::keepAlive); replaced when the index is reused. Under mu_.
   std::unique_ptr<std::shared_ptr<const void>[]> holds_;

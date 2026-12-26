@@ -4,6 +4,7 @@
 
 #include <doctest/doctest.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <filesystem>
@@ -234,6 +235,11 @@ struct Store {
     head.canvas = canvasOf;
     REQUIRE(writeSongPicture(pics->fileOf(map[song(i)]), head, {noise(w, h, static_cast<uint32_t>(i))}).ok());
   }
+  void made(int i, bool ok) {  // the maker is done with it, as it was asked for last
+    const auto w = std::find_if(maker.last.begin(), maker.last.end(), [&](const SongPictures::Wanted& x) { return x.item == song(i); });
+    REQUIRE(w != maker.last.end());
+    pics->made(*w, ok);
+  }
   // One frame in which songs `from` … `to` − 1 are seen, `px` wide.
   void frame(int from, int to, float px) {
     std::vector<SongPictures::Seen> seen;
@@ -262,7 +268,7 @@ TEST_CASE("song pictures (SS.2): only songs somebody looks at are drawn, the lar
 
   const uint64_t v = s.pics->version();
   s.write(2);
-  s.pics->made(s.song(2), true);
+  s.made(2, true);
   CHECK(s.changes >= 1);
   s.frame(0, 3, 200.0f);
   s.frame(0, 3, 200.0f);
@@ -306,7 +312,7 @@ TEST_CASE("song pictures (SS.2): saved again, another theme, a window of quite a
   CHECK(s.maker.lists[0] == Names{"s0"});
   CHECK(s.shown(0, 200.0f).texture != 0);
   s.write(0);
-  s.pics->made(s.song(0), true);
+  s.made(0, true);
   s.frame(0, 2, 200.0f), s.frame(0, 2, 200.0f);
   CHECK(s.maker.lists.size() == 1);
   CHECK(s.pics->head(s.song(0))->of == s.stamp(0));
@@ -319,13 +325,42 @@ TEST_CASE("song pictures (SS.2): saved again, another theme, a window of quite a
   REQUIRE(s.maker.lists.size() == 2);
   CHECK(s.maker.lists[1] == Names{"s1", "s0"});
   s.canvas = {1600, 800, 1.0f, 1.0f};
-  s.pics->made(s.song(0), false), s.pics->made(s.song(1), false);
+  s.made(0, false), s.made(1, false);
 
   s.look.theme = "paper";
   s.frame(0, 2, 200.0f);
   REQUIRE(s.maker.lists.size() == 3);
   CHECK(s.maker.look == s.look.text());
   CHECK(s.shown(1, 200.0f).texture != 0);
+}
+
+TEST_CASE("song pictures (AU1225 E3): another theme or shape while they are being drawn: all are asked for anew; the one in hand is still the old one") {
+  Store s("meanwhile", 3);
+  s.frame(0, 3, 200.0f), s.frame(0, 3, 200.0f);
+  REQUIRE(s.maker.lists.size() == 1);
+  const std::vector<SongPictures::Wanted> before = s.maker.last;
+  REQUIRE(before[0].item == s.song(2));
+  s.write(2);  // … in the look of before
+  s.look.theme = "paper";
+  s.frame(0, 3, 200.0f);
+  REQUIRE(s.maker.lists.size() == 2);
+  CHECK(s.maker.lists[1] == Names{"s2", "s1", "s0"});
+  CHECK(s.maker.look == s.look.text());
+  s.pics->made(before[0], true);
+  for (int i = 0; i < 4; ++i) s.frame(0, 3, 200.0f);
+  CHECK(s.shown(2, 200.0f).texture != 0);
+  CHECK(s.maker.lists.size() == 2);  // (it is on the list already)
+  s.pics->stop();
+  s.frame(0, 3, 200.0f);
+  REQUIRE(s.maker.lists.size() == 4);
+  CHECK(s.maker.lists[2].empty());
+  CHECK(s.maker.lists[3] == Names{"s2", "s1", "s0"});
+  s.write(2);
+  s.made(2, true);
+  s.canvas = {1600, 1200, 1.0f, 1.0f};
+  s.frame(0, 3, 200.0f), s.frame(0, 3, 200.0f);
+  CHECK(s.maker.canvas.h == 1200);
+  CHECK(s.maker.lists.back() == Names{"s2", "s1", "s0"});
 }
 
 TEST_CASE("song pictures (SS.2): a Live Set is another file each time Live saves it: its old picture until the new one is there, then that") {
@@ -352,7 +387,7 @@ TEST_CASE("song pictures (SS.2): a Live Set is another file each time Live saves
   CHECK(s.shown(0, 200.0f).texture != 0);
   CHECK(s.shown(0, 500.0f).texture != 0);
   s.write(0, 384, 256);
-  s.pics->made(item, true);
+  s.made(0, true);
   s.frame(0, 1, 200.0f), s.frame(0, 1, 200.0f);
   REQUIRE(s.pics->head(item) != nullptr);
   CHECK(s.pics->head(item)->levels[0].w == 384);
@@ -363,9 +398,9 @@ TEST_CASE("song pictures (SS.2): one that cannot be drawn is not asked for again
   Store s("failed", 2);
   s.frame(0, 2, 200.0f), s.frame(0, 2, 200.0f);
   REQUIRE(s.maker.lists.size() == 1);
-  s.pics->made(s.song(0), false);
+  s.made(0, false);
   s.write(1);
-  s.pics->made(s.song(1), true);
+  s.made(1, true);
   for (int i = 0; i < 5; ++i) s.frame(0, 2, 200.0f);
   CHECK(s.maker.lists.size() == 1);
   s.d.song("2026/s0", 3, 0);
@@ -375,7 +410,7 @@ TEST_CASE("song pictures (SS.2): one that cannot be drawn is not asked for again
   CHECK(s.maker.lists[1] == Names{"s0"});
   // It says it is done, but its file is damaged: no picture, and no end of asking.
   put(s.pics->fileOf(s.map[s.song(0)]), {1, 2, 3});
-  s.pics->made(s.song(0), true);
+  s.made(0, true);
   for (int i = 0; i < 5; ++i) s.frame(0, 2, 200.0f);
   CHECK(s.maker.lists.size() == 2);
   CHECK(s.shown(0, 200.0f).head == nullptr);
@@ -429,13 +464,41 @@ TEST_CASE("song pictures (SS.2): however many are in sight, their textures stay 
   CHECK(s.maker.lists.empty());
 }
 
+TEST_CASE("song pictures (AU1225 B1): more large ones in sight than have room: nothing is read for them until one goes") {
+  Store s("room", 60);
+  for (int i = 0; i < 60; ++i) s.write(i);
+  const auto frames = [&](int n, int from) {
+    int without = 0;
+    for (int f = 0; f < n; ++f) {
+      s.frame(from, 60, 200.0f);
+      without = 0;
+      for (int i = from; i < 60; ++i) without += s.shown(i, 200.0f + static_cast<float>(i)).texture == 0 ? 1 : 0;
+      REQUIRE(s.gpu.render().ok());
+    }
+    CHECK(without == 0);  // (those without a large one: the small one)
+  };
+  frames(60, 0);
+  CHECK(s.pics->own() == SongPictures::kOwn);
+  int read = s.changes;
+  frames(20, 0);
+  CHECK(s.changes == read);
+  CHECK_FALSE(s.pics->coming());
+  frames(20, 1);  // the first one is out of sight: another has its place
+  CHECK(s.changes > read);
+  CHECK(s.pics->own() == SongPictures::kOwn);
+  read = s.changes;
+  frames(20, 1);
+  CHECK(s.changes == read);
+}
+
 TEST_CASE("song pictures (SS.2): more songs than small copies: those looked at have one") {
-  constexpr int kCells = 160;
+  constexpr int kCells = static_cast<int>(SongPictures::kPages) * 40;  // (40 a page)
   Store s("cells", kCells + 40);
-  for (int i = 0; i < kCells + 40; ++i) s.write(i, 128, 64);
+  s.write(0, 128, 64);
+  for (int i = 1; i < kCells + 40; ++i) fs::copy_file(s.pics->fileOf(s.map[s.song(0)]), s.pics->fileOf(s.map[s.song(i)]));
   const auto shownOf = [&](int from, int to) {
     int got = 0;
-    for (int f = 0; f < 90; ++f) {
+    for (int f = 0; f < 20; ++f) {
       s.frame(from, to, 60.0f);
       got = 0;
       for (int i = from; i < to; ++i) got += s.shown(i, 60.0f).texture != 0 ? 1 : 0;
@@ -447,9 +510,22 @@ TEST_CASE("song pictures (SS.2): more songs than small copies: those looked at h
     return got;
   };
   CHECK(shownOf(0, kCells) == kCells);
-  CHECK(shownOf(100, kCells + 40) == 100);
+  CHECK(shownOf(100, kCells + 40) == kCells - 60);
   CHECK(shownOf(0, 60) == 60);
   CHECK(s.pics->own() == 0);
+  // All of them at once: some have none, and that is that.
+  CHECK(shownOf(0, kCells + 40) == kCells);
+  CHECK_FALSE(s.pics->coming());
+  const int read = s.changes;
+  CHECK(shownOf(0, kCells + 40) == kCells);
+  CHECK(s.changes == read);
+  CHECK_FALSE(s.pics->coming());
+  // Back in the song only the first pages stay.
+  s.pics->rest();
+  int left = 0;
+  for (int i = 0; i < kCells + 40; ++i) left += s.shown(i, 60.0f).texture != 0 ? 1 : 0;
+  CHECK(left == static_cast<int>(SongPictures::kPagesKept) * 40);
+  CHECK(shownOf(0, kCells) == kCells);
 }
 
 TEST_CASE("song pictures (SS.2): no frame hands the GPU more than kFrameBytes, or one that is larger than that") {

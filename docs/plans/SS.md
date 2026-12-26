@@ -259,7 +259,8 @@ view neither flies nor returns to the whole song, one is in it as close as one w
 
 ### SS.8 · A large song opens faster
 **Gives:** "Opening…" is hardly seen. Sampled 2026-12-25, 134 tracks: 1.5 s of the UI thread, of it `CablePlans::of` 0.46 s, `viewLowering` 0.34 s, the rest of
-`buildProjectPatch` about 0.5 s, `ProjectTab::create` 0.3 s. The first two are functions of the document alone: `SongFlight` can make them on the thread that reads.
+`buildProjectPatch` about 0.5 s, `ProjectTab::create` 0.3 s. The first two are functions of the document alone: `SongFlight` makes
+them on the thread that reads (`ReadProject::giveTo`), with the one `DeviceLibrary` of the process. Built 2026-12-25: 1.4 → 0.8 s.
 
 ### SS.6 · Search
 **Gives:** find a song by typing (placing by hand went into SS.1).

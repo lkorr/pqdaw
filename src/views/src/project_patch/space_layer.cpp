@@ -733,10 +733,21 @@ void SpaceLayer::home() {
 
 // The project this circuit shows is the one that was asked for, and its tab is up: the circuit is, too.
 void SpaceLayer::projectTabsChanged() {
-  if (!space_.going) return;
   const ViewContext& ctx = view_.context();
+  if (!tabs_.shows(ctx)) return away();
+  if (!space_.going) return;
   const SongSpace::Going& g = *space_.going;
-  if ((g.liveSet ? fresh_ : sameFolder(ctx.projectDir(), g.path)) && tabs_.shows(ctx)) takeOver();
+  if (g.liveSet ? fresh_ : sameFolder(ctx.projectDir(), g.path)) takeOver();
+}
+
+// Another tab is shown: no frame and no timer comes here before this one is again, so nothing may wait for one.
+void SpaceLayer::away() {
+  handFrom_.reset();
+  const bool framed = arrival_ && !arrival_->into;
+  arrival_.reset();
+  if (framed) (void)view_.goToLevel(Level{}, false);  // (as onFrame ends it)
+  arriving_.reset();
+  if (!space_.going && std::exchange(looked_, false)) space_.pictures().rest();  // (going: the circuit that takes it over looks at them next)
 }
 
 void SpaceLayer::takeOver() {
@@ -753,6 +764,7 @@ void SpaceLayer::takeOver() {
   (void)view_.goToLevel(Level{}, false);
   taken_ = view_.context().doc();
   sent_ = false;  // (opened into this very tab)
+  looked_ = true;  // (whoever sent it looked at the pictures; it is this one now that lets go of them)
   flight_.reset();
   if (from.item < map().items().size() && from.at.x1 > from.at.x0) {
     arrival_ = Arrival{.item = from.item, .at = from.at, .into = from.into};
@@ -789,6 +801,7 @@ void SpaceLayer::songPicturesChanged() {
 
 void SpaceLayer::songOpened() {
   if (!std::exchange(sent_, false)) return;
+  looked_ = false;  // (takeOver)
   flight_.reset();  // (it has arrived)
   home();
 }

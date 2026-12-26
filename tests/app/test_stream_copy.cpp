@@ -112,12 +112,13 @@ double peakStep(const std::vector<float>& x, size_t from) {
 }  // namespace
 
 TEST_CASE("stream copy (DO.1): off it takes nothing; on, both channels come out unchanged, once the reserve is filled") {
-  for (const uint32_t block : {64u, 256u, 2048u}) {
+  for (const uint32_t block : {64u, 256u, 2048u, 4096u, 8192u}) {
     CAPTURE(block);
     Pair p;
     std::vector<float> x(block, 1.0f);
     p.copy.push(x.data(), x.data(), block, 1);
     CHECK_FALSE(p.copy.running());
+    p.copy.setMain(block, true);
     p.copy.configure("{x}", kRate);
     REQUIRE(soon([&] { return p.copy.running(); }));
     CHECK(p.hand.config.outputEndpointId == "{x}");
@@ -126,7 +127,7 @@ TEST_CASE("stream copy (DO.1): off it takes nothing; on, both channels come out 
     size_t first = 0;
     while (first < p.left.size() && p.left[first] == 0.0f) ++first;
     REQUIRE(first < p.left.size());
-    CHECK(static_cast<double>(first) / kRate < 0.15);
+    CHECK(static_cast<double>(first) / kRate < (block > 4096 ? 0.25 : 0.15));
     CHECK(static_cast<double>(first) / kRate > 0.04);
     bool same = true;
     for (size_t i = first; i < p.left.size(); ++i) same = same && p.left[i] == Pair::wave(static_cast<double>(i - first + 1)) && p.right[i] == -p.left[i];
@@ -181,4 +182,57 @@ TEST_CASE("stream copy (DO.1): the main device stops: silence; it goes on: sound
   const size_t from = p.left.size();
   p.run(0.5, 256, 0.0);
   CHECK(std::any_of(p.left.begin() + static_cast<std::ptrdiff_t>(from), p.left.end(), [](float x) { return std::abs(x) > 0.4f; }));
+}
+
+TEST_CASE("stream copy (DO.1): the main device takes a larger buffer: the copy opens again with a reserve for it, and has no gap") {
+  Pair p;
+  p.copy.setMain(256, true);
+  p.copy.configure("{x}", kRate);
+  REQUIRE(soon([&] { return p.copy.running(); }));
+  p.copy.setMain(512, true);  // the same reserve does for it
+  p.run(0.5, 512, 0.0);
+  CHECK(p.hand.opens == 1);
+  p.copy.setMain(4096, true);
+  REQUIRE(soon([&] { return p.hand.opens == 2 && p.copy.running(); }));
+  const size_t from = p.left.size();
+  const uint64_t n0 = p.n;
+  p.run(2.0, 4096, 0.0);
+  size_t first = from;
+  while (first < p.left.size() && p.left[first] == 0.0f) ++first;
+  REQUIRE(first < p.left.size());
+  bool same = true;
+  for (size_t i = first; i < p.left.size(); ++i) same = same && p.left[i] == Pair::wave(static_cast<double>(n0 + (i - first)));
+  CHECK(same);
+  CHECK(p.copy.error().empty());
+}
+
+TEST_CASE("stream copy (DO.1): the main stream is suspended: the copy's device stops; resumed, it starts with the new sound, whole") {
+  Pair p;
+  p.copy.setMain(256, true);
+  p.copy.configure("{x}", kRate);
+  REQUIRE(soon([&] { return p.copy.running(); }));
+  p.run(0.503, 256, 0.0);  // (the copy still holds the end of it)
+  p.copy.setMain(256, false);
+  REQUIRE(soon([&] { return !p.hand.alive; }));
+  p.main += 10.0;
+  p.late += 10.0;
+  p.copy.setMain(256, true);
+  REQUIRE(soon([&] { return p.hand.alive.load(); }));
+  CHECK(p.hand.opens == 1);
+  CHECK(p.hand.closes == 0);
+  CHECK(p.copy.running());
+  const size_t from = p.left.size();
+  const uint64_t n0 = p.n;
+  p.run(1.0, 256, 0.0);
+  size_t first = from;
+  while (first < p.left.size() && p.left[first] == 0.0f) ++first;
+  REQUIRE(first < p.left.size());
+  bool same = true;
+  for (size_t i = first; i < p.left.size(); ++i) same = same && p.left[i] == Pair::wave(static_cast<double>(n0 + (i - first)));
+  CHECK(same);  // nothing from before the suspend, no frame lost
+  p.copy.setMain(256, false);
+  REQUIRE(soon([&] { return !p.hand.alive; }));
+  p.copy.configure({}, 0);  // off while it rests
+  CHECK_FALSE(p.copy.running());
+  CHECK(p.hand.closes == 1);
 }

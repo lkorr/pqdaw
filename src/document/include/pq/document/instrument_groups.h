@@ -89,6 +89,11 @@ std::vector<Wire> notesPastOff(const Project& p, const WireList& cables);
 // `w`, or what notesPastOff made of it.
 const Wire& pastOff(const std::vector<Wire>& past, const Wire& w) noexcept;
 
+// The blocks of `t` that voiceContexts may let a notes cable end at, told from the cables into its blocks alone: one from a MIDI track,
+// from a note device, or from a switched-off block. A block that is none of them and holds none of them (at any depth) is no voice
+// context: who asks about one track (racks.h) needs no walk over the project then. More than voiceContexts finds, never fewer.
+std::vector<DeviceId> notesMayReach(const Project& p, const Track& t);
+
 // Whether device `d` is an instrument group (a group fed notes: THE RULE).
 bool isInstrumentGroup(const Project& p, DeviceId d);
 

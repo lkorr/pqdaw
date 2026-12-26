@@ -459,6 +459,7 @@ protected:
   // through onPointer. A block that holds the pressed point is what the box is drawn IN: the box does not take it.
   void beginBand(const ui::PointerEvent& e);
   bool bandDrawn() const noexcept;  // a selection box is being dragged (past the click slop)
+  void rebaseBand();  // a new scene under a selection box, and the selection found again in it: the box adds to that
   // BR.U: a subclass's onPointer that handed `e` to the faces itself (facePointer returned false) and then falls through
   // to CircuitCanvas::onPointer keeps one of these alive meanwhile: the canvas's own onPointer does not hand the same
   // event to the faces again (every hover move was hit-tested by and dispatched to the face under it twice).

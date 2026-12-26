@@ -5,6 +5,7 @@
 #include <cstdio>
 
 #include "pq/engine/callback_stats.h"
+#include "pq/engine/wasapi_device.h"
 
 namespace pq::app {
 
@@ -30,6 +31,20 @@ void StreamCopy::configure(const std::string& endpointId, uint32_t rate) {
   if (endpointId.empty()) return;
   if (!ring_) ring_ = std::make_unique<SpscRing<Chunk>>(kChunks);
   thread_ = std::thread([this, endpointId, rate] { main(endpointId, rate); });
+}
+
+void StreamCopy::setMain(uint32_t bufferFrames, bool running) {
+  {
+    std::lock_guard lock(mutex_);
+    mainFrames_ = bufferFrames;
+    paused_ = !running;
+  }
+  cv_.notify_all();
+}
+
+// A main buffer arrives whole: with less than one held back, the copy would run dry before each next one.
+uint32_t StreamCopy::reserveFrames(uint32_t rate, uint32_t mainFrames) noexcept {
+  return std::max(static_cast<uint32_t>(kReserveSeconds * rate), mainFrames + static_cast<uint32_t>(kJitterSeconds * rate));
 }
 
 void StreamCopy::pushOn(const float* left, const float* right, uint32_t frames, uint64_t qpc100ns) noexcept {
@@ -62,7 +77,7 @@ void StreamCopy::onCopy(void* self, const engine::AudioBlock& b) noexcept {
   (void)s.fifo_.pull(out, b.frames, now);
 }
 
-Status StreamCopy::open(engine::AudioDevice& dev, const std::string& endpoint, uint32_t rate) {
+Status StreamCopy::open(engine::AudioDevice& dev, const std::string& endpoint, uint32_t rate, uint32_t reserve) {
   engine::StreamConfig sc;
   sc.outputEndpointId = endpoint;
   sc.outputChannels = 2;
@@ -73,11 +88,38 @@ Status StreamCopy::open(engine::AudioDevice& dev, const std::string& endpoint, u
   if (info->outputChannels != 2 || info->sampleRate != rate)
     return Error{ErrorCode::Device, info->outputDeviceName + " does not take a stereo copy", {}};
   hnsPerFrame_.store(1e7 / rate, std::memory_order_relaxed);
-  const auto reserve = static_cast<uint32_t>(kReserveSeconds * rate);
   const uint32_t target = reserve + info->bufferFrames + engine::CaptureFifo::driftReserve(rate);
   fifo_.prepare(2, 4 * target, target, 2 * target + reserve, rate);
   while (ring_->front() != nullptr) ring_->popFront();  // what an earlier copy left (on_ is false: nobody pushes a new one)
   return dev.start();
+}
+
+bool StreamCopy::run(engine::AudioDevice& dev, uint32_t rate, uint32_t reserve) {
+  std::unique_lock lock(mutex_);
+  for (;;) {
+    cv_.wait_for(lock, std::chrono::seconds(1), [&] { return quit_ || paused_ || reserveFrames(rate, mainFrames_) != reserve; });
+    if (quit_) return false;
+    if (reserveFrames(rate, mainFrames_) != reserve) return true;
+    if (!paused_) {
+      if (!dev.isRunning()) return false;
+      continue;
+    }
+    // The main stream is suspended (it was silent before): the device stops, and what is still held goes: nothing old is
+    // heard at the resume. on_ stays: what the main stream plays before this device runs again waits in the ring.
+    lock.unlock();
+    (void)dev.stop();
+    if (auto* w = dynamic_cast<engine::WasapiDevice*>(&dev)) (void)w->prepareRestart();
+    fifo_.reset();
+    while (ring_->front() != nullptr) ring_->popFront();
+    lock.lock();
+    cv_.wait(lock, [this] { return quit_ || !paused_; });
+    if (quit_) return false;
+    if (reserveFrames(rate, mainFrames_) != reserve) return true;
+    lock.unlock();
+    const bool started = dev.start().ok();
+    lock.lock();
+    if (!started) return false;
+  }
 }
 
 void StreamCopy::main(std::string endpoint, uint32_t rate) {
@@ -85,11 +127,19 @@ void StreamCopy::main(std::string endpoint, uint32_t rate) {
   std::string said;
   for (;;) {
     std::string why;
+    uint32_t reserve = 0;
+    {
+      std::unique_lock lock(mutex_);
+      cv_.wait(lock, [this] { return quit_ || !paused_; });
+      if (quit_) return;
+      reserve = reserveFrames(rate, mainFrames_);
+    }
+    bool again = false;  // only to open with another reserve
     auto dev = create_ ? create_(engine::Backend::Wasapi) : engine::createAudioDevice(engine::Backend::Wasapi);
     if (!dev) {
       why = dev.error().message;
     } else {
-      if (Status st = open(**dev, endpoint, rate); st.ok()) {
+      if (Status st = open(**dev, endpoint, rate, reserve); st.ok()) {
         std::printf("pqdaw: audio: stream copy running\n");
         said.clear();
         {
@@ -97,9 +147,7 @@ void StreamCopy::main(std::string endpoint, uint32_t rate) {
           error_.clear();
         }
         on_.store(true, std::memory_order_release);
-        std::unique_lock lock(mutex_);
-        while (!quit_ && (*dev)->isRunning()) cv_.wait_for(lock, std::chrono::seconds(1));
-        lock.unlock();
+        again = run(**dev, rate, reserve);
         on_.store(false, std::memory_order_release);
         why = "the stream copy's device was lost";
       } else {
@@ -109,6 +157,7 @@ void StreamCopy::main(std::string endpoint, uint32_t rate) {
     }
     std::unique_lock lock(mutex_);
     if (quit_) return;
+    if (again) continue;
     error_ = why;
     if (why != said) std::fprintf(stderr, "pqdaw: audio: stream copy: %s\n", why.c_str());
     said = why;

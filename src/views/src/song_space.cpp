@@ -81,7 +81,7 @@ bool SongSpace::afterwards(std::function<void()> fn) {
 
 void SongSpace::look(bool now) {
   remember();
-  if (folder_.empty() || (!now && (state_ == State::Reading || seconds() - lastRead_ < kLookAgain))) return;
+  if (folder_.empty() || (!now && (state_ == State::Reading || seconds() - lastRead_ < again(readTook_)))) return;
   read();
 }
 
@@ -96,17 +96,19 @@ void SongSpace::read() {
     changed();
   }
   run([this, serial, cancel = cancel_, alive = alive_, folder = folder_] {
+    const double start = seconds();
     SongTree tree = library::scanSongs(folder, {cancel.get(), nullptr});
-    if (!post_) return took(serial, std::move(tree));
-    post_([this, serial, alive, tree = std::make_shared<SongTree>(std::move(tree))] {
-      if (*alive) took(serial, std::move(*tree));
+    const double spent = seconds() - start;
+    if (!post_) return took(serial, std::move(tree), spent);
+    post_([this, serial, alive, spent, tree = std::make_shared<SongTree>(std::move(tree))] {
+      if (*alive) took(serial, std::move(*tree), spent);
     });
   });
 }
 
-void SongSpace::took(uint64_t serial, SongTree tree) {
+void SongSpace::took(uint64_t serial, SongTree tree, double itTook) {
   if (serial != serial_) return;  // (another folder meanwhile, or asked for again)
-  lastRead_ = seconds();
+  lastRead_ = seconds(), readTook_ = itTook;
   state_ = tree.found() ? State::Ready : State::Missing;
   if (tree.found() && map_.follow(tree)) write();
   changed();

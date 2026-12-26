@@ -5911,3 +5911,8 @@ Choice: (a) for now (most reversible; the total CPU is what the rule asks about 
 - Context: Shuffle, another Order and Reset Layout lay the whole song out anew. An island put somewhere by hand stays there. Of a row (Master's, a group's) only the side stays.
 - Options: (a) the side: the plan for that side says where on it (now); (b) the very spot, the rest makes room for it. (b) was tried on the 23-track song: 3 to 10 % less of the outline is islands, its shape is less even, no cable is lost.
 - Choice: (a). To change: `apply.cpp`, SetCircuitPlaces `shuffle`, and `circuitSpot`; the arranger can do both.
+
+## Q360 · 2026-12-25 · AU1225 · Does Quantize for samples follow the track's groove?
+- Context: Ctrl+U on an audio clip puts its transients on the plain grid, also on a track with a groove (QZ.1). Found while reading, not changed.
+- Options: (a) the plain grid, the groove then moves the markers as it plays (now); (b) onto the grooved grid.
+- Choice: (a), since with (b) a groove that is on would be applied twice.

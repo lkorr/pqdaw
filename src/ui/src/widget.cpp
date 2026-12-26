@@ -32,6 +32,7 @@ void Widget::attach(UiTree* tree) noexcept {
   tree_ = tree;
   flags_ |= kDescendantDirty;  // a (re)attached subtree is fully revisited by the next layout
   if (tree) tree->noteOverflow(overflow_);
+  if (tree && has(kHides)) tree->hiding_.push_back(this);  // (detachSubtree takes it out)
   if (tree && !parkedTimers_.empty()) {  // detachSubtree parked them: due as asked (a past due fires at the next update)
     for (const auto& [due, id] : parkedTimers_) {
       tree->timers_.push_back({due, this, id});
@@ -85,6 +86,7 @@ void Widget::moveChild(Widget& child, size_t index) {
   assert(child.parent_ == this && index < children_.size());
   const size_t from = child.indexInParent_;
   if (from == index) return;
+  child.markDirty();  // AU1225: where it was too: going down it may be covered then, and what it hid is seen
   const auto at = [&](size_t i) { return children_.begin() + static_cast<ptrdiff_t>(i); };
   if (from < index) std::rotate(at(from), at(from + 1), at(index + 1));
   else std::rotate(at(index), at(from), at(from + 1));

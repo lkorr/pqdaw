@@ -44,6 +44,7 @@ struct Tabs final : ProjectTabs {
   std::vector<std::function<void()>> posted;
   std::optional<Flight> to;
   bool landed = false;
+  bool behind = false;  // another project's tab is shown
   float read = 1.0f;  // of any file, at once
   std::string why;    // … and it does not open
   std::vector<std::string> given;  // flights that were cancelled
@@ -80,6 +81,11 @@ struct Tabs final : ProjectTabs {
   }
   std::vector<Tab> tabs() const override { return {}; }
   size_t tabCount() const override { return 1; }
+  bool shows(const ViewContext&) const override { return !behind; }
+  void put(bool behindAnother) {
+    behind = behindAnother;
+    notifyTabs();
+  }
   void showTab(uint32_t) override {}
   void stepTab(int) override {}
   void closeTab(uint32_t) override {}
@@ -707,6 +713,33 @@ TEST_CASE("songs around (SS.3): the view waits on the island; the song comes up 
   CHECK(u.tabs.asked.size() == 1);
 }
 
+TEST_CASE("songs around (AU1225 B3): another tab is shown while a song comes up, or the wheel turns: the others' plugins do not wait for it") {
+  Flights u("behind");
+  const std::weak_ptr<const bool>& arriving = u.space->arriving;
+  SUBCASE("a song that comes up") {
+    u.leaveFor("2026/Moth");
+    for (int i = 0; i < 600 && arriving.expired(); ++i) u.pass(0.01);
+    REQUIRE_FALSE(arriving.expired());
+    REQUIRE(u.layer().covered() > 0.0f);
+    u.tabs.put(true);
+    CHECK(arriving.expired());
+    CHECK(u.layer().covered() == 0.0f);
+    u.tabs.put(false);
+    u.rest();
+    CHECK(u.where() == "Songs > 2026 > Moth");
+    CHECK_FALSE(u.layer().out());
+  }
+  SUBCASE("the wheel") {
+    u.key("F");
+    REQUIRE(arriving.expired());
+    (void)u.d.wheel(u.middle(), 1.0f, 0.0f, mod::kCtrl);
+    u.d.step();
+    REQUIRE_FALSE(arriving.expired());
+    u.tabs.put(true);
+    CHECK(arriving.expired());
+  }
+}
+
 TEST_CASE("songs around (SS.3): under the song waited for stands for how long; under a large one a word from the start") {
   Flights u("word", 6'000'000);
   u.tabs.read = 0.5f;
@@ -734,11 +767,16 @@ namespace {
 struct Pictures final : SongPictures::Maker {
   Songs& u;
   std::vector<std::vector<std::string>> asked;
+  std::map<uint32_t, SongPictures::Wanted> as;  // each as it was asked for last
+  void made(const std::string& path) {
+    REQUIRE(as.contains(u.id(path)));
+    u.space->pictures().made(as.at(u.id(path)), true);
+  }
   explicit Pictures(Songs& songs) : u(songs) { u.space->pictures().setMaker(this); }
   ~Pictures() { u.space->pictures().setMaker(nullptr); }
   void make(std::vector<SongPictures::Wanted> songs, const SongLook&, const SongPictures::Canvas&) override {
     asked.emplace_back();
-    for (const SongPictures::Wanted& w : songs) asked.back().push_back(utf8(pathFromUtf8(w.song).filename()));
+    for (const SongPictures::Wanted& w : songs) asked.back().push_back(utf8(pathFromUtf8(w.song).filename())), as[w.item] = w;
   }
   std::string look() const {
     const ViewPrefs& p = u.ctx.viewPrefs();
@@ -782,7 +820,7 @@ TEST_CASE("songs around (SS.2): a song is its picture, in an island of its shape
   pics.frames();
   // Moth's file comes when it is known already that there is none: it is looked for again when its maker says so.
   pics.write("2026/Moth", 512, 192, kRed, 1.5f);
-  u.space->pictures().made(u.id("2026/Moth"), true);
+  pics.made("2026/Moth");
   pics.frames();
   const SpaceRect moth = u.layer().geo().rect(u.id("2026/Moth")), plain = u.layer().geo().rect(u.id("2026/Glass harbour"));
   CHECK(moth.w() / moth.h() == doctest::Approx(512.0 / 192.0).epsilon(0.001));
@@ -818,6 +856,27 @@ TEST_CASE("songs around (SS.2): the circuit is closed while the view is out ther
   u.view().setShown(true, false);
 }
 
+TEST_CASE("songs around (AU1225 B4): another project's tab is shown while the view is out there: nothing more is drawn, unless that one was gone to from here") {
+  Songs u("pictures_behind", How::Pictures);
+  Pictures pics(u);
+  u.outTo("Songs > 2026");
+  pics.frames();
+  REQUIRE_FALSE(pics.asked.empty());
+  REQUIRE_FALSE(pics.asked.back().empty());
+  const size_t n = pics.asked.size();
+  u.space->going = SongSpace::Going{"C:\\nowhere"};
+  u.tabs.put(true);
+  CHECK(pics.asked.size() == n);
+  u.space->going.reset();
+  u.tabs.put(true);
+  REQUIRE(pics.asked.size() == n + 1);
+  CHECK(pics.asked.back().empty());
+  CHECK(u.space->pictures().own() == 0);
+  u.tabs.put(false);  // looked at again
+  pics.frames();
+  CHECK_FALSE(pics.asked.back().empty());
+}
+
 TEST_CASE("songs around (SS.2): the open song, small enough, is its picture as well, if that still has its shape") {
   Songs u("pictures_own", How::Pictures);
   Pictures pics(u);
@@ -830,7 +889,7 @@ TEST_CASE("songs around (SS.2): the open song, small enough, is its picture as w
   SUBCASE("it was laid out anew since") { same = false; }
   const auto w = static_cast<uint32_t>(std::lround(256.0 * (same ? shape : 2.0 * shape)));
   pics.write("2026/Night drive", w, 256, kBlue, 1.5f);
-  u.space->pictures().made(u.id("2026/Night drive"), true);
+  pics.made("2026/Night drive");
   pics.frames();
   u.outTo("Songs");
   pics.frames();
@@ -849,7 +908,7 @@ TEST_CASE("songs around (SS.5): one that comes up is laid out for the window its
   pics.frames();
   CHECK(u.layer().laidOutFor() == 0.0f);
   pics.write("2026/Moth", 512, 256, kRed, 2.75f);
-  u.space->pictures().made(u.id("2026/Moth"), true);
+  pics.made("2026/Moth");
   pics.frames();
   u.clickAt(u.on("2026/Moth"));
   REQUIRE(u.where() == "Songs > 2026 > Moth");

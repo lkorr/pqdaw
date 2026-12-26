@@ -73,14 +73,19 @@ Status splice(Steps& k, IdSource& ids, TrackId track, DeviceId device, uint32_t 
 // What arrives where a block is to go.
 struct Arrival {
   std::vector<Wire> from;  // a cable of each source, for where it starts (its end is not read); none: nothing arrives
-  bool voices = false;     // a block there runs per voice
+  // Whether a block there runs per voice. In a rack chain (`chain`) that takes a walk over the whole project (voiceContexts) and few
+  // blocks depend on it, so it is worked out when it is first asked for; `in`, the project of the arrival, is still there then.
+  mutable std::optional<bool> voices = false;
+  DeviceId chain;
+  const Project* in = nullptr;
+  bool perVoice() const;
 };
 // At slot `slot` of `t`'s main path, as splice would feed a block there.
 Arrival arrivesOnPath(const Project& p, const Track& t, uint32_t slot);
 // At position `index` of rack chain `chain`'s series, as intoChain would (edit_racks.cpp).
 Arrival arrivesInChain(const Project& p, DeviceId chain, uint32_t index);
-// Whether sound reaching block `d`'s main input comes out of it again, by its ports and what they are declared to be.
-bool passesSound(const Project& p, const DeviceLibrary* lib, DeviceId d, bool voices);
+// Whether sound reaching block `d`'s main input at `at` comes out of it again, by its ports and what they are declared to be.
+bool passesSound(const Project& p, const DeviceLibrary* lib, DeviceId d, const Arrival& at);
 // Whether block `d` is to stand beside the path there: sound arrives, and would not come out of it.
 bool staysBeside(const Project& p, const DeviceLibrary* lib, const Arrival& at, DeviceId d);
 // Block `d`, wired into no series, is left beside the path: at its track's top level (a rack chain shows what is in its series only)

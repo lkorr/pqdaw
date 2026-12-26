@@ -51,7 +51,9 @@ TEST_CASE("islands drags (IS.7a): a block onto a cable, before and after a block
   CHECK(u.canvas().cursorAt(to) == Cursor::Move);
   u.lifted(1, {to.x - from.x, to.y - from.y});
   CHECK(u.history() == h);
+  const uint64_t worked = u.view().seriesEdits();
   u.drop(to);
+  CHECK(u.view().seriesEdits() == worked);  // (what lit the place is what is done there)
   CHECK(u.history() == h + 1);
   CHECK(u.path(u.keys) == then);
   CHECK(std::fabs(u.at(still).x - was.x) < 1.5f);  // (at once: no way there and back)
@@ -664,6 +666,65 @@ TEST_CASE("islands drags (IS.7a): the inside of a Math module is no island: a bl
     CHECK(u.in(inner) == m);
     CHECK(kids().size() == 4);
     CHECK(u.history() == h + 2);
+  }
+  u.settled();
+}
+
+TEST_CASE("islands drags (IS.7a): Ctrl+Z on the way takes one of several held away: the others go on and are let go as if it had not been there") {
+  Drags u(&Ui::bass);
+  SUBCASE("tracks") {
+    const doc::TrackId extra = u.run(doc::ops::createTrack(u.now(), u.ctx.store().ids(), doc::TrackKind::Midi, u.drums, "Extra")).tracks.at(0);
+    u.d.step();
+    const size_t h = u.history();
+    u.header(u.bass);
+    u.header(extra, mod::kShift);
+    u.rest();
+    REQUIRE(u.view().selectedTracks().size() == 3);
+    u.click(u.bar("step0"));  // the whole song
+    u.rest();
+    u.hold(u.name(u.bass), u.water(true));
+    REQUIRE(u.canvas().drag() == Drag::MoveTrack);
+    REQUIRE(u.canvas().bandCarried(u.pp().bandOf(extra)));
+    CHECK(u.d.press("Ctrl+Z") == KeyResult::Action);
+    REQUIRE(u.pp().bandOf(extra) == kNone);
+    CHECK(u.canvas().drag() == Drag::MoveTrack);
+    CHECK(u.lit() == "");
+    u.d.step();
+    const Vec2 to = u.water(true);
+    u.d.move({to.x - 3.0f, to.y});
+    u.d.move(to);
+    CHECK(u.canvas().bandCarried(u.pp().bandOf(u.bass)));
+    CHECK(u.canvas().bandCarried(u.pp().bandOf(u.drums)));
+    CHECK(u.canvas().heldOnGround());
+    u.drop(to);
+    u.rest();
+    CHECK(u.history() == h);  // (one undone, one made)
+    CHECK(u.tracks() == Names{"Synths", "Bass", "Drums"});
+  }
+  SUBCASE("blocks") {
+    const doc::DeviceId extra = u.add("atom:tanh");
+    u.d.step();
+    const size_t h = u.history();
+    u.all();
+    u.d.click(u.grip(extra), mod::kShift);
+    u.d.click(u.grip(u.a), mod::kShift);
+    REQUIRE(u.view().selectedDevices().size() == 2);
+    u.hold(u.grip(u.a), u.ground(u.bass));
+    REQUIRE(u.canvas().dragDevices().size() == 2);
+    CHECK(u.lit() == "Bass");
+    CHECK(u.d.press("Ctrl+Z") == KeyResult::Action);
+    CHECK(u.canvas().dragDevices() == Ids{u.a});
+    CHECK(u.lit() == "Bass");  // (looked up anew among the new islands: a key during a drag asks again where the pointer rests)
+    u.d.step();
+    const Vec2 to = u.ground(u.bass);
+    u.d.move({to.x - 3.0f, to.y});
+    u.d.move(to);
+    CHECK(u.lit() == "Bass");
+    u.drop(to);
+    u.rest();
+    CHECK(u.on(u.a) == u.bass);
+    CHECK(u.path(u.keys) == Ids{u.synth, u.b, u.c});
+    CHECK(u.history() == h);
   }
   u.settled();
 }

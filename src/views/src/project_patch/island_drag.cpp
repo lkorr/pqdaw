@@ -107,6 +107,34 @@ void ProjectCanvas::pickDragTracks() {
   }
 }
 
+// An edit in the middle of a drag (an undo by key, Delete, another view's) may take others of what is held away, or put one of them
+// into another; the pressed one is there (else the drag has ended: afterRebuild).
+void ProjectCanvas::pruneDrag() {
+  const ProjectPatch& pp = view_.patch();
+  const auto in = [&](doc::DeviceId d, doc::DeviceId group) {
+    uint32_t n = pp.nodeOf(d);
+    for (uint32_t guard = 0; n < pp.nodes.size() && guard < 32; ++guard) {
+      n = pp.nodes[n].capsule;
+      if (n < pp.nodes.size() && pp.nodes[n].device == group) return true;
+    }
+    return false;
+  };
+  const std::vector<doc::DeviceId> devices = dragDevices_;
+  const doc::DeviceId held = dragNode_ < pp.nodes.size() ? pp.nodes[dragNode_].device : doc::DeviceId{};
+  std::erase_if(dragDevices_, [&](doc::DeviceId d) {
+    return d != held && (pp.nodeOf(d) == kNone || in(held, d) || std::any_of(devices.begin(), devices.end(), [&](doc::DeviceId o) { return o != d && in(d, o); }));
+  });
+  const std::vector<doc::TrackId> tracks = dragTracks_;
+  std::erase_if(dragTracks_, [&](doc::TrackId t) {
+    const uint32_t b = pp.bandOf(t);
+    if (b == dragBand_ && b != kNone) return false;
+    return b == kNone || (dragBand_ != kNone && view_.within(dragBand_, b)) || std::any_of(tracks.begin(), tracks.end(), [&](doc::TrackId o) {
+             const uint32_t outer = pp.bandOf(o);
+             return outer != kNone && view_.within(b, outer);
+           });
+  });
+}
+
 // ---- where a release goes ---------------------------------------------------------------------------------------------
 
 void ProjectCanvas::updateIslandDrop(ui::Vec2 pos) {
@@ -447,6 +475,7 @@ bool ProjectPatchView::copyFitsInSeries(std::span<const doc::DeviceId> devices, 
     f.doc = c.with;
     f.devices = c.copies;
     f.known.clear();
+    f.worked.reset();
     f.ends = doc::ops::seriesEnds(*c.with, ctx_.deviceLibrary(), c.copies).has_value();
   }
   if (!f.ends) return false;

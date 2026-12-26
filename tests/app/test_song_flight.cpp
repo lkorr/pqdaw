@@ -11,6 +11,9 @@
 #include "pq/app/project_link.h"
 #include "pq/app/user_settings.h"
 #include "pq/core/file_io.h"
+#include "pq/document/devices.h"
+#include "pq/document/edit_devices.h"
+#include "pq/document/lower.h"
 #include "pq/document/serialize.h"
 #include "pq/views/arrangement/arrangement.h"
 #include "pq/views/leave_card.h"
@@ -400,6 +403,42 @@ TEST_CASE("song flight (SS.3): the untouched empty project gives its place, as f
   CHECK(hasTrack(a.ctx(), "Moth"));
 }
 
+TEST_CASE("song flight (AU1225 B5): the link and the circuits of a tab share one cable plan of its song") {
+  App a;
+  const std::string moth = a.saved("Moth");
+  a.change(a.ctx());  // (it keeps its tab)
+  const uint64_t made = doc::cablePlansMade();
+  a.app->openTab(moth);
+  a.pump();
+  REQUIRE(a.app->tabCount() == 2);
+  REQUIRE(hasTrack(a.ctx(), "Moth"));
+  REQUIRE(a.ctx().cablePlan() != nullptr);
+  CHECK(doc::cablePlansMade() - made == 2);  // the song's, and the one of the empty project its link starts with
+}
+
+TEST_CASE("song flight (SS.8): the cable plan is made on the way there, none where the song opens") {
+  Songs a;
+  SUBCASE("in a tab of its own") {
+    const uint64_t made = doc::cablePlansMade();
+    a.fly(a.moth);
+    CHECK(a.names() == "Night drive | Moth*");
+    REQUIRE(a.ctx().cablePlan() != nullptr);
+    CHECK(doc::cablePlansMade() - made == 1);  // the one of the empty project its link starts with
+    CHECK(a.ctx().deviceLibrary() == a.app->tabById(a.first)->context().deviceLibrary());  // one for all tabs
+  }
+  SUBCASE("in the place of an untouched one") {
+    a.app->newTab();
+    a.pump();
+    a.out();
+    REQUIRE(a.ctx().cablePlan() != nullptr);
+    const uint64_t made = doc::cablePlansMade();
+    a.fly(a.moth);
+    CHECK(a.names() == "Night drive | Moth*");
+    REQUIRE(a.ctx().cablePlan() != nullptr);
+    CHECK(doc::cablePlansMade() == made);
+  }
+}
+
 // ---- SS.4: what becomes of the song that was left ------------------------------------------------------------------------
 
 TEST_CASE("song flight (SS.4): Keep It Open: in its tab as it is; Save and Go: saved") {
@@ -661,6 +700,141 @@ TEST_CASE("song flight (SS.3): the flight by itself: one read at a time, each he
   flight.reset();  // in the middle of a read
   run();
   CHECK(opened.size() <= 1);
+  std::error_code ec;
+  fs::remove_all(home, ec);
+}
+
+TEST_CASE("song flight (SS.8): what is made of a song on the reading thread is what its circuits ask for first, the same as made there; nothing outlives the library") {
+  const fs::path home = freshDir("pq_ss8_");
+  const std::string dir = utf8(home / "Song");
+  std::shared_ptr<const doc::DeviceLibrary> lib;
+  {
+    auto loaded = loadDeviceLibrary();
+    REQUIRE(loaded.ok());
+    lib = std::move(*loaded);
+  }
+  const std::weak_ptr<const doc::DeviceLibrary> alive = lib;
+  SimulatedTransport t{[] { return 0.0; }};
+  {
+    views::ViewContext c(t);
+    c.setDeviceLibrary(lib.get());
+    for (const char* name : {"Bass", "Voice"}) {
+      auto e = doc::ops::createTrack(*c.doc(), c.store().ids(), doc::TrackKind::Audio, {}, name);
+      REQUIRE(e.ok());
+      REQUIRE(c.store().dispatch(e->command).ok());
+      const doc::TrackId track = e->tracks.at(0);
+      auto eq = doc::ops::addDevice(*c.doc(), c.store().ids(), track, "module:eq", doc::DeviceKind::AudioEffect);
+      REQUIRE(eq.ok());
+      REQUIRE(c.store().dispatch(eq->command).ok());
+    }
+    REQUIRE(c.saveProjectAs(dir).ok());
+  }
+  std::mutex mutex;
+  std::vector<std::function<void()>> posted;
+  const auto run = [&] {
+    std::vector<std::function<void()>> now;
+    {
+      const std::lock_guard lock(mutex);
+      now.swap(posted);
+    }
+    for (const auto& f : now) f();
+  };
+  std::optional<ReadProject> got;
+  auto flight = std::make_unique<SongFlight>(SongFlight::Host{
+      [&](std::function<void()> fn) {
+        const std::lock_guard lock(mutex);
+        posted.push_back(std::move(fn));
+      },
+      [](const std::string&) { return false; }, [] {},
+      [&](const SongFlight::Flight&, ReadProject* read) {
+        REQUIRE(read != nullptr);
+        got = std::move(*read);
+        return std::string();
+      },
+      lib});
+  const auto start = [&] { flight->start({.path = dir, .begin = [] {}, .arriving = [] { return true; }, .stopped = [](const std::string& why) { FAIL_CHECK(why); }}); };
+  const uint64_t made = doc::cablePlansMade();
+  start();
+  for (int i = 0; i < 5000 && !flight->state().ready; ++i) SDL_Delay(1), run();
+  flight->land();
+  REQUIRE(got.has_value());
+  CHECK(got->devices == lib);
+  const std::weak_ptr<const doc::CablePlan> plan = got->plan;
+  const std::weak_ptr<const doc::LoweredProject> lowered = got->lowered;
+  REQUIRE_FALSE(plan.expired());
+  REQUIRE_FALSE(lowered.expired());
+  {
+    views::ViewContext c(t);
+    SUBCASE("of the very song") {
+      c.setDeviceLibrary(lib.get());
+      got->giveTo(c, got->project.project);
+      c.openProject(dir, std::move(got->project), got->repairs);
+      CHECK(c.cablePlan() == plan.lock());
+      const auto low = c.viewLowering();
+      REQUIRE(low.ok());
+      CHECK(*low == lowered.lock());
+      CHECK(doc::cablePlansMade() == made);  // (this thread's)
+      const doc::CablePlan fresh(*c.doc(), *lib);
+      const auto params = c.cablePlan()->params(*c.doc()), freshParams = fresh.params(*c.doc());
+      REQUIRE(params.size() == freshParams.size());
+      CHECK_FALSE(params.empty());
+      for (size_t i = 0; i < params.size(); ++i) {
+        CHECK(params[i].key == freshParams[i].key);
+        CHECK(params[i].value == freshParams[i].value);
+      }
+      CHECK(c.cablePlan()->wireStates().size() == fresh.wireStates().size());
+      const auto again = doc::lower(*c.doc(), doc::viewLowerOptions(lib.get()));
+      REQUIRE(again.ok());
+      const doc::LoweredProject& is = **low;
+      CHECK(is.trackIds == again->trackIds);
+      CHECK(is.master == again->master);
+      CHECK(is.wires.size() == again->wires.size());
+      REQUIRE(is.params.size() == again->params.size());
+      for (size_t i = 0; i < is.params.size(); ++i) {
+        CHECK(is.params[i].key == again->params[i].key);
+        CHECK(is.params[i].value == again->params[i].value);
+      }
+      REQUIRE(is.patches.size() == again->patches.size());
+      for (size_t i = 0; i < is.patches.size(); ++i) CHECK(is.patches[i]->patch.nodeCount() == again->patches[i]->patch.nodeCount());
+    }
+    SUBCASE("changed on the way in (a sample found elsewhere): made anew") {
+      c.setDeviceLibrary(lib.get());
+      const std::shared_ptr<const doc::LoweredProject> was = got->lowered;
+      got->giveTo(c, got->project.project);
+      c.openProject(dir, std::move(got->project), got->repairs);
+      auto e = doc::ops::createTrack(*c.doc(), c.store().ids(), doc::TrackKind::Midi, {}, "Later");
+      REQUIRE(e.ok());
+      REQUIRE(c.store().dispatch(e->command).ok());
+      const auto low = c.viewLowering();
+      REQUIRE(low.ok());
+      CHECK(*low != was);
+      CHECK((*low)->trackIds.size() > was->trackIds.size());
+    }
+    SUBCASE("a tab with a library of its own takes nothing of it") {
+      auto own = loadDeviceLibrary();
+      REQUIRE(own.ok());
+      c.setDeviceLibrary(own->get());
+      const std::shared_ptr<const doc::LoweredProject> was = got->lowered;
+      got->giveTo(c, got->project.project);
+      c.openProject(dir, std::move(got->project), got->repairs);
+      const auto low = c.viewLowering();
+      REQUIRE(low.ok());
+      CHECK(*low != was);
+      c.setDeviceLibrary(nullptr);  // (it goes before the context)
+    }
+  }
+  got.reset();
+  CHECK(plan.expired());
+  CHECK(lowered.expired());
+  // Given up, and the app gone, in the middle of it: what is still being made holds its library.
+  start();
+  flight->cancel();
+  start();
+  lib.reset();
+  flight.reset();
+  run();
+  CHECK(alive.expired());
+  CHECK_FALSE(got.has_value());
   std::error_code ec;
   fs::remove_all(home, ec);
 }

@@ -45,10 +45,13 @@ struct Maker {
   std::condition_variable came;
   std::vector<Answer> answers;
   std::unique_ptr<SongPictureMaker> maker;
-  explicit Maker(std::string exe = PQ_SONG_PICTURE_STUB, double patience = 0.5, double idle = 20.0) {
-    maker = std::make_unique<SongPictureMaker>(std::move(exe), [this](uint32_t item, bool ok, const std::string& why) {
+  explicit Maker(std::string exe = PQ_SONG_PICTURE_STUB, double patience = 0.5, double idle = 20.0) { run(std::move(exe), patience, idle); }
+  void run(std::string exe = PQ_SONG_PICTURE_STUB, double patience = 0.5, double idle = 20.0) {  // the app's next one, with the same pictures
+    maker.reset();
+    answers.clear();
+    maker = std::make_unique<SongPictureMaker>(std::move(exe), [this](const SongPictures::Wanted& w, bool ok, const std::string& why) {
       const std::lock_guard lock(m);
-      answers.push_back({item, ok, why});
+      answers.push_back({w.item, ok, why});
       came.notify_all();
     }, patience, idle);
   }
@@ -136,6 +139,50 @@ TEST_CASE("song picture maker (SS.2): one that never works is given up, and ever
   const auto all = m.until(12);
   for (const Maker::Answer& a : all) CHECK_FALSE(a.ok);
   CHECK(m.maker->started() == static_cast<uint32_t>(SongPictureMaker::kGiveUp));
+}
+
+TEST_CASE("song picture maker (AU1225 B9): songs that broke the helper do not come first in the next run too; saved, or after a week, they are tried again") {
+  Maker m;
+  std::vector<SongPictures::Wanted> songs;
+  for (uint32_t i = 0; i < static_cast<uint32_t>(SongPictureMaker::kGiveUp); ++i) songs.push_back(m.song(i, i == 1 ? "hangs" : "dies"));
+  songs.push_back(m.song(20, "Moth"));
+  m.make(songs);
+  CHECK_FALSE(m.until(songs.size()).back().ok);  // (given up for this run)
+  m.run();
+  m.make(songs);
+  auto all = m.until(songs.size());
+  CHECK(all.back().ok);
+  for (size_t i = 0; i + 1 < all.size(); ++i) {
+    CHECK_FALSE(all[i].ok);
+    CHECK(all[i].why.find("not long ago") != std::string::npos);
+  }
+  CHECK(m.maker->started() == 1);
+  songs[0].of.changed = 7;
+  fs::last_write_time(m.dir / "2.no", fs::file_time_type::clock::now() - std::chrono::hours(24 * (SongPictureMaker::kAgainDays + 1)));
+  m.run();
+  m.make({songs[0], songs[2], songs[3]});
+  all = m.until(3);
+  CHECK(all[0].why.find("not long ago") == std::string::npos);
+  CHECK(all[1].why.find("not long ago") == std::string::npos);
+  CHECK(all[2].why.find("not long ago") != std::string::npos);
+  CHECK(m.maker->started() == 2);
+}
+
+TEST_CASE("song picture maker (AU1225 B8): a song whose file is only in a cloud is not read, and no helper started for it") {
+  Maker m;
+  const fs::path song = m.dir / "Songs" / "Moth", file = song / "project.pqd";
+  fs::create_directories(song);
+  std::ofstream(file) << "{}";
+  SongPictures::Wanted w = m.song(1, "Moth");
+  w.song = song.string();
+  REQUIRE(SetFileAttributesW(file.c_str(), FILE_ATTRIBUTE_OFFLINE) != 0);
+  m.make({w});
+  CHECK_FALSE(m.until(1)[0].ok);
+  CHECK(m.maker->started() == 0);
+  CHECK_FALSE(fs::exists(w.file));
+  REQUIRE(SetFileAttributesW(file.c_str(), FILE_ATTRIBUTE_NORMAL) != 0);
+  m.make({w});
+  CHECK(m.until(2)[1].ok);
 }
 
 TEST_CASE("song picture maker (SS.2): asked for others, or for none: what is not begun yet is left; the helper goes when nobody wants it") {

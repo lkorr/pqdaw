@@ -674,6 +674,7 @@ private:
   void pollLights();  // PL.1
   uint32_t lightTimer_ = 0;
   bool lightWasLive_ = false, lightsGoing_ = false;
+  bool lightsAway_ = false;  // AU1225: something sounds, but a window lies over the canvas (or it is minimised): the next paint looks again
   double lightLast_ = -1.0;
   std::vector<doc::TrackId> lightIds_;
   std::vector<ui::MeterLevels> lightLevels_;
@@ -698,6 +699,7 @@ private:
   bool onOwnGround(uint32_t band, ui::Vec2 pos) const;  // IS.7b: what is in it stays there
   void pickDragTracks();  // IS.7b: the pressed track, with the selection it is in: the outermost of them (dragBand_: its)
   std::vector<doc::TrackId> dragTracks_;
+  void pruneDrag();  // after a rebuild: what else is held and still there, each once
   std::vector<uint8_t> liftBand_;  // per band: its island goes with them (while liftBuilt_)
   // What was let go goes from where it was held to where it stands now (nothing is laid out for it: the lifted picture moves).
   // Between heldNow() and settleFrom() the edit is made.
@@ -938,9 +940,16 @@ private:
   float portAngle_ = 0.0f;
   bool portSlide(ui::Vec2 pos);  // the slide's step (true: it moved the port)
   bool overOtherTarget(ui::Vec2 device, uint32_t node) const;  // a face control or an input pin of a block other than `node`
-  NodeKey keepNode_, keepFrom_;
+  NodeKey keepNode_, keepFrom_, keepBypass_;
 
-  doc::TrackId keepBand_;
+  doc::TrackId keepBand_, keepRuler_;  // (LaneRuler: its band's)
+  struct KeptSegment {  // routeSeg_ while it is only pressed: the document wire, its stretch, the part of a bus drawn elsewhere
+    doc::WireId wire;
+    uint8_t hop = 0;
+    bool elsewhere = false;
+  };
+  KeptSegment keepSegment_;
+  bool findSegment();  // routeSeg_ in the new scene; false: it is gone, or has no such free segment now
   std::string keepFromPort_;
   bool keepFromInput_ = false;
 
@@ -1581,6 +1590,7 @@ public:
   }
   // Whether that edit would do anything (each place is tried once per document and set of blocks: a drag asks per move).
   bool fitsInSeries(std::span<const doc::DeviceId> devices, const doc::ops::SeriesPlace& at) const;
+  uint64_t seriesEdits() const noexcept { return seriesEdits_; }  // times such an edit was worked out, but for a copy's (tests)
   // Whether a cable is on a main input or output of one of `devices`.
   bool inSeries(std::span<const doc::DeviceId> devices) const;
   // Delete (BR21.D; the node menu's Delete): `device` goes, its main input's sources wired to its main output's targets.
@@ -2022,8 +2032,18 @@ private:
     std::vector<doc::DeviceId> devices;
     std::vector<std::pair<doc::ops::SeriesPlace, bool>> known;
     bool ends = false;
+    struct Worked {  // the last one that fits, for the release (seriesEdit): its ids are firstId … endId - 1
+      doc::ops::SeriesPlace at;
+      const doc::DeviceLibrary* lib = nullptr;
+      uint32_t firstId = 0, endId = 0;
+      doc::ops::Edit edit;
+    };
+    std::optional<Worked> worked;
   };
   mutable SeriesFits seriesFits_;
+  mutable uint64_t seriesEdits_ = 0;
+  // The edit placeInSeries makes: the trial's where that was for this very snapshot, these blocks, this place and these next ids.
+  doc::ops::EditResult seriesEdit(std::span<const doc::DeviceId> devices, const doc::ops::SeriesPlace& at);
   struct IslandFits {  // IS.7a: fitsOnIsland, and fitsInSeries of a copy: tried on `with`, the document with the copies beside them
     std::weak_ptr<const doc::Project> doc;
     std::vector<doc::DeviceId> devices;

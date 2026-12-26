@@ -428,7 +428,7 @@ std::vector<uint8_t> PluginPool::stateFor(uint32_t device, const std::string& wh
       }
     }
   }
-  if (!found)
+  if (!found && missingTold_.insert({device, state}).second)  // (once: every autosave asks, the file may be back)
     std::fprintf(stderr, "pqdaw: plugin '%s': its saved state %s.bin is missing\n", name.c_str(), state.c_str());
   return blob;
 }
@@ -959,6 +959,7 @@ void PluginPool::resetHere() {
   refusedTold_.clear();
   if (prefetch_) prefetch_->clear();
   stateCache_.clear();
+  missingTold_.clear();
   gesture_.clear();
   std::lock_guard lock(mu_);
   lookup_.clear();

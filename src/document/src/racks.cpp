@@ -221,9 +221,12 @@ Zone zoneFrom(const TrackIndex& ix, const Device& zg) {
   return Zone{v(RackRole::ZoneLo), v(RackRole::ZoneFadeLo), v(RackRole::ZoneFadeHi), v(RackRole::ZoneHi)};
 }
 
-// `voices`: the project's instrument groups, looked up at the first rack that asks (once for all the racks of a track).
+// `voices`: the project's instrument groups, looked up at the first rack that asks (once for all the racks of a track). `notes`: of a
+// caller that asks about this track alone (an edit: once and again for each block an import puts into a chain): the blocks a notes cable
+// may end at, made at the first rack that asks; one that is and holds none of them is told without the look-up.
 RackInfo makeInfo(const Project& p, const TrackIndex& ix, const std::vector<const Device*>& set,
-                  const std::vector<std::vector<const Device*>>& sets, std::optional<VoiceContexts>& voices) {
+                  const std::vector<std::vector<const Device*>>& sets, std::optional<VoiceContexts>& voices,
+                  std::optional<std::vector<DeviceId>>* notes = nullptr) {
   RackInfo r;
   r.track = ix.t.id;
   r.parent = set.front()->group;
@@ -235,8 +238,13 @@ RackInfo makeInfo(const Project& p, const TrackIndex& ix, const std::vector<cons
     // (Only a MIDI track's source carries notes: an audio track's is its clips' audio.)
     r.instrument = feed != nullptr && feed->fromNoteSource() && ix.t.kind == TrackKind::Midi;
     if (!r.instrument) {
-      if (!voices) voices = voiceContexts(p);
-      r.instrument = voices->blockOf(set.front()->id) != nullptr;
+      const DeviceId first = set.front()->id;
+      if (notes != nullptr && !*notes) *notes = notesMayReach(p, ix.t);
+      if (notes == nullptr || std::any_of((*notes)->begin(), (*notes)->end(),
+                                          [&](DeviceId d) { return d == first || groupContains(ix.t.devices, first, d); })) {
+        if (!voices) voices = voiceContexts(p);
+        r.instrument = voices->blockOf(first) != nullptr;
+      }
     }
   }
   r.keyUnit = settingOr(*set.front(), kKeyUnitSetting, 0.0) >= 0.5 ? KeyZoneUnit::Degree : KeyZoneUnit::Hz;
@@ -459,8 +467,14 @@ std::string RackInfo::macroName(uint32_t k) const {
 uint64_t rackWalks() noexcept { return walks; }
 
 std::vector<RackInfo> findRacks(const Project& p, const Track& t) {
+  const TrackIndex ix(p, t);
+  const auto sets = parallelSets(ix);
   std::optional<VoiceContexts> voices;
-  return findRacks(p, t, voices);
+  std::optional<std::vector<DeviceId>> notes;
+  std::vector<RackInfo> out;
+  out.reserve(sets.size());
+  for (const auto& s : sets) out.push_back(makeInfo(p, ix, s, sets, voices, &notes));
+  return out;
 }
 
 std::vector<RackInfo> findRacks(const Project& p, const Track& t, std::optional<VoiceContexts>& voices) {
@@ -516,8 +530,9 @@ std::optional<RackInfo> rackOfChain(const Project& p, const Track& t, DeviceId d
   const TrackIndex ix(p, t);
   const auto sets = parallelSets(ix);
   std::optional<VoiceContexts> voices;
+  std::optional<std::vector<DeviceId>> notes;
   for (const auto& s : sets)
-    if (std::find(s.begin(), s.end(), it->get()) != s.end()) return makeInfo(p, ix, s, sets, voices);
+    if (std::find(s.begin(), s.end(), it->get()) != s.end()) return makeInfo(p, ix, s, sets, voices, &notes);
   return std::nullopt;
 }
 

@@ -29,6 +29,7 @@ struct Follow {
   DeviceId sounding = {};
   std::string soundIn = {};
   bool voices = true;
+  bool* voicesAsked = nullptr;
 
   std::optional<SourceRange> output(DeviceId id, std::string_view port, uint32_t depth);
 
@@ -130,6 +131,7 @@ struct Follow {
       for (const Wire& w : wiresOf(p))
         if (into(i, w) && !normalOverridden(p, w)) only = &w, ++cables;
       if (def == meta::InputDefault::VoiceGate) {
+        if (cables == 0 && voicesAsked != nullptr) *voicesAsked = true;
         if (!voices && cables == 0) return SourceRange{0.0, 0.0};
         continue;
       }
@@ -216,13 +218,14 @@ SourceRange declaredRange(const Project& p, const Wire& w) {
   return deviceOutput(p, w.from, w.port);
 }
 
-std::optional<SourceRange> rangeFromSound(const Project& p, DeviceId d, bool voices) {
+std::optional<SourceRange> rangeFromSound(const Project& p, DeviceId d, bool voices, bool* asked) {
   const Device* dev = findDevice(p, d).device;
   if (dev == nullptr) return std::nullopt;
   Follow f{p};
   f.sounding = d;
   f.soundIn = builtinMainPorts(*dev).in;
   f.voices = voices;
+  f.voicesAsked = asked;
   return f.output(d, {}, 0);
 }
 

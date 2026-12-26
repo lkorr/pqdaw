@@ -24,8 +24,8 @@ const Widget* rootOf(const Widget& w) noexcept {
 // Drop shadow + fill + border shared by menus, popovers and tooltips. The shadow reaches 1 px left/right and
 // 2 logical px + 1 below the rect: popups declare it (kPopupOverflow) so partial redraw damages and repaints it.
 constexpr Insets kPopupOverflow{1, 1, 1, 3};
-void popupFrame(PaintContext& ctx, const IRect& r, const Theme& th, Rgba fill, Rgba border) {
-  const float rad = ctx.scale.exact(th.radius.menu);
+void popupFrame(PaintContext& ctx, const IRect& r, const Theme& th, Rgba fill, Rgba border, bool square = false) {
+  const float rad = square ? 0.0f : ctx.scale.exact(th.radius.menu);
   const float d = ctx.scale.exact(2.0f);
   const Rect s1{static_cast<float>(r.x) - 1.0f, static_cast<float>(r.y) + d - 1.0f, static_cast<float>(r.right()) + 1.0f,
                 static_cast<float>(r.bottom()) + d + 1.0f};
@@ -947,6 +947,7 @@ FloatingWindow::FloatingWindow(std::string name, std::string title, float minW, 
     : Popover(std::move(name)), title_(std::move(title)), minW_(minW), minH_(minH) {
   setLayout(LayoutKind::Custom);
   setPadding({});
+  setHides();
   close_ = &add<Button>("close", "\xC3\x97");  // ×
   close_->setFocusable(false);
   close_->setTooltip("Close");
@@ -1031,14 +1032,26 @@ void FloatingWindow::arrange(LayoutPass& pass) {
   arrangeBody(pass, body());
 }
 
+bool FloatingWindow::hides(const IRect& part) const noexcept {
+  const PaintResources* res = tree() != nullptr ? tree()->resources() : nullptr;
+  if (res == nullptr || res->theme == nullptr || alphaOf(res->theme->menu.fill) != 255) return false;
+  const auto in = [&](int32_t dx, int32_t dy) {
+    const IRect r = rect(), box{r.x + dx, r.y + dy, r.w - 2 * dx, r.h - 2 * dy};
+    return !box.empty() && intersect(part, box) == part;
+  };
+  if (filled_) return in(0, 0);
+  const int32_t corner = static_cast<int32_t>(std::ceil(res->theme->radius.menu * tree()->scale())) + 1;  // (1: the smoothed edge)
+  return in(corner, 1) || in(1, corner);
+}
+
 void FloatingWindow::paint(PaintContext& ctx) {
-  Popover::paint(ctx);  // shadow, fill, border
   const Theme* th = ctx.res.theme;
   if (!th) return;
+  popupFrame(ctx, rect(), *th, th->menu.fill, th->menu.border, filled_);  // shadow, fill, border (as large as the app: up to its corners)
   const IRect r = rect();
   const int32_t tb = ctx.scale.px(kTitleH);
   const bool active = tree() && inSubtree(*this, tree()->focus());
-  const float rad = ctx.scale.exact(th->radius.menu);
+  const float rad = filled_ ? 0.0f : ctx.scale.exact(th->radius.menu);
   // The title bar: the raised surface while the window has the focus.
   const Rect bar{static_cast<float>(r.x) + 1.0f, static_cast<float>(r.y) + 1.0f, static_cast<float>(r.right()) - 1.0f, static_cast<float>(r.y + tb)};
   ctx.dl.addRoundedRectFilled(bar, std::max(0.0f, rad - 1.0f), active ? th->surface.raised : th->surface.panel);

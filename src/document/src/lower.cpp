@@ -6354,10 +6354,11 @@ bool sameButTuningValues(const TuningList& a, const TuningList& b) {
 
 }  // namespace
 
-CablePlan::CablePlan(const Project& p, const DeviceLibrary& devices) : impl_(std::make_unique<const Impl>(p, devices)) {}
 namespace {
-thread_local uint64_t plansFreed = 0;  // cablePlansFreed()
+thread_local uint64_t plansMade = 0, plansFreed = 0;  // cablePlansMade(), cablePlansFreed()
 }
+CablePlan::CablePlan(const Project& p, const DeviceLibrary& devices) : impl_(std::make_unique<const Impl>(p, devices)) { ++plansMade; }
+uint64_t cablePlansMade() noexcept { return plansMade; }
 CablePlan::~CablePlan() { ++plansFreed; }
 uint64_t cablePlansFreed() noexcept { return plansFreed; }
 

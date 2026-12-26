@@ -1666,7 +1666,10 @@ Lanes: w2 = Math (pqdaw-w2), w3 = everything else (pqdaw-w3). Ticket 2026-11-28_
 - [x] SS.1 👁 Zoom out past Master into the folder of songs: folders and songs as islands, a click opens a song in its own tab; places by hand, by name, by date, shuffled (user, 2026-12-25; plan docs/plans/SS.md)
 - [x] SS.2 👁 Songs with the picture of their real circuit, all islands in it, on the song map (user, 2026-12-25: "it should just look like a continuous zooming in and out of the actual contained circuit view"); old songs and Live Sets too (SS.5). A second pqdaw without a window draws them; plugins are plates with their names
 - [x] SS.7 👁 Going into another song by the zoom alone: closer than all of it in view it opens where it lies, with the card if this one has changes
-- [ ] SS.8 "Opening…" shorter for large songs (1.5 s of the UI thread at 134 tracks): the cable plan (0.46 s) and the lowering for the views (0.34 s) made on the thread that reads the song; then the circuit's build
+- [x] SS.8 "Opening…" shorter for large songs: the cable plan and the lowering for the views are made on the thread that reads the song (134 tracks: 1.4 → 0.8 s of the UI thread)
+- [ ] SS.8 leftover: the circuit's build (about 0.5 s at 134 tracks) and the song's own VSTs, loaded one after the other (one of them 2.8 to 4.7 s in one piece)
+- [x] AU1225 Audit of 2026-12-25: 2 crashes, plugin loading, Stream Copy, song pictures, import, rest after a stop (PROGRESS)
+- [ ] AU1225 leftover, read and not tried: quitting may wait for a songs folder on a share that does not answer; opening a slow Stream Copy device may hold the UI thread
 - [x] SS.3 👁 The flight to another song reads it meanwhile, the song comes up lying where its island lay. Left: the window stands still for 0.3 s (23 tracks) to 2 s (134) as the song is laid out (needs a layout off the UI thread); a Live Set is not read ahead
 - [x] SS.4 👁 The save card before leaving a changed song for another one: Save and Go, Keep It Open, Don't Save, Esc (Q358). Closing a tab and quitting still ask in the system's box
 - [ ] Classic (only if it stays: the user is "99% sure" that only Islands does, 2026-12-25): the module after an instrument's group stands 12 units (`kPushGap`) from its frame, so the cable makes a loop over its corner; seen with nothing opened inside, before IS.8c too

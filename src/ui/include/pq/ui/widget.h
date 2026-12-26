@@ -372,6 +372,9 @@ public:
   void setLights(bool on);
   // false: the widget paints nothing itself, what is under it shows beside its children (the layer the popups stand in).
   virtual bool covers() const noexcept { return true; }
+  // AU1225: whether it paints every pixel of `part` (device px, the window's) opaque, so that nothing of what lies under it is seen there.
+  // Asked of the widgets with setHides() only (the floating windows: a handful at most), each time a widget asks what of it is shown.
+  virtual bool hides(const IRect& /*part*/) const noexcept { return false; }
   // Events arrive in device px. Return true when handled: pointer events stop bubbling to ancestors, and a
   // handled Down captures the pointer to this widget until every button is released.
   virtual bool onPointer(const PointerEvent&) { return false; }
@@ -465,9 +468,11 @@ protected:
     kFrozen = 1u << 12,          // layout scratch (flex clamping)
     kKeepsFocus = 1u << 13,      // a press on it leaves the focus where it is (SX.6)
     kHitBlocked = 1u << 14,      // hit testing skips it and its subtree (BR20.C)
+    kHides = 1u << 15,           // the tree asks it hides()
   };
   bool has(uint32_t f) const noexcept { return (flags_ & f) != 0; }
   void set(uint32_t f, bool on) noexcept { flags_ = on ? (flags_ | f) : (flags_ & ~f); }
+  void setHides() noexcept { set(kHides, true); }  // in the constructor (the tree keeps a list: Widget::attach)
 
 private:
   friend class UiTree;
@@ -808,8 +813,10 @@ public:
   // wheel after a pause would be as far apart as the pause.)
   void setNow(double now) noexcept { now_ = now > now_ ? now : now_; }
   // AQ.9: the part of `r` (device px, of widget `w`) that is on screen: clipped as its painting is, by the ancestors that
-  // clip their children and by the window; empty while `w` or an ancestor is hidden, or the window shows nothing
-  // (setPresented). What a widget with work of its own (a poll, a clock) asks before it does it: is anybody looking?
+  // clip their children and by the window; empty while `w` or an ancestor is hidden, the window shows nothing
+  // (setPresented), or a floating window lies over all of it (AU1225: Widget::hides; one that lies over some of it cuts
+  // nothing off). Whatever uncovers it damages what was covered, all of it: it is painted then, and goes on from there.
+  // What a widget with work of its own (a poll, a clock) asks before it does it: is anybody looking?
   IRect shownPart(const Widget& w, IRect r) const noexcept;
   // Damages that part: what markDirty does for the whole widget, for one that knows what moved in it.
   void damagePart(const Widget& w, const IRect& r) noexcept;
@@ -853,6 +860,8 @@ private:
   void damageWidget(const Widget& w) noexcept;
   void noteOverflow(const Insets& o) noexcept;
   void paintWidget(Widget& w, PaintContext& ctx);
+  bool coveredBy(const Widget& by, const Widget& w, const IRect& r) const noexcept;  // `by` hides `r` of `w`, which it lies over
+  bool covered(const Widget& w, const IRect& r) const noexcept;                      // … one of hiding_ does
   void cutCovered(const Widget& by, std::vector<IRect>& parts) const;  // PL.1: what `by` lies over goes from `parts`
   Widget* hitRec(Widget& w, Vec2 p, const Widget* skip = nullptr) const noexcept;  // skip: that subtree is not there
   void updateHover(Vec2 p);
@@ -865,6 +874,7 @@ private:
 
   std::unique_ptr<Widget> root_;
   std::vector<Widget*> lights_;    // PL.1: Widget::setLights
+  std::vector<const Widget*> hiding_;  // AU1225: those with kHides
   std::vector<IRect> lightParts_;  // … scratch
   Damage damage_;
   uint32_t width_ = 0, height_ = 0;

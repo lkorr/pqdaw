@@ -23,8 +23,10 @@
 #include "pq/document/als_import.h"
 #include "pq/document/edit_devices.h"
 #include "pq/document/edit_modules.h"
+#include "pq/document/edit_tracks.h"
 #include "pq/document/devices.h"
 #include "pq/document/drum_kit.h"
+#include "pq/document/instrument_groups.h"
 #include "pq/document/lower.h"
 #include "pq/document/meta.h"
 #include "pq/document/midi_key.h"
@@ -1905,4 +1907,174 @@ TEST_CASE("als: the imported instruments, racks and plug-ins lower") {
   lo.clipSlotOf = [](TrackId) { return 0u; };
   auto low = lower(im.doc(), lo);
   CHECK_MESSAGE(low.ok(), (low.ok() ? std::string() : low.error().message));
+}
+
+// ---- audit 12-25 -----------------------------------------------------------------------------------------------------
+
+namespace {
+
+AlsTrack alsTrack(int32_t id, std::string name, AlsTrack::Kind kind, std::vector<AlsDevice> devices = {}) {
+  AlsTrack t;
+  t.kind = kind;
+  t.id = id;
+  t.name = std::move(name);
+  t.devices = std::move(devices);
+  return t;
+}
+// A Drum Rack of these pads, on the keys from 36 up.
+AlsDevice alsDrumRack(std::vector<std::vector<AlsDevice>> pads) {
+  AlsDevice d = alsRack("DrumGroupDevice", std::move(pads));
+  int32_t key = 36;
+  for (AlsChain& c : d.chains) c.key = key++;
+  return d;
+}
+
+}  // namespace
+
+TEST_CASE("als: the sidechain of an effect on a drum pad is connected, however many pads come after it") {
+  AlsDevice comp = alsDevice("Compressor2", {{"SideChain/OnOff", 1.0}});
+  comp.sidechainTrack = 5;
+  comp.sidechainName = "Kick";
+  AlsSet set;
+  std::vector<std::vector<AlsDevice>> pads{{alsDevice("OriginalSimpler"), comp}};
+  for (int i = 0; i < 4; ++i) pads.push_back({alsDevice("OriginalSimpler"), alsDevice("Saturator")});
+  pads.push_back({alsRack("InstrumentGroupDevice", {{alsDevice("OriginalSimpler"), comp}})});  // (out of a rack of one chain)
+  set.tracks.push_back(alsTrack(1, "Drums", AlsTrack::Kind::Midi, {alsDrumRack(std::move(pads))}));
+  set.tracks.push_back(alsTrack(5, "Kick", AlsTrack::Kind::Audio, {alsDevice("StereoGain")}));
+  Fixture f;
+  ops::AlsImportOptions opt;
+  opt.replaceProject = true;
+  ops::AlsImportReport rep;
+  auto e = ops::importAls(f.doc(), f.store.ids(), set, opt, &rep);
+  REQUIRE_MESSAGE(e.ok(), (e.ok() ? "" : e.error().message));
+  commit(f.store, e);
+  for (const std::string& n : rep.notes_) {
+    CAPTURE(n);
+    CHECK(n.find("sidechain") == std::string::npos);
+  }
+  CHECK(rep.sidechains == 2);
+  const Track& drums = *named(f.doc(), "Drums");
+  const Track& kick = *named(f.doc(), "Kick");
+  size_t cables = 0;
+  for (const Wire& w : wiresOf(f.doc()))
+    if (w.from.valid() && kick.deviceIndex(w.from) >= 0 && drums.deviceIndex(w.to) >= 0) ++cables;
+  CHECK(cables == 2);
+}
+
+TEST_CASE("als: a return switched to Pre in Live takes every send before the fader; a return's own sends are named as left out") {
+  const std::vector<uint8_t> bytes = readBytes(fixture());
+  const std::string plain(bytes.begin(), bytes.end());
+  const auto read = [&](const std::string& pre) {
+    std::string xml = plain;
+    const size_t at = xml.find("</Tracks>");
+    REQUIRE(at != std::string::npos);
+    xml.insert(at + std::string("</Tracks>").size(), pre);
+    auto set = parseAls(std::vector<uint8_t>(xml.begin(), xml.end()));
+    REQUIRE_MESSAGE(set.ok(), (set.ok() ? "" : set.error().message));
+    return *set;
+  };
+  CHECK(read("").sendsPre.empty());
+  CHECK((read("<SendsPre><SendPreBool Id=\"0\" Value=\"false\" /></SendsPre>").sendsPre == std::vector<bool>{false}));
+  AlsSet set = read("<SendsPre><SendPreBool Id=\"0\" Value=\"true\" /></SendsPre>");
+  REQUIRE((set.sendsPre == std::vector<bool>{true}));
+  // A second return, after the fader; the first one sends to it, the second one's send is all the way down.
+  for (AlsTrack& t : set.tracks) t.sends = {0.5, 0.25};
+  set.tracks.push_back(alsTrack(90, "B-Echo", AlsTrack::Kind::Return));
+  set.tracks.back().sends = {0.0003162277571, 0.0003162277571};
+  set.sendsPre.push_back(false);
+  Fixture f;
+  ops::AlsImportOptions opt;
+  opt.replaceProject = true;
+  ops::AlsImportReport rep;
+  auto e = ops::importAls(f.doc(), f.store.ids(), set, opt, &rep);
+  REQUIRE_MESSAGE(e.ok(), (e.ok() ? "" : e.error().message));
+  commit(f.store, e);
+  const Project& p = f.doc();
+  REQUIRE(p.returns.size() == 2);
+  CHECK(ops::returnSendsPreFader(p, p.returns[0]->id));
+  CHECK_FALSE(ops::returnSendsPreFader(p, p.returns[1]->id));
+  size_t sends = 0;
+  for (const Send& s : named(p, "Keys")->mixer.sends) {
+    ++sends;
+    CHECK(s.preFader == (s.target == p.returns[0]->id));
+    CHECK(s.levelDb == doctest::Approx(s.preFader ? -6.0206 : -12.0412).epsilon(1e-3));
+  }
+  CHECK(sends == 2);
+  std::vector<std::string> left;
+  for (const std::string& n : rep.notes_)
+    if (n.find("sends to other returns") != std::string::npos) left.push_back(n);
+  CHECK(left == std::vector<std::string>{"A-Verb: its sends to other returns not imported"});
+}
+
+TEST_CASE("als: a device that fails takes back the samples it added and the losses it named; the next one with them has them") {
+  const fs::path dir = fs::temp_directory_path() / "pq_doc_als_rollback";
+  std::error_code ec;
+  fs::remove_all(dir, ec);
+  writeWav(dir / "Samples" / "Imported" / "hit.wav", 4800, 48000);
+  const auto simpler = [](bool broken) {
+    AlsDevice d = alsDevice("OriginalSimpler", {{"Globals/PlaybackMode", broken ? 2.0 : 0.0}});
+    AlsSamplePart part;
+    part.relativePath = "Samples/Imported/hit.wav";
+    if (broken) part.slices = {-1.0};  // (no such slice: the pad is refused, and the Drum Rack with it)
+    d.parts.push_back(part);
+    return d;
+  };
+  const AlsDevice loud = alsDevice("AutoFilter2", {{"Output", 0.5}});
+  AlsSet set;
+  set.tracks.push_back(alsTrack(1, "Broken", AlsTrack::Kind::Midi, {alsDrumRack({{simpler(false), loud, loud}, {simpler(true)}})}));
+  set.tracks.push_back(alsTrack(2, "Whole", AlsTrack::Kind::Midi, {alsDrumRack({{simpler(false), loud}})}));
+  Fixture f;
+  ops::AlsImportOptions opt;
+  opt.replaceProject = true;
+  opt.alsDir = pq::utf8Of(dir);
+  opt.probe = probeWav;
+  ops::AlsImportReport rep;
+  const size_t before = samplesOf(f.doc()).size();
+  auto e = ops::importAls(f.doc(), f.store.ids(), set, opt, &rep);
+  REQUIRE_MESSAGE(e.ok(), (e.ok() ? "" : e.error().message));
+  commit(f.store, e);
+  CHECK(drumKits(f.doc(), *named(f.doc(), "Broken")).empty());
+  size_t failed = 0;
+  std::vector<std::string> lost;
+  for (const std::string& n : rep.notes_) {
+    if (n.starts_with("DrumGroupDevice was not imported")) ++failed;
+    if (n.starts_with("Auto Filter")) lost.push_back(n);
+  }
+  CHECK(failed == 1);
+  CHECK(lost == std::vector<std::string>{"Auto Filter: the output's gain not imported (Whole)"});
+  CHECK(samplesOf(f.doc()).size() == before + 1);
+  const std::vector<DrumKit> kits = drumKits(f.doc(), *named(f.doc(), "Whole"));
+  REQUIRE(kits.size() == 1);
+  size_t filled = 0;
+  for (const DrumPad& pad : kits[0].pads) {
+    if (pad.sample == 0) continue;
+    ++filled;
+    CHECK(findSample(f.doc(), SampleId{pad.sample}) != nullptr);
+  }
+  CHECK(filled == 1);
+}
+
+TEST_CASE("als: the effects of a rack's chains do not each walk the project for its voice contexts") {
+  for (const AlsTrack::Kind kind : {AlsTrack::Kind::Audio, AlsTrack::Kind::Midi}) {
+    CAPTURE(kind == AlsTrack::Kind::Midi);
+    const auto walks = [&](size_t effects) {
+      const std::vector<AlsDevice> chain(effects, alsDevice("StereoGain", {{"Gain", 0.5}}));
+      std::vector<AlsDevice> devices;
+      if (kind == AlsTrack::Kind::Midi) devices.push_back(alsDevice("Operator"));
+      devices.push_back(alsRack("AudioEffectGroupDevice", {chain, chain}));
+      AlsSet set;
+      set.tracks.push_back(alsTrack(1, "T", kind, std::move(devices)));
+      Fixture f;
+      ops::AlsImportOptions opt;
+      opt.replaceProject = true;
+      ops::AlsImportReport rep;
+      const uint64_t from = voiceContextWalks();
+      auto e = ops::importAls(f.doc(), f.store.ids(), set, opt, &rep);
+      const uint64_t made = voiceContextWalks() - from;
+      REQUIRE_MESSAGE(e.ok(), (e.ok() ? "" : e.error().message));
+      CHECK(rep.devices == 2 * effects + (kind == AlsTrack::Kind::Midi ? 2 : 1));
+      return made;
+    };
+    CHECK(walks(3) == walks(12));
+  }
 }

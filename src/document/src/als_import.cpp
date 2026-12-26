@@ -9,6 +9,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <deque>
 #include <filesystem>
 #include <functional>
 #include <limits>
@@ -796,6 +797,8 @@ Result<AlsSet> parseAls(std::span<const uint8_t> bytes) {
   }
   for (pugi::xml_node l : live.child("Locators").child("Locators").children("Locator"))
     s.locators.push_back({val(l, "Time"), valStr(l, "Name")});
+  for (pugi::xml_node pre : live.child("SendsPre").children("SendPreBool"))
+    s.sendsPre.push_back(std::string_view(pre.attribute("Value").as_string()) == "true");
   s.tuning = tuningOf(live);
   const pugi::xml_node tr = live.child("Transport");
   s.loopOn = valBool(tr, "LoopOn");
@@ -1140,6 +1143,9 @@ EditResult importAls(const Project& p, IdSource& ids, const AlsSet& set, const A
       if (t.kind != AlsTrack::Kind::Return)
         for (size_t i = 0; i < t.sends.size() && i < returns.size(); ++i)
           if (t.sends[i] > 0.0) PQ_DOC_TRY(take(SetSendLevel{id, returns[i], gainDb(t.sends[i])}));
+      constexpr double kSendDown = 0.00032;  // (Live writes a send that is all the way down as -70 dB, 0.000316)
+      if (t.kind == AlsTrack::Kind::Return && std::any_of(t.sends.begin(), t.sends.end(), [](double g) { return g > kSendDown; }))
+        rep.notes_.push_back(t.name + ": its sends to other returns not imported");
     }
     auto lane = [&](ParamKind k, const std::vector<AlsPoint>& pts, bool db) -> Status {
       if (pts.empty()) return ok();
@@ -1161,9 +1167,15 @@ EditResult importAls(const Project& p, IdSource& ids, const AlsSet& set, const A
   };
   for (const auto& [t, id] : made) PQ_DOC_TRY(mixer(*t, id, false));
   if (p.master) PQ_DOC_TRY(mixer(set.master, p.master->id, true));
+  for (size_t i = 0; i < set.sendsPre.size() && i < returns.size(); ++i)
+    if (set.sendsPre[i]) {
+      EditResult pre = setReturnSendsPreFader(*sc.snap, returns[i], true);
+      PQ_DOC_TRY(takeAll(pre));
+    }
 
   // 4. The clips.
   std::map<std::string, SampleId> samples;  // absolute path → table entry
+  std::vector<std::map<std::string, SampleId>::iterator> samplesAdded;  // in their order: what a device that fails takes back
   SampleFinder finder(opt.alsDir);
   // A sample of the set into the table once (path / relativePath as Live names it); invalid: not found (reported).
   auto sampleOf = [&](const std::string& path, const std::string& relativePath) -> Result<SampleId> {
@@ -1178,7 +1190,7 @@ EditResult importAls(const Project& p, IdSource& ids, const AlsSet& set, const A
       rep.missingSamples.push_back(abs + " (" + s.error().message + ")");
       return SampleId{};
     }
-    samples[abs] = s->id;
+    samplesAdded.push_back(samples.emplace(abs, s->id).first);
     PQ_DOC_TRY(take(AddSample{*s}));
     return s->id;
   };
@@ -1292,7 +1304,15 @@ EditResult importAls(const Project& p, IdSource& ids, const AlsSet& set, const A
       DeviceId on;  // the module's switch
     };
     std::vector<Key> keys;
+    // The drum pads' devices, out of the racks around them: `keys`, `envelopeUsed` and `macroUsed` point into a device until the end.
+    std::deque<std::vector<AlsDevice>> padDevices;
     std::map<std::string, std::vector<std::string>> without;  // "Operator: feedback not imported" → the tracks whose device has it
+    std::vector<std::map<std::string, std::vector<std::string>>::iterator> lossesNamed;  // `without`'s entries in their order, as samplesAdded
+    auto lose = [&](const std::string& what, const std::string& on) {
+      const auto it = without.try_emplace(what).first;
+      it->second.push_back(on);
+      lossesNamed.push_back(it);
+    };
     std::set<const std::vector<AlsPoint>*> envelopeUsed;  // Live's envelopes made into lanes
     std::set<const AlsMacroMap*> macroUsed;               // its macro mappings that have a control of ours (or were counted as skipped)
     // Where a device goes: a track's main path (chain invalid) or the end of a rack chain's series.
@@ -1695,14 +1715,14 @@ EditResult importAls(const Project& p, IdSource& ids, const AlsSet& set, const A
     auto nameLosses = [&](const AlsDevice& d, const std::string& label, TrackId track, const std::set<std::string>& lost,
                           const std::vector<std::string>& silent) {
       const std::string on = findTrackPtr(*sc.snap, track)->name;
-      for (const std::string& what : lost) without[label + ": " + what + " not imported"].push_back(on);
+      for (const std::string& what : lost) lose(label + ": " + what + " not imported", on);
       auto heard = [&](const std::string& path) {
         return std::none_of(silent.begin(), silent.end(), [&](const std::string& s) { return path.starts_with(s); });
       };
       for (const auto& [path, points] : d.automation)
-        if (envelopeUsed.count(&points) == 0 && heard(path)) without[label + ": automation of " + path + " not imported"].push_back(on);
+        if (envelopeUsed.count(&points) == 0 && heard(path)) lose(label + ": automation of " + path + " not imported", on);
       for (const auto& [path, map] : d.macroMaps)
-        if (macroUsed.count(&map) == 0 && heard(path)) without[label + ": a macro on " + path + " not imported"].push_back(on);
+        if (macroUsed.count(&map) == 0 && heard(path)) lose(label + ": a macro on " + path + " not imported", on);
     };
 
     // Blocks made and wired inside a mapped instrument's group. (`cutWires`: every wire `match` takes.)
@@ -1860,7 +1880,7 @@ EditResult importAls(const Project& p, IdSource& ids, const AlsSet& set, const A
 
       const auto which = static_cast<size_t>(std::clamp<long>(std::lround(d.param("Globals/Algorithm", 0.0)), 0, 10));
       const OperatorAlgorithm& algorithm = kOperatorAlgorithms[which];
-      if (!algorithm.known) without["Operator: algorithm " + std::to_string(which + 1) + " as we know it from Live's picture, not measured"].push_back(findTrackPtr(*sc.snap, track)->name);
+      if (!algorithm.known) lose("Operator: algorithm " + std::to_string(which + 1) + " as we know it from Live's picture, not measured", findTrackPtr(*sc.snap, track)->name);
 
       // The pitch envelope: one Envelope in cents into the Pitch of every oscillator that listens to it.
       const std::string pe = "PitchEnv/PitchEnv/";
@@ -2428,7 +2448,7 @@ EditResult importAls(const Project& p, IdSource& ids, const AlsSet& set, const A
       if (t.midi && playsNotes(d))
         rep.missingInstruments.push_back(findTrackPtr(*sc.snap, t.track)->name + " (" + (d.pluginName.empty() ? d.name : d.pluginName) + ")");
     };
-    auto placeAll = [&](const Target& t, const std::vector<AlsDevice>& devices, const Rack& rack) -> Status {
+    auto placeAll = [&](const Target& t, std::span<const AlsDevice> devices, const Rack& rack) -> Status {
       for (const AlsDevice& d : devices) {
         const Snapshot snap0 = sc.snap;
         const size_t done0 = sc.done.size();
@@ -2437,8 +2457,7 @@ EditResult importAls(const Project& p, IdSource& ids, const AlsSet& set, const A
         const size_t silent0 = rep.missingInstruments.size();
         const size_t states0 = rep.pluginStates.size(), missing0 = rep.missingPlugins.size(), devices0 = rep.devices,
                      notes0 = rep.notes_.size(), samples0 = rep.missingSamples.size(), keys0 = keys.size();
-        const std::map<std::string, SampleId> table0 = samples;
-        const std::map<std::string, std::vector<std::string>> without0 = without;
+        const size_t table0 = samplesAdded.size(), losses0 = lossesNamed.size();
         Result<bool> placed = place(t, d, rack);
         if (placed && *placed) continue;
         // Not placed: whatever it began is undone (the report's counts too).
@@ -2453,8 +2472,12 @@ EditResult importAls(const Project& p, IdSource& ids, const AlsSet& set, const A
         rep.missingSamples.resize(samples0);
         rep.missingInstruments.resize(silent0);
         keys.erase(keys.begin() + static_cast<std::ptrdiff_t>(keys0), keys.end());
-        samples = table0;
-        without = without0;
+        for (; samplesAdded.size() > table0; samplesAdded.pop_back()) samples.erase(samplesAdded.back());
+        for (; lossesNamed.size() > losses0; lossesNamed.pop_back()) {
+          std::vector<std::string>& tracks = lossesNamed.back()->second;
+          tracks.pop_back();
+          if (tracks.empty()) without.erase(lossesNamed.back());
+        }
         const std::string label = d.pluginName.empty() ? d.name : d.name + " (" + d.pluginName + ")";
         if (!placed) rep.notes_.push_back(d.name + " was not imported: " + placed.error().message);
         else ++skipped[label];
@@ -2891,7 +2914,8 @@ EditResult importAls(const Project& p, IdSource& ids, const AlsSet& set, const A
           }
           PQ_DOC_TRY(chainMixer(p0.chain, b));
           // The pad's instrument: its first device, through racks of one chain.
-          std::vector<AlsDevice> rest(b.devices.begin(), b.devices.end());
+          std::vector<AlsDevice>& rest = padDevices.emplace_back(b.devices.begin(), b.devices.end());
+          size_t taken = 0;  // of them, not for the pad's chain
           bool racksOn = true;
           while (!rest.empty() && rest.front().name == "InstrumentGroupDevice" && rest.front().chains.size() == 1) {
             racksOn = racksOn && rest.front().on;
@@ -2905,13 +2929,13 @@ EditResult importAls(const Project& p, IdSource& ids, const AlsSet& set, const A
                                    s.name == "OriginalSimpler", false));
             if (!s.on || !racksOn) PQ_DOC_TRY(take(SetDeviceActive{p0.sampler, false}));
             ++rep.devices;
-            rest.erase(rest.begin());
+            taken = 1;
           } else if (!rest.empty() && rest.front().name != "InstrumentGroupDevice") {
             ++skipped[rest.front().name + " (on a drum pad)"];
             silentWithout(t, rest.front());
-            rest.erase(rest.begin());
+            taken = 1;
           }
-          PQ_DOC_TRY(placeAll(Target{t.track, p0.chain, true}, rest, kitRack));
+          PQ_DOC_TRY(placeAll(Target{t.track, p0.chain, true}, std::span<const AlsDevice>(rest).subspan(taken), kitRack));
         }
         if (d.returnChains) rep.notes_.push_back("A Drum Rack's " + count(d.returnChains, "return chain", "return chains") + " not imported");
         PQ_DOC_TRY(finishRack(kitRack));

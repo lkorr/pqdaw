@@ -21,6 +21,8 @@ namespace {
 // A cell: the copy, under it its half, that one's half, and that one's. A clear pixel round each.
 constexpr uint32_t kHalves = 3, kCellW = SongPictures::kCell + 2, kCellH = SongPictures::kCell + 2 + SongPictures::kCell / 2 + 2;
 constexpr uint32_t kPerRow = 8, kRows = 5, kPerPage = kPerRow * kRows, kPageW = kCellW * kPerRow, kPageH = kCellH * kRows;
+constexpr uint64_t kPageBytes = uint64_t{4} * kPageW * kPageH;
+static_assert(SongPictures::kPages * kPageBytes < SongPictures::kBytes);
 // Where in its cell the copy (0) or a half of it is.
 constexpr std::pair<uint32_t, uint32_t> placeOf(uint32_t half) noexcept {
   uint32_t x = 1;
@@ -100,9 +102,28 @@ void SongPictures::look(const library::SongMap& map, std::span<const Seen> seen,
     float px;
   };
   std::vector<File> files;
-  std::vector<std::pair<float, Wanted>> want;
+  std::vector<std::pair<float, uint32_t>> want;
   if (canvas.w == 0 || canvas.h == 0) return;
   const double shape = std::log(static_cast<double>(canvas.w) / canvas.h);
+  const long steps = std::lround(shape / std::log(kShape));
+  const auto isNow = [&](const std::optional<Of>& of, const SongItem& it) { return of && of->of == stampOf(it) && of->shape == steps && of->look == lookText_; };
+  bool more = false;  // one is wanted that the maker was not told of as it is wanted now
+  // One that had no room is read again when there is some: counted when the first asks.
+  std::optional<Room> left;
+  const auto retry = [&](Entry& e, size_t level) {
+    if (e.levels[level].state != Level::State::NoRoom) return;
+    if (!left) left = room();
+    const uint32_t w = e.head->levels[level].w, h = e.head->levels[level].h;
+    if (std::max(w, h) <= kCell) {
+      if (left->cells == 0) return;
+      --left->cells;
+    } else {
+      const uint64_t bytes = uint64_t{4} * w * h;
+      if (left->own == 0 || (own_ > 0 && bytes > left->bytes)) return;
+      --left->own, left->bytes -= std::min(left->bytes, bytes);
+    }
+    e.levels[level].state = Level::State::No;
+  };
   for (const Seen& s : seen) {
     if (s.item >= map.items().size() || map[s.item].kind == SongKind::Folder || !map[s.item].here) continue;
     const SongItem& it = map[s.item];
@@ -114,15 +135,15 @@ void SongPictures::look(const library::SongMap& map, std::span<const Seen> seen,
     }
     if (e.head) {
       const size_t small = smallOf(*e.head), best = std::min(levelFor(*e.head, s.px), small);
+      retry(e, small);
+      if (best != small) retry(e, best);
       if (e.levels[small].state == Level::State::No) ask(s.item, e, small);
       else if (e.levels[best].state == Level::State::No && loading_ < kAtOnce) ask(s.item, e, best);
     }
     const bool old = !e.head || !(e.head->of == stampOf(it)) || e.head->look != lookText_ || std::fabs(shape - std::log(std::max(e.head->canvas, 0.01f))) > std::log(kShape);
-    if (!old || s.px < kWorth * canvas.unit) continue;
-    if (const Of of{stampOf(it), lookText_, std::lround(shape / std::log(kShape))}; !(e.made && *e.made == of)) {
-      e.wants = of, e.next = fileOf(it);
-      want.push_back({s.px, {s.item, it.key.path, e.next, of.of}});
-    }
+    if (!old || s.px < kWorth * canvas.unit || isNow(e.made, it)) continue;
+    want.push_back({s.px, s.item});
+    more = more || !isNow(e.wants, it);
   }
   // With the head those levels that are to be seen at once: a picture that is replaced changes from one frame to the next.
   for (File& f : files)
@@ -147,24 +168,30 @@ void SongPictures::look(const library::SongMap& map, std::span<const Seen> seen,
       });
     });
   sweep(map);
-  if (maker_ == nullptr) return;
+  // Only what is new is said: which ones, and as what; not that one of them is larger now.
+  if (maker_ == nullptr || !more) return;
   std::stable_sort(want.begin(), want.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+  for (const uint32_t i : wanted_) entries_[i].wants.reset();
+  wanted_.clear();
   std::vector<Wanted> list;
-  for (auto& [px, w] : want) list.push_back(std::move(w));
-  // Only what is new is said: which ones, not that one of them is larger now.
-  const bool more = std::any_of(list.begin(), list.end(), [&](const Wanted& w) { return std::find(wanted_.begin(), wanted_.end(), w) == wanted_.end(); });
-  if (!more) return;
+  for (const auto& [px, i] : want) {
+    const SongItem& it = map[i];
+    entries_[i].wants = Of{stampOf(it), lookText_, steps};
+    wanted_.push_back(i);
+    list.push_back({i, it.key.path, fileOf(it), stampOf(it), lookText_, steps});
+  }
   asks_ += list.size();
-  wanted_ = list;
   maker_->make(std::move(list), look_, canvas);
 }
 
-void SongPictures::made(uint32_t item, bool ok) {
-  std::erase_if(wanted_, [&](const Wanted& w) { return w.item == item; });
-  const auto e = entries_.find(item);
-  if (e == entries_.end()) return;
-  if (ok) e->second.file = e->second.next, e->second.known = false;  // (another one now)
-  e->second.made = e->second.wants;
+// (The one it was at when it was told of others: it may be in the look, or of the file, of before, and what is wanted now is still to come.)
+void SongPictures::made(const Wanted& w, bool ok) {
+  const auto found = entries_.find(w.item);
+  if (found == entries_.end()) return;
+  Entry& e = found->second;
+  e.made = Of{w.of, w.look, w.shape};
+  if (e.wants == e.made) e.wants.reset(), std::erase(wanted_, w.item);
+  if (ok) e.file = w.file, e.known = false;  // (another one now)
   if (changed_) changed_();
 }
 
@@ -187,6 +214,7 @@ void SongPictures::ask(uint32_t item, Entry& e, size_t level) {
 
 void SongPictures::stop() {
   if (wanted_.empty()) return;
+  for (const uint32_t i : wanted_) entries_[i].wants.reset();
   wanted_.clear();
   if (maker_ != nullptr) maker_->make({}, look_, {});
 }
@@ -202,7 +230,8 @@ void SongPictures::sweep(const library::SongMap& map) {
     const auto before = std::filesystem::file_time_type::clock::now() - std::chrono::hours(24 * kKeptDays);
     for (std::filesystem::directory_iterator f(dir, ec), end; !ec && f != end; f.increment(ec)) {
       std::error_code no;
-      if (f->path().extension() != ".pqi" || known->contains(f->path().filename()) || !f->is_regular_file(no)) continue;
+      const bool note = f->path().extension() == ".no";  // the maker's, of one that could not be drawn (it counts for less long than this)
+      if ((!note && (f->path().extension() != ".pqi" || known->contains(f->path().filename()))) || !f->is_regular_file(no)) continue;
       if (const auto at = f->last_write_time(no); !no && at < before) std::filesystem::remove(f->path(), no);
     }
   });
@@ -213,6 +242,12 @@ void SongPictures::rest() {
   for (auto& [item, e] : entries_)
     for (size_t i = 0; i < kLevels; ++i)
       if (e.levels[i].texture != 0 || (e.levels[i].state == Level::State::Read && e.head && i < smallOf(*e.head))) drop(e, i);
+  for (; pages_.size() > kPagesKept; pages_.pop_back()) {
+    for (size_t i = (pages_.size() - 1) * kPerPage; i < cells_.size(); ++i)
+      if (cells_[i].item != kNoItem) drop(entries_[cells_[i].item], cells_[i].level);
+    cells_.resize((pages_.size() - 1) * kPerPage);
+    if (pool_) pool_->destroy(pages_.back());
+  }
 }
 
 // ---- what is shown --------------------------------------------------------------------------------------------------
@@ -233,35 +268,81 @@ void SongPictures::dropAll(Entry& e) {
   for (size_t i = 0; i < kLevels; ++i) drop(e, i);
 }
 
+uint64_t SongPictures::ownMost() const noexcept { return std::min(kOwnBytes, kBytes - pages_.size() * kPageBytes); }
+
+SongPictures::Room SongPictures::room() const {
+  Room r{.own = kOwn - std::min(own_, kOwn)};
+  uint64_t seen = bytes_;  // of those that stay
+  for (const auto& [item, e] : entries_)
+    for (size_t k = 0; k < kLevels; ++k)
+      if (const Level& l = e.levels[k]; l.state == Level::State::Up && l.texture != 0 && l.used + 1 < frame_)
+        ++r.own, seen -= uint64_t{4} * e.head->levels[k].w * e.head->levels[k].h;
+  r.bytes = ownMost() - std::min(ownMost(), seen);
+  for (const Cell& c : cells_)
+    if (c.item == kNoItem || entries_.at(c.item).levels[c.level].used + 1 < frame_) ++r.cells;
+  const uint64_t taken = pages_.size() * kPageBytes + seen;
+  if (pages_.size() < mostPages_ && taken < kBytes) r.cells += kPerPage * std::min<size_t>(mostPages_ - pages_.size(), (kBytes - taken) / kPageBytes);
+  return r;
+}
+
+bool SongPictures::dropUnseen() {
+  Entry* of = nullptr;
+  size_t which = 0;
+  uint64_t oldest = frame_;
+  for (auto& [i, other] : entries_)
+    for (size_t k = 0; k < kLevels; ++k)
+      if (const Level& o = other.levels[k]; o.state == Level::State::Up && o.texture != 0 && o.used + 1 < oldest) of = &other, which = k, oldest = o.used;
+  if (of == nullptr) return false;
+  drop(*of, which);
+  return true;
+}
+
+// A cell that is free, one of another page, or the one that was not seen for the longest. None: all of them are being looked at.
+std::optional<size_t> SongPictures::freeCell(ui::TexturePool& pool) {
+  if (full_ == frame_) return std::nullopt;  // (looked for in this frame already)
+  for (size_t i = 0; i < cells_.size(); ++i)
+    if (cells_[i].item == kNoItem) return i;
+  if (pages_.size() < mostPages_) {
+    const uint64_t with = (pages_.size() + 1) * kPageBytes;
+    while (with + bytes_ > kBytes && dropUnseen()) {}
+    if (with + bytes_ <= kBytes) {
+      if (auto t = pool.create(kPageW, kPageH, ui::TextureFilter::Linear)) {
+        const size_t at = cells_.size();
+        pages_.push_back(*t);
+        cells_.resize(at + kPerPage);
+        return at;
+      }
+      mostPages_ = pages_.size();
+    }
+  }
+  size_t at = 0;
+  uint64_t oldest = frame_;
+  for (size_t i = 0; i < cells_.size(); ++i)
+    if (const uint64_t used = entries_[cells_[i].item].levels[cells_[i].level].used; used + 1 < oldest) at = i, oldest = used;
+  if (oldest == frame_) {
+    full_ = frame_;
+    return std::nullopt;
+  }
+  drop(entries_[cells_[at].item], cells_[at].level);
+  return at;
+}
+
 bool SongPictures::upload(uint32_t item, Entry& e, size_t level, ui::TexturePool& pool) {
   Level& l = e.levels[level];
-  if (const uint64_t is = l.image.rgba.size(); frameBytes_ > 0 && frameBytes_ + is > kFrameBytes) return coming_ = true, false;
-  else frameBytes_ += is;
-  ui::Image img = std::move(l.image);
-  l.image = {};
-  l.state = Level::State::Failed;
-  if (std::max(img.width, img.height) <= kCell) {
-    // A cell that is free, or the one that was not seen for the longest.
-    size_t at = 0;
-    uint64_t oldest = frame_;
-    for (size_t i = 0; i < cells_.size(); ++i) {
-      if (cells_[i].item == kNoItem) {
-        at = i, oldest = 0;
-        break;
-      }
-      if (const uint64_t used = entries_[cells_[i].item].levels[cells_[i].level].used; used + 1 < oldest) at = i, oldest = used;
-    }
-    if (oldest != 0 && pages_.size() < kPages) {
-      auto t = pool.create(kPageW, kPageH, ui::TextureFilter::Linear);
-      if (!t) return false;
-      pages_.push_back(*t);
-      at = cells_.size();
-      cells_.resize(cells_.size() + kPerPage);
-    } else if (oldest == frame_) {
-      l.state = Level::State::Read, l.image = std::move(img);  // (all of them are being looked at)
-      return false;
-    }
-    if (cells_[at].item != kNoItem) drop(entries_[cells_[at].item], cells_[at].level);
+  const uint64_t bytes = l.image.rgba.size();
+  if (frameBytes_ > 0 && frameBytes_ + bytes > kFrameBytes) return coming_ = true, false;
+  const auto noRoom = [&] {
+    l = {};
+    l.state = Level::State::NoRoom;  // (look() has it read again when there is some)
+    return false;
+  };
+  if (std::max(l.image.width, l.image.height) <= kCell) {
+    const std::optional<size_t> cell = freeCell(pool);
+    if (!cell) return noRoom();
+    const size_t at = *cell;
+    ui::Image img = std::exchange(l.image, {});
+    l.state = Level::State::Failed;
+    frameBytes_ += bytes;
     std::vector<uint8_t> px(size_t{4} * kCellW * kCellH);
     for (uint32_t half = 0; half <= kHalves; ++half) {
       if (half > 0) img = halved(img);
@@ -273,20 +354,11 @@ bool SongPictures::upload(uint32_t item, Entry& e, size_t level, ui::TexturePool
     cells_[at] = {item, level};
     l.cell = static_cast<uint32_t>(at), l.texture = 0;
   } else {
-    const uint64_t bytes = uint64_t{4} * img.width * img.height;
-    while (own_ >= kOwn || (own_ > 0 && bytes_ + bytes > kOwnBytes)) {
-      Entry* of = nullptr;
-      size_t which = 0;
-      uint64_t oldest = frame_;
-      for (auto& [i, other] : entries_)
-        for (size_t k = 0; k < kLevels; ++k)
-          if (const Level& o = other.levels[k]; o.state == Level::State::Up && o.texture != 0 && o.used + 1 < oldest) of = &other, which = k, oldest = o.used;
-      if (of == nullptr) {
-        l = {};  // (asked for again when there is room)
-        return false;
-      }
-      drop(*of, which);
-    }
+    while (own_ >= kOwn || (own_ > 0 && bytes_ + bytes > ownMost()))
+      if (!dropUnseen()) return noRoom();
+    const ui::Image img = std::exchange(l.image, {});
+    l.state = Level::State::Failed;
+    frameBytes_ += bytes;
     auto t = pool.create(img, ui::TextureFilter::Linear);
     if (!t) return false;
     l.texture = *t;
@@ -305,6 +377,7 @@ SongPictures::Shown SongPictures::shown(uint32_t item, float px, ui::TexturePool
     if (pool_)
       for (const ui::TextureId t : pages_) pool_->destroy(t);
     pages_.clear(), cells_.clear();
+    mostPages_ = kPages, full_ = 0;
     pool_ = pool.share();
   }
   const auto found = entries_.find(item);

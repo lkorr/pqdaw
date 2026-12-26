@@ -9,8 +9,10 @@
 #include <algorithm>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <random>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "pq/document/devices.h"
@@ -20,12 +22,16 @@
 #include "pq/document/edit_tracks.h"
 #include "pq/document/modules.h"
 #include "pq/document/modules_imager.h"
+#include "pq/document/note_devices.h"
+#include "pq/document/racks.h"
 #include "pq/document/instrument_groups.h"
 #include "pq/document/lower.h"
 #include "pq/document/main_path.h"
 #include "pq/document/meta.h"
 #include "pq/document/serialize.h"
 #include "pq/document/store.h"
+#include "pq/document/wire_depth.h"
+#include "../../src/document/src/edit_paths.h"
 #include "../support/blocks.h"
 
 using namespace pq::doc;
@@ -1052,4 +1058,213 @@ TEST_CASE("instrument groups: switched-off blocks that all hear each other befor
   CHECK(vc.blockOf(op)->source == d.keys);
   REQUIRE(d.store.dispatch(RemoveWire{notes}).ok());
   CHECK(voiceContexts(d.doc()).blockOf(op) == nullptr);
+}
+
+// ---- audit 12-25: the voice contexts, asked less and told with fewer walks ---------------------------------------------
+
+namespace {
+
+// notesPastOff as it was: a search through the project for each cable, every cable read for each step back.
+std::vector<Wire> pastOffTheSlowWay(const Project& p, const WireList& cables) {
+  std::vector<Wire> out;
+  const auto midi = [&](TrackId t) {
+    const Track* x = findTrackPtr(p, t);
+    return x != nullptr && x->kind == TrackKind::Midi;
+  };
+  const auto off = [&](DeviceId id) {
+    const Device* d = findDevice(p, id).device;
+    return d != nullptr && !d->active && !isNoteDevice(*d);
+  };
+  const auto intoMain = [](const Wire& w) { return !w.toMixer() && (w.param.empty() || w.param == "x"); };
+  const auto outOfMain = [](const Wire& w) { return !w.fromNoteSource() && (w.port.empty() || w.port == "y"); };
+  std::vector<DeviceId> asked;
+  const std::function<const Wire*(DeviceId)> notesInto = [&](DeviceId d) -> const Wire* {
+    if (std::find(asked.begin(), asked.end(), d) != asked.end()) return nullptr;
+    asked.push_back(d);
+    for (const Wire& w : cables) {
+      if (w.to != d || !intoMain(w)) continue;
+      if (w.fromNoteSource()) {
+        if (w.port.empty() && midi(w.noteSource)) return &w;
+      } else if (w.port == kGroupInPort) {
+        if (notesInto(w.from) != nullptr) return &w;
+      } else if (outOfMain(w) && off(w.from)) {
+        if (const Wire* x = notesInto(w.from)) return x;
+      }
+    }
+    return nullptr;
+  };
+  for (const Wire& w : cables) {
+    if (!outOfMain(w) || !intoMain(w) || !off(w.from)) continue;
+    const DeviceLoc to = findDevice(p, w.to);
+    if (to.device == nullptr || !to.device->active || !playsBehind(p, *to.track, *to.device)) continue;
+    asked.clear();
+    const Wire* notes = notesInto(w.from);
+    if (notes == nullptr) continue;
+    Wire x = w;
+    x.from = notes->from;
+    x.noteSource = notes->noteSource;
+    x.port = notes->port;
+    out.push_back(std::move(x));
+  }
+  return out;
+}
+
+}  // namespace
+
+TEST_CASE("instrument groups: the notes past switched-off blocks are those of the slow way, and a voice context is where notes may reach, "
+          "in random nested groups over three tracks") {
+  std::mt19937 rng(1225);
+  const auto pick = [&](size_t n) { return static_cast<size_t>(rng() % n); };
+  size_t past = 0, contexts = 0, spared = 0;
+  for (int round = 0; round < 1000; ++round) {
+    CAPTURE(round);
+    Project p;
+    uint32_t id = 1;
+    std::vector<std::shared_ptr<Track>> tracks;
+    for (const TrackKind k : {TrackKind::Midi, TrackKind::Audio, TrackKind::Midi})
+      tracks.push_back(std::make_shared<Track>(makeTrack(TrackId{id++}, k, "T")));
+    std::vector<DeviceId> all;
+    for (const auto& t : tracks) {
+      std::vector<std::pair<uint32_t, uint32_t>> groups;  // id, depth
+      for (size_t i = 0, n = 2 + pick(7); i < n; ++i) {
+        Device d;
+        d.id = DeviceId{id++};
+        switch (pick(6)) {
+          case 0:
+          case 1: d.patch = std::string(kGroupDevice); break;
+          case 2: d.patch = "meta:envelope"; break;
+          case 3: d.patch = pick(3) == 0 ? "note:arpeggiator" : "atom:phasor"; break;
+          default:
+            d.patch = "synth";
+            d.kind = DeviceKind::Instrument;
+        }
+        d.active = pick(5) > 1;
+        uint32_t depth = 0;
+        if (!groups.empty() && pick(2) == 0) {
+          const auto [g, above] = groups[pick(groups.size())];
+          if (above + 1 < kMaxGroupDepth) d.group = DeviceId{g}, depth = above + 1;
+        }
+        if (isGroupDevice(d)) groups.emplace_back(d.id.value, depth);
+        all.push_back(d.id);
+        t->devices.push_back(std::make_shared<const Device>(std::move(d)));
+      }
+      p.tracks.push_back(t);
+    }
+    WireVec wires;
+    for (size_t i = 0, n = all.size() + pick(all.size()); i < n; ++i) {
+      Wire w;
+      w.id = WireId{1000 + static_cast<uint32_t>(i)};
+      if (pick(3) == 0) w.noteSource = tracks[pick(tracks.size())]->id;
+      else w.from = all[pick(all.size())];
+      if (w.from.valid() && pick(3) == 0) w.port = pick(2) == 0 ? std::string(kGroupInPort) : "y";
+      w.to = all[pick(all.size())];
+      if (pick(4) == 0) w.param = pick(2) == 0 ? "x" : "y";
+      wires.push_back(std::move(w));
+    }
+    p.wires = std::make_shared<const WireList>(std::move(wires));
+
+    const std::vector<Wire> got = notesPastOff(p, *p.wires), want = pastOffTheSlowWay(p, *p.wires);
+    CHECK((got == want));
+    past += want.size();
+    const VoiceContexts vc = voiceContexts(p);
+    contexts += vc.list.size();
+    for (const auto& t : tracks) {
+      const std::vector<DeviceId> reach = notesMayReach(p, *t);
+      for (const DevicePtr& d : t->devices) {
+        if (!isGroupDevice(*d)) continue;
+        const bool may = std::any_of(reach.begin(), reach.end(),
+                                     [&](DeviceId r) { return r == d->id || groupContains(t->devices, d->id, r); });
+        CAPTURE(d->id.value);
+        if (!may) CHECK(vc.blockOf(d->id) == nullptr);
+        spared += may ? 0 : 1;
+      }
+    }
+  }
+  CHECK(past > 20);
+  CHECK(contexts > 100);
+  CHECK(spared > 100);
+}
+
+TEST_CASE("instrument groups: more switched-off blocks are no more searches through the project") {
+  const auto searches = [](int blocks) {
+    Doc d;
+    std::vector<DeviceId> utils;
+    for (int i = 0; i < blocks; ++i) utils.push_back(d.add("utility"));
+    d.edit(ops::setDevicesActive(d.doc(), utils, false));
+    const uint64_t from = deviceSearches();
+    CHECK(notesPastOff(d.doc(), wiresOf(d.doc())).empty());
+    CHECK(voiceContexts(d.doc()).blockOf(d.inst) != nullptr);
+    return deviceSearches() - from;
+  };
+  CHECK(searches(3) == searches(12));
+}
+
+TEST_CASE("racks: whether a block added to a chain runs per voice is asked when it matters, with the answer of asking at once") {
+  Doc d;
+  const auto rack = [&](TrackId t, bool instrument) { return d.edit(ops::addRack(d.doc(), d.store.ids(), t, instrument)).devices.at(0); };
+  const auto nested = [&](TrackId t, DeviceId chain) {
+    const DeviceId in = rack(t, false);
+    d.edit(ops::moveIntoChain(d.doc(), d.store.ids(), in, kAppend, chain));
+    REQUIRE(findDevice(d.doc(), in).device->group == chain);
+    return in;
+  };
+  const DeviceId played = rack(d.keys, true);
+  d.edit(ops::addToChain(d.doc(), d.store.ids(), played, "module:operator", DeviceKind::Instrument));
+  const DeviceId inPlayed = nested(d.keys, played);
+  const TrackId audio = d.edit(ops::createTrack(d.doc(), d.store.ids(), TrackKind::Audio, {}, "Audio")).tracks.at(0);
+  const DeviceId plain = rack(audio, false);
+  const DeviceId inPlain = nested(audio, plain);
+
+  size_t mattered = 0, beside = 0;
+  const std::pair<TrackId, std::vector<DeviceId>> places[] = {{d.keys, {played, inPlayed}}, {audio, {plain, inPlain}}};
+  for (const auto& [track, chains] : places)
+    for (const ModuleInfo& m : moduleInfos()) {
+      if (m.instrument) continue;
+      CAPTURE(std::string(m.key));
+      const DeviceId block = d.edit(ops::addDevice(d.doc(), d.store.ids(), track, std::string(kModuleItemPrefix) + std::string(m.key),
+                                                   DeviceKind::AudioEffect, ops::kOffPath)).devices.at(0);
+      const Project& p = d.doc();
+      bool asked = false;
+      const std::optional<SourceRange> range = rangeFromSound(p, block, true, &asked);
+      if (!asked) CHECK((range == rangeFromSound(p, block, false)));
+      mattered += asked ? 1 : 0;
+      for (const DeviceId chain : chains) {
+        const ops::detail::Arrival late = ops::detail::arrivesInChain(p, chain, kAppend);
+        ops::detail::Arrival atOnce = late;
+        atOnce.voices = voiceContexts(p).of(chain) != nullptr;
+        CHECK(ops::detail::passesSound(p, nullptr, block, late) == ops::detail::passesSound(p, nullptr, block, atOnce));
+        const bool stays = ops::detail::staysBeside(p, nullptr, atOnce, block);
+        CHECK(ops::detail::staysBeside(p, nullptr, late, block) == stays);
+        CHECK(late.perVoice() == atOnce.perVoice());
+        CHECK(late.perVoice() == (track == d.keys));
+        beside += stays ? 1 : 0;
+      }
+    }
+  CHECK(mattered > 0);
+  CHECK(beside > 0);
+
+  // Whether a rack is an instrument's, told with the look-up and without.
+  forEachTrack(d.doc(), [&](const Track& t, const Track*) {
+    std::optional<VoiceContexts> voices = voiceContexts(d.doc());
+    const std::vector<RackInfo> want = findRacks(d.doc(), t, voices), got = findRacks(d.doc(), t);
+    REQUIRE(got.size() == want.size());
+    for (size_t i = 0; i < got.size(); ++i) CHECK(got[i].instrument == want[i].instrument);
+  });
+}
+
+TEST_CASE("racks: an effect put into a chain does not walk the project for its voice contexts") {
+  Doc d;
+  const TrackId audio = d.edit(ops::createTrack(d.doc(), d.store.ids(), TrackKind::Audio, {}, "Audio")).tracks.at(0);
+  const DeviceId plain = d.edit(ops::addRack(d.doc(), d.store.ids(), audio, false)).devices.at(0);
+  const DeviceId behind = d.edit(ops::addRack(d.doc(), d.store.ids(), d.keys, false)).devices.at(0);  // (after the track's instrument)
+  for (const DeviceId chain : {plain, behind}) {
+    CAPTURE(chain.value);
+    for (int i = 0; i < 4; ++i) {
+      const uint64_t from = voiceContextWalks();
+      const auto e = ops::addToChain(d.doc(), d.store.ids(), chain, "module:utility", DeviceKind::AudioEffect);
+      CHECK(voiceContextWalks() == from);
+      const DeviceId added = d.edit(e).devices.at(0);
+      CHECK(findDevice(d.doc(), added).device->group == chain);
+    }
+  }
 }

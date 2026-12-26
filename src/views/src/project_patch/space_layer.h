@@ -204,6 +204,7 @@ private:
   void dropFlight();
   void closeCard();
   void takeOver();
+  void away();
   void stand();  // the arrival's view
   void home();
   void hover(ui::Vec2 pos);

@@ -489,9 +489,12 @@ Result<std::unique_ptr<ProjectLink>> ProjectLink::create(const LinkConfig& confi
 
 Status ProjectLink::init(const doc::Snapshot& initial) {
   if (!initial) return linkError(ErrorCode::InvalidArgument, "no project");
-  auto lib = loadDeviceLibrary(cfg_.stdlib.empty() ? stdlibDir() : cfg_.stdlib);
-  if (!lib.ok()) return lib.error();
-  devices_ = std::move(lib.value());
+  devices_ = cfg_.devices;
+  if (devices_ == nullptr) {
+    auto lib = loadDeviceLibrary(cfg_.stdlib.empty() ? stdlibDir() : cfg_.stdlib);
+    if (!lib.ok()) return lib.error();
+    devices_ = std::move(lib.value());
+  }
   {  // T5.4: the sample pool (its disk thread blocks while nothing streams) and the loader thread
     media::PoolConfig pc = cfg_.pool;
     pc.reclaimer = &sampleReclaimer_;

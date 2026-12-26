@@ -789,6 +789,36 @@ TEST_CASE("manager (DO.1): the stream copy opens beside an ASIO device without r
   CHECK(alloc_trap::violationCount() == rt);
 }
 
+TEST_CASE("manager (DO.1): the stream copy's device stops while the main stream is suspended and runs again with it") {
+  FakeHardware hw;
+  auto link = makeLink(48000.0, 50.0f);
+  ManagerHooks hooks = hw.hooks((fs::path(tempDir("copyrest")) / "settings.json").string());
+  hooks.factory.backgroundSuspendSeconds = 0.2;
+  AudioSettings s;
+  s.driver = AudioDriverType::Asio;
+  s.outputDevice = s.outputName = "Fake ASIO";
+  AudioDeviceManager m(*link, s, hooks);
+  REQUIRE(waitUntil(m, [&] { return runningWith(m, s); }));
+  s.streamCopy = "{b}";
+  s.streamCopyName = "Headphones (Fake HDA)";
+  m.apply(s);
+  REQUIRE(waitUntil(m, [&] { return m.output().streamCopy().running(); }));
+  const int opens = hw.openCount();
+  const auto copyRuns = [&] {
+    std::lock_guard lock(hw.m);
+    return hw.current != nullptr && hw.current->isRunning();  // (the device opened last is the copy's)
+  };
+  REQUIRE(copyRuns());
+  m.output().setForeground(false);
+  REQUIRE(waitUntil(m, [&] { return m.status().state == views::AudioStatus::State::Suspended; }, 15.0));
+  CHECK(waitUntil(m, [&] { return !copyRuns(); }));
+  m.output().setForeground(true);
+  REQUIRE(waitUntil(m, [&] { return runningWith(m, s); }));
+  CHECK(waitUntil(m, copyRuns));
+  CHECK(m.output().streamCopy().running());
+  CHECK(hw.openCount() == opens);
+}
+
 TEST_CASE("manager: the settings persist across restarts") {
   FakeHardware hw;
   const fs::path dir = tempDir("persist");

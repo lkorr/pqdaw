@@ -568,6 +568,7 @@ void AudioOutput::onStreamChanged(void* self, const engine::StreamInfo& info) {
   eng.audioOffline();
   o.armPreroll(info);
   engineLock.unlock();
+  o.streamCopy_.setMain(info.bufferFrames, true);  // DO.1
   o.notify();
 }
 
@@ -893,6 +894,7 @@ bool AudioOutput::startStream(bool notifyUi) {
   }
   streamRunning_.store(true, std::memory_order_relaxed);
   running_.store(true, std::memory_order_release);
+  streamCopy_.setMain(status().stream.bufferFrames, true);  // DO.1
   // PF.9b: keep the audio path resident while a real stream runs (the null device cannot drop out).
   if (factory_.keepResident && !fallback_) resident_.start(residentClock());
   publish(fallback_ ? OutputStatus::State::Fallback : OutputStatus::State::Running, fallback_ ? status().message : std::string(),
@@ -1077,6 +1079,7 @@ void AudioOutput::controlMain() {
     lock.unlock();
     engine::streamTrace().push(engine::TraceKind::Suspend);
     stopStream(true);
+    streamCopy_.setMain(status().stream.bufferFrames, false);  // DO.1: its device rests with this one
     lock.lock();
     drainTrace(lock);
     status_.state = fallback_ ? OutputStatus::State::Fallback : OutputStatus::State::Suspended;

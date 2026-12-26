@@ -16,6 +16,7 @@
 
 #include "../ui/golden_check.h"
 #include "pq/document/devices.h"
+#include "pq/document/edit_devices.h"
 #include "pq/document/edit_tracks.h"
 #include "pq/document/modules_math.h"
 #include "pq/document/serialize.h"
@@ -448,6 +449,84 @@ TEST_CASE("ortho cables: hover lights a free segment and shows its resize cursor
   CHECK_FALSE(u.canvas().routingCable());
   CHECK(u.pos(ab) == doctest::Approx(u.base(ab) + 3.0f));
   CHECK(u.history() == h1);
+}
+
+TEST_CASE("ortho cables: a segment is pressed, a key changes the cables, then it is dragged: that cable moves, or nothing when it is gone") {
+  Ui u;
+  const doc::DeviceId a = u.place(u.spot(0, 0), "vca", "VCA"), b = u.place(u.spot(1, 1), "vca", "VCA");
+  const doc::DeviceId c = u.place(u.spot(1.7f, 0.3f), "vca", "VCA"), e = u.place(u.spot(2.7f, 1.3f), "vca", "VCA");
+  const doc::WireId other = u.cable(a, b), pressed = u.cable(c, e);
+  const auto press = [&] {
+    const Vec2 at = u.dev(u.segMid(pressed, kOrthoMid));
+    u.d.move(at);
+    u.d.down(at);
+  };
+  const auto drag = [&](Vec2 from) {  // 31 px right, let go
+    for (int i = 1; i <= 6; ++i) u.d.move({from.x + 31.0f * static_cast<float>(i) / 6.0f, from.y});
+    u.d.up({from.x + 31.0f, from.y});
+    u.settle();
+  };
+  SUBCASE("it is still there") {
+    REQUIRE(u.ctx.store().dispatch(doc::RemoveWire{other}).ok());
+    u.settle(true);
+    const char* key = "Ctrl+Z";  // the earlier cable comes back
+    SUBCASE("one more before it") {}
+    SUBCASE("one less before it") {
+      REQUIRE(u.ctx.undo());
+      u.settle(true);
+      key = "Ctrl+Y";
+    }
+    const uint32_t was = u.wireOf(pressed);
+    press();
+    CHECK(u.d.press(key) == KeyResult::Action);
+    u.settle(true);
+    REQUIRE(u.wireOf(pressed) != was);
+    const size_t h = u.history();
+    drag(u.dev(u.segMid(pressed, kOrthoMid)));
+    CHECK(u.history() == h + 1);
+    REQUIRE(u.docWire(pressed)->route.size() == 1);
+    CHECK(u.docWire(pressed)->route[0].mid == doctest::Approx(31.0f));
+    if (const doc::Wire* w = u.docWire(other); w != nullptr) CHECK(w->route.empty());
+  }
+  SUBCASE("it is gone") {
+    const Vec2 at = u.dev(u.segMid(pressed, kOrthoMid));
+    press();
+    CHECK(u.d.press("Ctrl+Z") == KeyResult::Action);
+    u.settle(true);
+    REQUIRE(u.docWire(pressed) == nullptr);
+    const size_t h = u.history();
+    drag(at);
+    CHECK_FALSE(u.canvas().routingCable());
+    CHECK(u.history() == h);
+    CHECK(u.docWire(other)->route.empty());
+  }
+}
+
+TEST_CASE("circuit: a selection box with Shift adds to the blocks that were selected, also after an undo has put others before them") {
+  Ui u;
+  const doc::DeviceId first = u.place(u.spot(0, 0), "vca", "VCA"), kept = u.place(u.spot(1, 0), "vca", "VCA");
+  (void)u.place(u.spot(2, 0), "vca", "VCA");
+  REQUIRE(u.ctx.store().dispatch(doc::ops::deleteDevices(*u.ctx.doc(), std::vector<doc::DeviceId>{first})->command).ok());
+  u.settle(true);
+  const uint32_t n = u.pp().nodeOf(kept);
+  REQUIRE(n != kNone);
+  const uint32_t one[1] = {u.view().scene().sceneNode[n]};
+  REQUIRE(one[0] != kNone);
+  u.canvas().select(one, {});
+  REQUIRE(u.view().selectedDevices() == std::vector<doc::DeviceId>{kept});
+  const Vec2 from = u.dev(u.spot(1.0f, 1.9f));  // on nothing
+  REQUIRE(u.canvas().nodeAt(from) == kNone);
+  u.d.move(from);
+  u.d.down(from, PointerButton::Left, mod::kShift);
+  u.d.move({from.x + 30.0f, from.y + 20.0f}, mod::kShift);
+  CHECK(u.view().selectedDevices() == std::vector<doc::DeviceId>{kept});
+  CHECK(u.d.press("Ctrl+Z") == KeyResult::Action);
+  u.settle(true);
+  REQUIRE(u.pp().nodeOf(kept) != n);
+  u.d.move({from.x + 40.0f, from.y + 30.0f}, mod::kShift);
+  CHECK(u.view().selectedDevices() == std::vector<doc::DeviceId>{kept});
+  u.d.up({from.x + 40.0f, from.y + 30.0f}, PointerButton::Left, mod::kShift);
+  CHECK(u.view().selectedDevices() == std::vector<doc::DeviceId>{kept});
 }
 
 TEST_CASE("ortho cables: the offset is relative — moving a block (real drag) keeps it; nothing is laned again during the lift") {

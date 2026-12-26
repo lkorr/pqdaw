@@ -722,6 +722,127 @@ TEST_CASE("AQ.9: the part of a widget that is on screen: clipped by the ancestor
   CHECK_FALSE(tree.shownPart(w, w.rect()).empty());
 }
 
+TEST_CASE("AU1225: under a floating window that lies over all of it a widget is not on screen: no damage, not painted; uncovered it is "
+          "painted, however that came about") {
+  TestDriver d(300, 200);
+  REQUIRE(d.enableGpu().ok());
+  UiTree& tree = d.tree();
+  Widget& root = d.setRoot<Widget>();
+  root.setLayout(LayoutKind::Stack);
+  At& view = root.add<At>();
+  Glow& w = view.add<Glow>("w");
+  Glow& corner = view.add<Glow>("corner");
+  view.places = {{120, 80, 40, 20}, {100, 60, 2, 2}};
+  OverlayLayer& layer = root.add<OverlayLayer>("overlay");
+  const auto open = [&](const char* name, FloatingWindow::Geometry g) -> FloatingWindow& {
+    auto win = std::make_unique<FloatingWindow>(name, name, 40.0f, 40.0f);
+    win->setGeometry(g);
+    return static_cast<FloatingWindow&>(layer.open(std::move(win), FloatingWindow::floatingOptions(g, 1.0f)));
+  };
+  d.step();
+  const auto damaged = [&](Widget& x) {
+    tree.damage().clear();
+    x.markDirty();
+    return tree.damage().needsFrame();
+  };
+  CHECK(damaged(w));
+
+  FloatingWindow& a = open("a", {100.0f, 60.0f, 100.0f, 100.0f});
+  d.step();
+  REQUIRE(a.rect() == IRect{100, 60, 100, 100});
+  CHECK(tree.shownPart(w, w.rect()).empty());
+  CHECK_FALSE(damaged(w));
+  CHECK(damaged(corner));                                                // its corner is round
+  CHECK(tree.shownPart(w, {90, 80, 40, 20}) == IRect{90, 80, 40, 20});  // it reaches out: all of the part
+  CHECK(damaged(a.closeButton()));                                       // what is in the window is seen
+  CHECK(damaged(a));
+
+  // The window alone is painted, not what lies under it.
+  d.step();
+  int painted = w.painted;
+  a.markDirty();
+  tree.damage().clear();
+  tree.damagePart(a, w.rect());
+  REQUIRE(d.step());
+  CHECK(w.painted == painted);
+
+  const auto uncovered = [&](auto&& by) {
+    d.step();
+    REQUIRE(tree.shownPart(w, w.rect()).empty());
+    w.markDirty();
+    REQUIRE_FALSE(tree.damage().needsFrame());
+    painted = w.painted;
+    by();
+    REQUIRE(d.step());
+    CHECK(w.painted > painted);
+    CHECK_FALSE(tree.shownPart(w, w.rect()).empty());
+  };
+  uncovered([&] { a.setGeometry({180.0f, 60.0f, 100.0f, 100.0f}); });  // moved
+  a.setFilled(true);
+  uncovered([&] { a.setFilled(false); });  // as large as the layer, and back
+  a.setGeometry({100.0f, 60.0f, 100.0f, 100.0f});
+  uncovered([&] { a.setVisible(false); });
+  a.setVisible(true);
+  uncovered([&] { layer.close(a); });
+
+  // Filled: up to the corners. Two of them: the upper one is seen, raised the other.
+  FloatingWindow& b = open("b", {10.0f, 10.0f, 60.0f, 60.0f});
+  FloatingWindow& c = open("c", {20.0f, 20.0f, 60.0f, 60.0f});
+  d.step();
+  b.setFilled(true);
+  d.step();
+  CHECK_FALSE(damaged(corner));
+  CHECK_FALSE(damaged(view));
+  CHECK_FALSE(damaged(c));
+  CHECK(damaged(b));
+  tree.damage().clear();
+  layer.raise(c);
+  CHECK(tree.damage().needsFrame());
+  CHECK(damaged(c));
+  c.setFilled(true);
+  d.step();
+  CHECK_FALSE(damaged(b));
+  // A child that goes down under what it hid: that is painted.
+  tree.damage().clear();
+  layer.moveChild(c, 0);
+  CHECK(tree.damage().needsFrame());
+
+  // A menu hides nothing: it does not count.
+  layer.closeAll();
+  d.step();
+  auto p = std::make_unique<Popover>("p");
+  p->setWidth(Length::fixed(200)).setHeight(Length::fixed(150));
+  OverlayOptions o;
+  o.anchor = {60, 30, 0, 0};
+  o.placement = Placement::Free;
+  layer.open(std::move(p), o);
+  d.step();
+  CHECK(damaged(w));
+}
+
+TEST_CASE("lights (PL.1, AU1225): not over the widget's own children") {
+  TestDriver d(400, 300);
+  At& root = d.setRoot<At>();
+  Glow& glow = root.add<Glow>("glow");
+  glow.setLayout(LayoutKind::Stack);
+  root.places = {{0, 0, 400, 300}};
+  Widget& field = glow.add<Widget>("field");
+  field.setWidth(Length::fixed(50)).setHeight(Length::fixed(20));
+  d.step();
+  REQUIRE(field.rect().w == 50);
+  REQUIRE(field.rect().h == 20);
+  glow.setLights(true);
+  DrawList dl;
+  dl.reset(400, 300);
+  CHECK(d.tree().paintLights(dl, d.resources(), 0.0));
+  int64_t area = 0;
+  for (const IRect& r : glow.parts) {
+    area += int64_t{r.w} * r.h;
+    CHECK(intersect(r, field.rect()).empty());
+  }
+  CHECK(area == 400 * 300 - 50 * 20);
+}
+
 TEST_CASE("partial redraw: a widget tree painted with the damage as clip equals a full repaint (100 random sequences)") {
   constexpr uint32_t W = 480, H = 320;
   Renderer& renderer = *gpu().renderer;

@@ -226,15 +226,35 @@ bool ProjectPatchView::fitsInSeries(std::span<const doc::DeviceId> devices, cons
     f.doc = now;
     f.devices.assign(devices.begin(), devices.end());
     f.known.clear();
+    f.worked.reset();
     f.ends = doc::ops::seriesEnds(*now, ctx_.deviceLibrary(), devices).has_value();
   }
   if (!f.ends) return false;
   for (const auto& [place, fits] : f.known)
     if (place == at) return fits;
   doc::IdSource ids = ctx_.store().ids();  // (a trial: the store's own ids are not used up)
-  const doc::ops::EditResult e = doc::ops::placeInSeries(*now, ids, ctx_.deviceLibrary(), devices, at);
-  f.known.emplace_back(at, e.ok() && !e->empty());
-  return f.known.back().second;
+  const uint32_t first = ids.peek();
+  doc::ops::EditResult e = doc::ops::placeInSeries(*now, ids, ctx_.deviceLibrary(), devices, at);
+  ++seriesEdits_;
+  const bool fits = e.ok() && !e->empty();
+  if (fits) f.worked = SeriesFits::Worked{at, ctx_.deviceLibrary(), first, ids.peek(), std::move(*e)};
+  f.known.emplace_back(at, fits);
+  return fits;
+}
+
+doc::ops::EditResult ProjectPatchView::seriesEdit(std::span<const doc::DeviceId> devices, const SeriesPlace& at) {
+  const doc::Snapshot& now = ctx_.doc();
+  doc::IdSource& ids = ctx_.store().ids();
+  SeriesFits& f = seriesFits_;
+  if (f.worked && f.doc.lock() == now && std::equal(f.devices.begin(), f.devices.end(), devices.begin(), devices.end()) && f.worked->at == at &&
+      f.worked->lib == ctx_.deviceLibrary() && f.worked->firstId == ids.peek()) {
+    if (f.worked->endId > f.worked->firstId) ids.reserveThrough(f.worked->endId - 1);
+    doc::ops::EditResult e = std::move(f.worked->edit);
+    f.worked.reset();
+    return e;
+  }
+  ++seriesEdits_;
+  return doc::ops::placeInSeries(*now, ids, ctx_.deviceLibrary(), devices, at);
 }
 
 bool ProjectPatchView::inSeries(std::span<const doc::DeviceId> devices) const {
@@ -278,7 +298,7 @@ bool ProjectPatchView::placeInSeries(std::span<const doc::DeviceId> devices, con
   landPush();  // (a push still gliding: from where it ends)
   const doc::DeviceLibrary* lib = ctx_.deviceLibrary();
   const doc::Snapshot start = ctx_.doc();
-  doc::ops::EditResult e = doc::ops::placeInSeries(*start, ctx_.store().ids(), lib, devices, at);
+  doc::ops::EditResult e = seriesEdit(devices, at);
   if (!e) {
     ctx_.setStatus(e.error().message);
     return false;

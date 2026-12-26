@@ -174,6 +174,7 @@ struct IslandsBuilder final : Builder, IslandParts {
   std::vector<uint32_t> capsuleOf;           // by node: its index in `capsules`, else kNone
   std::vector<std::vector<uint32_t>> wiresIn;  // the edges with both ends in one island: by region
   std::vector<std::vector<uint32_t>> cablesIn;  // … with those to its own sockets
+  std::vector<std::vector<uint32_t>> cablesOn;  // the edges with both ends on one track, its opened groups' too: by band
   std::unordered_map<uint64_t, std::pair<uint32_t, uint32_t>> joins;  // by (from, to): a signal cable's ports
   std::vector<std::vector<Point2>> wayOut;   // by band: from its mixer to the Σ around it
 
@@ -190,9 +191,11 @@ struct IslandsBuilder final : Builder, IslandParts {
   void sortWires() {
     wiresIn.assign(out.islands.size(), {});
     cablesIn.assign(out.islands.size(), {});
+    cablesOn.assign(out.bands.size(), {});
     for (uint32_t k = 0; k < out.edges.size(); ++k) {
       const Edge& e = out.edges[k];
       const Node &a = out.nodes[e.from], &b = out.nodes[e.to];
+      if (a.band == b.band && a.band < cablesOn.size()) cablesOn[a.band].push_back(k);
       if (const uint32_t h = holder(a); h != kNone && h == holder(b)) cablesIn[h].push_back(k);
       if (const uint32_t h = holder(a); h != kNone && h == holder(b) && holds(a, b)) wiresIn[h].push_back(k);
     }
@@ -452,9 +455,8 @@ struct IslandsBuilder final : Builder, IslandParts {
     for (const uint32_t n : path)
       if (state.count(n) != 0) on(n);
     if (b.mixer != kNone) on(b.mixer);
-    for (const Edge& e : out.edges)
-      if (out.nodes[e.from].band == bi && out.nodes[e.to].band == bi && signalCable(e) && (state.count(e.from) != 0 || e.from == b.source) &&
-          (state.count(e.to) != 0 || e.to == b.mixer))
+    for (const uint32_t k : cablesOn[bi])
+      if (const Edge& e = out.edges[k]; signalCable(e) && (state.count(e.from) != 0 || e.from == b.source) && (state.count(e.to) != 0 || e.to == b.mixer))
         join(e.from, e.to);
     // Depth first: what is still open when a cable comes back to it is the start of a loop.
     std::vector<std::pair<uint32_t, size_t>> todo;
@@ -602,8 +604,8 @@ struct IslandsBuilder final : Builder, IslandParts {
     }
     // What nothing feeds: as near to what it feeds as it goes, or under what it moves.
     std::unordered_map<uint32_t, uint32_t> moves;
-    for (const Edge& e : out.edges)
-      if (out.nodes[e.from].band == bi && out.nodes[e.to].band == bi && across.count(e.from) != 0 && right.count(e.to) != 0 && !signalCable(e)) moves.try_emplace(e.from, e.to);
+    for (const uint32_t k : cablesOn[bi])
+      if (const Edge& e = out.edges[k]; across.count(e.from) != 0 && right.count(e.to) != 0 && !signalCable(e)) moves.try_emplace(e.from, e.to);
     for (size_t k = later.size(); k-- > 0;) {
       const uint32_t n = later[k];
       if (o.from.count(n) != 0) continue;

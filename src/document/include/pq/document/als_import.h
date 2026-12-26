@@ -7,7 +7,7 @@
 //   importAls     AlsSet → ONE Edit (one undo step), built on a working snapshot like the MIDI import
 //                 (pq/document/midi_import.h): new tracks (MIDI, audio, groups nested through MoveTrack, returns) with
 //                 names, colours (Live's 70-colour palette), mute (its Speaker), solo, volume, pan and sends (send i →
-//                 the i-th imported return); the master's volume and pan; arrangement MIDI clips (notes: key through
+//                 the i-th imported return, before or after the faders as Live's switch of that return says); the master's volume and pan; arrangement MIDI clips (notes: key through
 //                 the track's input map as live input plays it — the MIDI import's rule —, velocity, release velocity,
 //                 probability → chance, velocity deviation → range, disabled notes; start / end, start marker, loop)
 //                 and audio clips (sample path: absolute, else relative to the .als, else in its Samples folder;
@@ -223,6 +223,7 @@ struct AlsSet {
   bool loopOn = false;
   double loopStart = 0.0, loopLength = 16.0;
   std::vector<AlsTrack> tracks;  // the main list then the returns, in the set's order
+  std::vector<bool> sendsPre;    // return order: every send to it is taken before the fader (Live has one switch a return)
   AlsTrack master;
 };
 

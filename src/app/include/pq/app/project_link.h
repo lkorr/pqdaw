@@ -323,6 +323,9 @@ struct LinkConfig {
                                   // for an edit after a quiet spell: a click compiles 30 ms sooner, a drag as before)
   float sleepAfterMs = 250.0f;    // the engine's idle gate (0: off)
   std::string stdlib;             // empty: stdlibDir()
+  // SS.8: the device library, shared with other links (the app's tabs, and what is made of a song for a tab that is still to come). Null: one of
+  // its own, from `stdlib`.
+  std::shared_ptr<const doc::DeviceLibrary> devices;
   // T3.17-fix3 (M3 review M16): the chance / velocity-range seed (engine::SequenceBuildOptions). Each playback and
   // each arrangement loop repeat draws anew from it (the timeline's playback pass); a given seed renders the same
   // way every time (offline: `--render --seed`). The window sets a random one per session.
@@ -1588,7 +1591,7 @@ private:
   uint64_t nonFiniteSeen_ = 0;                                // SW.B4: Engine::nonFiniteBlocks() last seen
   double nonFiniteReported_ = -1e9;
   std::unordered_map<uint32_t, uint32_t> nonFiniteByTrack_;  // SW.B4: track id → BusLevel::nonFinite last seen
-  std::unique_ptr<doc::DeviceLibrary> devices_;
+  std::shared_ptr<const doc::DeviceLibrary> devices_;
   std::vector<doc::DeviceId> missingReported_;   // UI thread: devices the status line named as missing
   // T6.4: live input (declared before engine_: every engine the link makes consumes these rings).
   // BR22.F (pq/core/tap_activity.h): shared by every tap made here and the engine: a display on screen keeps its signal.

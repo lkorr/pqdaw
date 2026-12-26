@@ -52,6 +52,7 @@ UiTree::~UiTree() {
   hovered_ = captured_ = focus_ = nullptr;
   frameRequests_.clear();
   timers_.clear();
+  hiding_.clear();
   root_.reset();
 }
 
@@ -449,6 +450,7 @@ bool UiTree::paintLights(DrawList& dl, const PaintResources& res, double now) {
   for (Widget* w : lights_) {
     lightParts_.assign(1, shownPart(*w, w->rect_));
     if (lightParts_[0].empty()) continue;
+    for (const auto& c : w->children_) cutCovered(*c, lightParts_);  // (the field a name is typed in)
     for (const Widget* c = w; c->parent_ != nullptr; c = c->parent_) {  // what is painted after it, beside it and beside each widget it is in
       const auto& s = c->parent_->children_;
       size_t i = 0;
@@ -478,8 +480,31 @@ uint32_t UiTree::damageRects(IRect (&out)[Damage::kMaxRects], int64_t& area) con
   return n;
 }
 
+bool UiTree::coveredBy(const Widget& by, const Widget& w, const IRect& r) const noexcept {
+  if (&by == &w || !by.visible() || !by.hides(r)) return false;
+  for (const Widget* p = by.parent_; p; p = p->parent_)
+    if (!p->visible() || (p->clipsChildren() && intersect(r, p->rect_) != r)) return false;
+  // Painted after it: later among the children of the parent they share (one inside the other: no).
+  for (const Widget* a = &by; a->parent_; a = a->parent_)
+    for (const Widget* b = &w; b->parent_; b = b->parent_)
+      if (a->parent_ == b->parent_) return a->indexInParent_ > b->indexInParent_;
+  return false;
+}
+
+bool UiTree::covered(const Widget& w, const IRect& r) const noexcept {
+  if (r.empty()) return false;
+  for (const Widget* by : hiding_)
+    if (coveredBy(*by, w, r)) return true;
+  return false;
+}
+
 void UiTree::paintWidget(Widget& w, PaintContext& ctx) {
   if (!w.visible() || w.rect_.empty()) return;
+  if (!hiding_.empty()) {  // AU1225: nothing of it is seen in this clip: neither it nor its children (which reach out of it by overflow only)
+    const int32_t g = w.children_.empty() || w.clipsChildren() ? 0 : static_cast<int32_t>(std::ceil(static_cast<float>(maxOverflow_) * scale_.factor)) + 1;
+    const IRect b = paintBounds(w.rect_, w.overflow_, scale_.factor);
+    if (covered(w, intersect({b.x - g, b.y - g, b.w + 2 * g, b.h + 2 * g}, ctx.clip))) return;
+  }
   // Its own paint runs when what it paints (its rect, or its declared visual overflow) reaches the clip.
   const bool own = !intersect(paintBounds(w.rect_, w.overflow_, scale_.factor), ctx.clip).empty();
   if (!own) {
@@ -524,7 +549,7 @@ IRect UiTree::shownPart(const Widget& w, IRect r) const noexcept {
     if (p->clipsChildren()) r = intersect(r, p->rect_);
   }
   r = intersect(r, {0, 0, static_cast<int32_t>(width_), static_cast<int32_t>(height_)});
-  return r.empty() ? IRect{} : r;
+  return r.empty() || covered(w, r) ? IRect{} : r;
 }
 
 void UiTree::damagePart(const Widget& w, const IRect& part) noexcept {
@@ -573,6 +598,7 @@ void UiTree::detachSubtree(Widget& w) noexcept {
   auto inside = [&](const Widget* p) { return p && (p == &w || w.isAncestorOf(*p)); };
   frameRequests_.erase(std::remove_if(frameRequests_.begin(), frameRequests_.end(), inside), frameRequests_.end());
   lights_.erase(std::remove_if(lights_.begin(), lights_.end(), inside), lights_.end());  // PL.1
+  hiding_.erase(std::remove_if(hiding_.begin(), hiding_.end(), inside), hiding_.end());
   // A frame asked for and not run yet keeps its flag: Widget::attach asks again (BR22.A: a widget inside the one moved to
   // another parent kept the flag and no request, so requestFrame did nothing on it from then on).
   for (Widget*& p : frameWork_)

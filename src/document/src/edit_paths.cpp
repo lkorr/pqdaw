@@ -996,20 +996,27 @@ Arrival arrivesOnPath(const Project& p, const Track& t, uint32_t slot) {
   return out;
 }
 
-bool passesSound(const Project& p, const DeviceLibrary* lib, DeviceId d, bool voices) {
+bool Arrival::perVoice() const {
+  if (!voices) voices = voiceContexts(*in).of(chain) != nullptr;
+  return *voices;
+}
+
+bool passesSound(const Project& p, const DeviceLibrary* lib, DeviceId d, const Arrival& at) {
   const DeviceLoc l = findDevice(p, d);
   // What has no sound to pass on is not asked: a note device, an instrument (it takes the notes), a group with nothing in it yet.
   if (l.device == nullptr || isNoteDevice(*l.device) || l.device->kind == DeviceKind::Instrument) return true;
-  if (voices && playsVoices(*l.device)) return true;
+  if (playsVoices(*l.device) && at.perVoice()) return true;
   if (isGroupDevice(*l.device) && groupMembers(l.track->devices, d).empty()) return true;
   const InputRead r = mainRead(p, lib, *l.device);
   if (!r.wired || r.overrides || r.reads == meta::Reads::Frequency || r.reads == meta::Reads::Gate || !hasMainOut(p, lib, *l.device)) return false;
-  const std::optional<SourceRange> out = rangeFromSound(p, d, voices);
+  bool asked = false;
+  std::optional<SourceRange> out = rangeFromSound(p, d, true, &asked);
+  if (asked && !at.perVoice()) out = rangeFromSound(p, d, false);
   return !out || out->lo < 0.0;
 }
 
 bool staysBeside(const Project& p, const DeviceLibrary* lib, const Arrival& at, DeviceId d) {
-  return !passesSound(p, lib, d, at.voices) && soundIn(p, lib, at.from);
+  return !passesSound(p, lib, d, at) && soundIn(p, lib, at.from);
 }
 
 Status putBeside(Steps& k, IdSource& ids, const DeviceLibrary* lib, const Arrival& at, DeviceId d, Edit& e) {
@@ -1050,7 +1057,7 @@ EditResult healed(const Project& p, IdSource& ids, DeviceId d, EditResult e) {
     if (it == in.end() || playsTheNotes(p, *l.track, *l.device)) return e;
     at = arrivesInChain(p, chain, static_cast<uint32_t>(it - in.begin()));
   }
-  if (at.from.empty() || !passesSound(p, nullptr, d, at.voices)) return e;
+  if (at.from.empty() || !passesSound(p, nullptr, d, at)) return e;
   Steps k(p);
   PQ_DOC_TRY(k.add(e));
   if (!staysBeside(k.doc(), nullptr, at, d)) return e;
@@ -1181,18 +1188,18 @@ EditResult intoSeries(const Project& p, IdSource& ids, const DeviceLibrary* lib,
         there.from.push_back(w);
     }
     if (rack) {
-      there.voices = voiceContexts(k.doc()).of(home.group) != nullptr;
+      there.voices.reset(), there.chain = home.group, there.in = &k.doc();  // (no step until it is asked)
     } else if (!there.from.empty()) {
       const Track& now = *findTrackPtr(k.doc(), home.track);
       const int32_t i = mainPath(k.doc(), now).indexOf(there.from.front().from);
-      there.voices = i >= 0 && arrivesOnPath(k.doc(), now, static_cast<uint32_t>(i) + 1).voices;
+      there.voices = i >= 0 && arrivesOnPath(k.doc(), now, static_cast<uint32_t>(i) + 1).perVoice();
     }
     // Several go as one: a way through them on which every block does. (Each is asked once: whether it does is the same on every way to it.)
     std::vector<DeviceId> been;
     const auto through = [&](const auto& self, DeviceId d) -> bool {
       if (std::find(been.begin(), been.end(), d) != been.end()) return false;
       been.push_back(d);
-      if (!passesSound(k.doc(), lib, d, there.voices)) return false;
+      if (!passesSound(k.doc(), lib, d, there)) return false;
       if (d == ends.out) return true;
       const MainPorts mp = portsOf(*findDevice(k.doc(), d).device, lib);
       for (const Wire& w : wiresOf(k.doc()))

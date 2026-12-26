@@ -53,8 +53,9 @@ void ProjectCanvas::pollLights() {
   MeterSource* m = view_.meterSource();
   const ProjectPatch& pp = view_.patch();
   const size_t n = pp.bands.size();
-  const bool seen = view_.wholeSong() && scene() != nullptr && n != 0 && !tree()->shownPart(*this, rect()).empty();
-  const bool live = seen && m != nullptr && m->live();
+  const bool on = view_.wholeSong() && scene() != nullptr && n != 0, sounds = on && m != nullptr && m->live();
+  const bool seen = on && !tree()->shownPart(*this, rect()).empty(), live = seen && sounds;
+  lightsAway_ = sounds && !seen;
   const auto dark = [](float x) { return x <= 0.0f; };
   if (!live && !lightWasLive_ && std::all_of(lightShown_.begin(), lightShown_.end(), dark) && !lightsGoing_) return;
 
