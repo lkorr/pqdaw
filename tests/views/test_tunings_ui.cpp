@@ -576,6 +576,38 @@ TEST_CASE("roll: the hover readout fills the info view and repaints only the inf
 
 // ---- the panel --------------------------------------------------------------------------------------------------------
 
+TEST_CASE("tunings panel (TW.1): the EDO size takes the notes along, one undo step each, counted from where they were") {
+  Ui u;
+  u.ctx.setTuningsVisible(true);
+  u.d.step();
+  const doc::TuningId A = u.ctx.doc()->tunings->front()->id;
+  const auto steps = [&](std::string_view n) {
+    TuningCard* card = u.panel().card(A);
+    REQUIRE(card != nullptr);
+    REQUIRE(card->row(std::nullopt) != nullptr);
+    u.typeInto(card->row(std::nullopt)->box(), n);
+    u.d.step();
+  };
+  const auto degrees = [&] {
+    std::vector<int32_t> out;
+    for (const doc::NoteId id : u.notes) out.push_back(u.note(id).pitch.degree());
+    return out;
+  };
+  using Degrees = std::vector<int32_t>;
+  const doc::Snapshot before = u.ctx.doc();
+  const size_t h = u.history();
+  steps("5");
+  CHECK(u.history() == h + 1);
+  CHECK(degrees() == Degrees{0, 2, 3, 4});
+  steps("31");
+  CHECK(u.history() == h + 2);
+  CHECK(degrees() == Degrees{0, 10, 18, 23});
+  steps("12");
+  CHECK(degrees() == Degrees{0, 4, 7, 9});
+  for (int i = 0; i < 3; ++i) REQUIRE(u.ctx.undo());
+  CHECK(u.ctx.doc() == before);
+}
+
 TEST_CASE("tunings panel: reference is a Param edit, an exact 3/1 equave (13ed3), colour, remove with reassignment") {
   Ui u;
   u.ctx.setTuningsVisible(true);

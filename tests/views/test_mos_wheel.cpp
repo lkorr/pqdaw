@@ -16,6 +16,8 @@
 //   (TransportPort::liveMidiNotes) light the circle when their track plays in the target's tuning.
 //   bug-mos-sister: the slider spans the MOS and its sister (collapsed - equalized - collapsed), continuous and
 //   monotonic in the generator, the selection the sister past the middle, the mode index kept; real-event drag and Esc.
+//   TW.1: a tuning with another number of notes takes the clip's notes along in the same undo step, each counted from where
+//   it was when the wheel opened; the footer's text, Keep number, a drag.
 //   Goldens: mos-circle-5L2s, mos-circle-modmos, mos-circle-lit, mos-wheel-popover.
 
 #include <doctest/doctest.h>
@@ -1141,6 +1143,7 @@ TEST_CASE("mos wheel: reopening a MOS tuning shows it in the chart and the circl
 
 TEST_CASE("mos wheel (TU.2): the clip playing, the computer keyboard and a roll audition light the circle's degrees") {
   Wheel w;
+  w.ctx.setTuningNotesRule(doc::NotesRule::KeepNumber);  // TW.1: A1's notes stay the degrees 0, 2, 4 in 5L 2s
   MosWheelPopover& p = w.openFromChip();
   REQUIRE(p.chooseMos({5, 2}, 696.0));
   w.d.step();
@@ -1209,6 +1212,111 @@ TEST_CASE("mos wheel (AQ.3): an open wheel while the transport plays polls at th
   CHECK(open.turns <= closed.turns + 70);  // the readout grid: 60 Hz
   CHECK(open.frames <= closed.frames + 2);
   w.d.press("Escape");
+}
+
+TEST_CASE("mos wheel (TW.1, real dispatch): a typed EDO takes the notes along in one undo step; the footer says how far; Keep number") {
+  Wheel w;
+  MosWheelPopover& p = w.openFromChip();
+  const auto typeEdo = [&](std::string_view n) {
+    w.d.click(w.d.center("overlay/mos-wheel/header/edo"));
+    w.d.press("Ctrl+A");
+    w.d.type(n);
+    w.d.press("Return");
+    w.d.step();
+  };
+  const auto degrees = [&] {
+    std::vector<int32_t> out;
+    for (const doc::Note& n : w.clip(w.a1)->notes) {
+      REQUIRE(n.pitch.kind() == tu::PitchKind::Degree);
+      out.push_back(n.pitch.equave() * static_cast<int32_t>(doc::notesPerEquave(*w.tuningOf(w.a1))) + n.pitch.degree());
+    }
+    return out;
+  };
+  const auto footer = [&] {
+    auto* l = dynamic_cast<Label*>(w.d.find("overlay/mos-wheel/footer/moved"));
+    REQUIRE(l != nullptr);
+    return l->text();
+  };
+  using Degrees = std::vector<int32_t>;
+  REQUIRE(degrees() == Degrees{0, 2, 4});
+  CHECK(footer().empty());
+  const doc::Snapshot before = w.ctx.doc();
+  const size_t h0 = w.history();
+
+  typeEdo("31");
+  CHECK(w.history() == h0 + 1);
+  CHECK(w.tuningOf(w.a1)->edo()->n() == 31u);
+  CHECK(degrees() == Degrees{0, 5, 10});
+  CHECK(footer() == "2 notes moved, at most 13 \xC2\xA2");
+  // The next one counts from where the notes were when the wheel opened (400 cents: 480, not 240).
+  typeEdo("5");
+  CHECK(w.history() == h0 + 2);
+  CHECK(degrees() == Degrees{0, 1, 2});
+  CHECK(footer() == "2 notes moved, at most 80 \xC2\xA2");
+  typeEdo("12");
+  CHECK(degrees() == Degrees{0, 2, 4});
+  CHECK(footer() == "No note moved");
+
+  // Undo takes a tuning and its notes back together; the text of the undone step goes.
+  REQUIRE(w.ctx.undo());
+  CHECK(degrees() == Degrees{0, 1, 2});
+  CHECK(w.tuningOf(w.a1)->edo()->n() == 5u);
+  w.d.step();
+  CHECK(footer().empty());
+  REQUIRE(w.ctx.undo());
+  CHECK(degrees() == Degrees{0, 5, 10});
+  REQUIRE(w.ctx.undo());
+  CHECK(w.ctx.doc() == before);
+
+  // Keep number, from the footer: one command, the notes as they are. It stays chosen for the next wheel.
+  w.d.click(w.d.center("overlay/mos-wheel/footer/notes"));
+  w.d.step();
+  views::test::clickMenuItem(w.d, w.shell->overlay(), "Keep number");
+  CHECK(w.ctx.tuningNotesRule() == doc::NotesRule::KeepNumber);
+  REQUIRE(w.popover() == &p);
+  const doc::ClipPtr clip = doc::findTrackPtr(*w.ctx.doc(), w.trackA)->clips.front().clip;
+  typeEdo("31");
+  CHECK(w.tuningOf(w.a1)->edo()->n() == 31u);
+  CHECK(doc::findTrackPtr(*w.ctx.doc(), w.trackA)->clips.front().clip == clip);
+  CHECK(footer().empty());
+  w.d.click(w.d.center("overlay/mos-wheel/footer/done"));
+  w.d.step();
+  REQUIRE(w.popover() == nullptr);
+  (void)w.openFromChip();
+  auto* rule = dynamic_cast<Dropdown*>(w.d.find("overlay/mos-wheel/footer/notes"));
+  REQUIRE(rule != nullptr);
+  CHECK(rule->index() == 1);
+}
+
+TEST_CASE("mos wheel (TW.1): TuningEdit — a drag through other sizes is one undo step, Esc gives the notes back; the text") {
+  Wheel w;
+  const auto edo = [](uint32_t n) {
+    doc::TuningDef d;
+    d.system = tu::Edo::make(n).value();
+    return d;
+  };
+  const doc::Snapshot before = w.ctx.doc();
+  const size_t h0 = w.history();
+  TuningEdit edit(w.ctx, TuningTarget::forClip(w.a1));
+  REQUIRE(edit.apply(edo(5), MosGesture::Live).ok());
+  REQUIRE(edit.apply(edo(7), MosGesture::Live).ok());
+  CHECK(edit.dragging());
+  CHECK(w.history() == h0);
+  edit.cancel();
+  CHECK(w.ctx.doc() == before);
+  REQUIRE(edit.apply(edo(5), MosGesture::Live).ok());
+  REQUIRE(edit.apply(edo(24), MosGesture::Commit).ok());
+  CHECK(w.history() == h0 + 1);
+  CHECK(w.clip(w.a1)->notes.begin()->pitch == tu::PitchId::fromDegree(0));
+  CHECK(edit.report().notes == 3u);
+  CHECK(edit.report().moved == 0u);
+  REQUIRE(w.ctx.undo());
+  CHECK(w.ctx.doc() == before);
+
+  CHECK(notesMovedText({}).empty());
+  CHECK(notesMovedText({5, 0, 0.0, 0}) == "No note moved");
+  CHECK(notesMovedText({5, 1, 3.44, 0}) == "1 note moved, at most 3.4 \xC2\xA2");
+  CHECK(notesMovedText({12, 12, 14.4, 2}) == "12 notes moved, at most 14 \xC2\xA2 \xC2\xB7 2 double another");
 }
 
 // TU.2b: a hardware MIDI-in note (the app's feed: TransportPort::liveMidiNotes, view_change::kLiveNotes) lights its

@@ -41,9 +41,6 @@ using circle_paint::dashedLine;
 using circle_paint::lerpHex;
 using circle_paint::segment;
 
-// TU.2: the explorer's lit-note envelope (SYNTH defaults: attack 15 ms, decay 100 ms, sustain 1, release 1.5 s).
-constexpr double kGlowAttack = 0.015, kGlowDecay = 0.1, kGlowRelease = 1.5;
-constexpr float kGlowSustain = 1.0f;
 // The explorer's colour smoothing rate (1 − e^(−8·dt)) and when a colour counts as arrived (channel units).
 constexpr double kSmoothRate = 8.0;
 constexpr float kSmoothEpsilon = 0.5f;
@@ -1102,106 +1099,30 @@ bool MosCircle::stepSmooth(float rate) {
 }
 
 void MosCircle::noteOn(uint64_t id, int64_t degree, double hz, double holdSeconds) {
-  std::erase_if(glows_, [id](const Glow& g) { return g.id == id; });
-  Glow g;
-  g.id = id;
-  g.rawDegree = degree;
-  g.colour = voiceColour(hz);
-  g.hold = holdSeconds;
-  glows_.push_back(g);
+  glows_.on(id, degree, voiceColour(hz), holdSeconds);
   kick();
 }
 
 void MosCircle::noteOff(uint64_t id) {
-  for (Glow& g : glows_)
-    if (g.id == id && g.held) {
-      g.held = false;
-      g.releasePending = true;
-      kick();
-    }
+  if (glows_.off(id)) kick();
 }
 
 void MosCircle::notesOff() {
-  for (Glow& g : glows_)
-    if (g.held) {
-      g.held = false;
-      g.releasePending = true;
-    }
+  glows_.allOff();
   if (!glows_.empty()) kick();
 }
 
-bool MosCircle::noteHeld(uint64_t id) const noexcept {
-  for (const Glow& g : glows_)
-    if (g.id == id) return g.held;
-  return false;
-}
-
-float MosCircle::glowOf(int32_t degree) const noexcept {
-  return degree >= 0 && static_cast<size_t>(degree) < glowLevel_.size() ? glowLevel_[static_cast<size_t>(degree)] : 0.0f;
-}
-
-Rgba MosCircle::glowColourOf(int32_t degree) const noexcept {
-  return degree >= 0 && static_cast<size_t>(degree) < glowColour_.size() ? glowColour_[static_cast<size_t>(degree)] : 0;
-}
-
-// _envForGlow / getGlowState: per degree the brightest of its notes' envelopes; finished notes are dropped.
-bool MosCircle::stepGlows(double now) {
-  const int32_t n = degreeCount();
-  glowLevel_.assign(static_cast<size_t>(std::max(0, n)), 0.0f);
-  glowColour_.assign(glowLevel_.size(), 0);
-  for (Glow& g : glows_) {
-    if (g.start < 0.0) g.start = now;
-    if (g.held && g.hold > 0.0 && now - g.start >= g.hold) {
-      g.held = false;
-      g.releasePending = true;
-    }
-    if (g.releasePending) {
-      g.releasePending = false;
-      g.releaseStart = now;
-      g.releaseLevel = g.lastEnv > 0.0f ? g.lastEnv : kGlowSustain;
-    }
-  }
-  bool moving = false;
-  glowWake_ = -1.0;
-  std::erase_if(glows_, [&](Glow& g) {
-    const double el = now - g.start;
-    float env;
-    if (el < kGlowAttack) env = static_cast<float>(el / kGlowAttack);
-    else if (el < kGlowAttack + kGlowDecay) env = 1.0f - (1.0f - kGlowSustain) * static_cast<float>((el - kGlowAttack) / kGlowDecay);
-    else env = kGlowSustain;
-    if (!g.held) {
-      const double t = (now - g.releaseStart) / kGlowRelease;
-      if (t >= 1.0) return true;
-      // The perceptual brightness of the audio's exponential decay, tapered to zero over the tail.
-      env = g.releaseLevel * static_cast<float>(std::pow(std::pow(0.001, t), 0.3) * (1.0 - t * t));
-    }
-    if (g.held) g.lastEnv = env;
-    if (!g.held && env < 0.005f) return true;
-    if (!g.held || el < kGlowAttack + kGlowDecay) {
-      moving = true;
-    } else if (g.hold > 0.0) {
-      const double left = g.start + g.hold - now;
-      if (glowWake_ < 0.0 || left < glowWake_) glowWake_ = left;
-    }
-    if (n > 0) {
-      const size_t d = static_cast<size_t>(((g.rawDegree % n) + n) % n);
-      if (env > glowLevel_[d]) {
-        glowLevel_[d] = env;
-        glowColour_[d] = g.colour;
-      }
-    }
-    return false;
-  });
-  return moving;
-}
+bool MosCircle::noteHeld(uint64_t id) const noexcept { return glows_.held(id); }
+float MosCircle::glowOf(int32_t degree) const noexcept { return glows_.level(degree); }
+Rgba MosCircle::glowColourOf(int32_t degree) const noexcept { return glows_.colour(degree); }
 
 void MosCircle::onFrame(double now) {
   if (!animating_) return;
   const double dt = lastFrame_ >= 0.0 ? std::clamp(now - lastFrame_, 0.0, 0.25) : 0.0;
   lastFrame_ = now;
-  const bool hadGlow = std::any_of(glowLevel_.begin(), glowLevel_.end(), [](float v) { return v > 0.0f; });
+  const bool hadGlow = glows_.lit();
   const bool easing = stepSmooth(dt > 0.0 ? static_cast<float>(1.0 - std::exp(-kSmoothRate * dt)) : 0.0f);
-  const bool glowing = stepGlows(now);
+  const bool glowing = glows_.step(now, degreeCount());
   if (easing || glowing || hadGlow) markDirty();
   if (easing || glowing) {
     settling_ = false;
@@ -1214,7 +1135,7 @@ void MosCircle::onFrame(double now) {
   } else {
     settling_ = false;
     animating_ = false;
-    if (glowWake_ >= 0.0) (void)requestTimer(glowWake_);  // a timed hold releases then
+    if (glows_.wake() >= 0.0) (void)requestTimer(glows_.wake());  // a timed hold releases then
   }
 }
 
@@ -1510,10 +1431,10 @@ void MosCircle::paint(PaintContext& ctx) {
     Rgba labelCol = tonic ? T.tonic : altered ? altCol : T.degreeText;
     // TU.2: a lit degree (the explorer's glow): a soft halo along the spoke and round the dot in the note's colour,
     // the spoke, dot and label tinted toward it, the dot grown 5 → 9 px.
-    const float glow = i < glowLevel_.size() ? glowLevel_[i] : 0.0f;
+    const float glow = glows_.level(static_cast<int32_t>(i));
     const bool lit = glow > 0.003f;
     if (lit) {
-      const Rgba gc = glowColour_[i];
+      const Rgba gc = glows_.colour(static_cast<int32_t>(i));
       circle_paint::glowSpoke(dl, C, p, gc, glow, s);
       lineCol = lerpHex(lineCol, gc, glow);
       dotCol = lerpHex(dotCol, gc, glow);

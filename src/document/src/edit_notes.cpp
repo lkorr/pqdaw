@@ -5,6 +5,7 @@
 #include <limits>
 #include <numeric>
 
+#include "degree_lattice.h"
 #include "edit_common.h"
 #include "pq/document/clip_mode.h"
 #include "pq/document/pitch_resolve.h"
@@ -19,88 +20,6 @@ using tuning::PitchKind;
 using tuning::Rational;
 
 namespace {
-
-constexpr double kOnLineCents = 1e-6;
-
-int64_t floorDiv(int64_t a, int64_t b) {
-  const int64_t q = a / b;
-  return (a % b != 0 && ((a < 0) != (b < 0))) ? q - 1 : q;
-}
-
-bool fitsI32(int64_t v) {
-  return v >= std::numeric_limits<int32_t>::min() && v <= std::numeric_limits<int32_t>::max();
-}
-
-// The degree lattice of a tuning (or of an EDO display grid): degree d of equave e sits at pitch(d) + e·equave
-// cents (stretch included for MOS).
-struct DegreeLattice {
-  const tuning::Edo* edo = nullptr;
-  const tuning::Mos* mos = nullptr;
-  const tuning::Scale* scale = nullptr;
-  int32_t size = 0;
-  double equave = 0.0;
-
-  static DegreeLattice of(const tuning::Tuning& t) {
-    DegreeLattice l;
-    if (const tuning::Edo* e = t.edo()) return ofEdo(*e);
-    if ((l.mos = t.mos())) {
-      l.size = l.mos->size();
-      l.equave = l.mos->centsOf(0, 1) - l.mos->centsOf(0, 0);
-    } else if ((l.scale = t.scale())) {
-      l.size = l.scale->size();
-      l.equave = l.scale->equaveCents();
-    }
-    return l;
-  }
-  static DegreeLattice ofEdo(const tuning::Edo& e) {
-    DegreeLattice l;
-    l.edo = &e;
-    l.size = static_cast<int32_t>(e.n());
-    l.equave = e.equaveCents();
-    return l;
-  }
-  // Cents of degree d (0 ≤ d < size) in equave 0.
-  double pitch(int32_t d) const {
-    if (edo) return edo->centsOfStep(d);
-    if (mos) return mos->centsOf(d, 0);
-    return scale->centsOf(d, 0);
-  }
-  double centsOf(int64_t absDegree) const {
-    const int64_t e = floorDiv(absDegree, size);
-    return pitch(static_cast<int32_t>(absDegree - e * size)) + static_cast<double>(e) * equave;
-  }
-  // The next lattice line strictly above (up) / below c (lines within kOnLineCents of c count as c).
-  double next(double c, bool up) const {
-    double best = up ? std::numeric_limits<double>::infinity() : -std::numeric_limits<double>::infinity();
-    for (int32_t d = 0; d < size; ++d) {
-      const double p = pitch(d);
-      if (up) {
-        const double k = std::floor((c + kOnLineCents - p) / equave) + 1.0;
-        best = std::min(best, p + k * equave);
-      } else {
-        const double k = std::ceil((c - kOnLineCents - p) / equave) - 1.0;
-        best = std::max(best, p + k * equave);
-      }
-    }
-    return best;
-  }
-  // The absolute degree nearest to c.
-  int64_t nearest(double c) const {
-    const int64_t e = static_cast<int64_t>(std::floor(c / equave));
-    int64_t bestDeg = 0;
-    double bestDist = std::numeric_limits<double>::infinity();
-    for (int64_t ee = e - 1; ee <= e + 1; ++ee)
-      for (int32_t d = 0; d < size; ++d) {
-        const double dist = std::abs(pitch(d) + static_cast<double>(ee) * equave - c);
-        if (dist < bestDist) {
-          bestDist = dist;
-          bestDeg = ee * size + d;
-        }
-      }
-    return bestDeg;
-  }
-  bool usable() const { return size > 0 && equave > 0.0 && std::isfinite(equave); }
-};
 
 // The tuning's equave as an exact ratio, if it has one (see stepPitch).
 std::optional<Rational> equaveRatio(const tuning::Tuning& t) {

@@ -15,7 +15,8 @@
 //
 // Continuous parameters (reference, equave, generator, period, stretch) are store gestures of SetTuningParam: Param
 // changes, so dragging them never recompiles (SPEC §3.3), one undo step per drag or type-in. The EDO size and an exact
-// ratio equave are SetTuningDef. Right-click a parameter: Show Automation Lane (the lane under the track that holds it,
+// ratio equave are SetTuningDef (TW.1: the size takes the notes along, TuningEdit). Right-click a parameter:
+// Show Automation Lane (the lane under the track that holds it,
 // else the selected track, else the first track following the tuning) — "the Tunings panel lists main tunings with
 // their automation lanes": the lane itself is the arrangement's. Remove reassigns what used the tuning to the first
 // other one (ops::removeMainTuning, one undo step); the last tuning cannot be removed.
@@ -41,6 +42,7 @@
 namespace pq::views {
 
 class TuningsPanel;
+class TuningEdit;  // pq/views/mos_wheel/mos_wheel.h
 
 // "Tuning B", "Tuning C", …: the first "Tuning <letter>" no main tuning is named yet.
 std::string nextTuningName(const doc::Project& p);
@@ -74,6 +76,7 @@ private:
 class TuningCard : public ui::Widget {
 public:
   TuningCard(std::string name, TuningsPanel& panel, const doc::TuningSlot& slot);
+  ~TuningCard() override;
   doc::TuningId id() const noexcept { return id_; }
   size_t kind() const noexcept { return kind_; }  // TuningDef::system index the rows were built for
   float logicalHeight() const noexcept { return height_; }
@@ -107,6 +110,7 @@ private:
   ui::Label* usage_ = nullptr;
   std::vector<TuningParamRow*> rows_;
   uint32_t colour_ = 0;
+  std::unique_ptr<TuningEdit> edit_;  // TW.1: the EDO size's steps, the notes with them
 };
 
 class TuningsPanel : public ui::Widget {

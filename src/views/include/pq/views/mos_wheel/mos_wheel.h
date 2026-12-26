@@ -9,13 +9,17 @@
 //   │ ┌ region chart ─────────────────────────────┐ ┌ circle ──────────────────┐ │
 //   │ │                                           │ │                          │ │
 //   │ └───────────────────────────────────────────┘ └──────────────────────────┘ │
-//   └ 5L 2s · 696.8¢ · Mode 4 (Ionian)                                    [Done] ┘
+//   └ 5L 2s · 696.8¢ · Mode 4 (Ionian)  Notes: [Keep pitch ▾] 12 notes moved, … [Done] ┘
 //
 // TU.1: every change is applied to the DOCUMENT as it happens (TuningEdit below), so notes that are sounding retune
 // during a drag, not when the popover closes: a chart or circle drag is one store gesture (one undo step per drag, Esc
 // during it restores where it started), a click, a typed EDO, a Scala file or a temperament one command. BR22.A: the circle's "reset
 // intervals" takes back the altered intervals and nothing else (the one reset; Ctrl+Z for the rest); Done, Enter, Esc or ×
 // close it and keep what was set.
+//
+// TW.2b: the header's MOS | JI puts the just intonation pane (harmonics, primodal, fifths, 5-limit, diamonds, typed ratios) in
+// the chart's place; a tuning that is a scale is shown on a ring of its notes (TuningRing) in the circle's place. The switch
+// itself changes no tuning; the wheel opens on JI for a scale.
 //
 // BR21.F (ticket 2026-12-21_08-29-01): a FLOATING WINDOW (ui::FloatingWindow, as the Circuit and piano roll windows):
 // presses outside it reach the app under it and leave it open; its title bar moves it (the place is remembered for the
@@ -25,6 +29,11 @@
 // and automates as the tuning block's does: in MIDI Map mode a press on the slider picks the Generator (no move), the
 // slider's right-click offers Show Automation and MIDI Learn, its mark shows the mapping; an automated Generator moves
 // the slider as it plays. The discrete choices (which MOS, the mode, an EDO) stay clicks.
+//
+// TW.1: a tuning with another number of notes takes the notes along (pq/document/tuning_notes.h): each goes to the nearest
+// pitch, in the same undo step, counted from where it was when the window opened, however many tunings are tried. The
+// footer says how many moved and how far, and "Keep number" leaves them their numbers (ViewContext::tuningNotesRule, for
+// every place that changes a tuning; kept while the app runs).
 //
 // Commands (TU.3: the same for every target, on targetTuningId): SetTuningParam for a generator-only change (a param
 // write: the tuning node retunes every note that follows it with no recompile, automation included) and SetTuningDef
@@ -51,6 +60,7 @@
 #include "pq/core/result.h"
 #include "pq/document/commands.h"
 #include "pq/document/model.h"
+#include "pq/document/tuning_notes.h"
 #include "pq/ui/controls.h"
 #include "pq/ui/overlay.h"
 #include "pq/views/mos_wheel/mos_chart.h"
@@ -61,6 +71,8 @@
 namespace pq::views {
 
 class CircleNotes;  // TU.2: what lights the circle (src/mos_wheel/circle_notes.h)
+class JiPane;       // TW.2b: just intonation (src/mos_wheel/ji_pane.h)
+class TuningRing;   // TW.2b: a scale's notes (src/mos_wheel/tuning_ring.h)
 
 // The target's current tuning (nullptr when the target no longer exists).
 const doc::TuningDef* targetTuning(const doc::Project& p, const TuningTarget& target);
@@ -72,9 +84,10 @@ doc::Command tuningCommand(const doc::Project& p, const TuningTarget& target, do
 // "Clip “Riff” · 12-EDO", "Track “Bass” · Tuning B", "Main tuning “12-EDO”", "Project default · 12-EDO": the target and
 // (TU.3) the named tuning an edit changes.
 std::string tuningTargetLabel(const doc::Project& p, const TuningTarget& target);
-// One line describing a tuning: "31-EDO", "5L 2s · 696.77¢ · Mode 4", "Scala: <description>".
+// One line describing a tuning: "31-EDO", "5L 2s · 696.77¢ · Mode 4", "Scala: <description>"; for a scale made in
+// the just intonation pane its description alone ("Primodal /17, 12 notes").
 std::string tuningSummary(const doc::TuningDef& def);
-// The shortest label of a tuning, for narrow chips: "12" (12-EDO), "5L 2s", "Scala" (T3.x-fix-look).
+// The shortest label of a tuning, for narrow chips: "12" (12-EDO), "5L 2s", "Scala", "JI" (T3.x-fix-look, TW.2b).
 std::string compactTuningLabel(const doc::TuningDef& def);
 // What Ctrl+Shift+W edits: the clip in the clip view, else the project's default tuning.
 TuningTarget defaultTuningTarget(const ViewContext& ctx);
@@ -98,7 +111,9 @@ void openTuningMenu(ui::Widget& from, ViewContext& ctx, const TuningTarget& targ
 // commits the gesture (one undo step; without a gesture it is a single command); Cancel cancels the gesture (the
 // document as before the drag). For a main tuning a change of the MOS generator alone (the mode carried as
 // SetTuningParam carries it; a region hint that only matters at an exact region boundary is left as it was) is a
-// SetTuningParam: a param write, no compile. UI thread only.
+// SetTuningParam: a param write, no compile. TW.1: a change of the number of notes per equave takes the tuning's notes along
+// (doc::TuningNotes, by ViewContext::tuningNotesRule) in one batch; a TuningEdit is one session of it: keep it while a
+// window or a panel is open, so that steps do not add up. UI thread only.
 class TuningEdit {
 public:
   TuningEdit(ViewContext& ctx, TuningTarget target) : ctx_(ctx), target_(target) {}
@@ -111,6 +126,7 @@ public:
   void cancel();   // Cancel of an open drag (no-op without one)
   void finish();   // commits an open drag (a capture lost, the popover closed)
   bool dragging() const noexcept { return gesture_; }
+  const doc::NotesReport& report() const noexcept { return notes_.report(); }  // TW.1: what the notes did in this session
   const TuningTarget& target() const noexcept { return target_; }
   // The command apply() dispatches for `def` while the target's tuning is `current`.
   doc::Command command(const doc::TuningDef& current, const doc::TuningDef& def) const;
@@ -118,6 +134,7 @@ public:
 private:
   ViewContext& ctx_;
   TuningTarget target_;
+  doc::TuningNotes notes_;  // TW.1
   bool gesture_ = false;  // this edit's store gesture is open
 };
 
@@ -163,6 +180,8 @@ public:
 
   MosChart& chart() noexcept { return *chart_; }
   MosCircle& circle() noexcept { return *circle_; }
+  JiPane& jiPane() noexcept { return *pane_; }
+  TuningRing& ring() noexcept { return *ring_; }
   const TuningTarget& target() const noexcept { return target_; }
   const doc::TuningDef& original() const noexcept { return original_; }  // the target's tuning when it opened
   const doc::TuningDef& draft() const noexcept { return draft_; }        // what the wheel shows (last applied)
@@ -179,6 +198,12 @@ public:
   bool findTemperament(std::string_view text);
   // A MOS by its per-period key and generator (as a click in the chart, then the circle's mode and MODMOS).
   bool chooseMos(tuning::MosKey perPeriodKey, double generatorCents, int32_t modeRotation = 0, std::vector<double> modmos = {});
+
+  // TW.2b: a just intonation scale, as from its pane.
+  bool chooseJust(const tuning::JiRecipe& recipe);
+  // TW.2b: which way of making a tuning is beside the circle: the MOS chart, or the just intonation pane. Changes no tuning.
+  void showJi(bool on);
+  bool jiShown() const noexcept { return ji_; }
 
   // --- closing (what was set stays) ---
   void apply();   // closes (Done)
@@ -216,8 +241,10 @@ private:
   void onCircle(const std::optional<MosSelection>& sel, std::span<const double> modmos, MosGesture g);
   bool draftFromCircle(MosGesture g);
   void showDraft();  // chart / circle / fields from the draft (no document change)
+  void syncShown();  // TW.2b: chart or pane, circle or ring, and what the pane and the ring show
   void focusChart();  // zooms the chart to the selected region (± 1.5 region widths)
   void syncFooter();  // summary text
+  void showMoved();   // TW.1: the footer's account of the notes
 
   ViewContext& ctx_;
   TuningTarget target_;
@@ -225,11 +252,17 @@ private:
   doc::TuningDef draft_;
   MosChart* chart_ = nullptr;
   MosCircle* circle_ = nullptr;
+  JiPane* pane_ = nullptr;       // TW.2b: in the chart's place
+  TuningRing* ring_ = nullptr;   // TW.2b: in the circle's place while the tuning is a scale
+  bool ji_ = false;
+  ui::Toggle* ways_[2] = {};     // MOS, JI
   ui::Widget* header_ = nullptr;
   ui::Widget* body_ = nullptr;
   ui::Widget* footer_ = nullptr;
   ui::Label* title_ = nullptr;
   ui::Label* summary_ = nullptr;
+  ui::Dropdown* rule_ = nullptr;  // TW.1: Keep pitch / Keep number
+  ui::Label* moved_ = nullptr;    // TW.1
   ui::TextEdit* edo_ = nullptr;
   ui::TextEdit* search_ = nullptr;   // the temperament search
   std::unique_ptr<TuningEdit> edit_;
@@ -244,6 +277,10 @@ private:
   bool done_ = false;                 // closed
   std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);  // false once destroyed (late dialog callbacks)
 };
+
+// TW.1: "12 notes moved, at most 14 ¢", "No note moved", with " · 2 double another" when notes fell together; empty: no note
+// was looked at.
+std::string notesMovedText(const doc::NotesReport& r);
 
 // Opens the wheel for `target` in `from`'s overlay layer as a floating window: where it was last left, else below
 // `anchor` (device px), or centred in the window when the anchor is empty. It takes the keyboard focus. Returns the

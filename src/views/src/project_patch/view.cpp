@@ -1065,6 +1065,8 @@ void ProjectPatchView::rebuild() {
   }
   scene_ = buildProjectScene(patch_, inner);
   const circuit::CircuitCanvas::View keep = canvas_->view();
+  // Before the canvas tells anyone (the clip popup asks for its lane from in there): what is kept per build is of the old patch.
+  ++stats_.rebuilds;
   canvas_->setScene(scene_.scene, !fitted_ && !embedded(), true);
   if (!fitted_ && embedded()) fitEmbedded();  // TX.groups / TX.free-rack: a panel shows all of its contents
   if (!anchored.empty()) {
@@ -1103,7 +1105,6 @@ void ProjectPatchView::rebuild() {
   syncWindows();  // GU.5: the panel windows of the view state (a group gone: its window goes)
   refreshAutomation();  // TL.6: the new faces' automated controls
   anchorPanel_ = {};
-  ++stats_.rebuilds;
   stats_.lastRebuildMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
   // TX.block-drag: blocks never overlap — every re-layout settles (not inside a push's own re-layout, nor while a block
   // is dragged or resized: their release does). Last: a push's immediate re-layout may rebuild again from here.

@@ -73,6 +73,7 @@
 #include "pq/tuning/mos_regions.h"
 #include "pq/ui/widget.h"
 #include "pq/views/mos_wheel/mos_chart.h"
+#include "pq/views/mos_wheel/note_lights.h"
 
 namespace pq::views {
 
@@ -107,7 +108,7 @@ std::optional<double> generatorForHardnessIn(const MosSelection& sel, double rat
 // Exact L/s of the unrotated MOS at `sel`'s generator (unrounded steps; +∞ when collapsed).
 double exactHardness(const MosSelection& sel);
 
-class MosCircle : public ui::Widget {
+class MosCircle : public ui::Widget, public NoteLights {
 public:
   explicit MosCircle(std::string name = "mos-circle", const MosChartConfig& config = {});
   ~MosCircle() override;
@@ -188,8 +189,8 @@ public:
   // A note sounds: `degree` is any degree index of the tuning the circle shows (wrapped by degreeCount()), `hz` its
   // frequency (its colour). The same `id` again restarts that note. `holdSeconds` > 0: it releases by itself that long
   // after its onset (an audition).
-  void noteOn(uint64_t id, int64_t degree, double hz, double holdSeconds = 0.0);
-  void noteOff(uint64_t id);  // its release starts (no-op for an unknown or released id)
+  void noteOn(uint64_t id, int64_t degree, double hz, double holdSeconds = 0.0) override;
+  void noteOff(uint64_t id) override;  // its release starts (no-op for an unknown or released id)
   void notesOff();            // every held note releases
   bool noteHeld(uint64_t id) const noexcept;
   // Displayed degree i's glow (0 … 1) and colour at the last frame.
@@ -297,24 +298,7 @@ private:
   void syncSmooth() const;      // after a model rebuild: unused ranks dropped, new ones at their target
   bool stepSmooth(float rate);  // eases every rank by `rate`; true while one still differs
   // TU.2: lit notes.
-  struct Glow {
-    uint64_t id = 0;
-    int64_t rawDegree = 0;       // as given (re-wrapped when the degree count changes)
-    ui::Rgba colour = 0;
-    double start = -1.0;         // frame time of the onset (−1: stamped at the next frame)
-    double releaseStart = -1.0;  // frame time the release began
-    double hold = 0.0;           // > 0: releases by itself this long after the onset
-    float releaseLevel = 1.0f, lastEnv = 0.0f;
-    bool held = true;
-    bool releasePending = false;  // noteOff before the onset was stamped
-  };
-  std::vector<Glow> glows_;
-  std::vector<float> glowLevel_;  // per displayed degree, from the last frame
-  std::vector<ui::Rgba> glowColour_;
-  // Envelopes at `now`; true while one still moves (an onset or a release). SW.6 (SW-A-28): a held note at its sustain
-  // is steady and needs no frames; a timed hold (an audition) wakes the circle by a timer when it releases.
-  bool stepGlows(double now);
-  double glowWake_ = -1.0;  // > 0: seconds until the next timed hold releases (set by stepGlows)
+  NoteGlows glows_;  // per displayed degree, as of the last frame
   void kick();                    // requests frames (no-op while animating)
   bool animating_ = false;
   bool settling_ = false;  // SW.6: settled for one frame (the next one stops)

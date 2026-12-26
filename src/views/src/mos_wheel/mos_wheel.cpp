@@ -15,6 +15,8 @@
 
 #include "../common/paint.h"
 #include "circle_notes.h"
+#include "ji_pane.h"
+#include "tuning_ring.h"
 #include "pq/tuning/mos_data.h"
 #include "pq/tuning/scala.h"
 #include "pq/ui/overlay.h"
@@ -130,7 +132,7 @@ std::string tuningSummary(const doc::TuningDef& def) {
   if (const doc::ScaleDef* sd = def.scale()) {
     std::string d = sd->scale.descriptionUtf8();
     if (d.empty()) d = std::to_string(sd->scale.pitches.size()) + "-note scale";
-    return "Scala: " + d;
+    return sd->recipe ? d : "Scala: " + d;
   }
   return "Tuning";
 }
@@ -333,9 +335,21 @@ Status TuningEdit::apply(const doc::TuningDef& def, MosGesture g, std::string_vi
     ctx_.setStatus("Tuning: the clip or track no longer exists");
     return Error{ErrorCode::NotFound, "tuning target not found", {}};
   }
-  if (g == MosGesture::Live && !gesture_ && !st.inGesture()) gesture_ = st.beginGesture(std::string(label)).ok();
+  const doc::TuningId id = targetTuningId(*ctx_.doc(), target_);
+  if (g == MosGesture::Live && !gesture_ && !st.inGesture()) {
+    gesture_ = st.beginGesture(std::string(label)).ok();
+    if (gesture_) notes_.beginGesture(*ctx_.doc(), id);
+  }
   Status s = Ok{};
-  if (!(*cur == def)) s = st.dispatch(command(*cur, def));
+  const doc::Snapshot now = ctx_.doc();  // (kept: the dispatch below replaces the document)
+  cur = targetTuning(*now, target_);
+  if (cur != nullptr && !(*cur == def)) {
+    // TW.1: with the notes, when they have to move; else the one command (a generator alone stays a param write).
+    Result<doc::ops::Edit> e = notes_.change(*now, id, def, ctx_.tuningNotesRule(), label);
+    if (!e) s = std::move(e).error();
+    else s = st.dispatch(e->batch().commands.size() == 1 ? command(*cur, def) : e->command);
+    if (s) notes_.applied(*ctx_.doc());
+  }
   if (!s) ctx_.setStatus("Tuning: " + s.error().message);
   if (g == MosGesture::Commit) finish();
   return s;
@@ -345,12 +359,14 @@ void TuningEdit::cancel() {
   if (!gesture_) return;
   gesture_ = false;
   if (ctx_.store().inGesture()) (void)ctx_.store().cancelGesture();
+  notes_.cancelGesture();
 }
 
 void TuningEdit::finish() {
   if (!gesture_) return;
   gesture_ = false;
   if (ctx_.store().inGesture()) (void)ctx_.store().commitGesture();
+  notes_.commitGesture(*ctx_.doc());
 }
 
 // --- popover -------------------------------------------------------------------------------------------------------
@@ -363,8 +379,8 @@ MosWheelPopover::MosWheelPopover(ViewContext& ctx, const TuningTarget& target)
   // BR21.F: the title bar's fold button: the circle alone, or the whole wheel.
   collapse_ = &add<Button>("collapse", "\xE2\x80\x93");  // –
   collapse_->setFocusable(false);
-  collapse_->setTooltip("Fold to the MOS circle");
-  collapse_->setInfo("Fold", "Folds the wheel to its MOS circle alone (the chart, the header and the footer hidden); + opens it again.");
+  collapse_->setTooltip("Fold to the circle");
+  collapse_->setInfo("Fold", "Folds the wheel to its circle alone (the chart, the header and the footer hidden); + opens it again.");
   collapse_->onClick = [this] { setCollapsed(!collapsed_); };
   if (const doc::TuningDef* d = targetTuning(*ctx_.doc(), target_)) original_ = *d;
   draft_ = original_;
@@ -385,6 +401,19 @@ MosWheelPopover::MosWheelPopover(ViewContext& ctx, const TuningTarget& target)
   header.setAlign(Align::Start, Align::Center);
   title_ = &header.add<Label>("title", tuningTargetLabel(*ctx_.doc(), target_), FontRoleId::Title, TextTone::Primary);
   title_->setWidth(Length::flex(1));
+  ji_ = original_.scale() != nullptr;
+  auto& ways = header.add<Choices>("ways");
+  ways.setLayout(LayoutKind::Row);
+  ways.setSize(Length::fixed(84), Length::fixed(20));
+  for (const bool ji : {false, true}) {
+    auto& t = ways.add<Toggle>(ji ? "ji" : "mos", ji ? "JI" : "MOS", ToggleStyle::Choice, ji == ji_);
+    t.setSize(Length::flex(1), Length::fixed(20));
+    t.setFocusable(false);
+    t.setInfo("MOS or JI", "What makes the tuning: a MOS from the chart, or just intonation (harmonics, primodal scales, fifths, ratios). "
+                           "Changing over keeps the tuning until something is chosen.");
+    t.onToggle = [this, ji](bool) { showJi(ji); };
+    ways_[ji ? 1 : 0] = &t;
+  }
   auto& edoLabel = header.add<Label>("edo-label", "EDO", FontRoleId::Small, TextTone::Secondary, TextAlign::Right);
   edoLabel.setWidth(Length::fixed(28));
   edo_ = &header.add<TextEdit>("edo");
@@ -422,8 +451,30 @@ MosWheelPopover::MosWheelPopover(ViewContext& ctx, const TuningTarget& target)
   body.setGap(8);
   body.setHeight(Length::flex(1));
   chart_ = &body.add<MosChart>("chart", cfg);
+  pane_ = &body.add<JiPane>("ji");
   circle_ = &body.add<MosCircle>("circle", cfg);
   circle_->setWidth(Length::fixed(kCircleWidth));
+  ring_ = &body.add<TuningRing>("ring");
+  ring_->setWidth(Length::fixed(kCircleWidth));
+  ring_->onAudition = [this](double hz, float ms) { ctx_.transport().auditionHz(static_cast<float>(hz), 100.0f, ms); };
+  ring_->onHover = [this](int32_t degree) { pane_->setHighlight(degree); };
+  pane_->onHover = [this](int32_t degree) { ring_->setHighlight(degree); };
+  pane_->onHear = [this](double cents, int32_t degree) {
+    if (degree >= 0 && ring_->visible()) ring_->sound(degree);
+    else ctx_.transport().auditionHz(static_cast<float>(draft_.referenceHz * std::exp2(cents / 1200.0)), 100.0f, TuningRing::kClickMs);
+  };
+  pane_->onChange = [this](doc::ScaleDef scale, MosGesture g) {
+    if (g == MosGesture::Cancel) return setDraft(draft_, g);
+    // An imported keyboard mapping is for a number of notes.
+    if (const doc::ScaleDef* was = draft_.scale(); was != nullptr && was->mapping && was->scale.pitches.size() == scale.scale.pitches.size())
+      scale.mapping = was->mapping;
+    doc::TuningDef d;
+    d.system = std::move(scale);
+    d.referenceHz = draft_.referenceHz;
+    if (!setDraft(std::move(d), g)) return false;
+    showDraft();  // (the chart and the circle let go of their MOS)
+    return true;
+  };
   chart_->setOnChange([this](const std::optional<MosSelection>& s, MosGesture g) { onChart(s, g); });
   circle_->setOnChange([this](const std::optional<MosSelection>& s, std::span<const double> mm, MosGesture g) { onCircle(s, mm, g); });
   circle_->onAudition = [this](double cents) {
@@ -444,7 +495,7 @@ MosWheelPopover::MosWheelPopover(ViewContext& ctx, const TuningTarget& target)
   });
   // BR21.F: follows the document while nothing here is dragged (a controller, a lane's edit, another view).
   docSub_ = ctx_.subscribe([this](const doc::StoreEvent& e) {
-    if (applying_ || done_ || circle_->dragging() || chart_->dragging()) return;
+    if (applying_ || done_ || circle_->dragging() || chart_->dragging() || pane_->dragging()) return;
     markDirty();  // (a mapping made or removed: the slider's mark)
     if (!TuningChip::tuningMayChange(e)) {
       if (automatedGenerator() != shownLaneGen_) showDraft();
@@ -454,9 +505,10 @@ MosWheelPopover::MosWheelPopover(ViewContext& ctx, const TuningTarget& target)
     if (d == nullptr || *d == draft_) return;
     draft_ = *d;
     showDraft();
+    moved_->setText({});  // (what the wheel's own step did to the notes is no longer what is there)
   });
 
-  // Footer: what the target plays now, Done.
+  // Footer: what the target plays now, what becomes of the notes (TW.1), Done.
   auto& footer = add<Widget>("footer");
   footer_ = &footer;
   footer.setLayout(LayoutKind::Row);
@@ -465,6 +517,19 @@ MosWheelPopover::MosWheelPopover(ViewContext& ctx, const TuningTarget& target)
   footer.setAlign(Align::Start, Align::Center);
   summary_ = &footer.add<Label>("summary", tuningSummary(draft_), FontRoleId::Small, TextTone::Secondary);
   summary_->setWidth(Length::flex(1));
+  auto& notesLabel = footer.add<Label>("notes-label", "Notes:", FontRoleId::Small, TextTone::Secondary, TextAlign::Right);
+  notesLabel.setWidth(Length::fixed(40));
+  rule_ = &footer.add<Dropdown>("notes", std::vector<std::string>{"Keep pitch", "Keep number"},
+                                ctx_.tuningNotesRule() == doc::NotesRule::KeepNumber ? 1 : 0);
+  rule_->setSize(Length::fixed(96), Length::fixed(20));
+  rule_->setInfo("Notes", "What the notes do when the tuning gets another number of notes. Keep pitch: each goes to the nearest "
+                          "pitch, counted from where it was when this window opened. Keep number: each keeps its number and "
+                          "sounds where that is now. With the same number of notes they always keep their numbers.");
+  rule_->onChange = [this](int32_t i) {
+    ctx_.setTuningNotesRule(i == 1 ? doc::NotesRule::KeepNumber : doc::NotesRule::KeepPitch);
+  };
+  moved_ = &footer.add<Label>("moved", "", FontRoleId::Small, TextTone::Secondary);
+  moved_->setWidth(Length::flex(1));
   auto& doneBtn = footer.add<Button>("done", "Done");
   doneBtn.setSize(Length::fixed(64), Length::fixed(20));
   doneBtn.setFocusable(false);
@@ -475,7 +540,9 @@ MosWheelPopover::MosWheelPopover(ViewContext& ctx, const TuningTarget& target)
 }
 
 void MosWheelPopover::opened() {
-  if (!notes_) notes_ = std::make_unique<CircleNotes>(ctx_, target_, *circle_, *this);
+  if (notes_) return;
+  if (ring_->visible()) notes_ = std::make_unique<CircleNotes>(ctx_, target_, *ring_, *this);
+  else notes_ = std::make_unique<CircleNotes>(ctx_, target_, *circle_, *this);
 }
 
 void MosWheelPopover::onTimer(uint32_t id) {
@@ -531,9 +598,9 @@ void MosWheelPopover::setCollapsed(bool on) {
   }
   header_->setVisible(!on);
   footer_->setVisible(!on);
-  chart_->setVisible(!on);
+  syncShown();
   collapse_->setText(on ? "+" : "\xE2\x80\x93");
-  collapse_->setTooltip(on ? "Open the whole MOS wheel" : "Fold to the MOS circle");
+  collapse_->setTooltip(on ? "Open the whole MOS wheel" : "Fold to the circle");
   setGeometry(g);
   invalidateArrange();
   markDirty();
@@ -546,10 +613,10 @@ void MosWheelPopover::arrangeBody(LayoutPass& pass, const IRect& b) {
   pass.place(*collapse_, {closeButton().rect().x - pass.px(4.0f) - bs, r.y + (th - bs) / 2, bs, bs});
   const int32_t l = pass.px(12.0f), t = pass.px(8.0f), rt = pass.px(12.0f), bt = pass.px(10.0f), gap = pass.px(8.0f);
   const IRect in{b.x + l, b.y + t, std::max(0, b.w - l - rt), std::max(0, b.h - t - bt)};
-  if (collapsed_) {  // the circle alone
+  if (collapsed_) {  // the circle (a scale: the ring) alone
     const int32_t cw = std::min(in.w, pass.px(kCircleWidth));
     pass.place(*body_, {in.x + (in.w - cw) / 2, in.y, cw, in.h});
-    pass.place(*circle_, {in.x + (in.w - cw) / 2, in.y, cw, in.h});
+    pass.place(ring_->visible() ? static_cast<Widget&>(*ring_) : *circle_, {in.x + (in.w - cw) / 2, in.y, cw, in.h});
     return;
   }
   const int32_t hh = pass.px(24.0f), fh = pass.px(22.0f);
@@ -620,11 +687,54 @@ void MosWheelPopover::showDraft() {
     circle_->setModmos({});
     edo_->setText(draft_.edo() ? std::to_string(draft_.edo()->n()) : std::string());
   }
+  syncShown();
   syncFooter();
 }
 
+void MosWheelPopover::syncShown() {
+  bool ring = false;
+  if (const doc::ScaleDef* s = draft_.scale())
+    if (const Result<tu::Tuning> t = doc::buildTuning(draft_)) {
+      const bool primodal = s->recipe && s->recipe->kind == tu::JiKind::Primodal;
+      const size_t n = s->scale.pitches.size();
+      ring_->setTuning(*t, primodal ? "/" + std::to_string(s->recipe->primodal.denominator) : std::to_string(n) + (n == 1 ? " note" : " notes"));
+      ring = true;
+    }
+  pane_->setTuning(draft_);
+  if (!ring) ring_->stopScale();
+  ring_->setVisible(ring);
+  circle_->setVisible(!ring);
+  chart_->setVisible(!ji_ && !collapsed_);
+  pane_->setVisible(ji_ && !collapsed_);
+  ways_[0]->setOn(!ji_);
+  ways_[1]->setOn(ji_);
+  if (!notes_) return;
+  if (ring) notes_->setLights(*ring_);
+  else notes_->setLights(*circle_);
+}
+
+void MosWheelPopover::showJi(bool on) {
+  pane_->flush();
+  ji_ = on;
+  syncShown();
+}
+
+bool MosWheelPopover::chooseJust(const tu::JiRecipe& recipe) { return pane_->choose(recipe); }
+
 void MosWheelPopover::syncFooter() {
   summary_->setText(tuningSummary(draft_));
+}
+
+void MosWheelPopover::showMoved() { moved_->setText(notesMovedText(edit_->report())); }
+
+std::string notesMovedText(const doc::NotesReport& r) {
+  if (r.notes == 0) return {};
+  if (r.moved == 0) return "No note moved";
+  char buf[96];
+  std::snprintf(buf, sizeof buf, "%u %s moved, at most %.*f \xC2\xA2", r.moved, r.moved == 1 ? "note" : "notes", r.maxCents < 9.95 ? 1 : 0, r.maxCents);
+  std::string s = buf;
+  if (r.shared > 0) s += " \xC2\xB7 " + std::to_string(r.shared) + (r.shared == 1 ? " doubles another" : " double another");
+  return s;
 }
 
 std::optional<MosSelection> mosSelectionOf(const MosCircle& c, const tu::MosParams& m, bool moreLarge) {
@@ -694,11 +804,16 @@ bool MosWheelPopover::setDraft(doc::TuningDef def, MosGesture g) {
     edit_->cancel();
     if (const doc::TuningDef* d = targetTuning(*ctx_.doc(), target_)) draft_ = *d;
     showDraft();
+    showMoved();
     return true;
   }
   const bool ok = edit_->apply(def, g).ok();
-  if (ok) draft_ = std::move(def);
+  if (ok) {
+    draft_ = std::move(def);
+    syncShown();
+  }
   syncFooter();
+  if (ok) showMoved();
   return ok;
 }
 
@@ -815,9 +930,7 @@ Status MosWheelPopover::chooseScalaFile(std::string_view pathUtf8) {
   Result<doc::TuningDef> def = readScalaTuning(ctx_, pathUtf8, draft_.referenceHz);
   if (!def) return std::move(def).error();
   if (!setDraft(std::move(*def), MosGesture::Commit)) return Error{ErrorCode::InvalidArgument, "the tuning was refused", {}};
-  chart_->clearSelection();
-  circle_->setSelection(std::nullopt);
-  edo_->setText({});
+  showDraft();
   return Ok{};
 }
 
@@ -943,6 +1056,7 @@ bool findTemperament(Widget& field, std::string_view text, std::function<void(in
 
 void MosWheelPopover::closed() {
   if (done_) return;
+  pane_->flush();  // (an overtone just clicked: its pin counts)
   done_ = true;
   edit_->finish();
 }
@@ -966,7 +1080,7 @@ bool MosWheelPopover::onKey(const KeyEvent& e) {
 
 InfoText MosWheelPopover::info() const {
   return {"MOS Wheel", "Choose a tuning for " + tuningTargetLabel(*ctx_.doc(), target_) +
-                           ": a MOS in the chart and the circle, an EDO, a Scala file or a temperament. Every change "
+                           ": a MOS in the chart and the circle, just intonation (JI), an EDO, a Scala file or a temperament. Every change "
                            "applies at once, so sounding notes retune while you drag (one undo step per drag); reset "
                            "intervals takes back the altered ones. A floating window: the app under it "
                            "works; drag its title to move it, \xE2\x80\x93 folds it to the circle. Right-click the "
@@ -1099,13 +1213,13 @@ void TuningChip::refresh() const {
   compact_ = compactTuningLabel(slot->def);
   text_ = slot->name;
   // TU.3: what an EDO / MOS tuning is, unless its name already says it ("31-EDO", "Tuning B: 22edo"): "Tuning B · 5L 2s"
-  // (a Scala scale's name is its own description).
-  if (!slot->def.scale() && text_.find(compact_) == std::string::npos) text_ += " \xC2\xB7 " + compact_;
+  // (a Scala scale's name is its own description; a just intonation one's follows its settings: "Tuning B · JI").
+  if ((!slot->def.scale() || slot->def.scale()->recipe) && text_.find(compact_) == std::string::npos) text_ += " \xC2\xB7 " + compact_;
   swatch_ = rgba((slot->colour.rgb >> 16) & 0xFFu, (slot->colour.rgb >> 8) & 0xFFu, slot->colour.rgb & 0xFFu);
   hasSwatch_ = true;
 }
 
-// "12", "31" (an EDO's size), "5L 2s" (a MOS's family, tuningSummary's first part), "Scala": what fits a narrow chip.
+// "12", "31" (an EDO's size), "5L 2s" (a MOS's family, tuningSummary's first part), "Scala", "JI": what fits a narrow chip.
 std::string compactTuningLabel(const doc::TuningDef& def) {
   if (const tu::Edo* e = def.edo()) return std::to_string(e->n());
   if (def.mos()) {
@@ -1113,7 +1227,7 @@ std::string compactTuningLabel(const doc::TuningDef& def) {
     if (const size_t dot = s.find(" \xC2\xB7"); dot != std::string::npos) s.resize(dot);
     return s;
   }
-  return "Scala";
+  return def.scale() != nullptr && def.scale()->recipe ? "JI" : "Scala";
 }
 
 const std::string& TuningChip::text() const {

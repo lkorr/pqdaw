@@ -28,6 +28,7 @@ pq_add_module(pq_doc
     src/edit_automation.cpp
     src/edit_mixer.cpp
     src/edit_tunings.cpp
+    src/tuning_notes.cpp  # TW.1: the notes through a change of their tuning
     src/edit_audio.cpp
     src/edit_slide.cpp  # BR25.D: what clips play slid under their bounds
     src/edit_takes.cpp

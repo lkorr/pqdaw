@@ -50,6 +50,7 @@ pq_add_test(pq_tests_tuning
     tuning/test_scale_tuning.cpp
     tuning/test_ji.cpp
     tuning/test_ji_fixtures.cpp
+    tuning/test_ji_generate.cpp  # TW.2a: harmonics, primodal, fifths, 5-limit, diamond, typed ratios
   DEPS pq_tuning nlohmann_json::nlohmann_json)
 
 # media (T5.1, T5.2): probing, decoding (bit-exact lossless, lossy SNR, random seeks), malformed files (+ a `slow`
@@ -425,6 +426,7 @@ pq_add_test(pq_tests_views PERF SHARDS 4 SLOW_SHARDS 4  # T4.13: the project pat
     views/test_track_selection.cpp  # BR25.B: Shift / Ctrl+click on headers and strips, Ctrl+D / C / X / V / Delete on tracks, the frame (real dispatch)
     views/test_listening.cpp  # VS.19: a solo that is only listened to (ViewContext::listen): the mixers' S buttons by real dispatch, undo, deleted tracks, saves; random steps against a model
     views/test_mos_wheel.cpp
+    views/test_ji_pane.cpp
     views/test_automation.cpp
     views/test_audio_prefs.cpp
     views/test_render_marks.cpp  # AF.5: the icon of a track's render in the header and the mixer strip, golden
@@ -892,6 +894,8 @@ pq_add_test(pq_tests_document PERF SHARDS 4 SLOW_SHARDS 2  # FD.8: a chip's op +
     document/test_track_colour.cpp  # BR25.B: the colour a new track, group or bounce gets
     document/test_audibility.cpp
     document/test_main_tunings.cpp
+    document/test_tuning_notes.cpp  # TW.1: notes keep their pitch when their tuning gets another number of notes
+    document/test_ji_recipe.cpp  # TW.2a: a scale's recipe: commands, undo, project file, .pqtuning
     document/test_scala_export.cpp  # VP.8: every tuning kind as .scl + .kbm, read back
     document/test_control_mappings.cpp  # VP.9: control mappings (commands, device deletion, file)
     document/test_virtual_fundamental.cpp

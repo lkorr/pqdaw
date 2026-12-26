@@ -39,6 +39,8 @@ struct MenuItem;  // pq/ui/overlay.h
 
 namespace pq::views {
 
+class TuningEdit;  // pq/views/mos_wheel/mos_wheel.h
+
 inline constexpr std::string_view kCatalogScheme = "pqdaw-device:";
 std::string catalogItemPath(std::string_view patch);
 // The patch of a catalog item path ("" when `path` is not one).
@@ -117,8 +119,9 @@ std::vector<std::string> deviceParamNames(const ViewContext& ctx, const doc::Dev
 // A tuning file (.pqtuning, or a Scala .scl at `referenceHz`) as a library tuning (name = the file's stem for .scl).
 Result<doc::TuningFile> readTuningItem(std::string_view path, double referenceHz = tuning::kDefaultReferenceHz);
 // Loads a tuning: into `target` (hot-swap: its tuning becomes the file's; one undo step), or (no target) as a new main
-// tuning. Returns the label of what changed.
-Result<std::string> loadTuningItem(ViewContext& ctx, std::string_view path, const TuningTarget* target);
+// tuning. Returns the label of what changed. TW.1: the notes go along; `edit` (of that target): the session the step belongs
+// to, for one tuning after another (none: a session of its own).
+Result<std::string> loadTuningItem(ViewContext& ctx, std::string_view path, const TuningTarget* target, TuningEdit* edit = nullptr);
 
 // Loads a clip file at `start` onto `track` (a track of the clip's kind), else onto a new track of its kind after
 // `track` (one undo step together). An audio clip's sample joins the project's table (or reuses the entry of the same

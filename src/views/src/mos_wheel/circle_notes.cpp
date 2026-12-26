@@ -7,7 +7,7 @@
 
 #include "pq/document/clip_time.h"
 #include "pq/document/pitch_resolve.h"
-#include "pq/views/mos_wheel/mos_circle.h"
+#include "pq/views/mos_wheel/note_lights.h"
 #include "pq/views/mos_wheel/mos_wheel.h"
 
 namespace pq::views {
@@ -23,8 +23,8 @@ uint64_t playId(doc::ClipId clip, doc::NoteId note) noexcept {
 
 }  // namespace
 
-CircleNotes::CircleNotes(ViewContext& ctx, const TuningTarget& target, MosCircle& circle, ui::Widget& host, doc::TrackId only)
-    : ctx_(ctx), target_(target), only_(only), circle_(circle), host_(host) {
+CircleNotes::CircleNotes(ViewContext& ctx, const TuningTarget& target, NoteLights& lights, ui::Widget& host, doc::TrackId only)
+    : ctx_(ctx), target_(target), only_(only), lights_(&lights), host_(host) {
   viewSub_ = ctx_.observe([this](uint32_t bits) { onView(bits); });
   docSub_ = ctx_.subscribe([this](const doc::StoreEvent&) { playDirty_ = true; });
   auditionSeen_ = ctx_.lastAudition().serial;  // an audition from before the wheel opened is not shown
@@ -35,6 +35,19 @@ CircleNotes::CircleNotes(ViewContext& ctx, const TuningTarget& target, MosCircle
 }
 
 CircleNotes::~CircleNotes() { ctx_.transport().listenMidiNotes(false); }
+
+void CircleNotes::setLights(NoteLights& lights) {
+  if (&lights == lights_) return;
+  for (std::vector<Lit>* lit : {&keysLit_, &midiLit_, &playLit_}) {
+    for (const Lit& l : *lit) lights_->noteOff(l.id);
+    lit->clear();
+  }
+  if (!auditionReleased_) lights_->noteOff(auditionId(auditionSeen_));
+  lights_ = &lights;
+  syncKeyboard();
+  syncMidi();
+  lastSequence_ = ~uint64_t{0};  // the next poll lights what plays
+}
 
 const tuning::Tuning* CircleNotes::targetTuning() {
   const doc::TuningDef* def = views::targetTuning(*ctx_.doc(), target_);
@@ -48,13 +61,12 @@ const tuning::Tuning* CircleNotes::targetTuning() {
   return built_ ? &*built_ : nullptr;
 }
 
-void CircleNotes::apply(std::vector<Lit>& now, std::vector<uint64_t>& was) {
+void CircleNotes::apply(const std::vector<Lit>& now, std::vector<Lit>& was) {
   for (const Lit& l : now)
-    if (std::find(was.begin(), was.end(), l.id) == was.end()) circle_.noteOn(l.id, l.degree, l.hz);
-  for (uint64_t id : was)
-    if (std::none_of(now.begin(), now.end(), [id](const Lit& l) { return l.id == id; })) circle_.noteOff(id);
-  was.clear();
-  for (const Lit& l : now) was.push_back(l.id);
+    if (std::none_of(was.begin(), was.end(), [&l](const Lit& w) { return w.id == l.id && w.degree == l.degree; })) lights_->noteOn(l.id, l.degree, l.hz);
+  for (const Lit& w : was)
+    if (std::none_of(now.begin(), now.end(), [&w](const Lit& l) { return l.id == w.id; })) lights_->noteOff(w.id);
+  was = now;
 }
 
 void CircleNotes::onView(uint32_t bits) {
@@ -138,11 +150,11 @@ void CircleNotes::syncAudition() {
     const int32_t i = doc::findClipIndex(t, a.clip.clip);
     const doc::NoteClip* c = i >= 0 ? t.clips[static_cast<size_t>(i)].clip.get() : nullptr;
     if (!c || doc::effectiveTuning(p, *path, c) != views::targetTuning(p, target_)) return;
-    circle_.noteOn(auditionId(a.serial), *a.degree, a.hz, std::max(0.05, static_cast<double>(a.durationMs) / 1000.0));
-    if (a.released) circle_.noteOff(auditionId(a.serial));
+    lights_->noteOn(auditionId(a.serial), *a.degree, a.hz, std::max(0.05, static_cast<double>(a.durationMs) / 1000.0));
+    if (a.released) lights_->noteOff(auditionId(a.serial));
   } else if (a.released && !auditionReleased_) {
     auditionReleased_ = true;
-    circle_.noteOff(auditionId(a.serial));
+    lights_->noteOff(auditionId(a.serial));
   }
 }
 

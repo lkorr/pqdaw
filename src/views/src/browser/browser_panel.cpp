@@ -25,6 +25,7 @@
 #include "pq/views/browser/preview_port.h"
 #include "pq/views/file_probes.h"
 #include "pq/views/midi_import.h"
+#include "pq/views/mos_wheel/mos_wheel.h"
 #include "pq/views/sample_drop.h"
 #include "pq/views/shell/shell.h"
 #include "pq/views/waveforms.h"
@@ -322,6 +323,7 @@ void BrowserPanel::setFilters(BrowserFilters f) {
 
 void BrowserPanel::setHotSwap(HotSwapTarget t) {
   hotSwap_ = std::move(t);
+  hotSwapTuning_ = hotSwap_.kind == HotSwapTarget::Kind::Tuning ? std::make_unique<TuningEdit>(ctx_, hotSwap_.tuning) : nullptr;
   hotSwapLoaded_.clear();
   hotSwapBar_->setVisible(hotSwap_.kind != HotSwapTarget::Kind::None);
   hotSwapBar_->markDirty();
@@ -1028,7 +1030,7 @@ void BrowserPanel::loadInPlace() {
                                        }});
     return;
   }
-  auto r = loadTuningItem(ctx_, path, &hotSwap_.tuning);
+  auto r = loadTuningItem(ctx_, path, &hotSwap_.tuning, hotSwapTuning_.get());
   ctx_.setStatus(r ? "Hot-Swap: " + *r : "Hot-Swap: " + r.error().message);
 }
 

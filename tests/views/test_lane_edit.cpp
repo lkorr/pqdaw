@@ -466,6 +466,43 @@ TEST_CASE("lane edit: audio clips move and trim in their windows like MIDI clips
   CHECK(u.track("Loop").clips[0].start() == 2 * u.bar);
 }
 
+// Found by the gesture fuzz (2026-12-26): the canvas tells the popup of its new scene while the view is being rebuilt; the lanes'
+// rows were still those of the patch before it, and a band past the end of the shorter one was read.
+TEST_CASE("lane edit: the clip popup is open as the circuit goes from all tracks to the selected one") {
+  Ui u;
+  doc::DocumentStore& st = u.ctx.store();
+  auto t = doc::ops::createTrack(*st.current(), st.ids(), doc::TrackKind::Audio, u.track("Mod").id, "Loop");
+  REQUIRE(t.ok());
+  REQUIRE(st.dispatch(t->command).ok());
+  const doc::TrackId loop = t->tracks.at(0);
+  doc::SampleRef sr;
+  sr.id = st.ids().sample();
+  sr.path = "loop.wav";
+  sr.rate = 48000.0;
+  sr.frames = 8 * 48000;
+  sr.channels = 2;
+  const doc::ops::NewAudioClip nc{loop, u.bar, sr.id, {}};
+  auto a = doc::ops::addAudioClips(*st.current(), st.ids(), std::span<const doc::SampleRef>(&sr, 1), std::span<const doc::ops::NewAudioClip>(&nc, 1));
+  REQUIRE(a.ok());
+  REQUIRE(st.dispatch(a->command).ok());
+  u.show();
+  u.frame({"Loop"});
+  u.d.click(u.title("Loop", 2 * u.bar));
+  u.d.advance(0.3);
+  REQUIRE(u.arrangement().selection().clips.size() == 1);
+  REQUIRE(u.arrangement().clipMenu() != nullptr);
+  const size_t all = u.view().patch().bands.size();
+  REQUIRE(u.view().patch().bandOf(loop) >= 1u);
+  for (const bool on : {false, true, false}) {
+    u.view().setAllTracks(on);
+    CHECK((u.view().patch().bands.size() == all) == on);
+    u.d.advance(0.3);
+    u.d.tree().layoutNow();
+    u.d.step();
+    CHECK(u.view().patch().bandOf(loop) != kNone);
+  }
+}
+
 TEST_CASE("lane edit (SX.6, real dispatch): the clip popup shows on a band's lane — around the clip, following a pan; "
           "Esc / Ctrl+Space there; back in the arrangement it moves there") {
   Ui u;

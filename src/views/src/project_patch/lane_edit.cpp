@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cassert>
 #include <cmath>
 #include <string_view>
 
@@ -85,6 +86,7 @@ Rect LaneEditSurface::body(int32_t row) const {
   const uint32_t b = bandOf(row);
   if (b == kNone) return {};
   const ProjectPatch& pp = view_.patch();
+  assert(b < pp.bands.size());  // (the rows are of this patch: sync)
   return laneBodyDevice(view_.canvas(), pp, pp.bands[b]);
 }
 

@@ -36,6 +36,7 @@
 #include "pq/document/panel.h"
 #include "pq/meta/data.h"
 #include "pq/tuning/edo.h"
+#include "pq/tuning/ji_generate.h"
 #include "pq/tuning/mos.h"
 #include "pq/tuning/tuning.h"
 
@@ -61,6 +62,10 @@ struct Colour {
 struct ScaleDef {
   tuning::ScalaScale scale;  // description must be valid UTF-8 (convert with descriptionUtf8() on import)
   std::optional<tuning::KeyboardMapping> mapping;
+  // TW.2a: what `scale` was made from, to open the JI pane as it was left; nothing plays it. Holds only while
+  // generateJi(*recipe) == scale: AddTuning, SetTuningDef and the loader drop one that no longer does, so an edit of the
+  // scale need not think of it.
+  std::optional<tuning::JiRecipe> recipe;
   friend bool operator==(const ScaleDef&, const ScaleDef&) = default;
 };
 
@@ -1540,7 +1545,8 @@ bool operator==(const Track& a, const Track& b) noexcept;
 //   amounts of wires into them: isDeviceParamKind), and its OWN WIRES (ownedByFrozen below).
 // Everything else stays editable: its mixer and mixer lanes, mute / solo / arm, sends, output, name, colour, activation,
 // its place in the tree, deleting it, Unfreeze — and what reaches it from OUTSIDE: tempo (a warp-Off clip re-synced to
-// the new tempo map is not an edit of it), tunings, cables from other tracks into its blocks or its mixer; the render
+// the new tempo map is not an edit of it), tunings (with the degrees its notes get in a tuning that has another number of
+// notes now: TW.1), cables from other tracks into its blocks or its mixer; the render
 // is re-made for those (D3), the track plays live meanwhile. A command that unfreezes the track (or freezes it) may
 // edit it in the same step: the rule compares the tracks frozen before AND after.
 // Track `t`'s own wires: both ends on it — from one of its blocks or its own source, into one of its blocks or its

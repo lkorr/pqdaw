@@ -50,6 +50,13 @@ Status checkTuningDef(const TuningDef& d) {
   return ok();
 }
 
+void dropStaleRecipe(TuningDef& d) {
+  ScaleDef* s = std::get_if<ScaleDef>(&d.system);
+  if (!s || !s->recipe) return;
+  const Result<tuning::ScalaScale> made = tuning::generateJi(*s->recipe);
+  if (!made || !(*made == s->scale)) s->recipe.reset();
+}
+
 Status checkAssignment(const Project& p, const TuningAssignment& a) {
   switch (a.mode) {
     case TuningMode::Inherit: return ok();

@@ -308,8 +308,10 @@ TuningCard::TuningCard(std::string name, TuningsPanel& panel, const doc::TuningS
     // TU.1: the size is discrete (a new table: a recompile), so a drag applies it at each whole step inside one store
     // gesture, not per pixel and not only on release; the link's sequence swap retunes sounding notes at once.
     DragBox* sb = &steps.box();
-    sb->onGestureBegin = [c] { (void)c->store().beginGesture("Change EDO Steps"); };
-    sb->onChange = [c, id, sb](double v) {
+    // TW.1: a TuningEdit (its gesture opens with the first change), so the notes go along.
+    edit_ = std::make_unique<TuningEdit>(*c, TuningTarget::forMain(id));
+    TuningEdit* edit = edit_.get();
+    sb->onChange = [c, id, sb, edit](double v) {
       const doc::TuningSlot* s = slotOf(*c->doc(), id);
       if (!s || !s->def.edo()) return;
       const tu::Edo& old = *s->def.edo();
@@ -323,14 +325,14 @@ TuningCard::TuningCard(std::string name, TuningsPanel& panel, const doc::TuningS
       }
       doc::TuningDef d = s->def;
       d.system = *e;
-      if (Status st = c->store().dispatch(doc::SetTuningDef{id, std::move(d)}); !st) c->setStatus("Tuning: " + st.error().message);
+      (void)edit->apply(d, sb->inGesture() ? MosGesture::Live : MosGesture::Commit, "Change EDO Steps");
     };
-    sb->onGestureEnd = [c, p] {
-      if (c->store().inGesture()) (void)c->store().commitGesture();
+    sb->onGestureEnd = [edit, p] {
+      edit->finish();
       p->refreshLater();
     };
-    sb->onGestureCancel = [c, p] {
-      if (c->store().inGesture()) (void)c->store().cancelGesture();
+    sb->onGestureCancel = [edit, p] {
+      edit->cancel();
       p->refreshLater();
     };
     auto& eq = addRow("equave", doc::ParamKind::TuningEquave, "Equave", range(doc::ParamKind::TuningEquave, 2, "\xC2\xA2", 2400));
@@ -428,6 +430,8 @@ TuningCard::TuningCard(std::string name, TuningsPanel& panel, const doc::TuningS
   height_ = 2 * kCardPad + kHeadH + kRowH + static_cast<float>(nParams) * kRowH + kUsageH + static_cast<float>(nParams + 2) * kCardGap;
   setHeight(Length::fixed(height_));
 }
+
+TuningCard::~TuningCard() = default;
 
 bool TuningCard::onPointer(const PointerEvent& e) {
   if (e.type != PointerType::Down || e.button != PointerButton::Right) return false;

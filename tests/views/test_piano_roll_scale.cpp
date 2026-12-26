@@ -358,8 +358,32 @@ TEST_CASE("clip view: generator morph across region boundaries keeps Degree note
   r.view->endGeneratorMorph(true);
   CHECK(r.history() == h0 + 1);                            // one undo step
   CHECK_FALSE(r.ctx.store().inGesture());
-  // TU.3: the clip's named tuning (the default) was edited; the clip itself and its assignment are untouched.
-  CHECK(&r.clip() == before);
+  // TU.3: the clip's named tuning (the default) was edited; the clip keeps its assignment. TW.1: the scale has another number
+  // of notes now, so the clip's notes got the degrees of their pitches (here the old rule, "the clip is the same", was checked).
+  {
+    const auto was = doc::buildTuning(doc::defaultTuningOf(*snap0)->def);
+    const auto is = doc::buildTuning(r.tuningDef());
+    REQUIRE(was.ok());
+    REQUIRE(is.ok());
+    double gap = 0.0;  // the widest step of the new scale
+    for (int32_t d = 0; d < sizeAfter; ++d) gap = std::max(gap, degreeCents(*is, d + 1) - degreeCents(*is, d));
+    REQUIRE(r.clip().notes.size() == before->notes.size());
+    auto b = before->notes.begin();
+    for (const doc::Note& n : r.clip().notes) {
+      const doc::Note& o = *b;
+      ++b;
+      doc::Note same = n;
+      same.pitch = o.pitch;
+      CHECK(same == o);  // nothing but the pitch
+      if (o.pitch.kind() != tuning::PitchKind::Degree) {
+        CHECK(n.pitch == o.pitch);
+        continue;
+      }
+      const double from = degreeCents(*was, o.pitch.equave() * 7 + o.pitch.degree());
+      const double to = degreeCents(*is, n.pitch.equave() * sizeAfter + n.pitch.degree());
+      CHECK(std::fabs(to - from) < gap);
+    }
+  }
   CHECK(r.clip().tuning.mode == doc::TuningMode::Inherit);
   const doc::TuningDef committed = r.tuningDef();
   CHECK(committed == doc::defaultTuningOf(*r.ctx.doc())->def);

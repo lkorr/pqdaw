@@ -1690,7 +1690,9 @@ Lanes: w2 = Math (pqdaw-w2), w3 = everything else (pqdaw-w3). Ticket 2026-11-28_
 - [ ] OPT.6 Seven stale goldens in the shelved suite of pq_tests_views (device-chain, -wiring, -free-rack, -free-rack-collapsed, -frozen, -path-broken, circuit-in-device): only if one of the views comes back
 
 ## TW · Ways to tune (user, 2026-12-25; plan docs/plans/TW.md)
-- [ ] TW.1 Notes keep their pitch when the number of notes changes
-- [ ] TW.2 👁 The JI pane in the wheel window: harmonic segments, primodal, Pythagorean, 5-limit, tonality diamond, typed ratios (wanted now)
+- [x] TW.1 Notes keep their pitch when the number of notes changes
+- [x] TW.2 👁 The JI pane in the wheel window: harmonic segments, primodal, Pythagorean, 5-limit, tonality diamond, typed ratios (PROGRESS 2026-12-26)
+- [ ] TW.1 leftover: transposes of audio clips count in degrees and do not follow; a MIDI track that plays another track's drum kit by cable is not known as one that picks by key; degree zones of racks
+- [ ] TW.2c A step of a drag in the JI pane costs up to 24 ms (23 tracks): a scale change with the same number of notes as a parameter change (`continuousDiff`)
 - [ ] TW.3 The reference pitch
 - [ ] TW.4 to TW.12: the plan's table (.kbm, EDO page, list, lattice, glide between two tunings). TW.10 waits for the user's research

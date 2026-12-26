@@ -1844,9 +1844,11 @@ Res apply_(const Snapshot& s, const AddTuning& c, ChangeSet& cs) {
   if (!c.slot.id.valid()) return invalid("tuning has no id");
   if (findTuning(*s, c.slot.id)) return invalid("tuning id already in use");
   PQ_DOC_TRY(checkTuningDef(c.slot.def));
+  auto slot = std::make_shared<TuningSlot>(c.slot);
+  dropStaleRecipe(slot->def);
   auto np = copyOf(s);
   TuningList list = *s->tunings;
-  list.push_back(std::make_shared<const TuningSlot>(c.slot));
+  list.push_back(std::move(slot));
   np->tunings = std::make_shared<const TuningList>(std::move(list));
   cs.mark(kChangeStructural);
   cs.tunings.push_back(c.slot.id);
@@ -1914,8 +1916,8 @@ std::optional<std::vector<ParamKind>> continuousDiff(const TuningDef& a, const T
     return out;
   }
   if (const ScaleDef* sa = a.scale()) {
-    // The pitches and the key mapping are discrete shape (a re-import); the description alone is a name (Meta,
-    // signalled by an empty list).
+    // The pitches and the key mapping are discrete shape (a re-import); the description and the recipe
+    // alone are no sound (Meta, signalled by an empty list).
     const ScaleDef& sb = *b.scale();
     if (sa->scale.pitches != sb.scale.pitches || sa->mapping != sb.mapping) return std::nullopt;
     return out;
@@ -1944,10 +1946,14 @@ Res apply_(const Snapshot& s, const SetTuningDef& c, ChangeSet& cs) {
   PQ_DOC_TRY(checkTuningDef(c.def));
   TuningSlot n = old;
   n.def = c.def;
+  dropStaleRecipe(n.def);
+  if (n.def == old.def) return s;
+  const ScaleDef* was = old.def.scale();
+  const ScaleDef* now = n.def.scale();
+  const bool named = was && now && (was->scale.description != now->scale.description || was->recipe != now->recipe);
   auto np = withSlot(s, static_cast<size_t>(i), std::move(n));
   if (auto diff = continuousDiff(old.def, c.def)) {
-    if (old.def.scale() && old.def.scale()->scale.description != c.def.scale()->scale.description)
-      cs.mark(kChangeMeta);
+    if (named) cs.mark(kChangeMeta);
     if (!diff->empty()) cs.mark(kChangeParam);
     for (ParamKind k : *diff) cs.params.push_back(ParamRef::tuning(k, c.tuning));
   } else {
@@ -3573,6 +3579,55 @@ std::vector<const Wire*> movedWires(const Project& before, const Project& after)
   });
   return out;
 }
+
+// TW.1: `clip` with the degrees `now` (the same clip later) spells its Degree notes and written identities with.
+ClipPtr respelledClip(const ClipPtr& clip, const ClipPtr& now) {
+  using tuning::PitchKind;
+  if (!clip || !now || clip == now || clip->notes.size() != now->notes.size()) return clip;
+  std::vector<NoteKey> keys;
+  std::vector<Note> notes;
+  auto b = now->notes.begin();
+  for (const Note& n : clip->notes) {
+    const Note& m = *b;
+    ++b;
+    if (keyOf(n) != keyOf(m)) return clip;
+    if (n.pitch == m.pitch || n.pitch.kind() != PitchKind::Degree || m.pitch.kind() != PitchKind::Degree) continue;
+    keys.push_back(keyOf(n));
+    notes.push_back(n);
+    notes.back().pitch = m.pitch;
+  }
+  NoteClip out = withNotes(*clip, clip->notes.edited(keys, notes));
+  if (clip->written && now->written && clip->written->size() == now->written->size()) {
+    NoteWrittenList w = *clip->written;
+    for (size_t i = 0; i < w.size(); ++i) {
+      const NoteWritten& x = (*now->written)[i];
+      if (w[i].note == x.note && w[i].written.kind() == PitchKind::Degree && x.written.kind() == PitchKind::Degree)
+        w[i].written = x.written;
+    }
+    out.written = std::make_shared<const NoteWrittenList>(std::move(w));
+  }
+  return std::make_shared<const NoteClip>(std::move(out));
+}
+
+void respellSlots(std::vector<ClipSlot>& slots, const std::vector<ClipSlot>& now) {
+  if (slots.size() != now.size()) return;
+  for (size_t i = 0; i < slots.size(); ++i)
+    if (slots[i].id == now[i].id) slots[i].clip = respelledClip(slots[i].clip, now[i].clip);
+}
+
+// Track `t` with its Degree notes spelled as in `now`: equal to it when nothing else of its clips and takes changed.
+TrackPtr respelledTrack(const Track& t, const Track& now) {
+  auto out = std::make_shared<Track>(t);
+  respellSlots(out->clips, now.clips);
+  if (out->takes.size() == now.takes.size())
+    for (size_t i = 0; i < out->takes.size(); ++i) {
+      if (out->takes[i] == now.takes[i]) continue;
+      auto lane = std::make_shared<TakeLane>(*out->takes[i]);
+      respellSlots(lane->clips, now.takes[i]->clips);
+      out->takes[i] = std::move(lane);
+    }
+  return out;
+}
 }  // namespace
 
 TrackId frozenConflict(const Project& before, const Project& after) {
@@ -3596,6 +3651,8 @@ TrackId frozenConflict(const Project& before, const Project& after) {
       const TrackPtr synced = syncedTrack(*after.timeline, std::make_shared<const Track>(*a));
       same = sameFrozenContent(*synced, *b);
     }
+    // TW.1: a tuning that got another number of notes, and the notes the degrees of their pitches in it.
+    if (!same && before.tunings != after.tunings) same = sameFrozenContent(*respelledTrack(*a, *b), *b);
     if (same) same = !ownMoved(*a);
     if (!same) return a->id;
   }

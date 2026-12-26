@@ -100,6 +100,7 @@ class SpectrumFeed;
 }  // namespace pq::views
 namespace pq::doc {
 class GroupMixIndex;  // pq/document/panel.h
+enum class NotesRule : uint8_t;  // pq/document/tuning_notes.h (TW.1)
 }  // namespace pq::doc
 namespace pq::views::circuit {
 class PatchPlayer;  // pq/views/circuit/patch_player.h
@@ -1319,6 +1320,9 @@ public:
     uint8_t value = 0;    // MM.1: the message's value (a CC's 0 … 127): a relative encoder is told by them
   };
   bool midiMapMode() const noexcept { return midiMapMode_; }
+  // TW.1: what the notes do when their tuning gets another number of notes (the wheel's footer sets it; TuningEdit).
+  doc::NotesRule tuningNotesRule() const noexcept { return tuningNotesRule_; }
+  void setTuningNotesRule(doc::NotesRule r) noexcept { tuningNotesRule_ = r; }
   void setMidiMapMode(bool on);
   const std::optional<MidiMapTarget>& midiMapTarget() const noexcept { return midiMapTarget_; }
   void setMidiMapTarget(std::optional<MidiMapTarget> t);
@@ -1848,6 +1852,7 @@ private:
   bool browserVisible_ = false;
   bool tuningsVisible_ = false;
   bool drawMode_ = false;
+  doc::NotesRule tuningNotesRule_{};                 // TW.1: KeepPitch
   bool midiMapMode_ = false;                         // VP.9
   std::optional<MidiMapTarget> midiMapTarget_;
   bool learnOnce_ = false;                           // MM.1: one learn outside the mode

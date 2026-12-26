@@ -14,6 +14,7 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <span>
 #include <string>
 #include <thread>
 
@@ -27,6 +28,7 @@
 #include "pq/document/edit_eq_brush.h"
 #include "pq/document/edit_meta.h"
 #include "pq/document/edit_modules.h"
+#include "pq/document/edit_notes.h"
 #include "pq/document/edit_panels.h"
 #include "pq/document/edit_tracks.h"
 #include "pq/document/eq_brush.h"
@@ -587,6 +589,44 @@ TEST_CASE("user library: hot-swap onto an EQ whose painted strokes differ betwee
   REQUIRE(l.ctx.undo());
   REQUIRE(l.ctx.undo());
   CHECK(*l.ctx.doc() == *before);
+}
+
+TEST_CASE("user library (TW.1): going through tunings in Hot-Swap takes the track's notes along, counted from where they were") {
+  Lib l("tuning-notes");
+  for (const uint32_t n : {5u, 31u}) {
+    doc::TuningDef def;
+    def.system = *tuning::Edo::make(n);
+    l.run(doc::ops::addMainTuning(*l.ctx.doc(), l.ctx.store().ids(), "edo" + std::to_string(n), def, doc::Colour{0x3060C0}));
+    REQUIRE(saveTuningToLibrary(l.ctx, TuningTarget::forMain(l.ctx.doc()->tunings->back()->id)).ok());
+  }
+  l.reindex();
+  if (l.browser().list().renaming()) l.browser().list().renameField()->onCancel();
+  const doc::ClipRef clip = l.run(doc::ops::insertEmptyClip(*l.ctx.doc(), l.ctx.store().ids(), l.keys, 0, kTicksPerWhole, "N")).clips.at(0);
+  doc::Note note;
+  note.length = kPpq;
+  note.pitch = tuning::PitchId::fromDegree(4);
+  l.run(doc::ops::addNotes(*l.ctx.doc(), l.ctx.store().ids(), clip, std::span<const doc::Note>(&note, 1)));
+  const auto pitch = [&] { return l.track(l.keys).clips.front().clip->notes.begin()->pitch; };
+
+  HotSwapTarget h;
+  h.kind = HotSwapTarget::Kind::Tuning;
+  h.tuning = TuningTarget::forTrack(l.keys);
+  h.label = "Keys";
+  REQUIRE(l.ctx.library().requestHotSwap(h));
+  const auto pick = [&](const std::string& file) {
+    const std::vector<std::string> names = l.names();
+    const auto it = std::find(names.begin(), names.end(), file);
+    REQUIRE(it != names.end());
+    l.browser().select(static_cast<int32_t>(it - names.begin()));
+  };
+  const size_t h0 = l.history();
+  pick("edo5.pqtuning");
+  CHECK(l.history() == h0 + 1);
+  CHECK(pitch() == tuning::PitchId::fromDegree(2));  // 400 cents: 480
+  pick("edo31.pqtuning");
+  CHECK(l.history() == h0 + 2);
+  CHECK(pitch() == tuning::PitchId::fromDegree(10));  // 387, from 400 (from 480 it would be 12)
+  l.browser().setHotSwap({});
 }
 
 TEST_CASE("user library: tunings save to the library and hot-swap onto a track") {

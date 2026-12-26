@@ -147,7 +147,8 @@ struct LiveApp {
     const TuningDef& def = doc::findTuning(*ctx->doc(), tuning)->def;
     auto t = doc::buildTuning(def);
     REQUIRE(t.ok());
-    const NotePitch p = doc::resolvePitch(tuning::PitchId::fromDegree(kDegree, 0), *t, tuning);
+    // (TW.1: the clip's note as it is now; another number of notes gives it the degree nearest to its pitch)
+    const NotePitch p = doc::resolvePitch(findTrackPtr(*ctx->doc(), track)->clips.front().clip->notes.begin()->pitch, *t, tuning);
     REQUIRE(p.hz.has_value());
     return *p.hz;
   }
@@ -310,7 +311,7 @@ TEST_CASE("tuning live: the Steps box dragged 12 -> 15 swaps a table per whole s
     ++sizes;
     const std::vector<float> x = a.run(0.12);
     all.insert(all.end(), x.begin(), x.end());
-    CHECK(std::fabs(cents(hzOfTail(x, 0.08), a.expectedHz())) < 0.05);  // 4\n of the new EDO, during the drag
+    CHECK(std::fabs(cents(hzOfTail(x, 0.08), a.expectedHz())) < 0.05);  // the new EDO's pitch nearest to 4\12, during the drag
   }
   a.d.up({c.x, c.y - 30.0f});
   CHECK(n >= 15u);

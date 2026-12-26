@@ -30,6 +30,7 @@ bool finiteIn(double v, double lo, double hi);
 Status checkParamValue(ParamKind k, double v);            // within paramRange(k)
 Status checkVolume(float db);
 Status checkTuningDef(const TuningDef& d);                // buildTuning succeeds
+void dropStaleRecipe(TuningDef& d);                       // TW.2a: ScaleDef::recipe, unless it makes exactly the scale
 Status checkAssignment(const Project& p, const TuningAssignment& a);
 Status checkSignature(TimeSignature sig);
 Status checkLoop(const ClipLoop& l);

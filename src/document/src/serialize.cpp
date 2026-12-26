@@ -160,6 +160,10 @@ std::optional<tuning::Rational> parseRatioText(std::string_view t) {
   return tuning::Rational::tryMake(n, d);
 }
 
+// TW.2a: a scale's "recipe".
+constexpr std::array<std::string_view, 6> kJiKinds = {"harmonics", "primodal", "fifths", "fiveLimit", "diamond", "ratios"};
+constexpr std::array<std::string_view, 3> kJiFiveLimits = {"major7", "minor7", "chromatic12"};
+
 // ==== Encoder =====================================================================================================
 
 class Encoder {
@@ -531,6 +535,55 @@ private:
     w_.endArray();
   }
 
+  void jiRecipe(const PathSeg& at, const tuning::JiRecipe& r) {  // TW.2a
+    w_.beginObject(false);
+    w_.key("kind");
+    w_.string(at, kJiKinds[static_cast<size_t>(r.kind)]);
+    w_.key("harmonics");
+    w_.beginObject(false);
+    w_.key("from");
+    w_.integer(r.harmonics.from);
+    w_.key("to");
+    w_.integer(r.harmonics.to);
+    w_.key("under");
+    w_.boolean(r.harmonics.under);
+    w_.key("repeatAtSpan");
+    w_.boolean(r.harmonics.repeatAtSpan);
+    w_.endObject();
+    w_.key("primodal");
+    w_.beginObject(false);
+    w_.key("denominator");
+    w_.integer(r.primodal.denominator);
+    w_.key("notes");
+    w_.integer(r.primodal.notes);
+    w_.key("primeLimit");
+    w_.integer(r.primodal.primeLimit);
+    w_.key("pins");
+    w_.beginArray(false);
+    for (int32_t h : r.primodal.pins) w_.integer(h);
+    w_.endArray();
+    w_.endObject();
+    w_.key("fifths");
+    w_.beginObject(false);
+    w_.key("notes");
+    w_.integer(r.fifths.notes);
+    w_.key("below");
+    w_.integer(r.fifths.below);
+    w_.endObject();
+    w_.key("fiveLimit");
+    w_.string(at, kJiFiveLimits[static_cast<size_t>(r.fiveLimit)]);
+    w_.key("oddLimit");
+    w_.integer(r.oddLimit);
+    w_.key("ratios");
+    w_.beginObject(false);
+    w_.key("text");
+    w_.string(at, r.ratios.text);
+    w_.key("equave");
+    w_.string(at, ratioText(r.ratios.equave.num(), r.ratios.equave.den()));
+    w_.endObject();
+    w_.endObject();
+  }
+
   void tuningDef(const PathSeg& at, const TuningDef& d) {
     w_.beginObject(true);
     if (const tuning::Edo* e = d.edo()) {
@@ -622,6 +675,10 @@ private:
         }
         w_.endArray();
         w_.endObject();
+      }
+      if (s.recipe) {
+        w_.key("recipe");
+        jiRecipe(PathSeg(&at, "recipe"), *s.recipe);
       }
     }
     w_.key("referenceHz");
@@ -2609,10 +2666,11 @@ private:
     static constexpr std::string_view K[] = {"kind",          "referenceHz", "n",           "equave",
                                              "equaveCents",   "generator",   "period",      "periodsPerEquave",
                                              "rotation",      "modmos",      "genSequence", "octaveStretch",
-                                             "region",        "description", "pitches",     "mapping"};
+                                             "region",        "description", "pitches",     "mapping",
+                                             "recipe"};
     enum {
       kKind, kRef, kN, kEquave, kEquaveCents, kGen, kPeriod, kPpe, kRot, kModmos, kGenSeq, kStretch, kRegion,
-      kDesc, kPitches, kMapping
+      kDesc, kPitches, kMapping, kRecipe, kCount
     };
     constexpr std::array<std::string_view, 3> kKinds = {"edo", "mos", "scale"};
     int kind = -1;
@@ -2622,7 +2680,7 @@ private:
     double equaveCents = 0.0;
     tuning::MosParams mos;
     ScaleDef scale;
-    std::array<size_t, 16> pos{};
+    std::array<size_t, kCount> pos{};
     Members m(r_, at, K);
     for (int k; (k = m.next()) >= 0;) {
       const PathSeg f(&at, K[static_cast<size_t>(k)]);
@@ -2648,6 +2706,7 @@ private:
         case kDesc: scale.scale.description = str(f); break;
         case kPitches: scale.scale.pitches = scalaPitches(f); break;
         case kMapping: scale.mapping = mapping(f); break;
+        case kRecipe: scale.recipe = jiRecipe(f); break;
       }
       pos[static_cast<size_t>(k)] = r_.valueStart();
     }
@@ -2657,8 +2716,9 @@ private:
         (1u << kKind) | (1u << kRef) | (1u << kN) | (1u << kEquave) | (1u << kEquaveCents),
         (1u << kKind) | (1u << kRef) | (1u << kN) | (1u << kGen) | (1u << kPeriod) | (1u << kPpe) | (1u << kRot) |
             (1u << kModmos) | (1u << kGenSeq) | (1u << kStretch) | (1u << kRegion),
-        (1u << kKind) | (1u << kRef) | (1u << kDesc) | (1u << kPitches) | (1u << kMapping)};
-    for (int k = 0; k < 16; ++k)
+        (1u << kKind) | (1u << kRef) | (1u << kDesc) | (1u << kPitches) | (1u << kMapping) |
+            (1u << kRecipe)};
+    for (int k = 0; k < kCount; ++k)
       if (m.has(k) && !(kAllowed[static_cast<size_t>(kind)] & (1u << k)))
         json::fail(PathSeg(&at, K[static_cast<size_t>(k)]),
                    "does not apply to a tuning of kind \"" + std::string(kKinds[static_cast<size_t>(kind)]) + "\"",
@@ -2692,7 +2752,79 @@ private:
         break;
     }
     checkAt(at, m.start(), detail::checkTuningDef(d));
+    detail::dropStaleRecipe(d);  // only how the JI pane opens: no reason to refuse a file
     return d;
+  }
+
+  tuning::JiRecipe jiRecipe(const PathSeg& at) {  // TW.2a
+    static constexpr std::string_view K[] = {"kind", "harmonics", "primodal", "fifths", "fiveLimit", "oddLimit", "ratios"};
+    tuning::JiRecipe r;
+    Members m(r_, at, K);
+    for (int k; (k = m.next()) >= 0;) {
+      const PathSeg f(&at, K[static_cast<size_t>(k)]);
+      switch (k) {
+        case 0: r.kind = static_cast<tuning::JiKind>(name(f, kJiKinds, "kind")); break;
+        case 1: {
+          static constexpr std::string_view H[] = {"from", "to", "under", "repeatAtSpan"};
+          Members hm(r_, f, H);
+          for (int q; (q = hm.next()) >= 0;) {
+            const PathSeg hf(&f, H[static_cast<size_t>(q)]);
+            if (q == 0) r.harmonics.from = i32(hf);
+            if (q == 1) r.harmonics.to = i32(hf);
+            if (q == 2) r.harmonics.under = r_.readBool(hf);
+            if (q == 3) r.harmonics.repeatAtSpan = r_.readBool(hf);
+          }
+          hm.require({0, 1, 2, 3});
+          break;
+        }
+        case 2: {
+          static constexpr std::string_view P[] = {"denominator", "notes", "primeLimit", "pins"};
+          Members pm(r_, f, P);
+          for (int q; (q = pm.next()) >= 0;) {
+            const PathSeg pf(&f, P[static_cast<size_t>(q)]);
+            if (q == 0) r.primodal.denominator = i32(pf);
+            if (q == 1) r.primodal.notes = i32(pf);
+            if (q == 2) r.primodal.primeLimit = i32(pf);
+            if (q == 3) {
+              r_.beginArray(pf);
+              for (size_t i = 0; r_.nextElement(pf); ++i) r.primodal.pins.push_back(i32(PathSeg(&pf, i)));
+            }
+          }
+          pm.require({0, 1, 2, 3});
+          break;
+        }
+        case 3: {
+          static constexpr std::string_view F[] = {"notes", "below"};
+          Members fm(r_, f, F);
+          for (int q; (q = fm.next()) >= 0;) {
+            const PathSeg ff(&f, F[static_cast<size_t>(q)]);
+            if (q == 0) r.fifths.notes = i32(ff);
+            if (q == 1) r.fifths.below = i32(ff);
+          }
+          fm.require({0, 1});
+          break;
+        }
+        case 4: r.fiveLimit = static_cast<tuning::JiFiveLimit>(name(f, kJiFiveLimits, "fiveLimit")); break;
+        case 5: r.oddLimit = i32(f); break;
+        case 6: {
+          static constexpr std::string_view T[] = {"text", "equave"};
+          Members tm(r_, f, T);
+          for (int q; (q = tm.next()) >= 0;) {
+            const PathSeg tf(&f, T[static_cast<size_t>(q)]);
+            if (q == 0) r.ratios.text = str(tf);
+            if (q == 1) {
+              const std::optional<tuning::Rational> e = parseRatioText(str(tf));
+              if (!e) r_.failValue(tf, "equave must be a ratio \"n/d\" of positive integers");
+              r.ratios.equave = *e;
+            }
+          }
+          tm.require({0, 1});
+          break;
+        }
+      }
+    }
+    m.require({0, 1, 2, 3, 4, 5, 6});
+    return r;
   }
 
   tuning::RegionHint region(const PathSeg& at) {

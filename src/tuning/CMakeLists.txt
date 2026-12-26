@@ -14,6 +14,7 @@ pq_add_module(pq_tuning
     src/scala.cpp
     src/scale_tuning.cpp
     src/ji.cpp
+    src/ji_generate.cpp  # TW.2a: just intonation scales from a recipe
     src/fewest_keypress.cpp
     src/interval_names.cpp
     src/interval_names_tables.cpp

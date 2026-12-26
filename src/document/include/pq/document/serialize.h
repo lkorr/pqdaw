@@ -118,6 +118,9 @@ namespace pq::doc {
 // OPT H7 (no version bump: a file that has them reads as ever): absent when as usual are a block's "kind" ("audioEffect"; a
 // library file always says it), a wire's "port" and "param" (""), and of an audio clip "contentStartFrame", "contentStart",
 // "loop", "sourceBpm", "gainDb", "transpose", "detuneCents", "reverse", "fadeIn", "fadeOut", "crossfadeIn", "tuning", "active".
+// TW.2a (no version bump): a scale tuning's optional "recipe" (model.h ScaleDef::recipe): {"kind", "harmonics" {"from",
+// "to", "under", "repeatAtSpan"}, "primodal" {"denominator", "notes", "primeLimit", "pins"}, "fifths" {"notes", "below"},
+// "fiveLimit", "oddLimit", "ratios" {"text", "equave"}}, all of them present; one that does not make the scale is dropped.
 inline constexpr int32_t kSchemaVersion = 23;
 inline constexpr std::string_view kProjectFileName = "project.pqd";
 

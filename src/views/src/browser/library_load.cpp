@@ -463,7 +463,7 @@ Result<doc::TuningFile> readTuningItem(std::string_view path, double referenceHz
   return doc::parseTuning(*text, path);
 }
 
-Result<std::string> loadTuningItem(ViewContext& ctx, std::string_view path, const TuningTarget* target) {
+Result<std::string> loadTuningItem(ViewContext& ctx, std::string_view path, const TuningTarget* target, TuningEdit* edit) {
   const doc::Project& p = *ctx.doc();
   double ref = tuning::kDefaultReferenceHz;
   if (target != nullptr)
@@ -472,7 +472,8 @@ Result<std::string> loadTuningItem(ViewContext& ctx, std::string_view path, cons
   if (!t) return std::move(t).error();
   if (target != nullptr) {
     if (targetTuning(p, *target) == nullptr) return Error{ErrorCode::NotFound, "the tuning's owner is gone", {}};
-    if (Status s = ctx.store().dispatch(tuningCommand(p, *target, t->def)); !s) return std::move(s).error();
+    TuningEdit once(ctx, *target);
+    if (Status s = (edit != nullptr ? *edit : once).apply(t->def, MosGesture::Commit); !s) return std::move(s).error();
     return tuningTargetLabel(*ctx.doc(), *target) + ": " + t->name;
   }
   const doc::Colour colour = t->colour;  // a .scl: the default grey (the panel's swatch recolours it)

@@ -5549,3 +5549,8 @@ stripes), and the Display tab golden with the new rows. Not checked live.
 - The first start scans all plugins once more and compiles each song's code once more. After that both are kept.
 - The circuit window has no Classic | Islands switch any more: always Islands. The Drum Machine and the Drum Sequencer are out of the menus; songs that have them still play.
 - Turn knobs in the circuit and play a large song in the visualizer: does anything stay behind, or flicker?
+
+## TW.1, TW.2 👁 Just intonation in the tuning window (2026-12-26)
+- `Shift+W`, then JI: Harmonics, Primodal, Fifths, 5-limit, Diamond, Ratios. In Primodal click an overtone to pin it, double-click to make it the denominator. Does the tree say what you expect of it?
+- Change a melody's tuning to one with fewer or more notes: every note goes to the nearest pitch and the footer says how many moved. "Keep number" is the old way. The right default?
+- The window is still called "MOS Wheel". "Tuning" from the next step on?

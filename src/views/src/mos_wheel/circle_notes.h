@@ -15,6 +15,7 @@
 //     callback, routed as the engine routes them), on a track whose live clip plays in that tuning, at their degree
 //     (LiveMidiNote::noteDegree; none with a 12-TET Hz key map) and Hz. The feed runs only while a CircleNotes
 //     listens (TransportPort::listenMidiNotes).
+// TW.2b: what it lights is any NoteLights (the circle, or for a scale the tuning ring): setLights changes it.
 // UI thread only.
 
 #include <cstdint>
@@ -28,7 +29,7 @@
 
 namespace pq::views {
 
-class MosCircle;
+class NoteLights;
 
 class CircleNotes {
 public:
@@ -38,10 +39,13 @@ public:
   // not a note changed (AQ.3). BR.tuning-block: `only` valid — only the
   // notes of that track (its playback, the keyboard / MIDI in while it listens, its clips' auditions) light the circle,
   // not every track that shares its tuning (a track's tuning block shows what passes through it).
-  CircleNotes(ViewContext& ctx, const TuningTarget& target, MosCircle& circle, ui::Widget& host, doc::TrackId only = {});
+  CircleNotes(ViewContext& ctx, const TuningTarget& target, NoteLights& lights, ui::Widget& host, doc::TrackId only = {});
   ~CircleNotes();
   CircleNotes(const CircleNotes&) = delete;
   CircleNotes& operator=(const CircleNotes&) = delete;
+
+  // Moves what is lit over to `lights` (the ones lit so far release). The same again: nothing.
+  void setLights(NoteLights& lights);
 
   // The host's onTimer: true when `id` was this poll (the host then follows whatever else plays, a Generator lane).
   bool onTimer(uint32_t id, double now);
@@ -78,8 +82,9 @@ private:
   void rebuildPlayback();
   void pollPlayback(Ticks tick);
   void stopPlayback();
-  // Diffs `now` against `was` (both by id): noteOn for the new ones, noteOff for the gone ones; was = now.
-  void apply(std::vector<Lit>& now, std::vector<uint64_t>& was);
+  // Diffs `now` against `was` (by id): noteOn for the new ones and those whose degree changed (TW.1: a new tuning moved the
+  // note), noteOff for the gone ones; was = now.
+  void apply(const std::vector<Lit>& now, std::vector<Lit>& was);
   const tuning::Tuning* targetTuning();  // built from the target's definition (cached on it)
 
   bool skips(doc::TrackId t) const noexcept { return only_.valid() && t != only_; }
@@ -87,15 +92,15 @@ private:
   ViewContext& ctx_;
   TuningTarget target_;
   doc::TrackId only_{};
-  MosCircle& circle_;
+  NoteLights* lights_;
   ui::Widget& host_;
   ViewContext::Subscription viewSub_, docSub_;
 
   std::optional<doc::TuningDef> builtDef_;
   std::optional<tuning::Tuning> built_;
 
-  std::vector<uint64_t> keysLit_;
-  std::vector<uint64_t> midiLit_;
+  std::vector<Lit> keysLit_;
+  std::vector<Lit> midiLit_;
   uint64_t auditionSeen_ = 0;
   bool auditionReleased_ = true;
 
@@ -104,7 +109,7 @@ private:
   double lastBuild_ = -1.0;
   uint64_t lastSequence_ = ~uint64_t{0};
   std::vector<PlayClip> play_;
-  std::vector<uint64_t> playLit_;
+  std::vector<Lit> playLit_;
   std::vector<Lit> scratch_;
 };
 

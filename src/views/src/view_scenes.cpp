@@ -58,6 +58,8 @@
 #include "pq/document/plugin_devices.h"
 #include "pq/views/note_preview.h"  // the roll scenes make their bends and declarations as the roll does
 #include "piano_roll/roll_help.h"   // KB.help: the help panel scenes
+#include "pq/tuning/ji_generate.h"
+#include "pq/tuning/scala.h"
 #include "pq/views/mos_wheel/mos_chart.h"
 #include "pq/views/mos_wheel/mos_circle.h"
 #include "pq/views/mos_wheel/mos_wheel.h"
@@ -681,7 +683,7 @@ Status setupClipWindowPatch(Shell& shell) { return setupClipWindow(shell, true, 
 
 // T3.14: a MIDI track with a 12-EDO melody in the clip view and the MOS wheel open for that clip (from the clip box's
 // tuning chip target), 5L 2s at 18\31 chosen: the roll behind shows the live preview (7 rows per octave).
-Status setupMosWheelPopover(Shell& shell) {
+Result<MosWheelPopover*> openSceneWheel(Shell& shell, const doc::TuningDef& def = {}) {
   ViewContext& ctx = shell.context();
   doc::DocumentStore& store = ctx.store();
   auto run = [&](const doc::ops::EditResult& e) -> std::optional<doc::ops::Edit> {
@@ -705,7 +707,7 @@ Status setupMosWheelPopover(Shell& shell) {
   if (!run(doc::ops::addNotes(*store.current(), store.ids(), c->clips[0], notes)))
     return Error{ErrorCode::Unknown, "mos-wheel-popover: addNotes failed", {}};
   // TU.3: the clip on its own named tuning (what the wheel then edits), as "New Tuning" in its chip's menu leaves it.
-  const auto tb = run(doc::ops::addMainTuning(*store.current(), store.ids(), "Tuning B", doc::TuningDef{}, doc::Colour{0x8FC24A}));
+  const auto tb = run(doc::ops::addMainTuning(*store.current(), store.ids(), "Tuning B", def, doc::Colour{0x8FC24A}));
   if (!tb || !store.dispatch(doc::SetClipTuning{c->clips[0], doc::TuningAssignment::mainTuning(tb->tunings[0])}).ok())
     return Error{ErrorCode::Unknown, "mos-wheel-popover: the clip's tuning failed", {}};
   setDetailHeight(shell, 640.0f);
@@ -715,7 +717,39 @@ Status setupMosWheelPopover(Shell& shell) {
   const ui::IRect anchor{static_cast<int32_t>(shell.tree().width()) - s.px(MosWheelPopover::kWidth + 12.0f), s.px(36.0f), 1, 1};
   MosWheelPopover* w = openMosWheel(shell.overlay(), ctx, TuningTarget::forClip(c->clips[0]), anchor);
   if (!w) return Error{ErrorCode::NotFound, "mos-wheel-popover: no overlay layer", {}};
-  if (!w->chooseMos({5, 2}, 18.0 * 1200.0 / 31.0, 1)) return Error{ErrorCode::NotFound, "mos-wheel-popover: 5L 2s", {}};
+  return w;
+}
+Status setupMosWheelPopover(Shell& shell) {
+  const Result<MosWheelPopover*> w = openSceneWheel(shell);
+  if (!w) return w.error();
+  if (!(*w)->chooseMos({5, 2}, 18.0 * 1200.0 / 31.0, 1)) return Error{ErrorCode::NotFound, "mos-wheel-popover: 5L 2s", {}};
+  return Ok{};
+}
+
+// TW.2b: the same window on just intonation: harmonics 8 to 16, and a primodal set with two pins.
+Status setupJiPane(Shell& shell, const tuning::JiRecipe& recipe) {
+  const Result<MosWheelPopover*> w = openSceneWheel(shell);
+  if (!w) return w.error();
+  (*w)->showJi(true);
+  if (!(*w)->chooseJust(recipe)) return Error{ErrorCode::InvalidArgument, "ji-pane: the scale was refused", {}};
+  return Ok{};
+}
+Status setupJiPaneHarmonics(Shell& shell) { return setupJiPane(shell, {}); }
+Status setupJiPanePrimodal(Shell& shell) {
+  tuning::JiRecipe r;
+  r.kind = tuning::JiKind::Primodal;
+  r.primodal.pins = {22, 26};
+  return setupJiPane(shell, r);
+}
+// TW.2b: a scale in cents, two of its notes close together, on the ring; the window folded.
+Status setupTuningRingCents(Shell& shell) {
+  Result<tuning::ScalaScale> scl = tuning::parseScl("Seven unequal steps\n 7\n 171.4\n 342.9\n 514.3\n 685.7\n 702.0\n 1028.6\n 1207.0\n");
+  if (!scl) return scl.error();
+  const Result<doc::TuningDef> def = doc::makeScaleDef(std::move(*scl), std::nullopt, tuning::kDefaultReferenceHz);
+  if (!def) return def.error();
+  const Result<MosWheelPopover*> w = openSceneWheel(shell, *def);
+  if (!w) return w.error();
+  (*w)->setCollapsed(true);
   return Ok{};
 }
 
@@ -5366,6 +5400,9 @@ constexpr SceneEntry kScenes[] = {
     {"mos-circle-modmos", 440, 560, setupMosCircleModmos},
     {"mos-circle-lit", 440, 560, setupMosCircleLit},
     {"mos-wheel-popover", 1600, 900, setupMosWheelPopover},
+    {"ji-pane-harmonics", 1600, 900, setupJiPaneHarmonics},
+    {"ji-pane-primodal", 1600, 900, setupJiPanePrimodal},
+    {"tuning-ring-cents", 1600, 900, setupTuningRingCents},
     {"tracks-mixer", 1280, 800, setupTracksMixer},
     {"mixer-view", 1280, 800, setupMixerView},
     {"automation-lanes", 1280, 800, setupAutomationLanes},

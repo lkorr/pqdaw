@@ -60,6 +60,7 @@ namespace pq::views {
 
 class Shell;
 class Library;
+class TuningEdit;  // pq/views/mos_wheel/mos_wheel.h
 
 // Where the list comes from.
 struct BrowserSource {
@@ -354,6 +355,7 @@ private:
   std::vector<BrowserPluginRow> pluginRows_;
   std::vector<std::string> pluginFolds_;        // keys whose fold state is not the default (sections / vendors open)
   HotSwapTarget hotSwap_;
+  std::unique_ptr<TuningEdit> hotSwapTuning_;  // TW.1: one session while the tunings are gone through
   std::string hotSwapLoaded_;  // the item hot-swap last loaded (Enter does not load it again: M5 review M10)
   BrowserFilters filters_;
   std::vector<std::string> allTags_;
