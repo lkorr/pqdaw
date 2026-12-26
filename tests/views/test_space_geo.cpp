@@ -175,6 +175,23 @@ TEST_CASE("song space (SS.1): the songs' own outlines: closed, across their whol
     const SpaceGeo::SongShape& o = SpaceGeo::songShape(s.map[c].key);
     REQUIRE(o.line.size() > 12);
     CHECK(o.line.size() < 200);
+    // Seen close: the same outline without corners (no turn of more than 12 degrees).
+    const auto& fine = SpaceGeo::songShape(s.map[c].key, true).line;
+    CHECK(fine.size() > o.line.size());
+    float turn = 0.0f, apart = 0.0f;
+    for (size_t i = 1; i + 1 < fine.size(); ++i) {
+      const float ax = fine[i].x - fine[i - 1].x, ay = fine[i].y - fine[i - 1].y, bx = fine[i + 1].x - fine[i].x, by = fine[i + 1].y - fine[i].y;
+      turn = std::max(turn, std::fabs(std::atan2(ax * by - ay * bx, ax * bx + ay * by)));
+      float near = 1.0f;
+      for (size_t k = 1; k < o.line.size(); ++k) {
+        const float ex = o.line[k].x - o.line[k - 1].x, ey = o.line[k].y - o.line[k - 1].y, l = std::max(1e-9f, ex * ex + ey * ey);
+        const float q = std::clamp(((fine[i].x - o.line[k - 1].x) * ex + (fine[i].y - o.line[k - 1].y) * ey) / l, 0.0f, 1.0f);
+        near = std::min(near, std::hypot(fine[i].x - o.line[k - 1].x - q * ex, fine[i].y - o.line[k - 1].y - q * ey));
+      }
+      apart = std::max(apart, near);
+    }
+    CHECK(turn < 0.21f);
+    CHECK(apart < 0.012f);
     CHECK(o.line.front().x == doctest::Approx(o.line.back().x));
     float x0 = 1, x1 = 0, y0 = 1, y1 = 0;
     for (const auto p : o.line) x0 = std::min(x0, p.x), x1 = std::max(x1, p.x), y0 = std::min(y0, p.y), y1 = std::max(y1, p.y);

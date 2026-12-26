@@ -5506,3 +5506,15 @@ stripes), and the Display tab golden with the new rows. Not checked live.
 - Right click on a folder's ground, Arrange: My Places, By Name, By Date, Shuffle. Is the order easy to read? Does My Places bring back what was?
 - Click on another song: the view flies there and it opens in its own tab, the old one plays on until then. Is the moment of the switch smooth?
 - Live Sets are the grey ones (Show Live Sets in the same menu). Should they stay on?
+
+## SS.3 👁 The flight to another song (2026-12-25)
+- In the circuit, Q past the song, click on another one while yours plays: it plays on while the view flies there and the file is read; then the other song lies where its island was, and the island fades. Is the moment of the change calm enough?
+- A large song: the view waits on its island, a line runs round it, "Loading… 3 s". Then the window stands still for about 2 s before the song is there. Q or Esc on the way: back, nothing has happened.
+- A song that cannot be read turns red; the reason is in the status line and in the info text when you point at it. A click tries again.
+- Tried in the running app with copies of two songs, silent. Not heard.
+
+## SS.4 👁 The card for a song that is not saved (2026-12-25)
+- Change something, go out (Q) and click on another song: a card asks before the view moves. Enter: Save and Go. Keep It Open: it stays in its tab, not saved. Don't Save: its tab goes a moment after the other song is there. Esc: you stay.
+- Are the words right, and is Save the right one for Enter? Does the card stand well over the darkened circuit?
+- A song without changes stays in its tab, so that the way back is short, and closes when you go on to a third one. Do you want that, or should they all stay?
+- Tried in the running app with copies of two songs, silent. Not heard.

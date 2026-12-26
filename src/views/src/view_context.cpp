@@ -854,7 +854,7 @@ void ViewContext::newProject() {
 }
 
 // SW.U4: what to do next after a failed open (the status line), by what failed. The open set is never touched.
-static std::string openFailureHint(const Error& e) {
+std::string openFailureText(std::string_view dirUtf8, const Error& e) {
   std::string hint;
   if (e.message.find("newer pqdaw") != std::string::npos) hint = "Update pqdaw to open it";
   else if (e.message.find("too old") != std::string::npos) hint = "This build cannot read projects that old";
@@ -862,22 +862,28 @@ static std::string openFailureHint(const Error& e) {
   else if (e.code == ErrorCode::Io) hint = "Check that the folder can be read (permissions, a drive that is not connected)";
   else if (e.code == ErrorCode::Parse || e.code == ErrorCode::Type) hint = "Its project file is damaged or not a pqdaw project";
   else hint = "Try another project folder";
-  return hint + "; the open set is unchanged";
+  return "Could not open " + std::string(dirUtf8) + ": " + e.message + ". " + hint + "; the open set is unchanged";
 }
 
 Status ViewContext::openProject(std::string_view dirUtf8) {
+  std::vector<std::string> repairs;  // AQ.4: one bad item does not cost the project
+  Result<doc::LoadedProject> loaded = doc::loadProject(dirUtf8, {.fileName = {}, .repairs = &repairs});
+  if (!loaded) {
+    setStatus(openFailureText(dirUtf8, loaded.error()));
+    return std::move(loaded).error();
+  }
+  openProject(dirUtf8, std::move(*loaded), repairs);
+  return Ok{};
+}
+
+void ViewContext::openProject(std::string_view dirUtf8, doc::LoadedProject&& loaded, const std::vector<std::string>& repairs) {
   const bool wasUntitled = projectDir_.empty();
   // VP.4: the new folder while the store's Reset is announced (the playback link loads plugin states from it).
-  std::string before = std::exchange(projectDir_, std::string(dirUtf8));
-  std::string beforeFallback = std::exchange(pluginStateFallback_, std::string());  // VP.4b
-  std::vector<std::string> repairs;  // AQ.4: one bad item does not cost the project
-  if (Status s = doc::openProject(dirUtf8, store_, {.fileName = {}, .repairs = &repairs}); !s) {
-    projectDir_ = std::move(before);
-    pluginStateFallback_ = std::move(beforeFallback);
-    setStatus("Could not open " + std::string(dirUtf8) + ": " + s.error().message + ". " + openFailureHint(s.error()));
-    return s;
-  }
-  Result<std::string> kept = repairs.empty() ? Result<std::string>(std::string()) : doc::keepUnrepaired(dirUtf8);  // before anything saves over it
+  projectDir_ = std::string(dirUtf8);
+  pluginStateFallback_.clear();  // VP.4b
+  store_.view() = std::move(loaded.view);  // AU.2: before the Reset, so its listeners see the new project's view state
+  store_.reset(std::move(loaded.project));
+  Result<std::string> kept = repairs.empty() ? Result<std::string>(std::string()) : doc::keepUnrepaired(projectDir_);  // before anything saves over it
   afterLoad();
   if (wasUntitled) discardUnsaved(unsavedRecordingDir_, true);  // T6.7b
   releaseRecovery(heldRecovery());  // H1: a recovered document replaced (the user chose not to keep it)
@@ -885,7 +891,6 @@ Status ViewContext::openProject(std::string_view dirUtf8) {
     setStatus("Opened " + projectName() + " without " + doc::repairSummary(repairs) +
               (kept ? ". The file as it was is kept as " + *kept : ". Save As keeps the file as it was (" + kept.error().message + ")"));
   else if (missing_.empty()) setStatus("Opened " + projectName());  // else the status line says which samples are missing
-  return Ok{};
 }
 
 Status ViewContext::saveProject() {
@@ -1671,22 +1676,23 @@ bool ViewContext::importAbletonSetFile(const std::string& pathUtf8, bool asNewPr
   return true;
 }
 
-void ViewContext::requestSave(std::function<void()> then) {
+void ViewContext::requestSave(std::function<void()> then, std::function<void()> not_) {
   if (projectDir_.empty()) {
-    requestSaveAs(std::move(then));
+    requestSaveAs(std::move(then), std::move(not_));
     return;
   }
-  if (saveProject().ok() && then) then();
+  if (const std::function<void()>& next = saveProject().ok() ? then : not_; next) next();
 }
 
-void ViewContext::requestSaveAs(std::function<void()> then) {
+void ViewContext::requestSaveAs(std::function<void()> then, std::function<void()> not_) {
   if (!dialogs_) {
     setStatus("Save As: no file dialog available");
+    if (not_) not_();
     return;
   }
-  dialogs_->chooseProjectToSave(projectName(), [this, then = std::move(then)](std::string picked) {
-    if (picked.empty()) return;
-    if (saveProjectAs(projectDirFromPickedPath(picked)).ok() && then) then();
+  dialogs_->chooseProjectToSave(projectName(), [this, then = std::move(then), not_ = std::move(not_)](std::string picked) {
+    const bool saved = !picked.empty() && saveProjectAs(projectDirFromPickedPath(picked)).ok();
+    if (const std::function<void()>& next = saved ? then : not_; next) next();
   });
 }
 

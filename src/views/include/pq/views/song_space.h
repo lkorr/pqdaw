@@ -82,8 +82,13 @@ public:
     // The window the circuit was seen in: in the other project's tab it is the same one.
     std::optional<ui::FloatingWindow::Geometry> window{};
     bool filled = false;
+    // SS.3: its island as it was seen last, in logical px of that circuit's canvas: the song comes up lying just there, and the island fades.
+    uint32_t item = library::SongMap::kNone;
+    ui::Rect at{};
   };
   std::optional<Going> going;
+  // Held by the circuit that took it until its view has come to rest: what would hold up a frame and can wait (a plugin's load) waits for that.
+  std::weak_ptr<const bool> arriving;
   void opened();  // taken
   // After what was asked of the app so far (ProjectTabs) has been done. False: it cannot say (no poster).
   bool afterwards(std::function<void()> fn);

@@ -97,7 +97,7 @@ public:
     std::vector<graph::Point2> line;  // closed
     IslandMesh fill;
   };
-  static const SongShape& songShape(const library::TagKey& key);
+  static const SongShape& songShape(const library::TagKey& key, bool close = false);  // close: for one that is large on the screen
 
 private:
   std::shared_ptr<const Shape> build(const library::SongMap& map, uint32_t folder, std::span<const library::SongMap::Put> put);

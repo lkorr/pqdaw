@@ -6,6 +6,8 @@
 
 #include <chrono>
 #include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <functional>
 #include <map>
 #include <mutex>
@@ -30,10 +32,48 @@ std::string utf8(const fs::path& p) {
   return {s.begin(), s.end()};
 }
 
-// The app's tabs, as far as a song is opened with them: in place, as in a window whose project nobody touched.
+// The app's tabs, as far as a song is opened with them: in place, as in a window whose project nobody touched. A flight goes as the app's does
+// (src/app/src/song_flight.h; the real one: tests/app/test_song_flight.cpp): what is asked is done when the event in hand is over (run()).
 struct Tabs final : ProjectTabs {
   std::vector<std::string> asked;
-  std::function<void(const std::string&)> open;  // (none: it does not come up)
+  std::function<void(const std::string&)> open;
+  std::vector<std::function<void()>> posted;
+  std::optional<Flight> to;
+  bool landed = false;
+  float read = 1.0f;  // of any file, at once
+  std::string why;    // … and it does not open
+  std::vector<std::string> given;  // flights that were cancelled
+  std::vector<bool> discarded;     // of each that arrived: this project is closed then
+  void run() {
+    for (int i = 0; i < 8 && !posted.empty(); ++i)
+      for (const std::function<void()>& f : std::exchange(posted, {})) f();
+  }
+  void flyTo(Flight f) override {
+    posted.push_back([this, f] {
+      to = f, landed = false;
+      f.begin();
+      arrive();
+    });
+  }
+  FlightState flight() const override { return {to.has_value(), read >= 1.0f, read}; }
+  void land() override {
+    posted.push_back([this] {
+      landed = to.has_value();
+      arrive();
+    });
+  }
+  void cancelFlight() override {
+    if (to) given.push_back(utf8(pathFromUtf8(std::exchange(to, std::nullopt)->path).filename()));
+  }
+  void arrive() {
+    if (!to || read < 1.0f || (!landed && why.empty())) return;
+    const Flight f = *std::exchange(to, std::nullopt);
+    if (!why.empty()) return f.stopped(why);
+    if (!f.arriving()) return;
+    discarded.push_back(f.discards());
+    if (f.liveSet) importTab(f.path);
+    else openTab(f.path);
+  }
   std::vector<Tab> tabs() const override { return {}; }
   size_t tabCount() const override { return 1; }
   void showTab(uint32_t) override {}
@@ -117,6 +157,21 @@ struct Songs : Disk, Ui {
   Vec2 on(const std::string& path) const {  // the middle of its island
     const SpaceRect r = layer().geo().rect(id(path));
     return dev(r.cx(), r.cy());
+  }
+  // The app's loop, until the camera has arrived and what is asked of the app was done.
+  void rest() {
+    for (int i = 0; i < 4; ++i) {
+      tabs.run();
+      d.advance(1.0);
+    }
+    REQUIRE_FALSE(view().animatingView());
+    REQUIRE(tabs.posted.empty());
+  }
+  void pass(double seconds) {  // … for so long
+    for (const double end = d.now() + seconds; d.now() < end;) {
+      tabs.run();
+      d.advance(0.01);
+    }
   }
   void key(const char* k) {
     CHECK(d.press(k) != KeyResult::Unhandled);
@@ -279,6 +334,7 @@ TEST_CASE("songs around (SS.1): a click on another song flies there, opens it an
   CHECK(u.tabs.asked.empty());  // first the flight
   u.rest();
   CHECK(u.tabs.asked == std::vector<std::string>{"open Moth"});
+  CHECK(u.tabs.given.empty());
   CHECK(sameFolder(u.ctx.projectDir(), utf8(u.songs / "2026" / "Moth")));
   CHECK(u.where() == "Songs > 2026 > Moth");
   CHECK(u.frames(song()));
@@ -487,13 +543,556 @@ TEST_CASE("songs around (SS.1): read on the worker; a song that does not come up
   u.rest();
   CHECK(u.where() == "Songs > 2026");
   CHECK(u.space->state() == SongSpace::State::Ready);
-  u.tabs.open = {};
+  u.tabs.open = {};  // (it says it did, but no circuit takes the song over)
   u.clickAt(u.on("2026/Slow lift"));
   CHECK(u.tabs.asked == std::vector<std::string>{"open Slow lift"});
   u.pumpUntil([&] { return !u.space->going; });
   u.rest();
   CHECK(u.where() == "Songs > 2026");
   CHECK(sameFolder(u.ctx.projectDir(), utf8(u.songs / "2026" / "Night drive")));
+}
+
+// ---- SS.3: the way to another song ------------------------------------------------------------------------------------
+
+namespace {
+
+struct Flights : Songs {
+  size_t steps;
+  explicit Flights(const std::string& tag, size_t more = 0) : Songs(tag) {
+    fs::copy_file(songs / "2026" / "Moth" / "project.pqd", songs / "2026" / "Slow lift" / "project.pqd", fs::copy_options::overwrite_existing);
+    if (more > 0) std::ofstream(songs / "2026" / "Slow lift" / "project.pqd", std::ios::app | std::ios::binary) << std::string(more, ' ');
+    outTo("Songs > 2026");
+    steps = history();
+  }
+  void back() {  // among the songs of 2026, from wherever
+    d.tree().setFocus(&canvas());
+    key("F");
+    outTo("Songs > 2026");
+  }
+  void leaveFor(const std::string& path) {
+    const Vec2 p = on(path);
+    REQUIRE(canvas().rect().contains(p));
+    d.click(p);
+  }
+  Vec2 middle() const {
+    const IRect cv = canvas().rect();
+    return {static_cast<float>(cv.x) + 0.5f * static_cast<float>(cv.w), static_cast<float>(cv.y) + 0.5f * static_cast<float>(cv.h)};
+  }
+  void wasRead() {  // now
+    tabs.read = 1.0f;
+    tabs.posted.push_back([this] { tabs.arrive(); });
+  }
+  bool stayed() const { return sameFolder(ctx.projectDir(), utf8(songs / "2026" / "Night drive")) && history() == steps; }
+  Rect screen(const SpaceRect& r) const {
+    const Vec2 p = dev(r.x0, r.y0), q = dev(r.x1, r.y1);
+    return {p.x, p.y, q.x, q.y};
+  }
+};
+
+}  // namespace
+
+TEST_CASE("songs around (SS.3): the view waits on the island; the song comes up lying just there, the island goes once it was seen") {
+  Flights u("arrival");
+  u.tabs.read = 0.5f;
+  u.leaveFor("2026/Moth");
+  u.pass(0.3);
+  CHECK(u.where() == "Songs > 2026 > Moth");
+  CHECK_FALSE(u.layer().waiting());  // a longer flight than any other
+  u.pass(3.4);
+  CHECK(u.layer().waiting());
+  CHECK(u.layer().ring() == doctest::Approx(0.3f));  // half of the file
+  CHECK(u.ctx.status().find("Loading \"Moth\"") != std::string::npos);
+  CHECK(u.stayed());
+  CHECK(u.tabs.asked.empty());
+  u.tabs.read = 1.0f;  // (all of its bytes: the fake's is ready with that)
+  u.pass(0.02);
+  CHECK(u.layer().ring() == 1.0f);
+  const Rect island = u.screen(u.layer().geo().rect(u.id("2026/Moth")));
+  const Rect beside = u.screen(u.layer().geo().rect(u.id("2026/Slow lift")));
+  const uint64_t drawn = u.d.framesDrawn();
+  u.wasRead();
+  u.tabs.run();
+  CHECK(u.tabs.asked == std::vector<std::string>{"open Moth"});
+  CHECK(sameFolder(u.ctx.projectDir(), utf8(u.songs / "2026" / "Moth")));
+  CHECK(u.where() == "Songs > 2026 > Moth");
+
+  // The Master as large as fits into the place, in its middle, and what lies round it where it lay.
+  const auto fits = [&] {
+    const IslandRect m = u.island(song());
+    const Rect r = u.screen({m.x0, m.y0, m.x1, m.y1});
+    CHECK(0.5f * (r.x0 + r.x1) == doctest::Approx(0.5f * (island.x0 + island.x1)).epsilon(1e-6).scale(5e5));
+    CHECK(0.5f * (r.y0 + r.y1) == doctest::Approx(0.5f * (island.y0 + island.y1)).epsilon(1e-6).scale(5e5));
+    CHECK(std::min(island.x1 - island.x0 - (r.x1 - r.x0), island.y1 - island.y0 - (r.y1 - r.y0)) == doctest::Approx(0.0f).epsilon(1e-6).scale(5e5));
+    const Rect b = u.screen(u.layer().geo().rect(u.id("2026/Slow lift")));
+    CHECK(std::fabs(b.x0 - beside.x0) < 1.0f);
+    CHECK(std::fabs(b.y1 - beside.y1) < 1.0f);
+  };
+  fits();
+  CHECK(u.layer().covered() == 1.0f);
+  u.d.step();  // the song is drawn for the first time: under the island
+  CHECK(u.d.framesDrawn() == drawn + 1);
+  CHECK(u.layer().covered() == 1.0f);
+  fits();
+  const std::weak_ptr<const bool>& arriving = u.space->arriving;  // (plugins load when it is over: ProjectTab::framePresented)
+  CHECK_FALSE(arriving.expired());
+  SUBCASE("then it fades, and the song is framed") {
+    float was = 1.0f;
+    for (int i = 0; i < 40 && u.layer().covered() > 0.0f; ++i) {
+      CHECK(u.layer().covered() <= was);
+      was = u.layer().covered();
+      fits();
+      u.d.advance(0.01);
+    }
+    CHECK(u.layer().covered() == 0.0f);
+    CHECK_FALSE(arriving.expired());
+    while (u.view().animatingView()) u.d.advance(0.01);
+    CHECK(arriving.expired());
+    u.rest();
+    CHECK(u.frames(song()));
+  }
+  SUBCASE("frames as long as all of the fade: still in steps") {
+    double at = u.d.now();
+    for (const float much : {1.0f, 0.75f, 0.5f, 0.25f, 0.0f}) {
+      u.d.tree().update(at += 0.2);
+      CHECK(u.layer().covered() == much);
+    }
+  }
+  SUBCASE("laid out anew meanwhile: it lies there again") {
+    auto e = doc::ops::createTrack(*u.ctx.doc(), u.ctx.store().ids(), doc::TrackKind::Midi, {}, "New");
+    REQUIRE(e.ok());
+    REQUIRE(u.ctx.store().dispatch(e->command).ok());
+    u.d.step();
+    CHECK(u.layer().covered() > 0.0f);
+    fits();
+    u.rest();
+    CHECK(u.frames(song()));
+  }
+  SUBCASE("a hand on the view: it has it at once") {
+    const View was = u.canvas().view();
+    (void)u.d.wheel(u.middle(), 1.0f, 0.0f, mod::kCtrl);
+    CHECK(u.layer().covered() == 0.0f);
+    CHECK(u.canvas().view().zoom > was.zoom);
+    const View now = u.canvas().view();
+    u.rest();
+    CHECK(arriving.expired());
+    CHECK(u.canvas().view() == now);
+  }
+  SUBCASE("Q: out again") {
+    u.key("Q");
+    CHECK(u.layer().covered() == 0.0f);
+    CHECK(u.where() == "Songs > 2026");
+  }
+  CHECK(u.tabs.asked.size() == 1);
+}
+
+TEST_CASE("songs around (SS.3): under the song waited for stands for how long; under a large one a word from the start") {
+  Flights u("word", 6'000'000);
+  u.tabs.read = 0.5f;
+  for (const bool large : {false, true}) {
+    CAPTURE(large);
+    u.leaveFor(large ? "2026/Slow lift" : "2026/Moth");
+    u.pass(0.3);
+    CHECK(u.layer().word().empty());  // on the way
+    for (int i = 0; i < 100 && !u.layer().waiting(); ++i) u.pass(0.01);
+    REQUIRE(u.layer().waiting());
+    CHECK(u.layer().word() == (large ? "Opening\xE2\x80\xA6" : ""));
+    u.pass(2.3);
+    CHECK(u.layer().word() == "Loading\xE2\x80\xA6 2 s");
+    u.key("Q");
+    CHECK(u.layer().word().empty());
+    CHECK(u.stayed());
+  }
+}
+
+TEST_CASE("songs around (SS.1): the cable that was under the pointer is not read any more out there") {
+  Songs u("cable");
+  u.header(u.keys);
+  u.rest();
+  const IRect cv = u.canvas().rect();
+  Vec2 p{};
+  for (int32_t y = cv.y + 6; y < cv.bottom() - 6 && p.x == 0.0f; y += 5)
+    for (int32_t x = cv.x + 6; x < cv.right() - 6 && p.x == 0.0f; x += 5)
+      if (const Vec2 q{static_cast<float>(x), static_cast<float>(y)}; u.canvas().hitTest(q).kind == circuit::CanvasHit::Kind::Wire) p = q;
+  REQUIRE(p.x > 0.0f);
+  u.d.move(p);
+  u.d.step();
+  REQUIRE(u.view().readout().edge != kNone);
+  u.outTo("Songs > 2026");
+  u.d.move({p.x + 3.0f, p.y});
+  CHECK(u.view().readout().edge == kNone);
+}
+
+TEST_CASE("songs around (SS.4): the circuit opened on a track is no change to be asked about, though the track is folded in Classic") {
+  Songs u("folded");
+  u.view().setBandFolded(u.bass, true);
+  REQUIRE(u.ctx.saveProject().ok());
+  REQUIRE_FALSE(u.ctx.dirty());
+  REQUIRE(u.d.press("Ctrl+W") == KeyResult::Action);
+  u.d.step();
+  REQUIRE_FALSE(u.view().shown());
+  REQUIRE(u.ctx.openProjectCircuit(u.bass));
+  u.rest();
+  CHECK(u.where() == "Master > Bass");  // (nobody has asked for the folder yet)
+  CHECK_FALSE(u.ctx.dirty());
+}
+
+TEST_CASE("islands: the circuit's key with no track selected opens it on the whole song") {
+  Songs u("none");
+  REQUIRE(u.d.press("Ctrl+W") == KeyResult::Action);
+  u.d.step();
+  REQUIRE_FALSE(u.view().shown());
+  u.ctx.setSelectedTracks({});
+  REQUIRE_FALSE(u.ctx.selectedTrack().valid());
+  REQUIRE(u.d.press("Shift+C") == KeyResult::Action);
+  u.rest();
+  CHECK(u.view().shown());
+  CHECK(u.where() == "Master");
+}
+
+TEST_CASE("songs around (SS.3): every way out, in each step of the way; the open song is as it was") {
+  Flights u("out-of-it");
+  u.tabs.read = 0.5f;
+  int step = 0;
+  SUBCASE("before the app has heard of it") {}
+  SUBCASE("on the way") { step = 1; }
+  SUBCASE("waiting for it") { step = 2; }
+  const auto go = [&] {
+    u.tabs.read = 0.5f;
+    u.leaveFor("2026/Moth");
+    if (step == 0) return;
+    u.pass(step == 1 ? 0.25 : 2.0);
+    REQUIRE(u.layer().waiting() == (step == 2));
+    REQUIRE(u.layer().goingTo() == u.id("2026/Moth"));
+  };
+  const auto over = [&](const char* how, const std::string& where) {
+    CAPTURE(how);
+    CHECK(u.layer().goingTo() == SongMap::kNone);
+    u.pass(0.02);
+    CHECK_FALSE(u.tabs.to);
+    u.wasRead();  // too late
+    u.rest();
+    CHECK(u.tabs.asked.empty());
+    CHECK(u.stayed());
+    if (!where.empty()) CHECK(u.where() == where);
+    CHECK_FALSE(u.space->going);
+  };
+  go();
+  CHECK(u.d.press("Q") != KeyResult::Unhandled);
+  over("Q", step == 0 ? "Songs" : "Songs > 2026");
+  u.back();
+  go();
+  CHECK(u.d.press("Escape") != KeyResult::Unhandled);
+  over("Esc", step == 0 ? "Songs" : "Songs > 2026");
+  u.back();
+  go();
+  CHECK(u.d.press("F") != KeyResult::Unhandled);
+  over("F", kIn);
+  u.back();
+  go();
+  (void)u.d.wheel(u.middle(), -1.0f, 0.0f, mod::kCtrl);
+  over("the wheel", {});
+  u.back();
+  go();
+  u.click(u.bar("step0"));
+  over("the path bar", "Songs");
+  u.back();
+  go();
+  u.header(u.bass);  // a track selected in the arrangement: the view goes to it
+  over("a track", {});
+  u.back();
+  go();
+  REQUIRE(u.d.press("Ctrl+W") == KeyResult::Action);  // the circuit closed
+  over("closed", {});
+  CHECK_FALSE(u.view().shown());
+}
+
+TEST_CASE("songs around (SS.3): another click: the newest song wins, in each step; a second one on the same changes nothing") {
+  Flights u("newest");
+  u.tabs.read = 0.5f;
+  const Vec2 moth = u.on("2026/Moth");
+  u.leaveFor("2026/Moth");
+  SUBCASE("another, at once") {
+    u.leaveFor("2026/Slow lift");
+    CHECK(u.layer().goingTo() == u.id("2026/Slow lift"));
+  }
+  SUBCASE("another, on the way") {
+    u.pass(0.03);
+    REQUIRE(u.canvas().rect().contains(u.on("2026/Slow lift")));
+    u.leaveFor("2026/Slow lift");
+    CHECK(u.tabs.given == std::vector<std::string>{"Moth"});
+  }
+  SUBCASE("another, while the first is waited for (from the path bar's list)") {
+    u.pass(2.0);
+    REQUIRE(u.layer().waiting());
+    u.click(u.bar("inside1"));
+    u.pickFrom({"Slow lift"});
+    CHECK(u.tabs.given == std::vector<std::string>{"Moth"});
+  }
+  SUBCASE("the same, at once, on the way and there") {
+    u.d.doubleClick(moth);
+    u.pass(0.2);
+    u.leaveFor("2026/Moth");
+    u.pass(2.0);
+    u.leaveFor("2026/Moth");
+    u.pass(0.1);
+    CHECK(u.layer().waiting());
+    CHECK(u.tabs.given.empty());
+    u.wasRead();
+    u.rest();
+    CHECK(u.tabs.asked == std::vector<std::string>{"open Moth"});
+    CHECK(u.where() == "Songs > 2026 > Moth");
+    return;
+  }
+  u.pass(2.5);
+  CHECK(u.layer().waiting());
+  CHECK(u.stayed());
+  u.wasRead();
+  u.rest();
+  CHECK(u.tabs.asked == std::vector<std::string>{"open Slow lift"});
+  CHECK(u.where() == "Songs > 2026 > Slow lift");
+  CHECK(u.frames(song()));
+}
+
+TEST_CASE("songs around (SS.3): one that does not open: the view goes back out, its island says why until it is asked for again") {
+  Flights u("broken");
+  const uint32_t moth = u.id("2026/Moth");
+  u.tabs.read = 0.5f;
+  u.leaveFor("2026/Moth");
+  double when = 0.0;
+  SUBCASE("known on the way") { when = 0.2; }
+  SUBCASE("while it is waited for") { when = 2.0; }
+  u.pass(when);
+  u.tabs.why = "Could not open Moth: a comma too many";
+  u.wasRead();
+  u.rest();
+  CHECK(u.where() == "Songs > 2026");
+  CHECK(u.stayed());
+  CHECK(u.tabs.asked.empty());
+  CHECK(u.ctx.status() == u.tabs.why);
+  REQUIRE(u.layer().whyNot(moth) != nullptr);
+  CHECK(u.layer().whyNot(u.id("2026/Slow lift")) == nullptr);
+  (void)u.d.move(u.on("2026/Moth"));
+  CHECK(u.layer().info().body.find("a comma too many") != std::string::npos);
+  u.tabs.why.clear();
+  u.leaveFor("2026/Moth");
+  CHECK(u.layer().whyNot(moth) == nullptr);
+  u.rest();
+  CHECK(u.tabs.asked == std::vector<std::string>{"open Moth"});
+  CHECK(u.where() == "Songs > 2026 > Moth");
+}
+
+TEST_CASE("songs around (SS.3): the songs folder changes on the way: its island gone, nothing is waited for") {
+  Flights u("gone");
+  u.tabs.read = 0.5f;
+  u.leaveFor("2026/Moth");
+  u.pass(2.0);
+  REQUIRE(u.layer().waiting());
+  fs::rename(u.songs / "2026" / "Moth", u.songs.parent_path() / "Moth");
+  u.space->look(true);
+  u.rest();
+  CHECK(u.layer().goingTo() == SongMap::kNone);
+  CHECK(u.tabs.given == std::vector<std::string>{"Moth"});
+  CHECK(u.where() == "Songs > 2026");
+  CHECK(u.stayed());
+}
+
+// ---- SS.4: a song with changes ------------------------------------------------------------------------------------------
+
+namespace {
+
+struct Leaving : Flights {
+  struct Dialogs final : FileDialogs {  // Save As answers when the test says so
+    PathCallback done;
+    void chooseProjectToOpen(PathCallback) override {}
+    void chooseProjectToSave(std::string_view, PathCallback fn) override { done = std::move(fn); }
+    SaveChoice askSaveChanges(std::string_view) override {
+      FAIL("the system's box");
+      return SaveChoice::Cancel;
+    }
+  } dialogs;
+  doc::Snapshot was;
+  std::string file;  // of the open song, as it is on the disk
+  explicit Leaving(const std::string& tag) : Flights(tag) {
+    ctx.setFileDialogs(&dialogs);
+    change("First");
+  }
+  void change(const char* name) {
+    run(doc::ops::createTrack(*ctx.doc(), ctx.store().ids(), doc::TrackKind::Midi, {}, name));
+    was = ctx.doc(), steps = history(), file = onDisk();
+  }
+  std::string onDisk() const {
+    std::ifstream in(songs / "2026" / "Night drive" / "project.pqd", std::ios::binary);
+    return {std::istreambuf_iterator<char>(in), {}};
+  }
+  LeaveCard* card() const {
+    LeaveCard* is = layer().card();
+    CHECK((is != nullptr) == (dynamic_cast<LeaveCard*>(shell->overlay().top()) != nullptr));
+    return is;
+  }
+  void askedFor(const std::string& path) {
+    leaveFor(path);
+    tabs.run();
+    d.step();
+    REQUIRE(card() != nullptr);
+  }
+  void answer(const char* button) { d.click(d.center(std::string("overlay/leave-card/buttons/") + button)); }
+  void stays() {
+    CHECK(card() == nullptr);
+    CHECK(layer().goingTo() == SongMap::kNone);
+    wasRead();
+    rest();
+    CHECK(tabs.asked.empty());
+    CHECK(ctx.doc() == was);
+    CHECK(history() == steps);
+    CHECK_FALSE(tabs.to);
+  }
+};
+
+}  // namespace
+
+TEST_CASE("songs around (SS.4): a song with changes is asked about before the view leaves; the other one is read meanwhile") {
+  Leaving u("ask-first");
+  u.tabs.read = 0.5f;
+  const View v = u.canvas().view();
+  u.askedFor("2026/Moth");
+  u.pass(3.0);
+  CHECK(u.canvas().view() == v);
+  CHECK(u.where() == "Songs > 2026");
+  CHECK(u.tabs.flight().on);
+  CHECK(u.layer().goingTo() == u.id("2026/Moth"));
+  bool closes = false;
+  SUBCASE("Save and Go") {
+    u.answer("save");
+    CHECK_FALSE(u.ctx.dirty());
+    CHECK(u.onDisk() != u.file);
+  }
+  SUBCASE("Keep It Open") {
+    u.answer("keep");
+    CHECK(u.ctx.dirty());
+    CHECK(u.onDisk() == u.file);
+  }
+  SUBCASE("Don't Save") {
+    u.answer("discard");
+    CHECK(u.ctx.dirty());  // nothing has become of it yet
+    CHECK(u.ctx.doc() == u.was);
+    CHECK(u.onDisk() == u.file);
+    closes = true;
+  }
+  SUBCASE("Don't Save, and then it is changed once more on the way") {
+    u.answer("discard");
+    u.pass(0.2);
+    u.change("Second");
+  }
+  CHECK(u.card() == nullptr);
+  CHECK(u.view().animatingView());
+  u.pass(2.0);
+  CHECK(u.layer().waiting());
+  u.wasRead();
+  u.rest();
+  CHECK(u.tabs.asked == std::vector<std::string>{"open Moth"});
+  CHECK(u.tabs.discarded == std::vector<bool>{closes});
+  CHECK(u.where() == "Songs > 2026 > Moth");
+}
+
+TEST_CASE("songs around (SS.4): staying: Esc, a save that fails, whatever else ends the way there") {
+  Leaving u("stay");
+  u.tabs.read = 0.5f;
+  u.askedFor("2026/Moth");
+  SUBCASE("Esc") {
+    CHECK(u.d.press("Escape") == KeyResult::Widget);
+    CHECK(u.where() == "Songs > 2026");
+    CHECK(u.d.tree().focus() == &u.canvas());
+  }
+  SUBCASE("the save fails") {
+    fs::rename(u.songs / "2026" / "Night drive", u.songs.parent_path() / "Night drive");
+    Disk::write(u.songs / "2026" / "Night drive");  // a file where its folder is to be
+    u.answer("save");
+    CHECK(u.ctx.dirty());
+    CHECK(u.ctx.status().find("ave") != std::string::npos);
+  }
+  SUBCASE("the other one cannot be read") {
+    u.tabs.why = "Could not open Moth: a comma too many";
+    u.wasRead();
+    u.tabs.run();
+    CHECK(u.layer().whyNot(u.id("2026/Moth")) != nullptr);
+    CHECK(u.ctx.status() == u.tabs.why);
+  }
+  SUBCASE("the window is sent elsewhere") { std::exchange(u.tabs.to, std::nullopt)->stopped({}); }
+  SUBCASE("the circuit is closed") { u.view().setShown(false); }
+  u.d.step();
+  u.stays();
+}
+
+TEST_CASE("songs around (SS.4): the double click on a song, and clicks on others while it asks, are no answer") {
+  Leaving u("double");
+  const Vec2 p = u.on("2026/Moth");
+  u.d.click(p);
+  u.tabs.run();
+  u.d.step();
+  REQUIRE(u.card() != nullptr);
+  u.d.down(p, PointerButton::Left, mod::kNone, 2);
+  u.d.up(p, PointerButton::Left, mod::kNone, 2);
+  u.d.click(u.on("2026/Slow lift"));
+  u.pass(0.5);
+  CHECK(u.card() != nullptr);
+  CHECK(u.layer().goingTo() == u.id("2026/Moth"));
+  CHECK(u.d.press("Escape") == KeyResult::Widget);
+  u.d.step();
+  u.stays();
+  u.askedFor("2026/Moth");  // (and it asks again)
+}
+
+TEST_CASE("songs around (SS.4): after Don't Save the other one does not open: the changes are all there") {
+  Leaving u("fails");
+  u.tabs.read = 0.5f;
+  u.askedFor("2026/Moth");
+  u.answer("discard");
+  u.pass(2.0);
+  REQUIRE(u.layer().waiting());
+  u.tabs.why = "Could not open Moth: a comma too many";
+  u.wasRead();
+  u.rest();
+  u.stays();
+  CHECK(u.ctx.dirty());
+  CHECK(u.tabs.discarded.empty());
+  CHECK(u.where() == "Songs > 2026");
+}
+
+TEST_CASE("songs around (SS.4): a song without a place yet: Save As, and what is said there") {
+  Leaving u("untitled");
+  u.ctx.newProject();
+  u.rest();
+  u.change("First");
+  u.outTo("Songs");  // (it lies in no folder of them)
+  u.clickAt(u.on("2026/Moth"));
+  REQUIRE(u.where() == "Songs > 2026");
+  u.askedFor("2026/Moth");
+  u.answer("save");
+  REQUIRE(u.dialogs.done);
+  u.pass(1.0);
+  CHECK(u.card() == nullptr);
+  CHECK(u.where() == "Songs > 2026");  // it waits for the answer
+  CHECK(u.layer().goingTo() == u.id("2026/Moth"));
+  SUBCASE("a place") {
+    std::exchange(u.dialogs.done, nullptr)(utf8(u.songs / "2026" / "Tide"));
+    CHECK_FALSE(u.ctx.dirty());
+    CHECK(fs::exists(u.songs / "2026" / "Tide" / "project.pqd"));
+    CHECK(u.view().animatingView());
+    u.rest();
+    CHECK(u.tabs.asked == std::vector<std::string>{"open Moth"});
+    CHECK(u.where() == "Songs > 2026 > Moth");
+  }
+  SUBCASE("given up") {
+    std::exchange(u.dialogs.done, nullptr)({});
+    CHECK(u.ctx.dirty());
+    u.stays();
+  }
+  SUBCASE("a place, but nobody is going there any more") {
+    CHECK(u.d.press("Q") != KeyResult::Unhandled);
+    std::exchange(u.dialogs.done, nullptr)(utf8(u.songs / "2026" / "Tide"));
+    CHECK_FALSE(u.ctx.dirty());
+    u.stays();
+  }
 }
 
 TEST_CASE("songs around (SS.1): a circuit without them is as before") {

@@ -35,6 +35,7 @@
 //
 // Not RT code.
 
+#include <atomic>
 #include <cstdint>
 #include <span>
 #include <string>
@@ -161,6 +162,13 @@ struct SaveOptions {
 Status saveProject(std::string_view dirUtf8, const Project& p, const ViewState& view = {},
                    const SaveOptions& options = {});
 Result<LoadedProject> loadProject(std::string_view dirUtf8, const LoadOptions& options = {});
+// SS.3: the same on a thread of its own, with someone on another who waits for it: how much of the file was read, and that it is wanted no
+// more (then it ends with an error, in the file within a megabyte; once that is read it is parsed to the end).
+struct LoadProgress {
+  std::atomic<uint64_t> read{0}, of{0};  // bytes; of = 0: not opened yet
+  std::atomic<bool> stop{false};
+};
+Result<LoadedProject> loadProject(std::string_view dirUtf8, const LoadOptions& options, LoadProgress& progress);
 
 // DocumentStore convenience: save the current snapshot + view; open = load, then reset the store (history
 // cleared, ids continue after the loaded document's largest id) and install the view state.

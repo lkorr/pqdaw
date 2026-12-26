@@ -68,8 +68,8 @@ centre and width of `M'` match `M`, and the fade covers the rest.
 **Loading takes 10 s.** The camera waits at the picture, the outline fills, "Loading… 4 s" stands under the name. The old song
 plays on and stays the open one. Q or Esc goes back. The outline shows real progress only while the file is read (bytes); after
 that it moves on without a claim.
-One thing this cannot hide: while the UI-thread part runs (up to about 1–2 s for the very large set, *guess* from the 0.9 s
-above) the window does not react. Sound goes on. Splitting that part up is work of its own and not in these slices.
+One thing this cannot hide: while the UI-thread part runs (about 2 s for the very large set, 0.2 s for one of 23 tracks, *measured* with SS.3,
+where the parts are listed) the window does not react. Sound goes on. Splitting that part up is work of its own and not in these slices.
 
 **It fails.** Nothing was closed yet, so nothing is lost: the camera goes back out to the folder, the island gets the red line
 and the reason in words (`openFailureHint`). The old song never stopped.
@@ -239,12 +239,51 @@ the open one lies there when it is outside the folder); a search field in the pa
 - **Risks:** `ProjectTab::create` on the UI thread is the longest single step; the first frame of the new tab uploads its textures (34 ms worst *measured*), so the
   fade must start after it has been drawn once.
 
+As built (without pictures: what one flies to is the plain island with its name):
+- `app/src/song_flight.*` reads and parses the file on a thread of its own and knows nothing of the view; `space_layer.*` has the view's half (Asked → Flying → There, then
+  the arrival in the other tab) and says when to land. The port is `ProjectTabs::flyTo(Flight)`, `flight()`, `land()`, `cancelFlight()`, not the `Arrival` above: where the
+  island was seen goes from circuit to circuit in `SongSpace::Going::at`, in logical px, and the app never handles a camera.
+- Stands still until the take-over: nothing of the old song. A recording ends with the click. A file saved again while the view was on its way is read again.
+- Arrival: the song's Master is fitted into the island's place, the island lies over it until the song was drawn once, fades (120 ms, but no fewer than four frames), then
+  the view goes the last bit to the whole song. Plugins load when it has come to rest (`SongSpace::arriving`), one per frame as after any opening.
+- Under the name of the song waited for: "Loading... N s" after a second; of a large one (6 MB and more) "Opening..." from the moment the view is there, because the window shows nothing new until it is laid out.
+- SS.2 puts its picture into `SpaceLayer::paintIsland`: the flight, the wait and the arrival all draw the island there.
+
+*Measured* (check build, headless, copies of two songs; the machine was in use):
+
+| On the UI thread | 23 tracks, 3 MB | 134 tracks, 27 MB |
+|---|---|---|
+| The longest turn of the loop before the take-over | 15 ms | 14 ms |
+| Read and parse (now on its own thread) | 25 ms | 210 to 290 ms |
+| The tab: link, document, views, first lowering | 50 ms | 400 to 790 ms |
+| Its circuit laid out for the first time | 110 ms | 1,500 to 1,800 ms |
+| Its first frame | 95 ms | 170 ms |
+| **The window stands still, together** | **0.26 s** | **2 s** (1.8 to 2.8, by run) |
+
+After that each plugin of the song still holds the window for as long as it takes to load (up to 5 s for one here), as it did before.
+What would help most is a layout of the circuit off the UI thread; it is work of its own.
+
+**Not in it:** a Live Set is not read ahead: it is imported on the UI thread after the flight, as before.
+
 ### SS.4 · The save card
 **Gives:** the question in the app's look, before the flight, with "Keep it open". Until then SS.3 leaves a changed song in its tab without asking.
 
 - New `src/views/include/pq/views/leave_card.h`: `enum class LeaveChoice : uint8_t { Save, KeepOpen, Discard, Stay }; void askLeave(ui::Overlay&, std::string song, std::string to, std::function<void(LeaveChoice)>);`
 - Closes the old tab after the new one is up (`ShellApp::closeNow` without its question); keeps one unchanged song for the way back.
 - **Tests:** each answer by key and by click; a save that fails stays; Save As given up stays; the target fails after "Don't save": the changes are still there.
+
+As built (`leave_card.*`, `SpaceLayer::ask`, `ShellApp::flown` / `closeGone`):
+- The card comes when the click has been heard and before the view moves; the other song is being read meanwhile. A take that was being recorded has ended by then and is part of
+  the question. If the other song cannot be read, the card closes by itself and the reason is shown.
+- Save and Go (Enter), Keep It Open, Don't Save, Esc stays; Left, Right and Tab choose another one for Enter. Nothing else in the window takes a press or a key meanwhile, but Space.
+  The second press of a double click on the song is no answer.
+- Don't Save is said of the song as it is at that moment: changed again on the way, it stays in its tab. It is closed once the other one is open and the view at rest.
+- Without changes nothing is asked. The song that was left stays as the way back, and closes when a flight has come to a third one; not if it was changed since, renders
+  something, or was shown by its tab since. Only flights close anything: New, Open and the tabs do as before.
+- Closing a large song's tab stops the window for 1.2 to 1.9 s (*measured*, the 134-track one; its plugins go), as it always did. So a tab that is to go waits until nobody has
+  touched mouse or keys for a second. Shown again before that it stays.
+
+**Not in it:** closing a tab and quitting still ask in the system's box.
 
 ### SS.5 · Pictures for songs that have none
 **Gives:** old songs and songs from another machine get their shapes a little after they are first seen.

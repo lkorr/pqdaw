@@ -34,8 +34,11 @@ constexpr float kNameShapes = 64.0f;                    // larger ones are drawn
 constexpr float kNameMin = 4.0f, kNameFull = 6.0f;      // logical px: none under that, all of it from that
 constexpr float kNameTall = 0.14f, kNameGone = 0.26f;   // … of the canvas's height: paler from that, none from that
 constexpr float kReadable = 9.0f;                       // a name under it is said beside the pointer too
+constexpr float kClose = 200.0f;                        // an island higher than that (logical px): its outline without corners
 constexpr float kPlain = 14.0f, kSeen = 1.2f;           // an island lower than that: a rounded box; than that: nothing
 constexpr double kAlone = 0.25;                         // of the canvas: a smaller song is drawn as its ground alone
+constexpr uint64_t kLarge = 6'000'000;                  // bytes of a song's file: the window stands still for half a second or more as it opens
+constexpr float kGroundFill = 0.05f;                    // a folder's ground on what is under it
 constexpr float kGone = 0.45f;                          // how much there is of what is not connected
 
 size_t sizeStep(float size) noexcept {
@@ -103,7 +106,8 @@ struct SpaceLayer::Paint {
 float SpaceLayer::shade() {
   if (out()) return 1.0f;
   const double song = view_.levelZoom(ProjectPatchView::Level{}), z = view_.canvas().view().zoom;
-  return song > 0.0 ? static_cast<float>(std::clamp((kLevelEnter - z / song) / (kLevelEnter - kLevelLeave), 0.0, 1.0)) : 0.0f;
+  const float much = song > 0.0 ? static_cast<float>(std::clamp((kLevelEnter - z / song) / (kLevelEnter - kLevelLeave), 0.0, 1.0)) : 0.0f;
+  return arrival_ ? std::max(much, arrival_->much) : much;  // (what lay round the island goes with it)
 }
 
 bool SpaceLayer::alone() {
@@ -181,7 +185,7 @@ void SpaceLayer::paintOutline(Paint& p, const SpaceGeo::Shape& s, const SpaceFra
   const Vec2 at = p.at(f.ox, f.oy);
   const Rgba col = ui::lerp(p.th.circuit.background, p.th.text.primary, 0.8f);
   const float high = std::min(o.bounds.x1 - o.bounds.x0, o.bounds.y1 - o.bounds.y0) * k / p.us;
-  paintMesh(p.ctx.dl, s.fill, at, k, k, p.tint(col, (lit ? 0.11f : 0.05f) * alpha));
+  paintMesh(p.ctx.dl, s.fill, at, k, k, p.tint(col, (lit ? 0.11f : kGroundFill) * alpha));
   for (uint32_t i = o.lines; i-- > 0;) {
     const float apart = i == 0 ? 1.0f : std::clamp((high - 60.0f) / 80.0f, 0.0f, 1.0f);  // (the fainter ones only of a large one)
     if (apart <= 0.0f) continue;
@@ -220,27 +224,96 @@ void SpaceLayer::stroke(Paint& p, std::span<const Vec2> l, Rgba col, float w) {
 }
 
 void SpaceLayer::paintSong(Paint& p, uint32_t i, float alpha) {
-  const SpaceRect r = rectNow(i);
+  if (glide_.on && (i >= glide_.rects.size() || glide_.rects[i].empty())) alpha *= glide_.at;  // (it was not there)
+  paintIsland(p, i, rectNow(i), alpha);
+}
+
+// A song from outside: the plain island with its name. (SS.2: here its picture, where there is one.)
+void SpaceLayer::paintIsland(Paint& p, uint32_t i, const SpaceRect& r, float alpha) {
   const Rect d = p.at(r);
   const float w = d.x1 - d.x0, h = d.y1 - d.y0, high = h / p.us;
   if (r.empty() || high < kSeen || !over(d, p.clip, 3.0f * p.us)) return;
-  if (glide_.on && (i >= glide_.rects.size() || glide_.rects[i].empty())) alpha *= glide_.at;  // (it was not there)
   const SongItem& it = map()[i];
-  const bool lit = hover_ == Level{Level::Kind::Away, i};
+  const bool lit = hover_ == Level{Level::Kind::Away, i} && !(flight_ && flight_->item == i);  // (not in the place it is handed over in)
   const bool set = it.kind == SongKind::LiveSet;
-  const Rgba col = set ? ui::lerp(p.th.circuit.background, p.th.text.primary, 0.5f) : ui::lerp(p.th.circuit.wireAudio, p.th.text.primary, 0.15f);
+  const Rgba col = whyNot(i) != nullptr ? p.th.code.error  // SS.3: it did not open
+                   : set                ? ui::lerp(p.th.circuit.background, p.th.text.primary, 0.5f)
+                                        : ui::lerp(p.th.circuit.wireAudio, p.th.text.primary, 0.15f);
   const Rgba fill = p.tint(col, (set ? 0.13f : 0.17f) * (lit ? 2.0f : 1.0f) * alpha), line = p.tint(col, (set ? 0.62f : 0.9f) * alpha);
   if (high < kPlain) {
     p.ctx.dl.addRoundedRectFilled(d, 0.3f * h, high < 6.0f ? p.tint(col, (set ? 0.35f : 0.6f) * alpha) : fill);
     if (high >= 6.0f) p.ctx.dl.addRoundedRectStroke(d, 0.3f * h, line, std::max(1.0f, std::round(0.8f * p.us)));
     return;
   }
-  const SpaceGeo::SongShape& s = SpaceGeo::songShape(it.key);
+  const SpaceGeo::SongShape& s = SpaceGeo::songShape(it.key, high >= kClose);
   paintMesh(p.ctx.dl, s.fill, {d.x0, d.y0}, w, h, fill);
   pts_.clear();
   for (const Point2 q : s.line) pts_.push_back({d.x0 + q.x * w, d.y0 + q.y * h});
   stroke(p, pts_, line, std::clamp(0.022f * h, p.us, 2.4f * p.us) * (lit ? 1.7f : 1.0f));
   paintLabel(p, i, r, p.tint(set ? p.th.text.secondary : p.th.text.primary, alpha), false);
+}
+
+// Under the name of the song waited for: after a second, for how long. Of a large one from the start: the window can show nothing while it is laid out.
+std::string SpaceLayer::word() const {
+  if (!waiting()) return {};
+  const SongItem& it = map()[flight_->item];
+  if (it.kind == SongKind::LiveSet) return "Importing\xE2\x80\xA6";
+  if (flight_->waited > 0) return "Loading\xE2\x80\xA6 " + std::to_string(flight_->waited) + " s";
+  return it.key.size >= kLarge ? "Opening\xE2\x80\xA6" : std::string();
+}
+
+// The song waited for (SS.3): round its island how far it is.
+void SpaceLayer::paintRing(Paint& p) {
+  const uint32_t i = flight_ ? flight_->item : arrival_->item;
+  const float part = flight_ ? flight_->ring : 1.0f;
+  const SpaceRect r = flight_ ? rectNow(i) : SpaceRect{arrival_->at.x0, arrival_->at.y0, arrival_->at.x1, arrival_->at.y1};
+  const Rect d = p.at(r);
+  const float w = d.x1 - d.x0, h = d.y1 - d.y0;
+  if (r.empty() || h / p.us < kPlain || !over(d, p.clip, 6.0f * p.us)) return;
+  const std::vector<Point2>& line = SpaceGeo::songShape(map()[i].key, h / p.us >= kClose).line;
+  const auto at = [&](size_t q) { return Vec2{d.x0 + line[q].x * w, d.y0 + line[q].y * h}; };
+  float all = 0.0f;
+  for (size_t q = 1; q < line.size(); ++q) all += std::hypot(at(q).x - at(q - 1).x, at(q).y - at(q - 1).y);
+  pts_.clear();
+  float left = part * all;
+  for (size_t q = 0; q < line.size() && left > 0.0f; ++q) {
+    const Vec2 v = at(q);
+    if (!pts_.empty()) {
+      const Vec2 u = pts_.back();
+      const float step = std::hypot(v.x - u.x, v.y - u.y);
+      if (step > left) {
+        pts_.push_back({u.x + (v.x - u.x) * left / step, u.y + (v.y - u.y) * left / step});
+        break;
+      }
+      left -= step;
+    }
+    pts_.push_back(v);
+  }
+  stroke(p, pts_, p.tint(p.th.accent.primary, 0.22f), 6.0f * p.us);
+  stroke(p, pts_, p.tint(p.th.accent.primary, 1.0f), std::clamp(0.022f * h, 1.6f * p.us, 3.0f * p.us));
+  const std::string said = word();
+  if (said.empty()) return;
+  const SongLabel& l = labelOf(i);
+  const float size = map()[i].now.h > 0.0f ? l.size * h / map()[i].now.h : 0.0f;
+  const float letters = std::clamp(0.3f * size, 14.0f * p.us, 26.0f * p.us);
+  (void)text(p, said, 0.5f * (d.x0 + d.x1),
+             0.5f * (d.y0 + d.y1) + 0.5f * SongLabel::kLine * size * static_cast<float>(l.count) + 1.4f * letters, letters, p.tint(p.th.text.secondary, 1.0f), true);
+}
+
+// The island this song has come as, over the song, which was fitted into its place (stand()).
+void SpaceLayer::paintArrival(ui::PaintContext& ctx) {
+  const ProjectCanvas& c = view_.canvas();
+  const ui::IRect clip = ui::intersect(ctx.clip, c.rect());
+  if (clip.empty() || arrival_->item >= map().items().size()) return;
+  Paint p{ctx, *ctx.res.theme, clip.toRect(), static_cast<double>(c.rect().x), static_cast<double>(c.rect().y), px(), ctx.scale.factor, static_cast<float>(c.rect().h), arrival_->much};
+  const SpaceRect r{arrival_->at.x0, arrival_->at.y0, arrival_->at.x1, arrival_->at.y1};
+  float clear = 1.0f;  // of the folders' grounds under it (paintOutline)
+  for (uint32_t f = map()[arrival_->item].parent; f != kNone; f = map()[f].parent) clear *= 1.0f - kGroundFill;
+  const Rect d = p.at(r);
+  ctx.dl.addRectFilled({d.x0 - p.us, d.y0 - p.us, d.x1 + p.us, d.y1 + p.us},
+                       p.tint(ui::lerp(p.th.circuit.background, ui::lerp(p.th.circuit.background, p.th.text.primary, 0.8f), 1.0f - clear), 1.0f));
+  paintIsland(p, arrival_->item, r, 1.0f);
+  paintRing(p);
 }
 
 const SongLabel& SpaceLayer::labelOf(uint32_t i) {
@@ -274,6 +347,7 @@ void SpaceLayer::paintLabel(Paint& p, uint32_t i, const SpaceRect& r, Rgba col, 
 void SpaceLayer::paintOver(ui::PaintContext& ctx) {
   const ProjectCanvas& c = view_.canvas();
   const ui::IRect clip = ui::intersect(ctx.clip, c.rect());
+  if (arrival_) return paintArrival(ctx);
   if (!out() || clip.empty() || !refresh()) return;
   const View& v = c.view();
   const double k = v.zoom * px();
@@ -307,7 +381,9 @@ void SpaceLayer::paintOver(ui::PaintContext& ctx) {
     if (map()[item_].kind == SongKind::Folder) paintFolder(p, item_);
     else paintSong(p, item_, 1.0f);
   }
-  if (tag_ && mode_ == Mode::None) paintTag(p);
+  if (flight_ && flight_->step >= Flight::Step::Flying && flight_->item < geo_.size()) paintRing(p);
+  if (flight_ && flight_->step == Flight::Step::Asking) ctx.dl.addRectFilled(p.clip, ui::mulAlpha(p.th.circuit.background, 0.6f));  // under the card
+  else if (tag_ && mode_ == Mode::None) paintTag(p);
 }
 
 // What the pointer is on, where its own name cannot be read.

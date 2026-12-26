@@ -50,6 +50,7 @@ class PatchPreview;
 class PluginScanner;
 class ProjectTab;
 class RenderEditService;
+struct ReadProject;  // song_flight.h
 class ToneService;
 class ViewPrefsSaver;
 
@@ -83,6 +84,7 @@ public:
     bool mustLoad = false;     // a project that does not open is an error (else: the new untitled one, and the status line)
     bool playback = true;      // false: the app has no engine (the first tab's could not start)
     ProjectTab* like = nullptr;  // TB.5: an open tab: preferences, library stores as it has them (null: the first tab)
+    ReadProject* read = nullptr;  // SS.3: `project`, read on another thread already (it is taken)
   };
   // Builds the shell into `tree` (viewport and resources already set) and loads the project (if any). `id` ≥ 1 is
   // never used again in this run. `app` outlives the tab. The engine runs at `audio`'s rate.
@@ -134,6 +136,7 @@ private:
   void makeEditors();
   void setUpLibrary(ProjectTab* like);
   void pumpEditors();
+  bool arriving() const;
   void pumpPlugins();
   void onTempoMaybeChanged();
   // T5.12: an internal drag left the window: files (browser items) or clips (rendered to WAV) go out as an OLE drag.

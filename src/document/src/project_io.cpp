@@ -107,7 +107,7 @@ Status saveProject(std::string_view dirUtf8, const Project& p, const ViewState& 
   return Ok{};
 }
 
-Result<LoadedProject> loadProject(std::string_view dirUtf8, const LoadOptions& options) {
+static Result<LoadedProject> load(std::string_view dirUtf8, const LoadOptions& options, LoadProgress* progress) {
   const std::string pathUtf8 = joinUtf8(dirUtf8, kProjectFileName);
   Result<std::wstring> path = widen(pathUtf8);
   if (!path) return std::move(path).error();
@@ -125,20 +125,27 @@ Result<LoadedProject> loadProject(std::string_view dirUtf8, const LoadOptions& o
   if (size.QuadPart > (int64_t{1} << 31))
     return Error{ErrorCode::Io, pathUtf8 + " is larger than 2 GB", {pathUtf8, 0, 0}};
   std::string text(static_cast<size_t>(size.QuadPart), '\0');
+  if (progress != nullptr) progress->of = text.size();
   size_t done = 0;
   while (done < text.size()) {
+    if (progress != nullptr && progress->stop) break;
     DWORD got = 0;
-    const DWORD chunk = static_cast<DWORD>(std::min<size_t>(text.size() - done, 1u << 30));
+    const DWORD chunk = static_cast<DWORD>(std::min<size_t>(text.size() - done, progress != nullptr ? 1u << 20 : 1u << 30));
     if (!ReadFile(f.h, text.data() + done, chunk, &got, nullptr)) return ioError("cannot read " + pathUtf8, pathUtf8, GetLastError());
     if (got == 0) break;
     done += got;
+    if (progress != nullptr) progress->read = done;
   }
+  if (progress != nullptr && progress->stop) return Error{ErrorCode::Io, "stopped reading " + pathUtf8, {pathUtf8, 0, 0}};
   text.resize(done);
   (void)f.close();  // before the parse: a save must be able to replace the file (freeze_cache.cpp reads it on its thread)
   LoadOptions o = options;
   if (o.fileName.empty()) o.fileName = pathUtf8;
   return parseProject(text, o);
 }
+
+Result<LoadedProject> loadProject(std::string_view dirUtf8, const LoadOptions& options) { return load(dirUtf8, options, nullptr); }
+Result<LoadedProject> loadProject(std::string_view dirUtf8, const LoadOptions& options, LoadProgress& progress) { return load(dirUtf8, options, &progress); }
 
 Status saveProject(std::string_view dirUtf8, const DocumentStore& store, const SaveOptions& options) {
   return saveProject(dirUtf8, *store.current(), store.view(), options);

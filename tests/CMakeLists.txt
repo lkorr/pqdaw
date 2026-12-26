@@ -117,6 +117,7 @@ pq_add_test(pq_tests_app
     app/test_play.cpp
     app/test_shell_app.cpp
     app/test_project_tabs.cpp  # TB.5: several projects in one window (ShellApp on the dummy video driver): open, switch, close, quit
+    app/test_song_flight.cpp  # SS.3: to another song of the songs folder: read on the way, every way out, what is left behind
     app/test_dictation_report.cpp  # DC.1: dictation in the F12 report (scripted microphone and recogniser): panel, draft, Submit waits
     app/test_startup.cpp
     app/test_patch_preview.cpp
@@ -483,6 +484,7 @@ pq_add_test(pq_tests_views PERF  # T4.13: the project patch view's wall-clock ch
     views/test_step_in.cpp  # NV.1, NV.2: clicks that go into an island, Q out again; a window as large as the app
     views/test_space_geo.cpp  # SS.1: the songs around the open one, as geometry
     views/test_song_space.cpp  # SS.1: … seen, gone to and moved, through the window's events
+    views/test_leave_card.cpp  # SS.4: Save and Go / Keep It Open / Don't Save: each answer, and nothing else meanwhile
     views/test_island_light.cpp  # PL.1: what sounds glows, over the finished picture
     views/test_warn_marks.cpp  # IS.8d: what is wrong with a block is marked at every zoom
     views/test_group_orders.cpp  # IS.8c: groups opened and closed in any order: nothing on another, the signal left to right

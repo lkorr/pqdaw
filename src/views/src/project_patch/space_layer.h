@@ -5,6 +5,12 @@
 // double click all the way, the wheel, the path bar. A click on another song opens it (a tab, as the browser does; this song
 // stays in its own as it is, and plays on until the other is there).
 //
+// SS.3, the way there. It is read while the view flies to its island (ProjectTabs::flyTo), and waited for on it if that takes longer: the island's
+// outline fills, under its name stands for how long. Then its tab is shown, its circuit with the song lying just where the island lay and
+// the island over it, which fades: paintArrival (SS.2's picture of a song goes there and into paintIsland, and nothing else changes). Until that
+// moment nothing has happened to this song. Another click goes to that song instead; Q, Esc, a hand on the view or being sent elsewhere ends it. One
+// that cannot be opened: the view goes back out, its island is red, and the status line and the pointer's info say why.
+//
 // By hand: a drag puts a song or a folder anywhere on the ground of the folder the view is in. The others make room when it is let go, and only those
 // it lies on. Ctrl+Z / Ctrl+Y are the places' own while the view is out here. NO FILE is moved, renamed or changed by any of it.
 //
@@ -28,6 +34,7 @@
 
 #include "pq/ui/overlay.h"
 #include "pq/ui/text_outline.h"
+#include "pq/views/leave_card.h"
 #include "pq/views/project_patch/project_patch_view.h"
 #include "pq/views/project_tabs.h"
 #include "pq/views/song_space.h"
@@ -83,9 +90,11 @@ public:
 
   // ---- what happens to the view
   void onFrame(double now);
-  bool gliding() const noexcept { return glide_.on; }
-  void settle() { endGlide(true); }  // the view is sent somewhere: everything lies where it was going
+  bool gliding() const noexcept { return glide_.on || arrival_; }
+  void settle();          // the view is sent somewhere: everything lies where it was going, and no song is waited for
   void movedByHand();     // the wheel or a pan, before it moves
+  void hidden();          // the circuit was closed
+  double flightSeconds() const noexcept { return flight_ && flight_->step == Flight::Step::Flying ? flight_->seconds : ProjectPatchView::kFlightSeconds; }
   void rebuilt();         // the song was laid out anew: the folder's ground stands
   void replaced();        // another project in the same tab
   void replacedAndBuilt();  // … and the circuit shows it
@@ -100,6 +109,13 @@ public:
   const SpaceGeo& geo();
   uint32_t dragged() const noexcept { return mode_ == Mode::Drag ? item_ : kNone; }
   std::optional<Level> levelAt(ui::Vec2 device);
+  uint32_t goingTo() const noexcept { return flight_ ? flight_->item : kNone; }
+  bool waiting() const noexcept { return flight_ && flight_->step == Flight::Step::There; }
+  float ring() const noexcept { return flight_ ? flight_->ring : 0.0f; }
+  std::string word() const;  // … said under its name
+  float covered() const noexcept { return arrival_ ? arrival_->much : 0.0f; }  // … by the island this song came as
+  const std::string* whyNot(uint32_t item) const;  // it did not open the last time
+  LeaveCard* card() const noexcept { return card_; }
 
 private:
   enum class Mode : uint8_t { None, Pressed, Pan, Drag };
@@ -115,6 +131,29 @@ private:
     uint32_t hold = kNone;
     View from, to;  // in the units of hold's ground
     std::optional<Level> level;  // all of it was in view, and is at the end
+  };
+  struct Flight {
+    enum class Step : uint8_t {
+      Asked,   // the app was told: it ends a take first
+      Asking,  // this song has changes: what is to become of them (LeaveCard, then perhaps Save As)
+      Flying,  // the view is on its way
+      There,   // … and waits
+    };
+    Step step = Step::Asked;
+    uint32_t item = kNone;
+    uint64_t serial = 0;
+    double seconds = 0.0, since = -1.0;  // the flight's; when it came there
+    float ring = 0.0f;   // of the outline, 0 … 1: the file's bytes up to kRingRead; from there on it only says that it goes on
+    uint32_t waited = 0;  // seconds
+    std::weak_ptr<const doc::Project> discard;  // "Don't Save" was said of this: what is changed after that is not meant
+  };
+  // This song has just come up in the place of its island.
+  struct Arrival {
+    uint32_t item = kNone;
+    ui::Rect at{};  // logical px of the canvas
+    double start = -1.0;
+    int frames = 0;
+    float much = 1.0f;  // of the island
   };
   struct Paint;  // space_paint.cpp
 
@@ -135,9 +174,16 @@ private:
   std::optional<Level> toward(const Level& to) const;  // one layer from where the view is
   void go(const Level& l);
   void open(uint32_t item);
-  void arrived();
-  void failed();
+  void ask();
+  void answered(LeaveChoice c);
+  void depart();
+  void wait(double now);
+  bool handOver();
+  void turnBack(uint32_t item, const std::string& why);
+  void dropFlight();
+  void closeCard();
   void takeOver();
+  void stand();  // the arrival's view
   void home();
   void hover(ui::Vec2 pos);
   void unhover();
@@ -150,6 +196,9 @@ private:
   float shade();  // how much of it there is to see: nothing in the song, all of it out here
   void paintFolder(Paint& p, uint32_t i);
   void paintSong(Paint& p, uint32_t i, float alpha);
+  void paintIsland(Paint& p, uint32_t i, const SpaceRect& r, float alpha);  // … lying at r
+  void paintRing(Paint& p);
+  void paintArrival(ui::PaintContext& ctx);
   void paintOutline(Paint& p, const SpaceGeo::Shape& s, const SpaceFrame& f, float alpha, bool lit);
   void paintLabel(Paint& p, uint32_t i, const SpaceRect& r, ui::Rgba col, bool plate);
   void paintTag(Paint& p);
@@ -178,9 +227,14 @@ private:
   bool dragAll_ = false;                // all of the level was in view when the drag began
   std::optional<Level> hover_, tag_;    // where a click goes; what is under the pointer
 
-  uint32_t pending_ = kNone;  // a song the view is on its way to
-  bool sent_ = false;         // … it was asked for
-  bool wantOut_ = false;      // … out, as soon as there is something
+  std::optional<Flight> flight_;    // to another song
+  uint64_t flights_ = 0;
+  LeaveCard* card_ = nullptr;       // SS.4: open (the overlay layer's)
+  bool sent_ = false;               // it is being opened
+  std::optional<Arrival> arrival_;  // from another song
+  std::shared_ptr<const bool> arriving_;  // SongSpace::arriving: that, and the last bit of the way after it
+  std::vector<std::pair<uint32_t, std::string>> broken_;  // what did not open, and why: until it is asked for again
+  bool wantOut_ = false;      // out, as soon as there is something
   bool fresh_ = false;        // this tab got its project since a Live Set was asked for
   std::weak_ptr<const doc::Project> taken_;  // the project the last hand-over was made with (replacedAndBuilt)
 

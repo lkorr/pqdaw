@@ -25,6 +25,9 @@ namespace {
 
 constexpr double kGlideSeconds = 0.32;   // as a flight's (ProjectPatchView::kFlightSeconds) …
 constexpr double kShiftSeconds = 0.22;   // … or, with the view held, as any other change of it
+constexpr double kFlyLeast = 0.6, kFlyMost = 0.9;  // to another song: longer than anywhere else, because it is read meanwhile
+constexpr double kFadeSeconds = 0.12;    // the island over the song that came up in its place
+constexpr float kRingRead = 0.6f;        // of the outline: the file's bytes. What follows cannot be measured: it goes on, ever slower
 constexpr size_t kMostGliding = 400;     // more in view: it jumps
 constexpr size_t kMostListed = 60;       // songs in a menu
 
@@ -48,6 +51,7 @@ SpaceLayer::SpaceLayer(ProjectPatchView& view, SongSpace& space, ProjectTabs& ta
 
 SpaceLayer::~SpaceLayer() {
   *alive_ = false;
+  if (flight_) tabs_.cancelFlight();
   tabs_.removeListener(this);
   space_.removeListener(this);
 }
@@ -365,16 +369,45 @@ void SpaceLayer::onFrame(double now) {
       view_.requestFrame();
     }
   }
-  if (pending_ != kNone && !glide_.on && !view_.viewAnim_.active) arrived();
+  if (flight_ && flight_->step >= Flight::Step::Flying) wait(now);
+  if (arrival_) {
+    // The first frame of a tab made just now is its slowest: the island goes only once that one was seen, and in no fewer than four (the next ones of a
+    // large song take as long as all of the fade).
+    if (++arrival_->frames == 2) arrival_->start = now;
+    if (arrival_->start >= 0.0)
+      arrival_->much = std::max(static_cast<float>(1.0 - std::clamp((now - arrival_->start) / kFadeSeconds, 0.0, 1.0)), arrival_->much - 0.25f);
+    if (arrival_->much > 0.0f) {
+      view_.requestFrame();
+    } else {
+      arrival_.reset();
+      (void)view_.goToLevel(Level{});  // (its own shape is hardly its island's: the last bit to where all of it is in view)
+    }
+    damage();
+  }
+  if (arriving_ && !arrival_ && !view_.viewAnim_.active) arriving_.reset();
+}
+
+void SpaceLayer::settle() {
+  endGlide(true);
+  dropFlight();
+  arrival_.reset();
 }
 
 void SpaceLayer::movedByHand() {
   endGlide(false);
-  pending_ = kNone;
+  dropFlight();
+  arrival_.reset();
   wantOut_ = false;
 }
 
+void SpaceLayer::hidden() {
+  dropFlight();
+  arrival_.reset();
+  arriving_.reset();
+}
+
 void SpaceLayer::rebuilt() {
+  if (arrival_) return stand();
   if (!out()) return;
   endGlide(true);
   const uint32_t on = ground();
@@ -391,9 +424,11 @@ void SpaceLayer::rebuilt() {
 void SpaceLayer::replaced() {
   if (out()) view_.levels_.clear(), view_.framed_ = {};
   mode_ = Mode::None;
-  item_ = on_ = pending_ = kNone;
+  item_ = on_ = kNone;
   put_.clear();
   glide_ = {};
+  dropFlight();
+  if (const doc::Snapshot of = taken_.lock(); of == nullptr || of != view_.context().doc()) arrival_.reset();  // (replacedAndBuilt)
   pressed_.reset(), clicked_.reset(), hover_.reset(), tag_.reset();
   sent_ = wantOut_ = false;
   openAsked_ = false;
@@ -404,7 +439,12 @@ void SpaceLayer::replaced() {
 // The circuit has the new project now. Opened into the tab that was there, its folder is told before that: the hand-over was made from what is
 // gone, and the view is the new project's own again.
 void SpaceLayer::replacedAndBuilt() {
-  if (const doc::Snapshot of = taken_.lock(); of != nullptr && of == view_.context().doc() && view_.shown()) (void)view_.goToLevel(Level{}, false);
+  if (const doc::Snapshot of = taken_.lock(); of != nullptr && of == view_.context().doc() && view_.shown()) {
+    const std::optional<Arrival> arrival = arrival_;
+    (void)view_.goToLevel(Level{}, false);
+    arrival_ = arrival;
+    stand();
+  }
   taken_.reset();
 }
 
@@ -488,20 +528,92 @@ std::optional<Level> SpaceLayer::toward(const Level& to) const {
 
 void SpaceLayer::go(const Level& l) {
   if (l.kind == Level::Kind::Away) return open(l.id);
-  pending_ = kNone;
   (void)view_.goToLevel(l);
 }
 
 void SpaceLayer::open(uint32_t item) {
+  if (flight_ && flight_->item == item) return;  // (on the way there: the second of two clicks)
   if (space_.state() == SongSpace::State::Missing) {
     view_.context().setStatus("\"" + map()[item].name + "\" cannot be opened: the songs folder is not connected");
     return;
   }
-  endGlide(true);
-  if (!view_.goToLevel({Level::Kind::Away, item})) return;
-  pending_ = item;
-  if (view_.viewAnim_.active) view_.requestFrame();
-  else arrived();
+  dropFlight();
+  std::erase_if(broken_, [&](const auto& b) { return b.first == item; });
+  flight_ = Flight{.item = item, .serial = ++flights_};
+  damage();
+  view_.canvas().infoChanged();
+  const std::weak_ptr<bool> alive = alive_;
+  const auto mine = [this, alive, serial = flights_] { return !alive.expired() && flight_ && flight_->serial == serial; };
+  tabs_.flyTo({.path = map()[item].key.path,
+               .liveSet = map()[item].kind == SongKind::LiveSet,
+               .begin = [this, alive, mine] {
+                 if (mine()) ask();
+                 else if (!alive.expired()) tabs_.cancelFlight();  // (given up before the app came to it)
+               },
+               .arriving = [this, mine] { return mine() && handOver(); },
+               .discards = [this, mine] { return mine() && flight_->discard.lock() == view_.context().doc(); },
+               .stopped = [this, mine, item](const std::string& why) {
+                 if (mine()) turnBack(item, why);
+               }});
+}
+
+// SS.4: a song with changes is asked about before the view leaves it; the other one is being read already.
+void SpaceLayer::ask() {
+  ViewContext& ctx = view_.context();
+  ui::OverlayLayer* over = ui::OverlayLayer::of(view_);
+  if (over == nullptr || !ctx.asksToLeave()) return depart();
+  flight_->step = Flight::Step::Asking;
+  card_ = &askLeave(*over, view_.canvas(), {ctx.projectName(), map()[flight_->item].name, ctx.unsavedRecordings()},
+                    [this, alive = std::weak_ptr<bool>(alive_), serial = flight_->serial](LeaveChoice c) {
+                      if (alive.expired()) return;
+                      card_ = nullptr;
+                      if (flight_ && flight_->serial == serial) answered(c);
+                    });
+  damage();
+}
+
+void SpaceLayer::answered(LeaveChoice c) {
+  ViewContext& ctx = view_.context();
+  switch (c) {
+    case LeaveChoice::Stay: return dropFlight();
+    case LeaveChoice::KeepOpen: return depart();
+    case LeaveChoice::Discard: flight_->discard = ctx.doc(); return depart();
+    case LeaveChoice::Save: break;
+  }
+  const auto then = [this, alive = std::weak_ptr<bool>(alive_), serial = flight_->serial](void (SpaceLayer::*next)()) {
+    return [=] {
+      if (!alive.expired() && flight_ && flight_->serial == serial) (this->*next)();
+    };
+  };
+  ctx.requestSave(then(&SpaceLayer::depart), then(&SpaceLayer::dropFlight));  // (Save As answers later)
+}
+
+void SpaceLayer::closeCard() {
+  LeaveCard* c = std::exchange(card_, nullptr);
+  if (ui::OverlayLayer* over = c != nullptr ? ui::OverlayLayer::of(view_) : nullptr; over != nullptr && over->isOpen(*c)) over->close(*c);
+}
+
+void SpaceLayer::depart() {
+  Flight f = *std::exchange(flight_, std::nullopt);  // (being sent somewhere ends any other)
+  const View from = view_.canvas().view();
+  if (!view_.goToLevel({Level::Kind::Away, f.item})) {
+    tabs_.cancelFlight();
+    view_.context().setStatus("\"" + map()[f.item].name + "\" is not in the songs folder any more");
+    return;
+  }
+  f.step = Flight::Step::Flying;
+  // The further the longer: how many times it doubles or halves in size, and how many widths of the canvas lie between.
+  const View& to = view_.viewAnim_.active ? view_.viewAnim_.to : from;
+  const double w = view_.canvas().rect().w / px(), far = std::min(from.zoom, to.zoom);
+  const double across = std::hypot(from.x + 0.5 * w / from.zoom - to.x - 0.5 * w / to.zoom, from.y - to.y) * far / std::max(w, 1.0);
+  f.seconds = std::clamp(kFlyLeast + 0.05 * (std::fabs(std::log2(to.zoom / from.zoom)) + 2.0 * across), kFlyLeast, kFlyMost);
+  flight_ = f;
+  view_.requestFrame();
+}
+
+const std::string* SpaceLayer::whyNot(uint32_t item) const {
+  const auto at = std::find_if(broken_.begin(), broken_.end(), [&](const auto& b) { return b.first == item; });
+  return at != broken_.end() ? &at->second : nullptr;
 }
 
 namespace {
@@ -512,28 +624,70 @@ ui::FloatingWindow* windowOf(const ui::Widget& w) {  // nullptr: shown in place
 }
 }  // namespace
 
-void SpaceLayer::arrived() {
-  const uint32_t i = std::exchange(pending_, kNone);
-  if (!out() || !(view_.levels_.back() == Level{Level::Kind::Away, i})) return;  // (it went elsewhere)
-  const SongItem& it = map()[i];
-  const bool set = it.kind == SongKind::LiveSet;
-  view_.context().setStatus((set ? "Importing \"" : "Opening \"") + it.name + "\"");
-  space_.going = SongSpace::Going{it.key.path, set};
-  if (const ui::FloatingWindow* w = windowOf(view_)) space_.going->window = w->geometry(), space_.going->filled = w->filled();
-  sent_ = true;
-  // This song plays on until the other's tab is shown, and stays in its own as it is: nothing to ask.
-  if (set) tabs_.importTab(it.key.path);
-  else tabs_.openTab(it.key.path);
-  (void)space_.afterwards([this, alive = std::weak_ptr<bool>(alive_)] {
-    if (!alive.expired() && sent_ && space_.going) failed();
-  });
+// Every frame of the flight, and of the wait at its end.
+void SpaceLayer::wait(double now) {
+  Flight& f = *flight_;
+  if (!out() || !(view_.levels_.back() == Level{Level::Kind::Away, f.item})) return dropFlight();  // (its folder has gone meanwhile)
+  const ProjectTabs::FlightState s = tabs_.flight();
+  if (f.step == Flight::Step::Flying && !glide_.on && !view_.viewAnim_.active) {
+    f.step = Flight::Step::There;
+    f.since = now;
+    damage();  // (its word: this frame is seen before anything is opened)
+    if (!s.ready || map()[f.item].kind == SongKind::LiveSet)
+      view_.context().setStatus((map()[f.item].kind == SongKind::LiveSet ? "Importing \"" : "Loading \"") + map()[f.item].name + "\"");
+    tabs_.land();
+  }
+  const double waited = f.since >= 0.0 ? now - f.since : 0.0;
+  float ring = s.ready ? 1.0f : kRingRead * s.read;
+  if (!s.ready && s.read >= 1.0f) ring += (0.96f - kRingRead) * static_cast<float>(1.0 - std::exp(-0.4 * waited));
+  const auto seconds = static_cast<uint32_t>(waited);
+  if (ring > f.ring + 0.002f || seconds != f.waited) damage();
+  f.ring = std::max(f.ring, ring), f.waited = seconds;
+  view_.requestFrame();
 }
 
-// It did not come up (the reason is in the status line): back to its folder.
-void SpaceLayer::failed() {
+// Its tab is shown next: what that one's circuit is to know (takeOver). false: nobody waits for it.
+bool SpaceLayer::handOver() {
+  const uint32_t i = flight_->item;
+  if (flight_->step != Flight::Step::There || !view_.shown() || !out() || !(view_.levels_.back() == Level{Level::Kind::Away, i}) || !refresh()) {
+    flight_.reset();
+    return false;
+  }
+  space_.going = SongSpace::Going{map()[i].key.path, map()[i].kind == SongKind::LiveSet};
+  if (const ui::FloatingWindow* w = windowOf(view_)) space_.going->window = w->geometry(), space_.going->filled = w->filled();
+  const SpaceRect& r = geo_.rect(i);
+  const View& v = view_.canvas().view();
+  space_.going->item = i;
+  space_.going->at = {static_cast<float>((r.x0 - v.x) * v.zoom), static_cast<float>((r.y0 - v.y) * v.zoom), static_cast<float>((r.x1 - v.x) * v.zoom),
+                      static_cast<float>((r.y1 - v.y) * v.zoom)};
+  sent_ = true;
+  (void)space_.afterwards([this, i, alive = std::weak_ptr<bool>(alive_)] {
+    if (!alive.expired() && sent_ && space_.going) turnBack(i, {});  // (it is there, but has no circuit that takes it)
+  });
+  return true;
+}
+
+// It does not come: back to its folder. The app has said why in the status line, or this does.
+void SpaceLayer::turnBack(uint32_t item, const std::string& why) {
+  flight_.reset();
+  closeCard();
   sent_ = false;
   space_.going.reset();
-  if (out() && view_.levels_.size() > 1) (void)view_.goToLevel(view_.levels_[view_.levels_.size() - 2]);
+  if (!why.empty()) {
+    broken_.emplace_back(item, why);
+    view_.context().setStatus(why);
+  }
+  if (out() && view_.levels_.size() > 1 && view_.levels_.back() == Level{Level::Kind::Away, item}) (void)view_.goToLevel(view_.levels_[view_.levels_.size() - 2]);
+  damage();
+}
+
+void SpaceLayer::dropFlight() {
+  if (!flight_) return;
+  flight_.reset();
+  closeCard();
+  tabs_.cancelFlight();
+  damage();
+  view_.canvas().infoChanged();
 }
 
 void SpaceLayer::home() {
@@ -561,11 +715,35 @@ void SpaceLayer::takeOver() {
   if (view_.canvas().rect().empty() && view_.tree() != nullptr) view_.tree()->layoutNow();  // (a tab made just now: nothing has a size yet)
   (void)view_.goToLevel(Level{}, false);
   taken_ = view_.context().doc();
+  sent_ = false;  // (opened into this very tab)
+  flight_.reset();
+  if (from.item < map().items().size() && from.at.x1 > from.at.x0) {
+    arrival_ = Arrival{from.item, from.at};
+    space_.arriving = arriving_ = std::make_shared<const bool>(true);
+    stand();
+    view_.requestFrame();
+  }
   space_.opened();
 }
 
+// The Master fitted into the place its island had, as it is on the map (SpaceGeo): so what lies round it does not move either.
+void SpaceLayer::stand() {
+  ui::Rect r;
+  if (!arrival_) return;
+  if (!view_.levelRect(Level{}, r) || !(r.x1 > r.x0) || !(r.y1 > r.y0)) return arrival_.reset();
+  const ui::Rect& at = arrival_->at;
+  View v;
+  v.zoom = std::min((at.x1 - at.x0) / static_cast<double>(r.x1 - r.x0), (at.y1 - at.y0) / static_cast<double>(r.y1 - r.y0));
+  v.x = 0.5 * (static_cast<double>(r.x0) + r.x1) - 0.5 * (static_cast<double>(at.x0) + at.x1) / v.zoom;
+  v.y = 0.5 * (static_cast<double>(r.y0) + r.y1) - 0.5 * (static_cast<double>(at.y0) + at.y1) / v.zoom;
+  setView(v);
+  damage();
+}
+
 void SpaceLayer::songOpened() {
-  if (std::exchange(sent_, false)) home();
+  if (!std::exchange(sent_, false)) return;
+  flight_.reset();  // (it has arrived)
+  home();
 }
 
 // ---- the pointer ----------------------------------------------------------------------------------------------------
@@ -590,6 +768,11 @@ bool SpaceLayer::pointer(const ui::PointerEvent& e) {
   using T = ui::PointerType;
   ProjectCanvas& c = view_.canvas();
   c.hoverStep({});  // (what was lit in the song on the way out)
+  if (view_.readout().edge != kNone) {  // … and the cable that was read
+    ui::PointerEvent gone = e;
+    gone.type = T::Leave;
+    (void)c.CircuitCanvas::onPointer(gone);
+  }
   switch (e.type) {
     case T::Wheel: {  // (not the canvas's: a face under the pointer, a few pixels high here, is not meant)
       const float step = 48.0f * static_cast<float>(px());
@@ -635,7 +818,7 @@ bool SpaceLayer::pointer(const ui::PointerEvent& e) {
           dragAll_ = view_.framedNow() || (view_.viewAnim_.active && view_.animTarget_.on);
           view_.viewAnim_.active = false;
           view_.animTarget_ = {};
-          pending_ = kNone;
+          dropFlight();
           mode_ = Mode::Drag;
           item_ = i, on_ = on;
           const auto [x, y] = world(press_);
@@ -719,7 +902,7 @@ bool SpaceLayer::key(const ui::KeyEvent& e) {
       if (e.key == ui::key::kEscape) cancel();
       return true;
     }
-    if (pending_ != kNone) pending_ = kNone;  // (back from the song it was on the way to)
+    dropFlight();  // (back from the song it was on the way to)
     (void)view_.zoomOut();
     return true;
   }
@@ -758,9 +941,11 @@ ui::InfoText SpaceLayer::info() const {
   const std::string next = hover_ && !(*hover_ == *tag_) ? "Click: the view goes to " + nameOf(*hover_) + ". Double click: " : "Click: ";
   constexpr const char* kDrag = " A drag puts it elsewhere on the map; no file is moved.";
   if (it.kind == SongKind::Folder) return {name, kindOf(*tag_) + ". " + (hover_ ? next + "all of it in view." : std::string()) + (tag_->id == map().root() ? "" : kDrag)};
+  if (flight_ && flight_->item == tag_->id) return {name, "On the way there. Q or Esc goes back; the song that is open plays on until this one is there."};
+  if (const std::string* why = whyNot(tag_->id)) return {name, *why + ". " + next + "tries again." + kDrag};
   const std::string day = library::songDay(it.changed);
   return {name, (it.kind == SongKind::LiveSet ? "An Ableton Live Set" : "A song") + (day.empty() ? std::string() : ", last changed on " + day) + ". " + next +
-                    (it.kind == SongKind::LiveSet ? "imports it as a new project" : "opens it") + "; the song that is open stays in its tab." + kDrag};
+                    (it.kind == SongKind::LiveSet ? "imports it as a new project" : "goes to it") + "; the song that is open plays on until then, and asks first if it has changes." + kDrag};
 }
 
 std::vector<ui::MenuItem> SpaceLayer::menuOf(const Level& l, bool contents) {

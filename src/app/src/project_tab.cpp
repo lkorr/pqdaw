@@ -41,8 +41,10 @@
 #include "pq/views/project_patch/project_patch_view.h"
 #include "pq/views/sample_analysis.h"
 #include "pq/views/shell/recover_recordings.h"
+#include "pq/views/song_space.h"
 #include "pq/views/waveforms.h"
 #include "shell_events.h"
+#include "song_flight.h"
 
 namespace pq::app {
 
@@ -136,7 +138,10 @@ Result<std::unique_ptr<ProjectTab>> ProjectTab::create(const AppServices& app, u
     // SW.U4: in the window a project that does not open leaves the app on its new empty set, the status line saying why
     // and what to do next (ViewContext::openProject), instead of quitting before a window shows. A screenshot of
     // something else would be a wrong picture: an error there.
-    if (Status s = ctx.openProject(o.project); !s) {
+    if (o.read != nullptr) {
+      ctx.openProject(o.project, std::move(o.read->project), o.read->repairs);
+      ctx.fitTimeWindow();
+    } else if (Status s = ctx.openProject(o.project); !s) {
       if (o.mustLoad) return Error{s.error().code, ctx.status(), {}};
       std::fprintf(stderr, "pqdaw: %s\n", ctx.status().c_str());
     } else {
@@ -409,6 +414,10 @@ void ProjectTab::onEvent(int32_t code) {
     case kEditorPump: pumpEditors(); break;  // VP.6
     case kPluginPump:                        // VP.4
       if (!link_) break;
+      if (arriving()) {  // (what asked for the pump goes on asking until there is one)
+        startTimer(app_.userEvent, kPluginPump, 0.05, id_);
+        break;
+      }
       pumpPlugins();
       if (!pluginPollArmed_ && link_->pluginPollSeconds() > 0.0) {
         pluginPollArmed_ = true;
@@ -418,7 +427,7 @@ void ProjectTab::onEvent(int32_t code) {
     case kPluginPoll:  // VP.4: one timer, re-armed while plugins exist
       pluginPollArmed_ = false;
       if (!link_ || !(link_->pluginPollSeconds() > 0.0)) break;
-      pumpPlugins();
+      if (!arriving()) pumpPlugins();
       pluginPollArmed_ = true;
       startTimer(app_.userEvent, kPluginPoll, link_->pluginPollSeconds(), id_);
       break;
@@ -444,6 +453,12 @@ void ProjectTab::pumpEditors() {
 
 // VP.4. Then the editors': their resize requests (BR.S: a plugin just created, also a pending one (PB.8): its editor's
 // entry).
+// SS.3: the circuit comes to rest on the song that was gone to: half a second in which no plugin loads (one takes up to seconds, and the view would
+// stand still half way). A minimised window has no frames for it to come to rest in.
+bool ProjectTab::arriving() const {
+  return app_.songSpace && !app_.songSpace->arriving.expired() && !(app_.hwnd != nullptr && IsIconic(static_cast<HWND>(app_.hwnd)) != 0);
+}
+
 void ProjectTab::pumpPlugins() {
   pluginWake_.beginPump();
   if (PluginPool* pool = link_->pluginPool())  // BIGSET-1: a minimised window presents nothing to wait for

@@ -33,6 +33,7 @@
 #include "pq/views/shell/recover_recordings.h"
 #include "pq/views/song_space.h"
 #include "shell_events.h"
+#include "song_flight.h"
 
 namespace pq::app {
 
@@ -232,6 +233,21 @@ Result<std::unique_ptr<ShellApp>> ShellApp::create(WindowHost host, SDL_Window* 
   sv.songSpace->onFolder = [](const std::string& dir) {
     if (const Status s = saveSongsFolderSetting(userSettingsPath(), dir); !s.ok()) std::fprintf(stderr, "pqdaw: %s\n", s.error().message.c_str());
   };
+  // SS.3
+  app->flight_ = std::make_unique<SongFlight>(SongFlight::Host{
+      [raw](std::function<void()> fn) { raw->post(std::move(fn)); },
+      [raw](const std::string& dir) {
+        return std::any_of(raw->tabs_.begin(), raw->tabs_.end(), [&](const auto& t) { return views::sameFolder(t->context().projectDir(), dir); });
+      },
+      [raw] { raw->endTake(raw->front()); },
+      [raw](const Flight& f, ReadProject* read) {
+        const uint32_t from = raw->front().id();
+        const doc::Snapshot discarded = f.discards && f.discards() ? raw->front().context().doc() : nullptr;
+        const bool shown = f.liveSet ? raw->importNow(f.path) : raw->openNow(f.path, read);
+        if (shown) raw->notifyTabs();  // (it may have been this very tab: saved there since)
+        if (shown) raw->flown(from, discarded);
+        return shown ? std::string() : raw->front().context().status();
+      }});
   // TH.1; TB.5: a tab shown again takes over the choice another tab made (ProjectTab::follow), which is applied already.
   sv.applyTheme = [raw](std::string_view id, const ui::ThemeParts& parts) {
     if (raw->theme_.first == id && raw->theme_.second == parts) return;
@@ -382,6 +398,7 @@ void ShellApp::startIndexer(const views::Library& lib) {
 }
 
 ShellApp::~ShellApp() {
+  flight_.reset();  // SS.3: its thread has ended
   if (host_.showTree) host_.showTree(nullptr);
   if (watchdog_) watchdog_->setQuitting(true);  // PB.6: a plugin hanging the shutdown ends the process (no question)
   // AS.1: a clean quit (confirmQuit let it go ahead, or nothing differs from the saved file) deletes the autosave; any
@@ -461,6 +478,18 @@ void ShellApp::importTab(std::string als) {
   post([this, als = std::move(als)] { importNow(als); });
 }
 
+// SS.3
+void ShellApp::flyTo(Flight f) {
+  post([this, f = std::move(f)] { flight_->start(f); });
+}
+views::ProjectTabs::FlightState ShellApp::flight() const { return flight_ != nullptr ? flight_->state() : FlightState{}; }
+void ShellApp::land() {
+  post([this] { flight_->land(); });
+}
+void ShellApp::cancelFlight() {
+  if (flight_ != nullptr) flight_->cancel();
+}
+
 uint32_t ShellApp::inputsBehind(const ProjectTab* shown) const {
   uint32_t n = 0;
   for (const auto& t : tabs_)
@@ -481,8 +510,11 @@ void ShellApp::invalidateTrees() {
 
 void ShellApp::activate(size_t i) {
   if (i >= tabs_.size() || i == front_) return;
+  flight_->end();
   ProjectTab& old = front();
   ProjectTab& next = *tabs_[i];
+  if (next.id() == wayBack_) wayBack_ = 0;
+  std::erase_if(gone_, [&](const Gone& g) { return g.tab == next.id(); });
   old.letGo();
   if (preview_) preview_->stop();
   if (audio_ && audio_->testTone()) audio_->setTestTone(false, -20.0f, 440.0f);  // a switch stops everything that sounds
@@ -505,10 +537,10 @@ void ShellApp::activate(size_t i) {
   notifyTabs();
 }
 
-Result<size_t> ShellApp::addTab(const std::string& project) {
+Result<size_t> ShellApp::addTab(const std::string& project, ReadProject* read) {
   const views::AudioSettings audio = audio_ ? audio_->settings() : startAudio_;
   auto made = ProjectTab::create(services_, ++lastTabId_, host_.makeTree(),
-                                 {.project = project, .mustLoad = true, .playback = front().link() != nullptr, .like = &front()}, audio);
+                                 {.project = project, .mustLoad = true, .playback = front().link() != nullptr, .like = &front(), .read = read}, audio);
   if (!made) return std::move(made).error();
   tabs_.push_back(std::move(*made));
   ProjectTab& t = *tabs_.back();
@@ -523,38 +555,43 @@ bool ShellApp::replaceable(ProjectTab& t) {
   return t.context().untouched() && !t.working() && (t.link() == nullptr || (!t.link()->recordingActive() && !t.link()->takeWaits()));
 }
 
-void ShellApp::openNow(const std::string& dir) {
+bool ShellApp::openNow(const std::string& dir, ReadProject* read) {
+  flight_->end();
   if (!dir.empty()) {
     for (size_t i = 0; i < tabs_.size(); ++i)
       if (views::sameFolder(tabs_[i]->context().projectDir(), dir)) {
         activate(i);
         front().context().setStatus(front().context().projectName() + " is open already");
-        return;
+        return true;
       }
     if (replaceable(front())) {  // as a new window's empty page: nobody wants it kept beside
       front().letGo();
-      if (front().context().openProject(dir).ok()) front().context().fitTimeWindow();
-      return;
+      if (read != nullptr) front().context().openProject(dir, std::move(read->project), read->repairs);
+      else if (!front().context().openProject(dir).ok()) return false;
+      front().context().fitTimeWindow();
+      return true;
     }
   }
-  const Result<size_t> made = addTab(dir);
+  const Result<size_t> made = addTab(dir, read);
   if (!made) {
     front().context().setStatus(dir.empty() ? "Could not open another project: " + made.error().message : made.error().message);
-    return;
+    return false;
   }
   activate(*made);
   if (dir.empty()) front().context().fitTimeWindow();  // BR22.L: (the default zoom)
   front().context().setStatus(dir.empty() ? std::string("New project") : front().context().status());
+  return true;
 }
 
-void ShellApp::importNow(const std::string& als) {
+bool ShellApp::importNow(const std::string& als) {
+  flight_->end();
   const bool here = replaceable(front());
   size_t at = front_;
   if (!here) {
     const Result<size_t> made = addTab({});
     if (!made) {
       front().context().setStatus("Could not open another project: " + made.error().message);
-      return;
+      return false;
     }
     at = *made;
   }
@@ -562,14 +599,18 @@ void ShellApp::importNow(const std::string& als) {
   if (c.importAbletonSetFile(als, true)) {
     c.fitTimeWindow();
     activate(at);
-  } else if (!here) {
+    return true;
+  }
+  if (!here) {
     const std::string why = c.status();
     destroyTab(at);
     front().context().setStatus(why);
   }
+  return false;
 }
 
 void ShellApp::recoverNow(Sessions sessions, Sessions rest) {
+  flight_->end();
   uint32_t show = 0;  // the first one recovered
   std::vector<uint32_t> done;
   Sessions left;  // still offered
@@ -629,13 +670,19 @@ void ShellApp::recoverNow(Sessions sessions, Sessions rest) {
   left.insert(left.end(), std::make_move_iterator(rest.begin()), std::make_move_iterator(rest.end()));
   (void)views::offerRecordingRecovery(front().shell(), std::move(left));
 }
-void ShellApp::closeNow(uint32_t id) {
-  size_t i = indexOf(id);
-  if (i == kNone) return;
-  ProjectTab& t = *tabs_[i];
+
+void ShellApp::endTake(ProjectTab& t) {
   t.shell().cancelInteraction();  // (a take waits while a control is held, a preview is not to be saved)
   if (t.link() != nullptr) t.link()->endRecording();  // the take is in the document before anything is asked
   t.takeFinished();                                   // ... and what waited for the drag that ends here (a bounce, dropped files)
+}
+
+void ShellApp::closeNow(uint32_t id) {
+  size_t i = indexOf(id);
+  if (i == kNone) return;
+  if (i == front_) flight_->end();
+  ProjectTab& t = *tabs_[i];
+  endTake(t);
   if (tabs_.size() == 1 && replaceable(t)) return;    // the one empty project: there is nothing to close
   if (t.working() || t.context().asksToLeave()) {
     activate(i);
@@ -651,10 +698,44 @@ void ShellApp::closeNow(uint32_t id) {
     }
   }
   if (i == front_) activate(i + 1 < tabs_.size() ? i + 1 : i - 1);
+  leaveTab(i);
+}
+
+void ShellApp::leaveTab(size_t i) {
+  ProjectTab& t = *tabs_[i];
   t.context().leave();
   sayKept(t);
   t.closeAutosave(true);
   destroyTab(i);
+}
+
+// SS.4. The song that was left stays, stopped: the way back is instant and has its undo steps. Its tab goes when a third song has come, or, its changes
+// with it, when that is what was said of it.
+void ShellApp::flown(uint32_t from, doc::Snapshot discarded) {
+  if (const uint32_t before = std::exchange(wayBack_, 0); before != 0 && before != from) gone_.push_back({before, nullptr});
+  if (from != front().id()) {
+    if (discarded != nullptr) gone_.push_back({from, std::move(discarded)});
+    else if (!tabById(from)->context().asksToLeave()) wayBack_ = from;
+  }
+  closeGone();
+}
+
+void ShellApp::closeGone(bool now) {
+  constexpr uint64_t kHandsOff = 1'000'000'000;
+  if (gone_.empty()) return;
+  if (!now && ((services_.songSpace && !services_.songSpace->arriving.expired()) || (lastInput_ != 0 && SDL_GetTicksNS() - lastInput_ < kHandsOff)))
+    return startTimer(userEvent_, kCloseGone, 0.1);
+  for (const Gone& g : std::exchange(gone_, {})) {
+    const size_t i = indexOf(g.tab);
+    if (i == kNone || i == front_) continue;
+    ProjectTab& t = *tabs_[i];
+    t.takeFinished();
+    if (const char* what = t.working(); what != nullptr) {
+      if (g.discarded != nullptr) front().context().setStatus("\"" + t.context().projectName() + "\" is still " + what + ": it stays in its tab");
+      continue;
+    }
+    if (g.discarded != nullptr ? g.discarded == t.context().doc() : !t.context().asksToLeave()) leaveTab(i);
+  }
 }
 
 void ShellApp::destroyTab(size_t i) {
@@ -673,6 +754,8 @@ void ShellApp::destroyTab(size_t i) {
 
 // Every changed project is shown and asked about in turn, the one shown first. Any Cancel keeps all of them as they are.
 bool ShellApp::askAllToLeave() {
+  flight_->end();
+  closeGone(true);  // (answered already)
   if (!std::exchange(quitAgain_, false)) {
     goUnsaved_.clear();
     stopWork_ = false;
@@ -686,9 +769,7 @@ bool ShellApp::askAllToLeave() {
     if (t->id() != ids.front()) ids.push_back(t->id());
   for (const uint32_t id : ids) {
     ProjectTab& t = *tabById(id);
-    t.shell().cancelInteraction();  // as closeNow
-    if (t.link() != nullptr) t.link()->endRecording();
-    t.takeFinished();
+    endTake(t);  // as closeNow
     if (const char* what = t.working(); what != nullptr && !stopWork_) {
       activate(indexOf(id));
       if (host_.drawNow) host_.drawNow();
@@ -754,6 +835,7 @@ void ShellApp::syncTextInput() {
 
 bool ShellApp::handleEvent(const SDL_Event& e, bool /*consumedByTree*/) {
   ++events_;
+  if (e.type >= SDL_EVENT_KEY_DOWN && e.type <= SDL_EVENT_MOUSE_WHEEL) lastInput_ = SDL_GetTicksNS();
   if (e.type == userEvent_) {
     switch (e.user.code) {
       case kDialogResult: dialogs_->deliver(e.user); break;
@@ -765,6 +847,7 @@ bool ShellApp::handleEvent(const SDL_Event& e, bool /*consumedByTree*/) {
       }
       case kOsDrag: drainOsDrags(); break;
       case kBugScript: runBugScriptStep(); break;
+      case kCloseGone: closeGone(); break;
       case kSignalWake:
       case kMidiNotes:
       case kEditorPump:

@@ -297,17 +297,17 @@ uint32_t SpaceGeo::at(const SongMap& map, double x, double y) const {
   return in;
 }
 
-const SpaceGeo::SongShape& SpaceGeo::songShape(const library::TagKey& key) {
-  static const std::array<SongShape, 16> kShapes = [] {
-    std::array<SongShape, 16> all;
+const SpaceGeo::SongShape& SpaceGeo::songShape(const library::TagKey& key, bool close) {
+  static constexpr uint32_t kForms = 16;
+  static const std::array<SongShape, 2 * kForms> kShapes = [] {  // (from afar, then close)
+    std::array<SongShape, 2 * kForms> all;
     IslandBuilder builder;
     IslandParams to;
     to.distance = 13.0f;
     to.smoothing = 17.0f;
     to.ease = 17.0f;
     to.gap = 60.0f;
-    to.tolerance = 0.25f;
-    for (uint32_t i = 0; i < all.size(); ++i) {
+    for (uint32_t i = 0; i < kForms; ++i) {
       const auto part = [&](uint32_t n) {  // 0 … 1
         uint32_t h = (i + 1) * 2654435761u ^ (n + 1) * 2246822519u;
         h ^= h >> 15, h *= 3266489917u, h ^= h >> 16;
@@ -318,18 +318,23 @@ const SpaceGeo::SongShape& SpaceGeo::songShape(const library::TagKey& key) {
       const std::array<IslandRect, 3> in{{{13.0f, 15.0f + 11.0f * part(2), a + 6.0f, 49.0f - 9.0f * part(3), 0.0f},
                                           {a, 13.0f + 5.0f * part(4), b, 49.0f - 5.0f * part(5), 0.0f},
                                           {b - 6.0f, 15.0f + 12.0f * part(6), 87.0f, 49.0f - 10.0f * part(7), 0.0f}}};
-      IslandOutline o;
-      builder.build(in, {}, {}, to, o);
-      const IslandRect& r = o.bounds;
-      for (const Point2 p : o.line(0)) all[i].line.push_back({(p.x - r.x0) / (r.x1 - r.x0), (p.y - r.y0) / (r.y1 - r.y0)});
-      builder.fill(all[i].line, all[i].fill);
+      IslandRect r{};
+      for (const bool fine : {false, true}) {
+        SongShape& s = all[fine ? kForms + i : i];
+        IslandOutline o;
+        to.tolerance = fine ? 0.02f : 0.25f;  // of 100: a third of a pixel on 1,900
+        builder.build(in, {}, {}, to, o);
+        if (!fine) r = o.bounds;  // (one frame for both: they lie on each other)
+        for (const Point2 p : o.line(0)) s.line.push_back({(p.x - r.x0) / (r.x1 - r.x0), (p.y - r.y0) / (r.y1 - r.y0)});
+        builder.fill(s.line, s.fill);
+      }
     }
     return all;
   }();
   Hash h;
   if (key.hasFileId()) for (const uint8_t b : key.fileId) h.add(static_cast<uint64_t>(b));
   else for (const char c : key.path) h.add(static_cast<uint64_t>(static_cast<uint8_t>(c)));
-  return kShapes[(h.h >> 7) % kShapes.size()];
+  return kShapes[(h.h >> 7) % kForms + (close ? kForms : 0)];
 }
 
 }  // namespace pq::views::project_patch

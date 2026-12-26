@@ -345,6 +345,7 @@ void ProjectPatchView::setShown(bool on, bool animate) {
       return;  // hidden when the morph ends
     }
     slot->setVisible(false);
+    if (space_ != nullptr) space_->hidden();  // SS.3
     canvas_->hideFaces();  // SM.10: off the screen (a face's voice reader may stop sampling)
     if (costSource_ != nullptr && showCosts_) costSource_->setCostMetering(false);
     refreshTransport();  // hidden: the playhead timer stops
@@ -357,6 +358,7 @@ void ProjectPatchView::setShown(bool on, bool animate) {
 }
 
 void ProjectPatchView::floatingClosed() {
+  if (space_ != nullptr) space_->hidden();  // SS.3
   canvas_->hideFaces();  // SM.10
   if (costSource_ != nullptr && showCosts_) costSource_->setCostMetering(false);
   refreshTransport();  // hidden: the playhead timer stops
@@ -611,7 +613,7 @@ void ProjectPatchView::onFrame(double now) {
       if (animTargetView(to)) viewAnim_.to = to;
     }
     const bool far = animTarget_.on && animTarget_.inProject();  // IS.5
-    const double p = std::clamp((now - viewAnim_.start) / (far ? kFlightSeconds : kViewAnimSeconds), 0.0, 1.0);
+    const double p = std::clamp((now - viewAnim_.start) / (far ? (space_ != nullptr ? space_->flightSeconds() : kFlightSeconds) : kViewAnimSeconds), 0.0, 1.0);
     const double e = static_cast<double>(smooth(static_cast<float>(p)));
     // Zoom interpolated geometrically, the centre linearly in world units.
     const double z = viewAnim_.from.zoom * std::pow(viewAnim_.to.zoom / viewAnim_.from.zoom, e);
@@ -1451,7 +1453,7 @@ bool ProjectPatchView::openCircuit(doc::TrackId track, doc::DeviceId device, boo
   }
   viewAnim_.active = false;
   focus_ = device.valid() ? device : doc::DeviceId{};
-  if (bandFolded(track)) setBandFolded(track, false);  // CI.1: what is asked for is shown
+  if (!wholeSong() && bandFolded(track)) setBandFolded(track, false);  // CI.1: what is asked for is shown (no island is folded: nothing to change, nor to save)
   if (focus_.valid()) frameDevice(focus_, animate);
   else focusBand(track, animate);
   canvas_->markDirty();
@@ -4489,7 +4491,11 @@ project_patch::ProjectPatchView& installProjectPatch(Shell& shell) {
     if (InlineCircuits* in = inlineCircuits(shell); in != nullptr && in->active()) return in->open(track, device);  // CI.1
     return view.openCircuit(track, device);
   });
-  ctx.setViewAction("view.trackCircuit", [&ctx] { (void)ctx.openProjectCircuit(ctx.selectedTrack()); });
+  ctx.setViewAction("view.trackCircuit", [&ctx, &view, &shell] {
+    const InlineCircuits* in = inlineCircuits(shell);
+    if (!ctx.selectedTrack().valid() && view.wholeSong() && (in == nullptr || !in->active())) return view.setShown(true);  // IS.5: none: all of the song
+    (void)ctx.openProjectCircuit(ctx.selectedTrack());
+  });
   // A clip opened from a band lane: its editor takes the keyboard (as a double-click in the arrangement does).
   view.onOpenClip = [&shell](const doc::ClipRef& ref) {
     if (shell.context().openFloatingClip(ref, true)) return;  // PR.1: Floating: its window takes the keyboard

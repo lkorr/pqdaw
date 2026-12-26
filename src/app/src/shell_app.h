@@ -45,6 +45,8 @@ class SdlFileDialogs;
 class AudioDeviceManager;
 class MidiInputService;
 class MtsEspMaster;
+class SongFlight;
+struct ReadProject;
 
 // What the window loop does for the tabs (TB.5).
 struct WindowHost {
@@ -92,14 +94,19 @@ public:
   void openTab(std::string dirUtf8) override;
   void importTab(std::string alsPathUtf8) override;
   void recoverTabs(Sessions sessions, Sessions rest) override;
+  void flyTo(Flight f) override;  // SS.3: what is read meanwhile and when it is shown: song_flight.h
+  FlightState flight() const override;
+  void land() override;
+  void cancelFlight() override;  // (this one is not posted: it replaces nothing)
   std::string projectOpenIn(std::string_view dirUtf8, const views::ViewContext& asking) const override;
   // ---- the same, now (not from inside a tree's dispatch) ----
   static constexpr size_t kNone = ~size_t{0};
   size_t indexOf(uint32_t id) const noexcept;  // kNone: closed
   ProjectTab* tabById(uint32_t id) noexcept;  // null: closed
   void activate(size_t tab);
-  void openNow(const std::string& dirUtf8);  // "" an untitled project
-  void importNow(const std::string& alsPathUtf8);
+  // "" an untitled project; `read`: it was read already (SS.3). false: it does not open; the status line says why.
+  bool openNow(const std::string& dirUtf8, ReadProject* read = nullptr);
+  bool importNow(const std::string& alsPathUtf8);
   void recoverNow(Sessions sessions, Sessions rest);
   void closeNow(uint32_t id);
   ui::DropEffect onOsDrag(const OsDragEvent& e);  // files over the window (T5.7; OsDropTarget's sink)
@@ -120,8 +127,12 @@ public:
 private:
   ShellApp(WindowHost host, SDL_Window* window);
   void post(std::function<void()> fn);           // on the UI thread, when the event in hand is over
-  Result<size_t> addTab(const std::string& project);  // made and wired, not shown
+  Result<size_t> addTab(const std::string& project, ReadProject* read = nullptr);  // made and wired, not shown
+  void endTake(ProjectTab& t);                   // before anything is asked of it: a drag, a take, what waited for them
+  void leaveTab(size_t tab);                     // … nothing is asked any more: its files are left as a clean end leaves them, then:
   void destroyTab(size_t tab);                   // not the one shown
+  void flown(uint32_t from, doc::Snapshot discarded);  // SS.4: a flight has arrived from that tab
+  void closeGone(bool now = false);
   bool replaceable(ProjectTab& t);               // nothing in it would be missed
   uint32_t inputsBehind(const ProjectTab* shown) const;  // the input channels the other projects use
   void syncOpenProjects();                       // the browser's places: every open project's folder
@@ -160,6 +171,15 @@ private:
   std::unique_ptr<ToneService> tone_;          // VZ.3: the displays' tone preview (the output's monitor tone)
   std::unique_ptr<library::Indexer> indexer_;  // T5.10: the browser index of the places
   std::unique_ptr<BugReporter> bug_;           // T5.x-bugreport
+  std::unique_ptr<SongFlight> flight_;         // SS.3
+  // SS.4: the tab the last flight left, while it was not shown since: closed at the next one, when nothing in it would be missed.
+  uint32_t wayBack_ = 0;
+  struct Gone {
+    uint32_t tab = 0;
+    doc::Snapshot discarded;  // "Don't Save" was said of this; null: only if there is nothing to save
+  };
+  std::vector<Gone> gone_;  // to be closed: that takes up to seconds (its plugins go), so once the view is at rest and the hands were for a moment
+  uint64_t lastInput_ = 0;  // SDL_GetTicksNS
   // PQ_BUGREPORT_SCRIPT: the steps still to run (bug_reporter.h), one per timer tick.
   std::vector<std::string> bugScript_;
   double bugScriptEvery_ = 0.6;  // PF.9: seconds between its steps ("every:<s>")

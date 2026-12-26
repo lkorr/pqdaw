@@ -1491,7 +1491,8 @@ void ProjectCanvas::paintOverlay(ui::PaintContext& ctx) {
   // The hovered wire's readout, at the pointer.
   readoutBox_ = {};
   const ProjectPatchView::Readout& ro = view_.readout();
-  if (ro.edge != kNone && drag_ == Drag::None && ctx.res.uiFonts != nullptr && ctx.res.text != nullptr) {
+  const bool away = view_.songsAround() != nullptr && view_.songsAround()->out();  // SS.1: the pointer has not moved since the view went out by a key
+  if (ro.edge != kNone && !away && drag_ == Drag::None && ctx.res.uiFonts != nullptr && ctx.res.text != nullptr) {
     ui::TextSystem& ts = *ctx.res.text;
     const ui::FontId font = ctx.res.uiFonts->small;
     const int32_t w1 = ts.shape(font, ro.title).advance, w2 = ts.shape(font, ro.value).advance;

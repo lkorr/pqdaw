@@ -937,6 +937,13 @@ SPEC §15 (2026-10-21, M1 review H6): the compile unit is the track, not the pro
   into another tab's folder is refused). Quitting asks about every changed tab and throws away unsaved recordings only
   after the last answer. The browser's places have every open project's folder, the same list in every tab, so a switch
   re-lists nothing.
+  To another song of the songs folder (SS.3; `src/app/src/song_flight.h`, tests/app/test_song_flight.cpp): `flyTo` reads and parses the file on a
+  thread of its own (`doc::loadProject` with a `LoadProgress`: bytes read, stoppable) while the view flies; `land()` opens what was read
+  (`ViewContext::openProject(dir, LoadedProject&&, repairs)`), all on the UI thread as for any tab. One flight at a time, the newest; whatever else opens, shows or closes
+  a tab ends it. Until it lands nothing of the shown project is touched but a recording, which ends. A file saved since it was read is read again.
+  What becomes of the song that was left (SS.4; `flown`, `closeGone`): the circuit has asked about its changes (`pq/views/leave_card.h`), and `Flight::discards` says at the landing
+  whether they are to go with its tab. One without changes is `wayBack_`: closed when the next flight has come to a third song. Both close later, when the view is at rest and the user
+  has not touched anything for a second.
   Heavy tracks that flatten in the background (AF.3): the settings and the CPU reading go with `retarget` to the link shown;
   a parked link asks for nothing. The folder of their renders is one for all links, and so is the `SleepFolderUsers` their
   `FreezeService`s share: a trim or Clear asks every one of them before it deletes a file, a file is claimed while it is
@@ -1232,7 +1239,9 @@ its symbol, a value block a knob, an engine its face. Opening a block opens a gr
   where it lies (an order, By Name / By Date / Shuffle, writes only `now`); the map has its own undo. *Geometry*: `space_geo.h` (pure): the world is the open song's own, its Master never
   moves, the folders are laid round it; when the open song's place in its folder changes it is the ground that goes, and `held` keeps the view on it. *The circuit's part*:
   `space_layer.h`: `levels.cpp` asks it for the levels beyond the song, `ProjectCanvas` hands it pointer and keys while the view is `out()`, it draws under the song
-  (`space_paint.cpp`). Another song opens through `ProjectTabs::openTab`; `SongSpace::going` tells the circuit of the project that comes up to show itself.
+  (`space_paint.cpp`). *To another song* (SS.3): `ProjectTabs::flyTo` reads it while the view flies there and, if need be, waits on its island (a ring shows how far the
+  reading is); `SongSpace::going` tells the circuit of the project that comes up to show itself and where the island was seen: it puts its Master there, under the island,
+  which fades once the song was drawn. `SongSpace::arriving` is held until the view has come to rest: plugins load after that (`ProjectTab::arriving`).
 - **The whole song in the circuit** (IS.5; `ProjectPatchView::wholeSong()`: `Islands`, not embedded; `levels.cpp`, `path_bar.h`). Every track is there whatever is
   selected; a track selected or opened from outside moves the camera (`followSelection`, `goToTracks`), a selection made in the circuit does not. *Levels*
   (`Level`: the song, a track, an opened group, a Math area; from the document: `levelsIn`, `pathTo`): `goToLevel` frames one, `zoomOut` the one around,

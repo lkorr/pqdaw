@@ -67,6 +67,7 @@ set(PQ_VIEWS_SOURCES
   src/shell/tethers.cpp
   src/shell/default_content.cpp
   src/shell/recover_recordings.cpp
+  src/shell/leave_card.cpp  # SS.4: Save and Go / Keep It Open / Don't Save, as another song is gone to
   src/shell/midi_map_list.cpp)
 foreach(sub arrangement audio_clip browser mixer piano_roll macro mos_wheel prefs tunings circuit devices device_chain project_patch bug_report meta panel export visualizer)
   include(${CMAKE_CURRENT_SOURCE_DIR}/src/${sub}/sources.cmake OPTIONAL)

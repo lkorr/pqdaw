@@ -26,7 +26,8 @@ enum : int32_t {
   kPluginPoll = 12,  // (tab) VP.4: the poll (50 ms while plugins exist, else 1 s): what an audio-thread request raised
   kEditorPump = 13,  // (tab) VP.6: the editor host's wake (a captured frame, a mode change: any thread) → EditorHost::pump
   kEditorTick = 14,  // (tab) VP.6: its short timer while a press is followed / a PrintWindow capture is shown
-  kSleepPoll = 15    // (tab) AF.5: a track waits for its render, is rendered or wakes → ProjectLink::pollSleep
+  kSleepPoll = 15,   // (tab) AF.5: a track waits for its render, is rendered or wakes → ProjectLink::pollSleep
+  kCloseGone = 16    // SS.4: the view has come to rest on the song that was gone to → ShellApp::closeGone
 };
 
 inline void* tabTag(uint32_t tab) noexcept { return reinterpret_cast<void*>(static_cast<uintptr_t>(tab)); }

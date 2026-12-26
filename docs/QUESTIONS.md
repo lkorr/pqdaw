@@ -5900,3 +5900,9 @@ Choice: (a) for now (most reversible; the total CPU is what the rule asks about 
 - Options: (a) what is heard there: one signal as it is, lanes that differ as a Merge gives them (their sum x 1/sqrt(N)); (b) their mean
   (x 1/N): 3 equal lanes read as one, 4.8 dB less than the mixer plays; (c) the first lane, as the gain reduction meters do.
 - Choice: (a): at every place the display agrees with a display outside, behind a Merge or at the mixer.
+
+## Q358 · 2026-12-25 · SS.4 · Does going to a song that is open in a tab ask about changes too?
+- Context: in the circuit, a click on another song asks first when this one has changes (Save and Go, Keep It Open, Don't Save). The other song may be open in a tab already, with changes
+  of its own: a click on its tab asks nothing, and going to and fro between two unsaved songs by their islands asks each time.
+- Options: (a) always ask; (b) not when the other one is open: both stay in their tabs, as with a click on a tab; (c) not again for the same state of a song after Keep It Open.
+- Choice: (a): one rule for the islands ("going to a different one would prompt you"). The tabs are there for going to and fro without a question.

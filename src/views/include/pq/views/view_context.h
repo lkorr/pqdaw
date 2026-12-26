@@ -106,6 +106,7 @@ class PatchPlayer;  // pq/views/circuit/patch_player.h
 namespace pq::doc {
 class DeviceLibrary;  // pq/document/devices.h
 struct LoweredProject;  // pq/document/lower.h
+struct LoadedProject;   // pq/document/serialize.h
 class CablePlan;
 class CablePlans;
 struct PaintEq;         // pq/document/paint_eq.h
@@ -233,6 +234,8 @@ inline constexpr std::array<CircuitLayoutChoice, 2> kCircuitLayoutChoices{{
 // app-8: what Don't Save (or, `discard`, the recovery window's Discard) does with `n` takes and bounces, in words.
 std::string untitledTakesText(size_t n);
 std::string discardTakesText(size_t n);
+// The status line's words for a project that does not open: why, and what to do next.
+std::string openFailureText(std::string_view dirUtf8, const Error& e);
 
 // Asked before discarding unsaved changes (new / open / quit).
 enum class SaveChoice : uint8_t { Save, Discard, Cancel };
@@ -562,6 +565,8 @@ public:
   // Loads `dirUtf8` (doc::openProject: history cleared, view state from the file). On failure nothing changes and
   // the error is returned (and shown in the status line). Stops the transport.
   Status openProject(std::string_view dirUtf8);
+  // SS.3: ... with what doc::loadProject has read of it already, on another thread; `repairs`: what that left out. This cannot fail.
+  void openProject(std::string_view dirUtf8, doc::LoadedProject&& loaded, const std::vector<std::string>& repairs);
   // Saves to projectDir(). Fails for an untitled project (use saveProjectAs).
   Status saveProject();
   // Saves to `dirUtf8` (created if needed); the project is then titled `dirUtf8`. M6 review H1: a target inside the
@@ -1094,7 +1099,8 @@ public:
   using ThemeApplier = std::function<void(std::string_view presetId, const ui::ThemeParts& parts)>;
   void setThemeApplier(ThemeApplier fn) { themeApplier_ = std::move(fn); }
   // What file.new / file.open / file.save / file.saveAs do: ask about unsaved changes, pick a path, then call the
-  // explicit-path functions above. `then` runs after a successful operation (e.g. quit after "save and quit").
+  // explicit-path functions above. `then` runs after a successful operation (e.g. quit after "save and quit"); SS.4: `not_`
+  // when it did not happen (Save As given up, an error: the status line says which).
   void requestNew();
   void requestOpen();  // AL.1: an .als picked here is imported as a new project (importAbletonSetFile)
   // AL.1: File → Import Ableton Set…: asks about unsaved changes, then a new project holding the picked set.
@@ -1104,8 +1110,8 @@ public:
   // not a readable set (the status line says why; nothing changed).
   bool importAbletonSetFile(const std::string& pathUtf8, bool asNewProject, doc::TrackId after = {});
   const std::vector<std::string>& lastImportReport() const noexcept { return lastImportReport_; }
-  void requestSave(std::function<void()> then = {});
-  void requestSaveAs(std::function<void()> then = {});
+  void requestSave(std::function<void()> then = {}, std::function<void()> not_ = {});
+  void requestSaveAs(std::function<void()> then = {}, std::function<void()> not_ = {});
   // Before quitting: true = go ahead (saved, discarded or nothing to save). With unsaved changes in an untitled
   // project and "Save", the save-as dialog runs and `quitAfterSave` is called once it succeeds; returns false.
   bool confirmQuit(std::function<void()> quitAfterSave);
